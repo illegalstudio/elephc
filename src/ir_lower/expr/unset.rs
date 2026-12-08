@@ -273,6 +273,8 @@ fn lower_unset_array_access_from_key(
                 } else {
                     ctx.store_program_global(name, null, Some(expr.span));
                     ctx.clear_global_written(name, Some(expr.span));
+                    // Removing `$GLOBALS['name']` does not execute or unbind a conditional
+                    // `global $name`; an unbound local keeps warning on read like PHP.
                 }
                 return None;
             }

@@ -118,8 +118,14 @@ pub fn append_driver(
 ) -> Result<Program, CompileError> {
     let tests = discover(&program, options.filter.as_deref())?;
     let source = driver_source(&tests, options);
-    let tokens = crate::lexer::tokenize(&source)
-        .map_err(|error| error.with_file("<elephc test driver>".to_string()))?;
+    let source_id = Span::fresh_source_id();
+    Span::register_source_path(source_id, "<elephc-prelude:test-driver>");
+    let tokens = crate::lexer::tokenize_with_mode_and_source_id(
+        &source,
+        crate::source::SourceMode::Php,
+        source_id,
+    )
+    .map_err(|error| error.with_file("<elephc test driver>".to_string()))?;
     let driver = crate::parser::parse_internal(&tokens)
         .map_err(|error| error.with_file("<elephc test driver>".to_string()))?;
     let driver = crate::name_resolver::resolve(driver)?;

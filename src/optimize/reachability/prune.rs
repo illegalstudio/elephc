@@ -11,7 +11,7 @@
 //! - Trait AST bodies remain as flattening sources; consuming `CheckResult` methods are pruned.
 
 use crate::names::php_symbol_key;
-use crate::parser::ast::{ClassMethod, Program, Stmt, StmtKind};
+use crate::parser::ast::{ClassMethod, Expr, ExprKind, Program, Stmt, StmtKind};
 
 use super::graph::Reachability;
 
@@ -100,10 +100,78 @@ fn prune_statement_children(statement: &mut Stmt, reachability: &Reachability) {
                 *body = prune_statements(std::mem::take(body), reachability);
             }
         }
-        StmtKind::ClassDecl { name, methods, .. }
-        | StmtKind::EnumDecl { name, methods, .. }
-        | StmtKind::InterfaceDecl { name, methods, .. } => {
+        StmtKind::ClassDecl {
+            name,
+            methods,
+            properties,
+            constants,
+            ..
+        } => {
             retain_methods(name, methods, reachability);
+            let class_key = php_symbol_key(name);
+            if !reachability.behavioral_classes.contains(&class_key)
+                && !reachability.introspection_default_classes.contains(&class_key)
+            {
+                for property in properties {
+                    property.default = None;
+                }
+                for constant in constants {
+                    constant.value = Expr::new(ExprKind::Null, constant.value.span);
+                }
+            }
+        }
+        StmtKind::EnumDecl {
+            name,
+            methods,
+            cases,
+            constants,
+            ..
+        } => {
+            retain_methods(name, methods, reachability);
+            let class_key = php_symbol_key(name);
+            if !reachability.behavioral_classes.contains(&class_key)
+                && !reachability.introspection_default_classes.contains(&class_key)
+            {
+                for case in cases {
+                    if let Some(value) = &case.value {
+                        case.value = Some(Expr::new(ExprKind::Null, value.span));
+                    }
+                }
+                for constant in constants {
+                    constant.value = Expr::new(ExprKind::Null, constant.value.span);
+                }
+            }
+        }
+        StmtKind::InterfaceDecl {
+            name,
+            methods,
+            properties,
+            constants,
+            ..
+        } => {
+            retain_methods(name, methods, reachability);
+            let class_key = php_symbol_key(name);
+            if !reachability.behavioral_classes.contains(&class_key)
+                && !reachability.introspection_default_classes.contains(&class_key)
+            {
+                for property in properties {
+                    property.default = None;
+                }
+                for constant in constants {
+                    constant.value = Expr::new(ExprKind::Null, constant.value.span);
+                }
+            }
+        }
+        StmtKind::FunctionDecl {
+            name, params, body, ..
+        } => {
+            let key = php_symbol_key(name);
+            if !reachability.behavioral_functions.contains(&key)
+                && !reachability.emission_required_functions.contains(&key)
+            {
+                body.clear();
+                clear_param_defaults(params);
+            }
         }
         // Trait bodies are compile-time flattening sources, not independently emitted methods.
         // Keep their source declarations intact; `CheckResult.method_decls` on each consuming
@@ -126,7 +194,6 @@ fn prune_statement_children(statement: &mut Stmt, reachability: &Reachability) {
         | StmtKind::ExprStmt(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
-        | StmtKind::FunctionDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }
         | StmtKind::FunctionVariantMark { .. }
         | StmtKind::Return(_)
@@ -147,7 +214,8 @@ fn prune_statement_children(statement: &mut Stmt, reachability: &Reachability) {
     }
 }
 
-/// Retains methods selected for one live class-like declaration.
+/// Retains methods selected for one live class-like declaration, stripping bodies/defaults
+/// of methods that survive only for structural probes.
 fn retain_methods(class_name: &str, methods: &mut Vec<ClassMethod>, reachability: &Reachability) {
     let class_key = php_symbol_key(class_name);
     methods.retain(|method| {
@@ -157,6 +225,29 @@ fn retain_methods(class_name: &str, methods: &mut Vec<ClassMethod>, reachability
             method.is_static,
         ))
     });
+    for method in methods {
+        let key = (
+            class_key.clone(),
+            php_symbol_key(&method.name),
+            method.is_static,
+        );
+        if !reachability.behavioral_methods.contains(&key)
+            && !reachability.emission_required_methods.contains(&key)
+        {
+            method.body.clear();
+            method.has_body = false;
+            clear_param_defaults(&mut method.params);
+        }
+    }
+}
+
+/// Clears invocation-time defaults on a declaration-only callable shell.
+fn clear_param_defaults(
+    params: &mut [(String, Option<crate::parser::ast::TypeExpr>, Option<crate::parser::ast::Expr>, bool)],
+) {
+    for (_, _, default, _) in params {
+        *default = None;
+    }
 }
 
 /// Returns whether a statement-level declaration belongs to the final keep-set.

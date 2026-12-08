@@ -416,6 +416,71 @@ fn lower_undefined_variable_read(
     lower_null(ctx, expr)
 }
 
+/// Reads a prepared conditional global through its runtime definedness flag, warning like
+/// PHP when the declaration or an assignment has not executed on this path.
+fn lower_dynamic_global_read(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let Some(flag_name) = ctx.dynamic_global_flag(name) else {
+        return lower_local_value(ctx, name, expr.span);
+    };
+    let flag = ctx.load_local(&flag_name, Some(expr.span));
+    let defined_block = ctx
+        .builder
+        .create_named_block("dynamic_global.defined", Vec::new());
+    let missing_block = ctx
+        .builder
+        .create_named_block("dynamic_global.missing", Vec::new());
+    let merge = ctx
+        .builder
+        .create_named_block("dynamic_global.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: flag.value,
+        then_target: defined_block,
+        then_args: Vec::new(),
+        else_target: missing_block,
+        else_args: Vec::new(),
+    });
+    let result_type = ctx.local_type(name);
+    let temp_name = ctx.declare_owned_hidden_temp(result_type.clone());
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let mut join = crate::ir_lower::stmt::ExprBranchJoin::at_split(ctx);
+
+    ctx.builder.position_at_end(defined_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    join.enter_arm(ctx);
+    let value = lower_local_value(ctx, name, expr.span);
+    store_value_into_temp(ctx, &temp_name, result_type.clone(), value, expr.span);
+    let defined_reachable = !ctx.builder.insertion_block_is_terminated();
+    let defined_initialized = ctx.initialized_slots_snapshot();
+    join.leave_arm(ctx);
+
+    ctx.builder.position_at_end(missing_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    join.enter_arm(ctx);
+    let missing = if ctx.suppresses_undefined_reads(name, expr.span) {
+        lower_null(ctx, expr)
+    } else {
+        lower_undefined_variable_read(ctx, name, expr)
+    };
+    store_value_into_temp(ctx, &temp_name, result_type, missing, expr.span);
+    let missing_reachable = !ctx.builder.insertion_block_is_terminated();
+    let missing_initialized = ctx.initialized_slots_snapshot();
+    join.leave_arm(ctx);
+
+    join.finish(ctx, merge, expr.span);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
+        &split_initialized,
+        defined_initialized,
+        defined_reachable,
+        missing_initialized,
+        missing_reachable,
+    ));
+    take_owned_temp(ctx, &temp_name, expr.span)
+}
+
 /// Reads an undefined program global as `null` and emits PHP 8's `Undefined global variable`
 /// warning at this call site.
 pub(super) fn lower_undefined_global_read(
@@ -475,6 +540,9 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
                 // store (a `for` update, for example) has not been lowered yet. Allocate its
                 // slot from that typed read instead of warning: the checker already decided the
                 // assignment reaches every read that matters.
+                if ctx.dynamic_global_flag(name).is_some() {
+                    return lower_dynamic_global_read(ctx, name, expr);
+                }
                 let checker_read = ctx.local_value_read_types.get(&(
                     ctx.loop_storage_scope.clone(),
                     expr.span,

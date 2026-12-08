@@ -63,6 +63,9 @@ pub fn print_error(error: &CompileError) {
 /// - With no location metadata: `warning: message`
 pub fn print_warning(warning: &CompileWarning) {
     use crate::terminal_style::{self, Glyph, Role};
+    if warning_span_is_internal(warning.span) {
+        return;
+    }
     let kind = match warning.kind {
         crate::errors::WarningKind::Warning => "warning",
         crate::errors::WarningKind::Deprecation => "deprecated",
@@ -88,6 +91,15 @@ pub fn print_warning(warning: &CompileWarning) {
             );
         }
     });
+}
+
+/// Returns whether a warning span belongs to compiler-generated or injected prelude code
+/// whose diagnostics must stay silent instead of naming the user's entry file.
+fn warning_span_is_internal(span: crate::span::Span) -> bool {
+    !span.is_from_source()
+        || span
+            .source_path()
+            .is_some_and(|path| path.starts_with("<elephc-prelude:"))
 }
 
 /// Prints a contextual `help:` suggestion below a colorized diagnostic.
@@ -508,6 +520,20 @@ mod tests {
             format_diagnostic("warning", &diagnostic_file(&None, span), span, "bad"),
             "warning[vendor/a/B.php:4:2]: bad"
         );
+    }
+
+    /// Verifies prelude and compiler-generated warning spans stay silent while user spans print.
+    #[test]
+    fn warning_suppression_hides_preludes_and_generated_spans() {
+        assert!(!warning_span_is_internal(Span::new(2, 3)));
+        assert!(warning_span_is_internal(Span::dummy()));
+        assert!(warning_span_is_internal(Span::synthetic()));
+        let prelude = Span::fresh_source_id();
+        Span::register_source_path(prelude, "<elephc-prelude:tokenizer>");
+        assert!(warning_span_is_internal(Span::new_in_source(3, 1, prelude)));
+        let user = Span::fresh_source_id();
+        Span::register_source_path(user, "vendor/a/B.php");
+        assert!(!warning_span_is_internal(Span::new_in_source(3, 1, user)));
     }
 
     /// Verifies diagnostics omit the location brackets when no location is available.

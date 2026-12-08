@@ -863,6 +863,7 @@ fn globals_array_dynamic_key_is_a_compile_error() {
         r#"<?php $key = "x" . $argv[1]; echo $GLOBALS[$key];"#,
         r#"<?php $key = "x" . $argv[1]; unset($GLOBALS[$key]);"#,
         r#"<?php $key = "x" . $argv[1]; $GLOBALS[$key][0] = 1;"#,
+        r#"<?php $key = "x" . $argv[1]; $alias =& $GLOBALS[$key]; $alias = 1;"#,
     ] {
         let result = std::panic::catch_unwind(|| compile_and_run(source));
         let message = match result {
@@ -878,6 +879,33 @@ fn globals_array_dynamic_key_is_a_compile_error() {
             "got: {message}"
         );
     }
+}
+
+/// A conditional `global` declaration for a by-reference variable cannot be represented as a
+/// switchable local ref-cell, so lowering refuses it instead of silently rebinding the alias.
+#[test]
+fn conditional_global_by_reference_is_a_compile_error() {
+    let result = std::panic::catch_unwind(|| {
+        compile_and_run(
+            r#"<?php
+function f(&$x, $flag) { if ($flag) { global $x; } return $x; }
+$g = 1;
+echo f($g, true);
+"#,
+        )
+    });
+    let message = match result {
+        Err(payload) => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|value| value.to_string()))
+            .unwrap_or_default(),
+        Ok(output) => panic!("expected a compile error, got {output:?}"),
+    };
+    assert!(
+        message.contains("Conditional global declaration for by-reference variable $x is not supported"),
+        "got: {message}"
+    );
 }
 
 /// Nested element writes, appends, compound updates and unset through `$GLOBALS['name']`

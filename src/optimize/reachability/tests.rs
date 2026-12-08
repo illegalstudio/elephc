@@ -500,13 +500,16 @@ fn prune_constrains_pdo_prepare_dynamic_allocation_to_statement_subclasses() {
     assert!(!has_class(&program, "Unrelated"));
 }
 
-/// Verifies a literal `function_exists` probe adds one edge without widening dynamic calls.
+/// Verifies a literal `function_exists` probe adds one declaration edge without widening
+/// dynamic calls or treating the queried body as executable.
 #[test]
 fn scan_literal_function_exists_is_a_reference_not_a_hazard() {
     let usage = scan_program(&parse(
         "<?php echo function_exists('pdo_drivers') ? 'y' : 'n';",
     ));
-    assert!(usage.functions.contains(&php_symbol_key("pdo_drivers")));
+    assert!(usage
+        .declaration_only_functions
+        .contains(&php_symbol_key("pdo_drivers")));
     assert!(!usage.hazards.dynamic_function);
 }
 
@@ -698,8 +701,41 @@ fn scan_core_introspection_records_only_required_hazards() {
 
     let methods = scan_program(&parse("<?php get_class_methods($value);")).hazards;
     assert!(!methods.dynamic_function);
-    assert!(methods.dynamic_method);
-    assert!(methods.dynamic_class);
+    assert!(!methods.dynamic_method);
+    assert!(!methods.dynamic_class);
+    assert!(methods.probe_dynamic_methods);
+    assert!(methods.probe_dynamic_classes);
+}
+
+/// Computed and partial get_class_vars targets preserve every class's property defaults.
+#[test]
+fn prune_get_class_vars_computed_targets_keep_property_defaults() {
+    for source in [
+        "<?php class C { public int $x = 42; } get_class_vars($argv[1]);",
+        "<?php class C { public int $x = 42; } get_class_vars($argc > 0 ? 'C' : $argv[1]);",
+        "<?php class C { public int $x = 42; } $name = $argc > 0 ? 'C' : $argv[1]; get_class_vars($name);",
+        "<?php class C { public int $x = 42; } get_class_vars(class: $argv[1]);",
+        "<?php class C { public int $x = 42; } get_class_vars(...$GLOBALS['args']);",
+        "<?php class C { public int $x = 42; } get_class_vars($GLOBALS['args'] ?? 'C');",
+    ] {
+        let program = parse(source);
+        let usage = scan_program(&program);
+        assert!(usage.introspection_default_all_classes, "{source}");
+        assert!(usage.hazards.probe_dynamic_classes, "{source}");
+        let (pruned, _) = prune(source);
+        let default = pruned.iter().find_map(|statement| match &statement.kind {
+            StmtKind::ClassDecl { name, properties, .. }
+                if php_symbol_key(name) == php_symbol_key("C") =>
+            {
+                properties.first().and_then(|property| property.default.as_ref())
+            }
+            _ => None,
+        });
+        assert!(default.is_some(), "computed target lost property default: {source}");
+    }
+    let literal = scan_program(&parse("<?php class C { public int $x = 42; } get_class_vars('C');"));
+    assert!(!literal.introspection_default_all_classes);
+    assert!(literal.introspection_default_classes.contains(&php_symbol_key("C")));
 }
 
 /// Verifies function enumeration preserves otherwise unused user declarations for the inventory.
@@ -731,7 +767,10 @@ fn scan_two_element_data_array_is_not_a_callable_hazard() {
 #[test]
 fn scan_literal_class_exists_is_a_reference_not_a_hazard() {
     let usage = scan_program(&parse("<?php echo class_exists('Visible') ? 'y' : 'n';"));
-    assert!(usage.classes.contains(&php_symbol_key("Visible")));
+    assert!(usage
+        .declaration_only_classes
+        .contains(&php_symbol_key("Visible")));
+    assert!(!usage.classes.contains(&php_symbol_key("Visible")));
     assert!(!usage.hazards.dynamic_class);
 }
 
@@ -741,7 +780,10 @@ fn scan_normalizes_named_class_exists_arguments() {
     let usage = scan_program(&parse(
         "<?php echo class_exists(autoload: true, class: 'Visible') ? 'y' : 'n';",
     ));
-    assert!(usage.classes.contains(&php_symbol_key("Visible")));
+    assert!(usage
+        .declaration_only_classes
+        .contains(&php_symbol_key("Visible")));
+    assert!(!usage.classes.contains(&php_symbol_key("Visible")));
     assert!(!usage.hazards.dynamic_class);
 }
 
@@ -751,7 +793,10 @@ fn scan_literal_property_exists_class_is_a_reference_not_a_hazard() {
     let usage = scan_program(&parse(
         "<?php echo property_exists('Visible', 'property') ? 'y' : 'n';",
     ));
-    assert!(usage.classes.contains(&php_symbol_key("Visible")));
+    assert!(usage
+        .declaration_only_classes
+        .contains(&php_symbol_key("Visible")));
+    assert!(!usage.classes.contains(&php_symbol_key("Visible")));
     assert!(!usage.hazards.dynamic_class);
 }
 
@@ -761,8 +806,10 @@ fn scan_normalizes_named_method_exists_arguments() {
     let usage = scan_program(&parse(
         "<?php echo method_exists(method: 'hidden', object_or_class: 'Visible') ? 'y' : 'n';",
     ));
-    assert!(usage.classes.contains(&php_symbol_key("Visible")));
-    assert!(usage.methods.contains(&(
+    assert!(usage
+        .declaration_only_classes
+        .contains(&php_symbol_key("Visible")));
+    assert!(usage.declaration_only_methods.contains(&(
         php_symbol_key("Visible"),
         php_symbol_key("hidden"),
         false,
@@ -1310,6 +1357,59 @@ fn prune_keeps_library_of_builtin_string_callback() {
     );
 }
 
+/// Verifies a builtin callable referenced only by a dead declaration cannot pin its library.
+#[test]
+fn prune_drops_library_of_dead_builtin_callable_reference() {
+    let (_, check) = prune(
+        "<?php function unused(): void { array_map('gmp_abs', [1]); } echo 1;",
+    );
+    assert!(
+        check
+            .required_libraries
+            .iter()
+            .all(|library| library != "elephc_gmp"),
+        "dead callable reference must not keep gmp linked: {:?}",
+        check.required_libraries
+    );
+}
+
+/// Verifies a builtin callable literal in a dead declared-callable return position (plain,
+/// closure, or match arm) cannot pin its bridge library after pruning.
+#[test]
+fn prune_drops_library_of_dead_declared_callable_literals() {
+    for source in [
+        "<?php function unused(): callable { return 'gmp_abs'; } echo 1;",
+        "<?php function unused(): void { $cb = function (): callable { return 'gmp_abs'; }; } echo 1;",
+        "<?php function unused(): callable { return match (1) { default => 'gmp_abs' }; } echo 1;",
+        "<?php function consume(callable $cb): void {} function unused(): void { consume('gmp_abs'); } echo 1;",
+    ] {
+        let (_, check) = prune(source);
+        assert!(
+            check
+                .required_libraries
+                .iter()
+                .all(|library| library != "elephc_gmp")
+                && check
+                    .runtime_bridge_libraries
+                    .iter()
+                    .all(|library| library != "elephc_gmp"),
+            "dead declared-callable literal must not keep gmp linked: {source} -> {:?} / {:?}",
+            check.required_libraries,
+            check.runtime_bridge_libraries
+        );
+    }
+    let (_, live) = prune(
+        "<?php function consume(callable $cb): void {} function live(): void { consume('gmp_abs'); } live(); echo 1;",
+    );
+    assert!(
+        live.required_libraries.iter().any(|library| library == "elephc_gmp")
+            && live.runtime_bridge_libraries.iter().any(|library| library == "elephc_gmp"),
+        "a live callable literal argument must keep gmp linked: {:?} / {:?}",
+        live.required_libraries,
+        live.runtime_bridge_libraries
+    );
+}
+
 /// Verifies named builtin arguments preserve a live conditional bridge after dead-call pruning.
 #[test]
 fn prune_normalizes_builtin_arguments_before_recomputing_libraries() {
@@ -1624,7 +1724,10 @@ fn scan_object_class_probes_preserve_class_pruning() {
     ] {
         let usage = scan_program(&parse(source));
         assert!(!usage.hazards.dynamic_class, "{source}");
-        assert!(usage.classes.contains(&php_symbol_key("A")), "{source}");
+        assert!(
+            usage.declaration_only_classes.contains(&php_symbol_key("A")),
+            "{source}"
+        );
     }
     for probe in ["is_a($object, 'A')", "is_subclass_of($object, 'A')"] {
         let source = format!("<?php class A {{}} class Unused {{}} $object = new A(); var_dump({probe});");
@@ -1640,10 +1743,144 @@ fn scan_string_class_probes_keep_dynamic_lookup_hazards() {
         "<?php echo is_a($argv[1], 'A', true);",
         "<?php echo is_subclass_of($argv[1], 'A');",
     ] {
-        assert!(scan_program(&parse(source)).hazards.dynamic_class, "{source}");
+        let hazards = scan_program(&parse(source)).hazards;
+        assert!(hazards.probe_dynamic_classes, "{source}");
+        assert!(!hazards.dynamic_class, "{source}");
     }
     let usage = scan_program(&parse("<?php echo is_a('Child', 'Base', true);"));
     assert!(!usage.hazards.dynamic_class);
-    assert!(usage.classes.contains(&php_symbol_key("Child")));
-    assert!(usage.classes.contains(&php_symbol_key("Base")));
+    assert!(usage
+        .declaration_only_classes
+        .contains(&php_symbol_key("Child")));
+    assert!(usage
+        .declaration_only_classes
+        .contains(&php_symbol_key("Base")));
+    assert!(!usage.classes.contains(&php_symbol_key("Child")));
+    assert!(!usage.classes.contains(&php_symbol_key("Base")));
+}
+
+/// Behaviorally live classes keep their interface implementations emitted for EIR.
+#[test]
+fn live_class_interface_methods_stay_emission_required() {
+    let source = "<?php\ninterface Contract { public function run(): int; }\nclass Impl implements Contract { public function run(): int { return 1; } public function unused(): int { return 2; } }\nclass Counted implements Countable { public function count(): int { return 1; } public function spare(): int { return 2; } }\n$i = new Impl(); $c = new Counted();\necho ($i instanceof Contract ? '1' : '0') . ($c instanceof Countable ? '1' : '0');\n";
+    let program = parse(source);
+    let check = crate::types::check(&program).expect("fixture must type check");
+    let inventory = PreludeInventory::new();
+    let roots = HashSet::new();
+    let options = PruneOptions {
+        inventory: &inventory,
+        forced_groups: &roots,
+        exported_functions: &roots,
+        eval_forced: false,
+    };
+    let reach = super::graph::compute(&program, &check, &options);
+    let index_key = |class: &str, method: &str| {
+        (php_symbol_key(class), php_symbol_key(method), false)
+    };
+    assert!(reach.emission_required_methods.contains(&index_key("Impl", "run")));
+    assert!(!reach.behavioral_methods.contains(&index_key("Impl", "run")));
+    assert!(!reach.behavioral_methods.contains(&index_key("Impl", "unused")));
+    assert!(reach.emission_required_methods.contains(&index_key("Counted", "count")));
+    assert!(!reach.behavioral_methods.contains(&index_key("Counted", "spare")));
+}
+
+/// Compiler-prelude dynamic hazards stay out of the scanner's user-body reachability mode.
+#[test]
+fn prelude_dynamic_hazards_stay_out_of_scanner_stub_reachability() {
+    let prelude_source = "<?php function __test_prelude_dispatch(): void { $callback = 'dead'; call_user_func($callback); }";
+    let user_source = "<?php function dead(): int { return 1; } $name = $argc > 1 ? 'dead' : 'other'; __test_prelude_dispatch(); echo function_exists($name) ? 'y' : 'n';";
+    let prelude = parse(prelude_source);
+    let mut program = prelude.clone();
+    program.extend(parse(user_source));
+    let check = crate::types::check(&program).expect("fixture must type check");
+    let mut inventory = PreludeInventory::new();
+    inventory.record_program("test-prelude", &prelude);
+    let roots = HashSet::new();
+    let options = PruneOptions {
+        inventory: &inventory,
+        forced_groups: &roots,
+        exported_functions: &roots,
+        eval_forced: false,
+    };
+    let full = super::graph::compute(&program, &check, &options);
+    assert!(full.hazards.dynamic_function);
+    assert!(full.behavioral_functions.contains(&php_symbol_key("dead")));
+    let scanner = super::graph::compute_without_prelude_hazards(&program, &check, &options);
+    assert!(!scanner.hazards.dynamic_function);
+    assert!(scanner
+        .behavioral_functions
+        .contains(&php_symbol_key("__test_prelude_dispatch")));
+    assert!(!scanner.behavioral_functions.contains(&php_symbol_key("dead")));
+}
+
+/// Dynamic existence probes retain shells structurally without making bodies behavioral.
+#[test]
+fn probe_dynamic_function_and_method_keep_shells_non_behavioral() {
+    use super::prune_unreachable_declarations_reporting;
+    let inventory = PreludeInventory::new();
+    let roots = HashSet::new();
+    let options = PruneOptions {
+        inventory: &inventory,
+        forced_groups: &roots,
+        exported_functions: &roots,
+        eval_forced: false,
+    };
+    let source = "<?php\nfunction dead(): int { return 1; }\n$name = 'dead';\necho function_exists($name) ? 'y' : 'n';\n";
+    let program = parse(source);
+    let mut check = crate::types::check(&program).expect("fixture must type check");
+    let (program, reach) =
+        prune_unreachable_declarations_reporting(program, &mut check, options);
+    assert!(reach.functions.contains(&php_symbol_key("dead")));
+    assert!(
+        !reach.behavioral_functions.contains(&php_symbol_key("dead")),
+        "dynamic probe must not mark functions behavioral"
+    );
+    let body_len = program
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::FunctionDecl { name, body, .. } if name.eq_ignore_ascii_case("dead") => {
+                Some(body.len())
+            }
+            _ => None,
+        })
+        .unwrap_or(0);
+    assert_eq!(body_len, 0, "structural function shell body must be cleared");
+
+    let source = "<?php\nclass Probe { public function hidden(): int { return 1; } }\necho method_exists('Probe', 'hidden') ? 'y' : 'n';\n";
+    let program = parse(source);
+    let mut check = crate::types::check(&program).expect("fixture must type check");
+    let inventory = PreludeInventory::new();
+    let options = PruneOptions {
+        inventory: &inventory,
+        forced_groups: &roots,
+        exported_functions: &roots,
+        eval_forced: false,
+    };
+    let (program, reach) =
+        prune_unreachable_declarations_reporting(program, &mut check, options);
+    let key = (
+        php_symbol_key("Probe"),
+        php_symbol_key("hidden"),
+        false,
+    );
+    assert!(reach.methods.contains(&key));
+    assert!(!reach.behavioral_methods.contains(&key));
+    let body_len = program
+        .iter()
+        .find_map(|stmt| match &stmt.kind {
+            StmtKind::ClassDecl { name, methods, .. } if name == "Probe" => methods
+                .iter()
+                .find(|method| method.name == "hidden")
+                .map(|method| method.body.len()),
+            _ => None,
+        })
+        .unwrap_or(0);
+    assert_eq!(body_len, 0, "structural method shell body must be cleared");
+    let checker_body_len = check
+        .classes
+        .get("Probe")
+        .and_then(|info| info.method_decls.iter().find(|method| method.name == "hidden"))
+        .map(|method| method.body.len())
+        .unwrap_or(0);
+    assert_eq!(checker_body_len, 0, "checker method shell body must be cleared");
 }

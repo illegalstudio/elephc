@@ -11,15 +11,16 @@
 //! - Shared virtual methods retain identical slots along every live inheritance lineage.
 //! - Bridge runtimes are recomputed apart from link identity, so a pruned call that needed a
 //!   bridge runtime stops enabling it even when a native call keeps the library linked.
-//! - Libraries a builtin callable reference requires are never dropped: the usage scan sees
-//!   only direct calls, so it cannot prove such a reference died with its declaration.
+//! - Callable builtin references carry their own usage-scan requirements, so a callable that
+//!   survives only in dead code cannot pin a bridge library either.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::names::php_symbol_key;
+use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{CheckResult, ClassInfo};
 
-use super::graph::{ClassKind, DeclarationIndex, Reachability};
+use super::graph::{ClassKind, DeclarationIndex, IndexedCallable, Reachability};
 
 /// Link libraries the builtin calls of one program version contribute.
 pub(super) struct BuiltinLibraries {
@@ -30,9 +31,13 @@ pub(super) struct BuiltinLibraries {
 }
 
 impl BuiltinLibraries {
-    /// Collects the builtin link requirements of every call in `program`.
-    pub(super) fn scan(program: &[crate::parser::ast::Stmt]) -> Self {
-        let usage = super::usage::scan_program(program);
+    /// Collects the builtin link requirements of every call and declared-callable literal in
+    /// `program`, using checker call signatures to resolve callable parameters.
+    pub(super) fn scan(
+        program: &[crate::parser::ast::Stmt],
+        call_signatures: &super::usage::CallSignatureIndex,
+    ) -> Self {
+        let usage = super::usage::scan_program_with_call_signatures(program, call_signatures);
         Self {
             required: usage.required_libraries,
             runtime_bridges: usage.runtime_bridge_libraries,
@@ -61,6 +66,8 @@ pub(super) fn check_result(
     recompute_required_libraries(
         check,
         &declared_extern_libraries,
+        &reachability.behavioral_externs,
+        &reachability.emission_externs,
         original_builtin_libraries,
         remaining_builtin_libraries,
     );
@@ -104,7 +111,7 @@ fn retain_free_function_metadata(
 fn retain_function_keyed_map<T>(
     map: &mut HashMap<String, T>,
     reachable: &HashSet<String>,
-    declared: &HashMap<String, super::usage::Usage>,
+    declared: &HashMap<String, IndexedCallable>,
 ) {
     map.retain(|name, _| {
         let key = php_symbol_key(name);
@@ -126,8 +133,27 @@ fn retain_class_metadata(
         let key = php_symbol_key(name);
         if declarations.classes.contains_key(&key) {
             prune_class_methods(&key, class_info, reachability);
+            if !reachability.behavioral_classes.contains(&key)
+                && !reachability.introspection_default_classes.contains(&key)
+            {
+                for default in &mut class_info.defaults {
+                    *default = None;
+                }
+                for value in class_info.constants.values_mut() {
+                    *value = Expr::new(ExprKind::Null, value.span);
+                }
+                class_info.property_initialization_order.clear();
+                class_info.trait_collision_defaults.clear();
+                class_info.deferred_property_default_error = None;
+            }
         }
     }
+    check.trait_collision_defaults.retain(|name, _| {
+        let key = php_symbol_key(name);
+        !declarations.classes.contains_key(&key)
+            || reachability.behavioral_classes.contains(&key)
+            || reachability.introspection_default_classes.contains(&key)
+    });
     #[cfg(debug_assertions)]
     assert_inherited_vtable_slots_aligned(&check.classes);
     #[cfg(debug_assertions)]
@@ -309,6 +335,22 @@ fn prune_class_methods(
             keep_instance.contains(&key)
         }
     });
+    for method in &mut info.method_decls {
+        let key = (
+            class_key.to_string(),
+            php_symbol_key(&method.name),
+            method.is_static,
+        );
+        if !reachability.behavioral_methods.contains(&key)
+            && !reachability.emission_required_methods.contains(&key)
+        {
+            method.body.clear();
+            method.has_body = false;
+            for (_, _, default, _) in &mut method.params {
+                *default = None;
+            }
+        }
+    }
     retain_keys(&mut info.methods, &keep_instance);
     retain_keys(&mut info.late_static_method_returns, &keep_instance);
     retain_keys(&mut info.callable_method_return_sigs, &keep_any);
@@ -454,6 +496,8 @@ fn retain_callable_parameter_metadata(
 fn recompute_required_libraries(
     check: &mut CheckResult,
     declared_extern_libraries: &HashSet<String>,
+    behavioral_externs: &HashSet<String>,
+    emission_externs: &HashSet<String>,
     original: &BuiltinLibraries,
     remaining: &BuiltinLibraries,
 ) {
@@ -461,18 +505,14 @@ fn recompute_required_libraries(
     let remaining_builtin_libraries = &remaining.required;
     let remaining_extern_libraries: HashSet<String> = check
         .extern_functions
-        .values()
-        .filter_map(|signature| signature.library.clone())
-        .collect();
-    let callable_libraries: HashSet<&str> = check
-        .callable_builtin_libraries
         .iter()
-        .map(String::as_str)
+        .filter(|(name, _)| {
+            let key = php_symbol_key(name);
+            behavioral_externs.contains(&key) || emission_externs.contains(&key)
+        })
+        .filter_map(|(_, signature)| signature.library.clone())
         .collect();
     check.required_libraries.retain(|library| {
-        if callable_libraries.contains(library.as_str()) {
-            return true;
-        }
         let removed_builtin_requirement = original_builtin_libraries.contains(library)
             && !remaining_builtin_libraries.contains(library)
             && !remaining_extern_libraries.contains(library);
@@ -486,8 +526,7 @@ fn recompute_required_libraries(
     let required = &check.required_libraries;
     check.runtime_bridge_libraries.retain(|library| {
         let removed_runtime_requirement = original.runtime_bridges.contains(library)
-            && !remaining.runtime_bridges.contains(library)
-            && !callable_libraries.contains(library.as_str());
+            && !remaining.runtime_bridges.contains(library);
         required.contains(library) && !removed_runtime_requirement
     });
 }

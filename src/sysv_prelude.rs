@@ -42,8 +42,14 @@ pub fn program_uses_surface(program: &[Stmt]) -> bool {
 pub(crate) fn declarations(basedir: &str, init_mem: i64) -> Program {
     use crate::parser::ast::TypeExpr;
     use crate::synthetic_class::{e_int, e_str, function, internal_declarations, s_return};
-    let tokens = crate::lexer::tokenize(include_str!("sysv_prelude/surface.php"))
-        .expect("System V prelude tokens");
+    let source_id = crate::span::Span::fresh_source_id();
+    crate::span::Span::register_source_path(source_id, "<elephc-prelude:sysv>");
+    let tokens = crate::lexer::tokenize_with_mode_and_source_id(
+        include_str!("sysv_prelude/surface.php"),
+        crate::source::SourceMode::Php,
+        source_id,
+    )
+    .expect("System V prelude tokens");
     let mut surface =
         crate::parser::parse_internal(&tokens).expect("System V prelude declarations");
     surface.extend(internal_declarations(|| {

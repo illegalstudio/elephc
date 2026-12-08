@@ -49,13 +49,25 @@ pub fn bridge_externs_src() -> &'static str {
 /// Cached like the class prelude: later passes mutate injected ASTs, so the cache
 /// stores an immutable template and clones it per compilation.
 fn parsed_bridge_externs() -> Program {
-    PARSED_BRIDGE_EXTERNS
+    let program = PARSED_BRIDGE_EXTERNS
         .get_or_init(|| {
-            let tokens = crate::lexer::tokenize(bridge_externs::SRC)
-                .expect("elephc_pdo extern block must tokenize");
+            let source_id = crate::span::Span::fresh_synthetic_source_id();
+            crate::span::Span::register_source_path(source_id, "<elephc-prelude:pdo-externs>");
+            let tokens = crate::lexer::tokenize_with_mode_and_source_id(
+                bridge_externs::SRC,
+                crate::source::SourceMode::Php,
+                source_id,
+            )
+            .expect("elephc_pdo extern block must tokenize");
             crate::parser::parse_internal(&tokens).expect("elephc_pdo extern block must parse")
         })
-        .clone()
+        .clone();
+    if let Some(source_id) = program.first().map(|statement| statement.span.source_id()) {
+        if source_id != 0 {
+            crate::span::Span::register_source_path(source_id, "<elephc-prelude:pdo-externs>");
+        }
+    }
+    program
 }
 
 /// Returns whether the program references the PDO surface. Exposed so the

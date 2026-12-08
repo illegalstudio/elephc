@@ -214,12 +214,16 @@ pub(super) fn register_imports(
             UseKind::Function => (&mut imports.functions, php_symbol_key(&item.alias)),
             UseKind::Const => (&mut imports.constants, item.alias.clone()),
         };
-        if alias_map.insert(alias_key, target).is_some() {
+        if alias_map.contains_key(&alias_key) {
+            if crate::scanner::session_active() && crate::scanner::span_is_held(span) {
+                continue;
+            }
             return Err(CompileError::new(
                 span,
                 &format!("Duplicate import alias: {}", item.alias),
             ));
         }
+        alias_map.insert(alias_key, target);
     }
     Ok(())
 }

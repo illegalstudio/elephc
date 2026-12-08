@@ -220,6 +220,41 @@ echo (new ReflectionParameter("strlen", "string"))->getDeclaringFunction()->getN
     assert_eq!(out, "strlen:strlen:I:u:T:int:1:string:P:string:D:strlen");
 }
 
+/// Verifies reflected builtin invocation raises PHP's catchable arity and named-argument
+/// errors instead of reaching lowering with missing operands.
+#[test]
+fn test_reflection_function_invoke_builtin_arity_errors_are_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+try { (new ReflectionFunction("strlen"))->invoke(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("strlen"))->invoke("a", "b"); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("strlen"))->invokeArgs([]); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("array_slice"))->invoke([]); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("array_slice"))->invoke(array: []); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("strlen"))->invoke(foo: "x"); } catch (Error $e) { echo $e->getMessage(), "
+"; }
+echo (new ReflectionFunction("strlen"))->invoke(string: "abc"), "
+";
+"#,
+    );
+    assert_eq!(
+        out,
+        "strlen() expects exactly 1 argument, 0 given
+strlen() expects exactly 1 argument, 2 given
+strlen() expects exactly 1 argument, 0 given
+array_slice() expects at least 2 arguments, 1 given
+array_slice() expects at least 2 arguments, 1 given
+Unknown named parameter $foo
+3
+"
+    );
+}
+
 /// Verifies `ReflectionFunction::invoke()` and `invokeArgs()` call supported builtins.
 #[test]
 fn test_reflection_function_invoke_calls_builtin_functions() {

@@ -33,7 +33,14 @@ mod tests;
 pub(crate) fn declarations() -> Program {
     let mut program = Vec::new();
     for source in [CONTRACT_SOURCE, ADAPTER_SOURCE] {
-        let tokens = crate::lexer::tokenize(source).expect("valid application prelude tokens");
+        let source_id = crate::span::Span::fresh_source_id();
+        crate::span::Span::register_source_path(source_id, "<elephc-prelude:web-application>");
+        let tokens = crate::lexer::tokenize_with_mode_and_source_id(
+            source,
+            crate::source::SourceMode::Php,
+            source_id,
+        )
+        .expect("valid application prelude tokens");
         // A repository-owned prelude: it must not record parameter lines over the entry's.
         let parsed = crate::parser::stmt::params::without_recording_param_lines(|| {
             crate::parser::parse(&tokens)

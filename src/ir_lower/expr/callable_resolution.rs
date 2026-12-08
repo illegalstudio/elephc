@@ -172,7 +172,7 @@ fn callable_argument_is_stringable(ctx: &LoweringContext<'_, '_>, actual: &PhpTy
 /// PHP evaluates the argument list before it validates an internal function's arity or types,
 /// so `$f(side_effect(), ...)` runs the side effect even when the call is rejected. A value that
 /// terminates the block (`throw`, `exit`) stops the remaining arguments, matching PHP.
-fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
+pub(super) fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
     for arg in args {
         if ctx.builder.insertion_block_is_terminated() {
             return;
@@ -186,7 +186,7 @@ fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Exp
 ///
 /// php-src distinguishes a fixed arity (`expects exactly N arguments`) from a range
 /// (`expects at least N arguments` / `expects at most N arguments`).
-fn callable_arity_message(function_name: &str, required: usize, maximum: usize, given: usize) -> String {
+pub(super) fn callable_arity_message(function_name: &str, required: usize, maximum: usize, given: usize) -> String {
     let (bound, relation) = if required == maximum {
         (required, "exactly")
     } else if given < required {

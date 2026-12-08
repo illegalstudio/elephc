@@ -202,12 +202,21 @@ pub fn autoloaded_preludes(
     }
     let span_counters = Span::counters_checkpoint();
     let anonymous_classes = crate::parser::anonymous_class_counter();
+    let mut suppressed_held = Vec::new();
     let closure = crate::name_resolver::resolve(program.clone())
         .ok()
         .and_then(|resolved| {
-            super::run_collecting_included_with_defines(resolved, base_dir, registry, defines).ok()
+            crate::scanner::begin_recording_suppression();
+            let result =
+                super::run_collecting_included_with_defines(resolved, base_dir, registry, defines)
+                    .ok();
+            suppressed_held = crate::scanner::end_recording_suppression();
+            result
         });
-    let found = closure.map_or_else(AutoloadedPreludes::default, |(closure, _)| {
+    let found = closure.map_or_else(AutoloadedPreludes::default, |(mut closure, _)| {
+        if !suppressed_held.is_empty() {
+            crate::scanner::strip_probe_held_statements(&mut closure, &suppressed_held);
+        }
         AutoloadedPreludes {
             groups: PROBED_GROUPS
                 .iter()

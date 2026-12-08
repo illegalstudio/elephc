@@ -26,7 +26,14 @@ pub(crate) fn tokenizer_declarations(heap_size: usize, ini_source: IniMemorySour
             "__ELEPHC_TOKENIZER_HEAP_LIMIT__",
             &heap_size.to_string(),
         );
-    let tokens = crate::lexer::tokenize(&source).expect("tokenizer prelude must tokenize");
+    let source_id = crate::span::Span::fresh_source_id();
+    crate::span::Span::register_source_path(source_id, "<elephc-prelude:tokenizer>");
+    let tokens = crate::lexer::tokenize_with_mode_and_source_id(
+        &source,
+        crate::source::SourceMode::Php,
+        source_id,
+    )
+    .expect("tokenizer prelude must tokenize");
     crate::parser::parse_internal(&tokens).expect("tokenizer prelude must parse")
 }
 
@@ -266,6 +273,19 @@ mod tests {
     fn internal_program(source: &str) -> Program {
         let tokens = crate::lexer::tokenize(source).expect("tokenize");
         crate::parser::parse_internal(&tokens).expect("parse")
+    }
+
+    /// The injected tokenizer declarations carry a prelude source identity so their
+    /// diagnostics are classified as compiler-owned instead of pointing at the entry file.
+    #[test]
+    fn tokenizer_declarations_use_prelude_source_identity() {
+        let declarations = tokenizer_declarations(4096, IniMemorySource::None);
+        let span = declarations.first().expect("tokenizer declarations").span;
+        assert_eq!(
+            span.source_path().as_deref(),
+            Some("<elephc-prelude:tokenizer>")
+        );
+        assert!(span.is_from_source());
     }
 
     /// The memory guard chooses the shared limit for CLI and web INI state.

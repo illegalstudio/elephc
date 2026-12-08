@@ -698,6 +698,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub by_ref_return: bool,
     pub in_main: bool,
     pub all_global_var_names: HashSet<String>,
+    /// Names whose `global` binding is conditional or delayed, prepared as switchable
+    /// owned Mixed ref-cells and rebound to global storage when the declaration executes.
+    prepared_dynamic_globals: HashSet<String>,
+    /// Hidden boolean locals tracking whether each prepared dynamic global is defined yet.
+    dynamic_global_flags: HashMap<String, String>,
     /// Literal `$GLOBALS['name']` write targets collected from this body, used to decide
     /// whether a function-scope read addresses program-global storage or PHP's missing-key
     /// warning path.
@@ -922,6 +927,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             by_ref_return: false,
             in_main,
             all_global_var_names,
+            prepared_dynamic_globals: HashSet::new(),
+            dynamic_global_flags: HashMap::new(),
             global_write_names,
             web,
             owner_name,
@@ -3125,6 +3132,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if self.append_update_cell_aliases.contains(name) {
             return crate::ir_lower::expr::store_append_update_cell(self, name, value, span);
         }
+        if self.dynamic_global_flags.contains_key(name) {
+            self.mark_dynamic_global_defined(name, span);
+        }
         self.clear_static_callable_local(name);
         self.clear_reflection_class_local(name);
         self.clear_reflection_function_local(name);
@@ -3781,6 +3791,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if !self.is_ref_bound_local(name) {
             if abandons_binding {
                 self.release_and_abandon_local_binding(name, span);
+                self.clear_dynamic_global_defined(name, span);
                 return null;
             }
             let kind = self
@@ -3791,6 +3802,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             let clears_global = self.uses_global_storage(name, kind)
                 && !crate::superglobals::is_superglobal(name);
             let value = self.store_local(name, null, PhpType::Void, span);
+            self.clear_dynamic_global_defined(name, span);
             if clears_global {
                 self.clear_global_written(name, span);
             }
@@ -3859,6 +3871,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.set_local_type(name, PhpType::Void);
         }
         self.initialized_slots.insert(slot);
+        self.clear_dynamic_global_defined(name, span);
         null
     }
 
@@ -4326,11 +4339,144 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
     }
 
+    /// Returns whether `name` was prepared for a conditional or delayed `global` declaration.
+    pub(crate) fn is_dynamic_global(&self, name: &str) -> bool {
+        self.prepared_dynamic_globals.contains(name)
+    }
+
+    /// Prepares each conditional `global` name as an owned Mixed ref-cell so executing its
+    /// declaration can rebind the variable to program-global storage on that runtime path.
+    ///
+    /// Names are sorted before allocating hidden staging/ref-cell/flag locals, so lowered
+    /// slot numbers and assembly stay reproducible across processes.
+    pub(crate) fn prepare_dynamic_globals(&mut self, names: &HashSet<String>, fallback_span: Span) {
+        let mut ordered: Vec<&String> = names.iter().collect();
+        ordered.sort();
+        for name in ordered {
+            if crate::superglobals::is_superglobal(name)
+                || self.extern_global_type(name).is_some()
+            {
+                continue;
+            }
+            if self.is_ref_bound_local(name) {
+                crate::ir_lower::diagnostics::refuse(
+                    fallback_span,
+                    &format!(
+                        "Conditional global declaration for by-reference variable ${name} is not supported"
+                    ),
+                );
+                continue;
+            }
+            let initialized = self
+                .local_slots
+                .get(name)
+                .copied()
+                .is_some_and(|slot| self.slot_is_initialized(slot));
+            let boxed = if initialized {
+                let current = self.load_local(name, Some(fallback_span));
+                self.box_value_as_mixed(current, PhpType::Mixed, Some(fallback_span))
+            } else {
+                let null = self.emit_value(
+                    Op::ConstNull,
+                    Vec::new(),
+                    None,
+                    PhpType::Void,
+                    Op::ConstNull.default_effects(),
+                    Some(fallback_span),
+                );
+                self.box_value_as_mixed(null, PhpType::Mixed, Some(fallback_span))
+            };
+            let staging = self.next_synthetic_place_local_name();
+            self.declare_local_with_kind(&staging, PhpType::Mixed, LocalKind::PhpLocal);
+            self.store_local(&staging, boxed, PhpType::Mixed, Some(fallback_span));
+            self.promote_local_ref_cell(&staging, Some(fallback_span));
+            let slot = self
+                .local_slots
+                .get(&staging)
+                .copied()
+                .expect("dynamic global staging slot exists");
+            let owner = self
+                .ref_cell_owner_slot(&staging)
+                .expect("dynamic global staging owner exists");
+            self.clear_static_callable_local(name);
+            self.clear_reflection_class_local(name);
+            self.clear_reflection_function_local(name);
+            self.clear_reflection_property_local(name);
+            self.clear_reflection_method_local(name);
+            self.clear_reflection_arg_array_local(name);
+            self.clear_fiber_start_sig(name);
+            self.local_slots.insert(name.to_string(), slot);
+            self.local_kinds.insert(name.to_string(), LocalKind::PhpLocal);
+            self.local_types.insert(name.to_string(), PhpType::Mixed);
+            self.ref_cell_owner_locals.insert(name.to_string(), owner);
+            self.ref_bound_locals.insert(name.to_string());
+            self.borrowed_element_ref_locals.remove(name);
+            self.local_slots.remove(&staging);
+            self.local_kinds.remove(&staging);
+            self.local_types.remove(&staging);
+            self.ref_cell_owner_locals.remove(&staging);
+            self.ref_bound_locals.remove(&staging);
+            self.prepared_dynamic_globals.insert(name.to_string());
+            let flag = self.declare_synthetic_php_local(PhpType::Bool);
+            let initial = crate::ir_lower::expr::emit_bool_literal(
+                self,
+                initialized,
+                Some(fallback_span),
+            );
+            self.store_local(&flag, initial, PhpType::Bool, Some(fallback_span));
+            self.dynamic_global_flags.insert(name.clone(), flag);
+        }
+    }
+
+    /// Returns the hidden definedness-flag local name for a prepared dynamic global.
+    pub(crate) fn dynamic_global_flag(&self, name: &str) -> Option<String> {
+        self.dynamic_global_flags.get(name).cloned()
+    }
+
+    /// Marks a prepared dynamic global defined after a declaration bind or assignment.
+    pub(crate) fn mark_dynamic_global_defined(&mut self, name: &str, span: Option<Span>) {
+        if let Some(flag) = self.dynamic_global_flags.get(name).cloned() {
+            let value = crate::ir_lower::expr::emit_bool_literal(self, true, span);
+            self.store_local(&flag, value, PhpType::Bool, span);
+        }
+    }
+
+    /// Clears a prepared dynamic global's definedness flag after `unset()` removes it.
+    fn clear_dynamic_global_defined(&mut self, name: &str, span: Option<Span>) {
+        if let Some(flag) = self.dynamic_global_flags.get(name).cloned() {
+            let value = crate::ir_lower::expr::emit_bool_literal(self, false, span);
+            self.store_local(&flag, value, PhpType::Bool, span);
+        }
+    }
+
+    /// Rebinds a conditional `global` variable to the program-global storage cell.
+    pub(crate) fn bind_dynamic_global(&mut self, name: &str, span: Span) {
+        let global = self.intern_global_name(name);
+        let address = self.emit_value(
+            Op::LoadGlobalRefCell,
+            Vec::new(),
+            Some(Immediate::GlobalName(global)),
+            PhpType::Pointer(None),
+            Op::LoadGlobalRefCell.default_effects(),
+            Some(span),
+        );
+        self.bind_local_ref_cell_ptr(name, address, PhpType::Mixed, Some(span));
+        self.mark_global_written(name, Some(span));
+        self.mark_dynamic_global_defined(name, Some(span));
+    }
+
     /// Binds one local name to the same ref-cell pointer as another local.
     pub(crate) fn alias_local_ref_cell(&mut self, target: &str, source: &str, span: Option<Span>) {
         if target == source {
             return;
         }
+        // Both names now share one cell: writes through either side can replace the other's
+        // reflected target, so neither may keep a compile-time Reflection fact.
+        self.clear_reflection_class_local(source);
+        self.clear_reflection_function_local(source);
+        self.clear_reflection_property_local(source);
+        self.clear_reflection_method_local(source);
+        self.clear_reflection_arg_array_local(source);
         // A global declaration has no initialized local payload to promote. Its symbol owns
         // the boxed value, so a function-local alias borrows that stable writable address.
         if !self.in_main && self.local_uses_global_storage(source)
@@ -4475,6 +4621,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         span: Option<Span>,
     ) {
         self.clear_static_callable_local(target);
+        self.clear_reflection_class_local(target);
+        self.clear_reflection_function_local(target);
+        self.clear_reflection_property_local(target);
+        self.clear_reflection_method_local(target);
+        self.clear_reflection_arg_array_local(target);
         self.clear_fiber_start_sig(target);
         self.release_replaced_local_before_ref_alias(target, span);
         let target_slot = self.declare_local(target, value_type.clone());
@@ -5752,6 +5903,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// `$GLOBALS['name'] = $value` inside a function addresses program storage directly even
     /// when the frame also has an ordinary local named `$name`. The value is retained like a
     /// global-alias store, then the source temporary is released if this frame owned it.
+    ///
+    /// A conditional global's local definedness flag is intentionally left untouched: the
+    /// write defines the symbol-table entry, but a local `$name` whose `global` declaration did
+    /// not execute stays unbound and still warns on read, matching PHP.
     pub(crate) fn store_program_global(
         &mut self,
         name: &str,

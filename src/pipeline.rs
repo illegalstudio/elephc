@@ -31,11 +31,11 @@ use crate::{
     web_prelude,
 };
 
-mod artifact_io;
+pub(crate) mod artifact_io;
 pub(crate) use artifact_io::write_artifact;
 mod backend;
 mod eir_output;
-mod frontend;
+pub(crate) mod frontend;
 mod output;
 
 use output::{dynamic_eval_capability_warning, output_paths, OutputPaths};
@@ -133,6 +133,130 @@ impl<'a> EntryKind<'a> {
     }
 }
 
+/// Finishes a scan with the unique closure count and the unique autoloaded subset, so a
+/// file that is both included and Composer-autoloaded is counted once.
+fn finish_scan(included: &[PathBuf], autoloaded: &[PathBuf]) -> ! {
+    crate::scanner::finish(included, autoloaded)
+}
+
+/// Refreshes package rows and stub findings from the post-reachability program, shared by
+/// every scan terminal that holds a resolved checker result and reachability sets.
+///
+/// The pre-resolution sweep can carry stale source sites and dead stubs, so each terminal
+/// rebuilds package provenance from the live program and re-sweeps the pruned AST before
+/// reconciling the final link plan or printing the report.
+fn refresh_scan_findings(
+    ast: &[crate::parser::ast::Stmt],
+    check_result: &crate::types::CheckResult,
+    user_source: Option<&[crate::parser::ast::Stmt]>,
+    autoloaded_preludes: &crate::autoload::prelude_probe::AutoloadedPreludes,
+    reachability: &crate::optimize::reachability::graph::Reachability,
+) {
+    if let Some(user_source) = user_source {
+        crate::scanner::refresh_package_findings(
+            user_source,
+            autoloaded_preludes,
+            check_result,
+        );
+    }
+    crate::scanner::refresh_stub_findings(
+        ast,
+        autoloaded_preludes,
+        Some(reachability),
+    );
+}
+
+/// Collects extern library requirements from the pre-typecheck program so failure terminals
+/// match the checker's extern/prelude package derivation without a `CheckResult`.
+fn extern_library_requirements(program: &[crate::parser::ast::Stmt]) -> Vec<String> {
+    let mut libraries = Vec::new();
+    for statement in program {
+        match &statement.kind {
+            crate::parser::ast::StmtKind::ExternFunctionDecl { library: Some(library), .. } => {
+                if !libraries.contains(library) {
+                    libraries.push(library.clone());
+                }
+            }
+            crate::parser::ast::StmtKind::NamespaceBlock { body, .. }
+            | crate::parser::ast::StmtKind::IncludeOnceGuard { body, .. }
+            | crate::parser::ast::StmtKind::Synthetic(body) => {
+                for library in extern_library_requirements(body) {
+                    if !libraries.contains(&library) {
+                        libraries.push(library);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    libraries
+}
+
+/// Reconciles scan package findings at a failure terminal, where the final EIR module
+/// does not exist: derive the runtime features from the optimized AST and classes, plus
+/// the pruned checker libraries and forced `--with-*` capabilities.
+fn reconcile_scan_packages(
+    program: Option<&crate::parser::ast::Program>,
+    classes: Option<&std::collections::HashMap<String, crate::types::ClassInfo>>,
+    required_libraries: &[String],
+    with_crates: &std::collections::HashSet<String>,
+    link_libs: &[String],
+    ini_overrides: &[(String, String)],
+    prune: bool,
+) {
+    let empty_program = Vec::new();
+    let empty_classes = std::collections::HashMap::new();
+    let program = program.unwrap_or(&empty_program);
+    let classes = classes.unwrap_or(&empty_classes);
+    let mut features =
+        crate::codegen_support::runtime_features_for_program_and_classes(program, classes);
+    if !program.is_empty() {
+        let usage = crate::prelude_prune::usage::collect(program);
+        let user_declarations = crate::global_decls::collect_user_callable_parameter_modes(program)
+            .0
+            .into_keys()
+            .collect::<std::collections::HashSet<_>>();
+        crate::codegen_support::apply_builtin_runtime_features_for_names(
+            &mut features,
+            usage
+                .executable_function_names()
+                .filter(|name| !user_declarations.contains(*name)),
+        );
+    }
+    for flag in with_crates {
+        crate::codegen_support::force_runtime_features_for_flag(&mut features, flag);
+    }
+    if (features.mbstring || features.mbregex || features.eval_bridge)
+        && ini_overrides
+            .iter()
+            .any(|(name, _)| name == "mbstring.http_output_conv_mimetypes")
+    {
+        features.mbstring_mime = true;
+    }
+    let mut packages = Vec::new();
+    let mut libraries: Vec<String> = Vec::new();
+    for requirement in crate::codegen_support::link_requirements_for_runtime_features(features) {
+        match requirement {
+            crate::codegen_support::LinkRequirement::NativePackage(package) => {
+                packages.push(package)
+            }
+            crate::codegen_support::LinkRequirement::Bridge(library) => {
+                libraries.push(library.to_string())
+            }
+            crate::codegen_support::LinkRequirement::SystemLibrary(_) => {}
+        }
+    }
+    packages.extend(crate::linker::native_packages_for_libraries(&libraries));
+    packages.extend(crate::linker::native_packages_for_libraries(link_libs));
+    packages.extend(crate::linker::native_packages_for_libraries(required_libraries));
+    // Matching the success path: surface packages derived at this terminal before pruning
+    // findings, so a live capability absent from the initial entry sweep is reported too.
+    crate::scanner::push_required_packages(&packages, "runtime features");
+    if prune {
+        crate::scanner::reconcile_packages(&packages);
+    }
+}
+
 /// Shares every compiler pass while separating generated host storage from project discovery.
 fn compile_inner(config: CliConfig, entry: EntryKind<'_>) {
     optimize::with_hosted_output(config.emit == Emit::Phpext, || compile_config(config, entry));
@@ -187,6 +311,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         apm_exclude,
         quiet,
         ini_overrides,
+        scan,
+        scan_json: _,
+        scan_html: _,
+        scan_fail_on: _,
     } = config;
     let filename = filename.as_str();
     crate::progress::init(quiet);
@@ -309,7 +437,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let phase_started = Instant::now();
     // `resolve_collecting_includes` also hands back the canonical path of every file the
     // resolver statically inlined — group 2 of the OPcache script manifest.
-    let (ast, opcache_included_files) =
+    let (mut ast, opcache_included_files) =
         match resolver::resolve_collecting_includes_with_defines(parsed, parent, &defines) {
         Ok(resolved) => resolved,
         Err(e) => {
@@ -318,7 +446,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             process::exit(1);
         }
     };
-    let ast =match autoload::collect_aliases(ast) {
+    if scan {
+        crate::scanner::drop_withheld(&mut ast);
+    }
+    let mut ast = match autoload::collect_aliases(ast) {
         Ok(ast) => ast,
         Err(error) => {
             crate::progress::clear();
@@ -327,6 +458,14 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         }
     };
     timings.record_since("resolve", phase_started);
+    // In scan mode the files withheld behind a broken include are dropped from the
+    // program (the resolver's include hook records them), so every later pass — the
+    // profile report, the floor, the prelude probe, the sweep, the checker — sees only
+    // the healthy subgraph, while the report lists the withheld files in its
+    // unscannable tier.
+    if scan {
+        crate::scanner::drop_withheld(&mut ast);
+    }
     // Compile-time deprecations raised while each physical file was prepared, reported where
     // php-src reports them: before the program runs, ahead of the checker's own diagnostics.
     for warning in errors::take_deferred_warnings() {
@@ -344,11 +483,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // Reject a profile the program's own syntax could never have run under. elephc's parser
     // accepts the whole language whatever `--php-version` says, so without this a file using
     // 8.4 property hooks compiles under `--php-version 8.2` and bakes `PHP_VERSION = "8.2.0"`
-    // into a binary its source contradicts.
-    if let Some(error) = crate::php_profile::floor_violation(&ast, php_version) {
-        crate::progress::clear();
-        errors::report(&error);
-        process::exit(1);
+    // into a binary its source contradicts. A scan reports the floor as a blocker finding
+    // instead of aborting, so the report stays one document.
+    if let Some((error, required)) = crate::php_profile::floor_violation_with_profile(&ast, php_version) {
+        if scan {
+            crate::scanner::push_profile_blocker(&error, required.spelling());
+        } else {
+            crate::progress::clear();
+            errors::report(&error);
+            process::exit(1);
+        }
     }
 
     // The preludes below are decided on the entry program, but the autoload pass that loads the
@@ -369,6 +513,15 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     };
     timings.record_since("autoload-prelude-probe", phase_started);
     let autoloaded = |group: &str| autoloaded_preludes.groups.contains(group);
+    // In scan mode the capability sweep reads the program HERE — the last stage where the
+    // AST is the user's own code, before any compiler prelude is injected, and the same
+    // stage every prelude decision in the build consults. Need detection therefore uses
+    // the exact detectors and tables the build itself consults.
+    let scan_user_source = if scan { Some(ast.clone()) } else { None };
+    if scan {
+        crate::scanner::collect_sweep(&ast, &autoloaded_preludes);
+        crate::scanner::collect_forced_packages(&with_crates);
+    }
 
     // Decide XML usage while the AST still contains only user and resolved-include code.
     // Opaque eval pulls in the large core prelude below; running XML's namespace-aware DOM
@@ -821,11 +974,17 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // `--with-ftp` forces the injection for opaque dynamic use.
     crate::progress::phase("ftp-prelude");
     let phase_started = Instant::now();
-    let ast = crate::ftp_prelude::inject_if_used(
-        ast,
-        with_crates.contains("ftp") || autoloaded("ftp"),
-        &mut prelude_inventory,
-    );
+    let ftp_used = with_crates.contains("ftp")
+        || autoloaded("ftp")
+        || crate::ftp_prelude::program_uses_surface(&ast);
+    let ast = crate::ftp_prelude::inject_if_used(ast, ftp_used, &mut prelude_inventory);
+    if ftp_used {
+        linked_php_surfaces.extend(
+            linker::php_extensions_for_lib("elephc_ftp")
+                .iter()
+                .map(|name| name.to_string()),
+        );
+    }
     timings.record_since("ftp-prelude", phase_started);
 
     // Inject the `ext/readline` prelude (the `readline*` functions over the
@@ -834,11 +993,21 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // injection for opaque dynamic use.
     crate::progress::phase("readline-prelude");
     let phase_started = Instant::now();
+    let readline_used = with_crates.contains("readline")
+        || autoloaded("readline")
+        || crate::readline_prelude::program_uses_surface(&ast);
     let ast = crate::readline_prelude::inject_if_used(
         ast,
-        with_crates.contains("readline") || autoloaded("readline"),
+        readline_used,
         &mut prelude_inventory,
     );
+    if readline_used {
+        linked_php_surfaces.extend(
+            linker::php_extensions_for_lib("elephc_readline")
+                .iter()
+                .map(|name| name.to_string()),
+        );
+    }
     timings.record_since("readline-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
@@ -972,6 +1141,12 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     let phase_started = Instant::now();
     let hosted_php_ext = match crate::php_ext::install::resolve_hosted(Path::new(filename), target, web_application) {
         Ok(hosted) => hosted,
+        Err(error) if scan => {
+            // A scan defers manifest/extension discovery errors until a native package is
+            // needed; malformed projects must not preempt an advisory analysis.
+            crate::scanner::defer_manifest_error(error.to_string());
+            None
+        }
         Err(error) => {
             crate::progress::clear();
             eprintln!("{error}");
@@ -1011,7 +1186,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     // pass loaded — Composer `autoload.files`, PSR-4 / SPL-rule class files, and their own
     // include targets: group 3 of the OPcache script manifest, and the last one to become
     // knowable.
-    let (ast, opcache_autoloaded_files) =
+    let (mut ast, opcache_autoloaded_files) =
         match autoload::run_collecting_included_with_defines(
             ast,
             parent,
@@ -1025,6 +1200,15 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
                 process::exit(1);
             }
         };
+    // An autoloaded file marked withheld during this pass (its own include is broken)
+    // must not keep executable statements that reach the checker or package report;
+    // its parsed declarations stay visible to healthy callers.
+    if scan {
+        crate::scanner::drop_withheld(&mut ast);
+        let autoload_program =
+            crate::scanner::collect_autoloaded_statements(&ast, &opcache_autoloaded_files);
+        crate::scanner::collect_autoload_package_findings(&autoload_program);
+    }
     timings.record_since("autoload-run", phase_started);
 
     // `elephc test`: discover the test classes now that every class they extend, including
@@ -1191,14 +1375,53 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
     crate::progress::phase("typecheck");
     let phase_started = Instant::now();
     let check_options = types::CheckOptions { strict_locals };
+    let scan_program = scan.then(|| ast.clone());
     // Type checking runs to a generic-instantiation fixpoint, so every reachable template has
     // become an ordinary monomorphic declaration before anything downstream sees the program.
     let (mut ast, mut check_result) = match crate::generics::monomorphize(ast, |program, bounds| {
         types::check_with_target_and_options(program, target, check_options, bounds)
     }) {
-        Ok(pair) => pair,
+        Ok(pair) => {
+            if scan {
+                let packages =
+                    crate::linker::native_packages_for_libraries(&pair.1.required_libraries);
+                crate::scanner::push_required_packages(&packages, "required libraries");
+            }
+            pair
+        }
         Err(e) => {
             crate::progress::clear();
+            // A scan turns the checker's bundled refusals into blocker findings and
+            // still prints the full report (capability needs included), then exits
+            // with the `--fail-on` code: the CI gate answers nonzero with evidence.
+            if scan {
+                for refusal in e.flatten() {
+                    crate::scanner::push_blocker(&refusal, "type check");
+                }
+                if let Some(program) = scan_program.as_ref() {
+                    crate::scanner::refresh_stub_findings(program, &autoloaded_preludes, None);
+                }
+                if let Some(user_source) = scan_user_source.as_ref() {
+                    if let Ok(resolved) = crate::name_resolver::resolve(user_source.clone()) {
+                        crate::scanner::collect_resolved_package_findings(&resolved);
+                    }
+                }
+                crate::scanner::drop_held_package_findings();
+                let error_required_libraries = scan_program
+                    .as_ref()
+                    .map(|program| extern_library_requirements(program))
+                    .unwrap_or_default();
+                reconcile_scan_packages(
+                    scan_program.as_ref(),
+                    None,
+                    &error_required_libraries,
+                    &with_crates,
+                    &extra_link_libs,
+                    &ini_overrides,
+                    false,
+                );
+                finish_scan(&opcache_included_files, &opcache_autoloaded_files);
+            }
             // A file autoloaded while checking compiled before the error, as in php.
             for warning in errors::take_deferred_warnings() {
                 errors::report_warning(&warning);
@@ -1308,7 +1531,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         );
     }
 
-    if check_only && exported_functions.is_empty() && exported_classes.is_empty() {
+    // In scan mode the analysis terminal lives BELOW the EIR lowering (see the ir-lower
+    // phase): lowering refusals are findings, not aborts. The legacy `--check` keeps its
+    // compiler success line here.
+    if check_only && !scan && exported_functions.is_empty() && exported_classes.is_empty() {
         crate::progress::clear();
         timings.report();
         crate::progress::finish_ok(&format!("Checked '{}'", filename), timings.elapsed());
@@ -1398,7 +1624,21 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         &check_result.requested_promotable_clones,
     ));
     let exported_function_names = exported_function_names;
-    let ast = optimize::prune_unreachable_declarations(
+    let stub_reachability = if scan {
+        Some(optimize::reachability::graph::compute_without_prelude_hazards(
+            &ast,
+            &check_result,
+            &optimize::reachability::PruneOptions {
+                inventory: &prelude_inventory,
+                forced_groups: &forced_groups,
+                exported_functions: &exported_function_names,
+                eval_forced: with_crates.contains("eval"),
+            },
+        ))
+    } else {
+        None
+    };
+    let (ast, scan_reachability) = optimize::prune_unreachable_declarations_reporting(
         ast,
         &mut check_result,
         optimize::reachability::PruneOptions {
@@ -1409,6 +1649,18 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         },
     );
     timings.record_since("decl-reach", phase_started);
+    // Stub findings follow the same reachability as packages: a stub in dead code must
+    // not fail `--fail-on=stub` when the build never reaches it.
+    if scan {
+        let stub_reach = stub_reachability.as_ref().unwrap_or(&scan_reachability);
+        refresh_scan_findings(
+            &ast,
+            &check_result,
+            scan_user_source.as_deref(),
+            &autoloaded_preludes,
+            stub_reach,
+        );
+    }
     // Reachability removes bridge requirements belonging only to dead declarations.
     if emit == Emit::Phpext && !check_result.required_libraries.is_empty() {
         crate::progress::clear();
@@ -1460,11 +1712,71 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             // A refused shape is an ordinary source-level diagnostic, so it is reported with the
             // same file/line formatting as a checker error instead of a bare backend message.
             crate::progress::clear();
+            // In scan mode the refusal is one finding; every other refusal the lowering
+            // collected across its phases is drained from the sink and the report
+            // terminal runs with the full finding set.
+            if scan {
+                crate::scanner::push_blocker(&error, "EIR lowering");
+                for refusal in crate::scanner::drain_lowering_refusals() {
+                    crate::scanner::push_blocker(&refusal, "EIR lowering");
+                }
+                let stub_reach = stub_reachability.as_ref().unwrap_or(&scan_reachability);
+                refresh_scan_findings(
+                    &ast,
+                    &check_result,
+                    scan_user_source.as_deref(),
+                    &autoloaded_preludes,
+                    stub_reach,
+                );
+                reconcile_scan_packages(
+                    Some(&ast),
+                    Some(&check_result.classes),
+                    &check_result.required_libraries,
+                    &with_crates,
+                    &extra_link_libs,
+                    &ini_overrides,
+                    true,
+                );
+                finish_scan(&opcache_included_files, &opcache_autoloaded_files);
+            }
             errors::report(&error.with_file(filename.to_string()));
             process::exit(1);
         }
         Err(err) => {
             crate::progress::clear();
+            // Validation failures carry no span, so a scan reports them as findings
+            // naming the function when the lowering retained one.
+            if scan {
+                if let ir_lower::LoweringError::ValidationInFunction { function, .. } = &err {
+                    crate::scanner::push_validation(
+                        format!("EIR validation in {function}"),
+                        "the lowered EIR for this function did not pass validation".to_string(),
+                    );
+                } else {
+                    crate::scanner::push_validation(
+                        "EIR validation".to_string(),
+                        "the lowered EIR did not pass validation".to_string(),
+                    );
+                }
+                let stub_reach = stub_reachability.as_ref().unwrap_or(&scan_reachability);
+                refresh_scan_findings(
+                    &ast,
+                    &check_result,
+                    scan_user_source.as_deref(),
+                    &autoloaded_preludes,
+                    stub_reach,
+                );
+                reconcile_scan_packages(
+                    Some(&ast),
+                    Some(&check_result.classes),
+                    &check_result.required_libraries,
+                    &with_crates,
+                    &extra_link_libs,
+                    &ini_overrides,
+                    true,
+                );
+                finish_scan(&opcache_included_files, &opcache_autoloaded_files);
+            }
             eprintln!("EIR lowering error: {}", err);
             process::exit(1);
         }
@@ -1476,6 +1788,58 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         .map(|entry| entry.path.clone())
         .collect();
     timings.record_since("ir-lower", phase_started);
+    // A scan's terminal sits after the EIR lowering so its refusals are findings; the
+    // module itself is discarded (scan writes no artifact).
+    if scan {
+        let mut scan_features = ir_module.required_runtime_features;
+        for flag in &with_crates {
+            crate::codegen_support::force_runtime_features_for_flag(&mut scan_features, flag);
+        }
+        if (scan_features.mbstring || scan_features.mbregex || scan_features.eval_bridge)
+            && ini_overrides
+                .iter()
+                .any(|(name, _)| name == "mbstring.http_output_conv_mimetypes")
+        {
+            scan_features.mbstring_mime = true;
+        }
+        let mut packages = Vec::new();
+        let mut libraries: Vec<String> = Vec::new();
+        for requirement in
+            crate::codegen_support::link_requirements_for_runtime_features(scan_features)
+        {
+            match requirement {
+                crate::codegen_support::LinkRequirement::NativePackage(package) => {
+                    packages.push(package)
+                }
+                crate::codegen_support::LinkRequirement::Bridge(library) => {
+                    libraries.push(library.to_string())
+                }
+                crate::codegen_support::LinkRequirement::SystemLibrary(_) => {}
+            }
+        }
+        packages.extend(crate::linker::native_packages_for_libraries(&libraries));
+        packages.extend(crate::linker::native_packages_for_libraries(&extra_link_libs));
+        // The checker's required libraries are already reconciled by the reachability
+        // prune; they carry bridge needs (curl, pcre2, ...) that the runtime-feature
+        // plan does not name, while dead-code-only needs have been removed.
+        packages.extend(crate::linker::native_packages_for_libraries(
+            &check_result.required_libraries,
+        ));
+        crate::scanner::push_required_packages(&packages, "runtime features");
+        // The sweep and the checker see the pre-prune program; only the final link plan
+        // proves a package is still required once dead code is gone.
+        crate::scanner::reconcile_packages(&packages);
+        // An iOS scan suggests `--emit staticlib`; run the export boundary validation
+        // before the terminal so the suggested command is not guaranteed to fail. Other
+        // targets suggest an executable build, which never runs this validator.
+        if target.is_ios() && !exported_functions.is_empty() {
+            if let Err(error) = exports::validate_cdylib_call_graph(&ir_module, &exported_functions) {
+                crate::scanner::push_blocker(&error, "export");
+            }
+        }
+        crate::progress::clear();
+        finish_scan(&opcache_included_files, &opcache_autoloaded_files);
+    }
 
     if emit.is_library() || (check_only && !exported_functions.is_empty()) {
         let validate = if emit == Emit::Phpext { exports::validate_phpext_call_graph } else { exports::validate_cdylib_call_graph };

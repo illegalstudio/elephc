@@ -79,8 +79,8 @@ pub(crate) use prescan::{collect_constants, stmt_declares_scanned_constant};
 pub use runtime_features::{LinkRequirement, RuntimeFeatures};
 pub(crate) use runtime_features::is_phar_bridge_backed_class_name;
 pub use runtime_features::{
-    force_runtime_features_for_flag, link_requirements_for_runtime_features,
-    runtime_features_for_program_and_classes,
+    apply_builtin_runtime_features_for_names, force_runtime_features_for_flag,
+    link_requirements_for_runtime_features, runtime_features_for_program_and_classes,
 };
 pub(crate) use sentinels::NULL_SENTINEL;
 pub(crate) use value_boxing::{

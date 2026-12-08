@@ -406,6 +406,9 @@ pub(crate) struct Checker {
     pub active_external_ref_bindings: HashSet<String>,
     /// Names introduced via `global` declarations in the current local scope.
     pub active_globals: HashSet<String>,
+    /// Names whose `global` declaration in the current body is conditional or delayed.
+    /// The checker treats their storage as boxed `Mixed` and permits any reassignment.
+    pub dynamic_global_locals: HashSet<String>,
     /// Names ANY function-like body in the program declares `global`, collected once before the
     /// first walk from `crate::global_decls` — the same walk EIR lowering uses for
     /// `all_global_var_names`.

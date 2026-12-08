@@ -13,7 +13,8 @@
 //! - The function set is exact, taken from the shared contract catalog: a user function
 //!   such as `ftp_helper()` does not inject the surface or link the bridge.
 //! - The `FTP_*` constants are predefined and need no declaration, so a program that
-//!   only reads them stays bridge-free.
+//!   only reads them stays bridge-free; an `extension_loaded('ftp')` query names the
+//!   extension, not an ftp function or class, so it does not inject the surface either.
 //! - An opaque `eval()` does not inject the surface: like tidy, dynamic-only use opts in
 //!   with `--with-ftp`, so ordinary eval programs never link a network client.
 //! - Soundness beats precision: a missed reference removes declarations a valid program
@@ -47,9 +48,12 @@ fn names_ftp_function(name: &str) -> bool {
 pub(super) fn program_uses_ftp(program: &[Stmt]) -> bool {
     let usage = crate::prelude_prune::usage::collect(program);
     usage.classes.contains(CONNECTION_CLASS)
-        || usage.literals.contains(CONNECTION_CLASS)
+        || usage.referenced_literals.contains(CONNECTION_CLASS)
         || usage.functions.iter().any(|name| names_ftp_function(name))
-        || usage.literals.iter().any(|name| names_ftp_function(name))
+        || usage
+            .referenced_literals
+            .iter()
+            .any(|name| names_ftp_function(name))
         || usage
             .callable_slot_literals
             .iter()
@@ -106,6 +110,7 @@ mod tests {
     #[test]
     fn ignores_programs_without_the_surface() {
         assert!(!program_uses_ftp(&parse("<?php echo FTP_BINARY, FTP_ASCII;")));
+        assert!(!program_uses_ftp(&parse("<?php var_dump(extension_loaded('ftp'));")));
         assert!(!program_uses_ftp(&parse("<?php function ftp_helper() {} ftp_helper();")));
         assert!(!program_uses_ftp(&parse("<?php echo file_get_contents('ftp://example.org/x');")));
         assert!(!program_uses_ftp(&parse("<?php echo 'hello';")));

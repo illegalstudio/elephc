@@ -427,17 +427,133 @@ pub(super) fn reflection_member_constructor_expr(
     )
 }
 
-/// Lowers reflected function invocation for statically-known `ReflectionFunction` objects.
+/// Returns whether the checker proved the method receiver at `call_span` is a
+/// `ReflectionFunction`. Reference binding boxes the runtime value to `Mixed`, so the
+/// lowered value type no longer carries the class even though the checked type does.
+fn checked_reflection_function_invoke_receiver(
+    ctx: &LoweringContext<'_, '_>,
+    call_span: Span,
+) -> bool {
+    ctx.member_receiver_types
+        .get(&(ctx.loop_storage_scope.clone(), call_span))
+        .and_then(Option::as_ref)
+        .and_then(singular_object_class)
+        .is_some_and(|(class, _)| class_extends_class(ctx, class, "ReflectionFunction"))
+}
+
+/// Returns whether a receiver expression can hold a `ReflectionFunction` (or subclass).
+///
+/// Ordinary objects with their own `invoke()`/`invokeArgs()` methods must keep normal
+/// dispatches. A delayed or conditional `global` local or a reference-bound local is boxed
+/// to `Mixed`, so the checker's top-level environment or method receiver type supplies the
+/// class fact when available.
+fn is_reflection_function_invoke_receiver(
+    ctx: &LoweringContext<'_, '_>,
+    object_expr: &Expr,
+    object: &LoweredValue,
+    call_span: Span,
+) -> bool {
+    let object_ty = ctx.builder.value_php_type(object.value);
+    if let Some((class, _)) = singular_object_class(&object_ty) {
+        return class_extends_class(ctx, class, "ReflectionFunction");
+    }
+    if checked_reflection_function_invoke_receiver(ctx, call_span) {
+        return true;
+    }
+    match &object_expr.kind {
+        ExprKind::NewObject { class_name, .. } => class_extends_class(
+            ctx,
+            class_name.as_str().trim_start_matches('\\'),
+            "ReflectionFunction",
+        ),
+        ExprKind::Variable(name) => {
+            ctx.is_dynamic_global(name)
+                && ctx
+                    .top_level_env
+                    .get(name)
+                    .and_then(singular_object_class)
+                    .is_some_and(|(class, _)| {
+                        class_extends_class(ctx, class, "ReflectionFunction")
+                    })
+        }
+        _ => false,
+    }
+}
+
+/// Lowers reflected function invocation for `ReflectionFunction` receivers.
 pub(super) fn lower_reflection_function_invoke_call(
     ctx: &mut LoweringContext<'_, '_>,
     object_expr: Option<&Expr>,
+    object: LoweredValue,
     method: &str,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
-    let function_name = reflection_function_reflected_target(ctx, object_expr)?;
+    if !matches!(method_key.as_str(), "invoke" | "invokeargs") {
+        return None;
+    }
+    let Some(function_name) = reflection_function_reflected_target(ctx, object_expr) else {
+        // The reflected target is no longer statically known (for example after a global
+        // rebind): read the object's runtime function name and dispatch dynamically. Only a
+        // receiver statically known to be a ReflectionFunction may enter this path.
+        if !is_reflection_function_invoke_receiver(ctx, object_expr, &object, expr.span) {
+            return None;
+        }
+        let forwarded: Vec<Expr> = match method_key.as_str() {
+            "invoke" => args.to_vec(),
+            "invokeargs" => {
+                let normalized = reflection_class_new_instance_args(args);
+                if normalized.iter().any(is_spread_arg) {
+                    return Some(lower_reflection_function_invoke_unsupported(
+                        ctx,
+                        &method_key,
+                        expr,
+                    ));
+                }
+                let Some(single) = normalized.first() else {
+                    return Some(lower_reflection_function_invoke_unsupported(
+                        ctx,
+                        &method_key,
+                        expr,
+                    ));
+                };
+                if normalized.len() != 1 {
+                    return Some(lower_reflection_function_invoke_unsupported(
+                        ctx,
+                        &method_key,
+                        expr,
+                    ));
+                }
+                let array_expr = match &single.kind {
+                    ExprKind::NamedArg { name, value }
+                        if php_symbol_key(name) == "args" =>
+                    {
+                        value.as_ref().clone()
+                    }
+                    ExprKind::NamedArg { .. } => {
+                        return Some(lower_reflection_function_invoke_unsupported(
+                            ctx,
+                            &method_key,
+                            expr,
+                        ))
+                    }
+                    _ => single.clone(),
+                };
+                let span = array_expr.span;
+                vec![Expr::new(ExprKind::Spread(Box::new(array_expr)), span)]
+            }
+            _ => return None,
+        };
+        let name = lower_property_get_from_value(ctx, object, "name", Op::PropGet, expr);
+        return Some(super::descriptor_calls::lower_expr_call_from_value(
+            ctx,
+            name,
+            &forwarded,
+            expr,
+        ));
+    };
     let Some(forwarded_args) = (match method_key.as_str() {
         "invoke" => Some(reflection_function_invoke_args(args)),
         "invokeargs" => reflection_function_invoke_args_array(ctx, args),
@@ -462,6 +578,73 @@ pub(super) fn lower_reflection_function_invoke_call(
     Some(lower_function_call(ctx, &name, &forwarded_args, expr))
 }
 
+/// Returns PHP's arity or named-argument error when forwarded reflection arguments cannot
+/// bind against the reflected builtin's signature. Reflection bypasses the checker's arity
+/// validation, so lowering must turn a missing operand into a catchable PHP error instead of
+/// handing the backend fewer operands than the registry lowering requires.
+fn reflection_builtin_argument_error(
+    ctx: &LoweringContext<'_, '_>,
+    function_name: &str,
+    signature: &FunctionSig,
+    args: &[Expr],
+    span: Span,
+) -> Option<(&'static str, String)> {
+    let regular = crate::types::call_args::regular_param_count(signature);
+    let required = crate::types::call_args::required_param_count(signature);
+    let maximum = if signature.variadic.is_some() { usize::MAX } else { regular };
+    let has_named = crate::types::call_args::has_named_args(args);
+    let expanded = crate::types::call_args::expand_planned_positional_spreads(args);
+    let dynamic_spread = args.iter().any(is_spread_arg) && expanded.is_none();
+    if !has_named && !dynamic_spread {
+        let given = expanded.as_deref().map_or(args.len(), <[Expr]>::len);
+        if given < required || given > maximum {
+            return Some((
+                "ArgumentCountError",
+                super::callable_resolution::callable_arity_message(
+                    function_name,
+                    required,
+                    maximum,
+                    given,
+                ),
+            ));
+        }
+        return None;
+    }
+    if dynamic_spread {
+        return None;
+    }
+    let binding = crate::types::call_args::required_argument_binding_signature(signature);
+    let plan = crate::types::call_args::plan_call_args_with_regular_param_count_and_assoc_spreads(
+        &binding,
+        args,
+        span,
+        regular,
+        false,
+        signature.variadic.is_some() && !crate::func_args::sig_collects_surplus_args(signature),
+        &assoc_spread_sources(ctx, args),
+    );
+    match plan {
+        Ok(_) => None,
+        Err(crate::types::call_args::CallArgPlanError::MissingRequired { .. }) => Some((
+            "ArgumentCountError",
+            super::callable_resolution::callable_arity_message(
+                function_name,
+                required,
+                maximum,
+                args.len(),
+            ),
+        )),
+        Err(crate::types::call_args::CallArgPlanError::UnknownNamed { name, .. }) => {
+            Some(("Error", format!("Unknown named parameter ${name}")))
+        }
+        Err(crate::types::call_args::CallArgPlanError::Duplicate { name, .. }) => Some((
+            "Error",
+            format!("Named parameter ${name} overwrites previous argument"),
+        )),
+        Err(_) => None,
+    }
+}
+
 /// Lowers reflected invocation of a supported callable builtin.
 pub(super) fn lower_reflection_builtin_function_call(
     ctx: &mut LoweringContext<'_, '_>,
@@ -470,6 +653,18 @@ pub(super) fn lower_reflection_builtin_function_call(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    if let Some((exception_class, message)) =
+        reflection_builtin_argument_error(ctx, function_name, signature, args, expr.span)
+    {
+        super::callable_resolution::lower_callable_guard_arguments(ctx, args);
+        return crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+            ctx,
+            exception_class,
+            &message,
+            expr.span,
+            PhpType::Mixed,
+        );
+    }
     let operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
     let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
         .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));

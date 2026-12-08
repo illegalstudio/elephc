@@ -41,9 +41,25 @@ pub fn run() {
         cli::Command::Help(text) => crate::terminal_style::print_help(&text),
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
+            if config.scan {
+                // A scan defers manifest read/parse failures until it knows whether a
+                // native package is actually needed; valid project INI directives still apply.
+                match project_ini::project_ini_overrides(std::path::Path::new(&config.filename)) {
+                    Ok(mut entries) => {
+                        entries.append(&mut config.ini_overrides);
+                        config.ini_overrides = entries;
+                    }
+                    Err(message) => crate::scanner::defer_manifest_error(message),
+                }
+                emit_ini_override_warnings(&config);
+                // Project monitoring settings describe runtime instrumentation a scan
+                // never embeds; applying them would inject internal flags into the scan
+                // contract and its suggested build command.
+                std::process::exit(crate::scanner::run(config));
+            }
             apply_project_ini(&mut config);
-            apply_project_monitoring(&mut config);
             emit_ini_override_warnings(&config);
+            apply_project_monitoring(&mut config);
             pipeline::compile(config);
         }
         cli::Command::Run(mut command) => {

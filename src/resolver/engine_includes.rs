@@ -65,10 +65,21 @@ pub(super) fn resolve_include_stmt(
             "maximum include depth exceeded",
         ));
     }
+    if crate::scanner::session_active()
+        && include_chain
+            .iter()
+            .any(|held| crate::scanner::path_is_held(held))
+    {
+        return Ok(None);
+    }
     let path_str =
         fold_include_path(path, state).map_err(|msg| CompileError::new(stmt.span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+    if crate::scanner::session_active() && crate::scanner::path_is_held(&resolved) {
+        crate::scanner::record_held_include_target(&resolved, include_chain);
+        return Ok(None);
+    }
 
     if !resolved.exists() {
         if required {
@@ -80,6 +91,22 @@ pub(super) fn resolve_include_stmt(
         return Ok(None);
     }
 
+    // Record the source before parsing or recursing: a later failure in this file or
+    // its enclosing autoloaded file must not make a report destination look safe.
+    crate::scanner::record_discovered_source(&resolved);
+
+    let statement_source_matches = stmt
+        .span
+        .source_path()
+        .is_some_and(|source| {
+            Path::new(&source)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(source))
+                == canonical
+        });
+    if once && statement_source_matches {
+        return Ok(None);
+    }
     if include_chain.contains(&canonical) {
         if once {
             return Ok(None);
@@ -90,8 +117,19 @@ pub(super) fn resolve_include_stmt(
         ));
     }
 
-    let included_stmts =
-        parse_file(&resolved, stmt.span, &state.conditional_defines)?;
+    let included_stmts = match parse_file(&resolved, stmt.span, &state.conditional_defines) {
+        Ok(stmts) => stmts,
+        Err(error) => {
+            // Only a scan tolerates a broken include: it records the file with its
+            // diagnostic, marks every include-chain ancestor withheld, and continues past
+            // the empty file. Every other mode keeps the historical fatal.
+            if !crate::scanner::session_active() {
+                return Err(error);
+            }
+            crate::scanner::record_broken_file(&resolved, &error, include_chain);
+            Vec::new()
+        }
+    };
 
     let included_dir = resolved.parent().unwrap_or(base_dir);
     include_chain.push(canonical.clone());
