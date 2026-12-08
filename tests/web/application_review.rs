@@ -103,6 +103,7 @@ fn web_application_review_implicit_close_releases_wrapper_slots() {
     let fixture = Fixture(make_test_dir("web_application_review_wrappers"));
     let binary = application(&fixture, r#"<?php
 class ReviewWrapper {
+    public mixed $context;
     public static int $opened = 0;
     public static int $closed = 0;
     public function stream_open($path, $mode, $options, &$opened): bool { self::$opened++; return true; }

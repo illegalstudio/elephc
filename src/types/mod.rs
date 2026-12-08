@@ -60,6 +60,8 @@ mod schema;
 /// question by the checker, by EIR lowering, and by the runtime callable invoker. A contract
 /// three layers must agree on cannot be re-spelled behind a narrow re-export in each of them.
 pub(crate) mod signatures;
+/// The wrappers, transports and filters the stream layer advertises, and the `STREAM_*` table.
+pub(crate) mod stream_constants;
 /// Target-dependent values of `ICONV_IMPL` / `ICONV_VERSION`.
 pub(crate) mod iconv_constants;
 /// The compiler's view over the shared builtin class catalog.
@@ -82,7 +84,7 @@ pub(crate) use array_keys::{
 pub(crate) use array_cast::{array_cast_result_type, php_cast_result_type, ArrayCast};
 pub(crate) use array_storage::{
     array_storage_conversion, binds_packed_argument_to_hash, binds_packed_reference_argument,
-    is_written_reference_array_param, join_array_storage_conversion,
+    is_written_reference_array_param, join_array_storage_conversion, key_preserving_sort_promotes,
     packed_argument_hash_storage, packed_reference_argument_storage,
 };
 pub use ffi::{

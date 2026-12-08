@@ -59,7 +59,10 @@ fn adapters(emitter: &mut Emitter) {
         emitter.instruction("mov rax, rsi");                                    // pass the private unary input
         emitter.instruction("jmp r11");                                         // delegate without another frame
     }
-    for symbol in ["__rt_str_persist", "__rt_resource_id_of", "__rt_resource_id_mint", "__rt_resource_inventory_register"] {
+    for symbol in [
+        "__rt_str_persist", "__rt_resource_id_of", "__rt_resource_id_mint",
+        "__rt_resource_inventory_register", "__rt_resource_retain",
+    ] {
         emitter.label_global(symbol);
         emitter.instruction(&format!("{} fixture_unsupported", if arm { "b" } else { "jmp" }));// reject unexpected string or resource boxing in this fixture
     }

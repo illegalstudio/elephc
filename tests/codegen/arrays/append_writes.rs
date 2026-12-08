@@ -995,7 +995,7 @@ array(1) {
         let out = compile_and_run_with_heap_debug(source);
         assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
         assert_eq!(out.stdout, expected, "{}", out.stderr);
-        assert_eq!(out.stderr.matches("Undefined array key").count(), warnings, "{}", out.stderr);
+        assert_eq!(out.diagnostics.matches("Undefined array key").count(), warnings, "{}", out.stderr);
         assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
     }
 }

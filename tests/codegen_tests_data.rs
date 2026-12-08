@@ -28,6 +28,9 @@ mod codegen {
     mod standard_aliases;
     mod standard_constants;
     mod array_basics;
+    mod array_to_string;
+    mod object_to_string;
+    mod offset_on_scalar;
     mod float_sort;
     mod numeric_scalars;
     mod type_builtins;

@@ -41,7 +41,7 @@ pub(super) fn pgsql_parameters(
     function: Option<ReflectionDeclaringFunctionMember>,
 ) -> Vec<ReflectionParameterMember> {
     contract.params.iter().enumerate().map(|(position, parameter)| {
-        let ParamSpec { name, ty, default, by_ref } = *parameter;
+        let ParamSpec { name, ty, default, by_ref, .. } = *parameter;
         let type_metadata = pgsql_type(ty);
         let default_value = default.and_then(reflection_default);
         let default_constant = match default {

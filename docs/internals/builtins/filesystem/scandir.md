@@ -23,7 +23,7 @@ description: "Compiler internals for scandir(): lowering path, type checks, and 
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `may_alias_arguments`
+- **Result ownership**: `fresh`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
@@ -37,12 +37,12 @@ description: "Compiler internals for scandir(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function scandir(string $directory): array
+function scandir(string $directory, int $sorting_order = 0, mixed $context = null): mixed
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–3 arguments (2 optional).
 
 ## Eval interpreter (magician)
 

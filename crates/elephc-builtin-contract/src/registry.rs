@@ -262,7 +262,8 @@ mod tests {
         // `set_include_path`, `ini_parse_quantity`, `php_ini_loaded_file`,
         // `php_ini_scanned_files` and the `ini_alter` prelude alias.
         // +1: the internal `__elephc_ini_set_include_path` setter the ini wrappers call.
-        assert_eq!(contracts().len(), 1938 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +26: twenty gz/dir prelude contracts and six registry contracts added by this branch.
+        assert_eq!(contracts().len(), 1964 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

@@ -10,7 +10,7 @@
 //! - Invokes no PHP callbacks and changes no stream or resource-ID state.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
+use crate::codegen_support::runtime::resources::layout::{SLOT_STATE_PTR_OFFSET, STREAM_FD_OFFSET};
 
 /// Emits the missing-method metadata probe and explicit pointer/length class-name accessors.
 pub(super) fn emit_fileinfo_stat(emitter: &mut Emitter) {
@@ -101,93 +101,105 @@ fn emit_close_mode(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the previous mode through the target C ABI
 }
 
-/// Emits an AArch64 leaf probe using only C ABI caller-saved registers.
+/// Resolves the display id to its authoritative registry slot, then derives wrapper metadata.
+///
+/// The `_resource_id_*` compatibility map carries legacy payloads only; registry-owned streams
+/// store their displayed id in the registry slot, so the probe asks the registry first and then
+/// reads the wrapper descriptor from the stream state.
 fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
-    // -- resolve the displayed PHP resource ID to its native payload --
-    abi::emit_symbol_address(emitter, "x9", "_resource_id_vals");
-    abi::emit_symbol_address(emitter, "x10", "_resource_id_keys");
-    emitter.instruction("mov x11, #0");                                         // start at the first resource-ID slot
-    emitter.label(&format!("__rt_finfo_{suffix}_scan"));
-    emitter.instruction(&format!("cmp x11, #{RESOURCE_ID_TABLE_SLOTS}"));       // bound the resource-ID scan
-    emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // absent resource IDs have no wrapper metadata
-    emitter.instruction("ldr x12, [x9, x11, lsl #3]");                          // read the displayed resource ID in this slot
-    emitter.instruction("cmp x12, x0");                                         // match the caller's resource ID
-    emitter.instruction(&format!("b.eq __rt_finfo_{suffix}_found"));            // resolve its native payload after a match
-    emitter.instruction("add x11, x11, #1");                                    // inspect the next resource-ID slot
-    emitter.instruction(&format!("b __rt_finfo_{suffix}_scan"));                // continue the bounded scan
-    emitter.label(&format!("__rt_finfo_{suffix}_found"));
-    // -- map the native wrapper descriptor to a live object and validated class --
-    emitter.instruction("ldr x12, [x10, x11, lsl #3]");                         // load the native resource payload
-    emitter.instruction("mov x13, #0x4000");                                    // materialize the high word of the synthetic wrapper base
-    emitter.instruction("lsl x13, x13, #16");                                   // form the wrapper descriptor base 0x40000000
-    emitter.instruction("sub x12, x12, x13");                                   // convert a wrapper descriptor into its handle-table index
-    emitter.instruction("cmp x12, #256");                                       // reject non-wrapper payloads and out-of-range slots
-    emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // unsigned comparison also rejects descriptors below the base
-    abi::emit_symbol_address(emitter, "x13", "_user_wrapper_handles");
+    let empty = format!("__rt_finfo_{suffix}_empty");
+    emitter.instruction("str x30, [sp, #-16]!");                                // preserve caller linkage across registry lookup
+    abi::emit_call_label(emitter, "__rt_resource_lookup_php_id");
+    emitter.instruction(&format!("cbz x0, {empty}"));                           // no live stream carries this displayed id
+    emitter.instruction(&format!(
+        "ldr x0, [x0, #{}]",
+        SLOT_STATE_PTR_OFFSET
+    ));                                                                         // read the stream state behind the slot
+    emitter.instruction(&format!("cbz x0, {empty}"));                           // a closed slot owns no wrapper state
+    emitter.instruction(&format!(
+        "ldr x12, [x0, #{}]",
+        STREAM_FD_OFFSET
+    ));                                                                         // read the backend descriptor
+    emitter.instruction("mov x0, #0x4000");                                     // low 16 bits of USER_WRAPPER_FD_BASE
+    emitter.instruction("lsl x0, x0, #16");                                     // form the synthetic wrapper base 0x40000000
+    emitter.instruction("sub x12, x12, x0");                                    // convert a wrapper descriptor into its handle-table index
+    abi::emit_load_symbol_to_reg(emitter, "x13", "_user_wrapper_handles_cap", 0);
+    emitter.instruction("cmp x12, x13");                                        // reject non-wrapper payloads and out-of-range slots
+    emitter.instruction(&format!("b.hs {empty}"));                              // unsigned comparison also rejects descriptors below the base
+    abi::emit_symbol_address(emitter, "x13", "_user_wrapper_handles_ptr");
+    emitter.instruction("ldr x13, [x13]");                                      // the growable wrapper-handle table
+    emitter.instruction(&format!("cbz x13, {empty}"));                          // no wrapper has ever been opened
     emitter.instruction("ldr x12, [x13, x12, lsl #3]");                         // borrow the live wrapper object
-    emitter.instruction(&format!("cbz x12, __rt_finfo_{suffix}_empty"));        // closed wrapper handles expose no metadata
+    emitter.instruction(&format!("cbz x12, {empty}"));                          // closed wrapper handles expose no metadata
     emitter.instruction("ldr x12, [x12]");                                      // read the object's dense class ID
     abi::emit_load_symbol_to_reg(emitter, "x13", "_class_name_count", 0);
     emitter.instruction("cmp x12, x13");                                        // check the class metadata bounds before any table access
-    emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // reject unknown runtime class IDs
+    emitter.instruction(&format!("b.hs {empty}"));                              // reject unknown runtime class IDs
     abi::emit_symbol_address(emitter, "x13", "_user_wrapper_vtable_ptrs");
     emitter.instruction("ldr x13, [x13, x12, lsl #3]");                         // load the wrapper class's method table
-    emitter.instruction(&format!("cbz x13, __rt_finfo_{suffix}_empty"));        // tolerate classes without a wrapper vtable
+    emitter.instruction(&format!("cbz x13, {empty}"));                          // tolerate classes without a wrapper vtable
     if missing_stat {
         emitter.instruction("ldr x14, [x13, #64]");                             // vtable slot eight is stream_stat
-        emitter.instruction(&format!("cbnz x14, __rt_finfo_{suffix}_empty"));   // implemented methods need no missing-method warning
+        emitter.instruction(&format!("cbnz x14, {empty}"));                     // implemented methods need no missing-method warning
     }
     abi::emit_symbol_address(emitter, "x13", "_class_name_entries");
-    emitter.instruction("lsl x12, x12, #4");                                    // scale the class ID by the 16-byte pointer/length row
-    emitter.instruction("add x0, x13, x12");                                    // return the immutable class-name metadata row
+    emitter.instruction("add x0, x13, x12, lsl #4");                            // return the immutable class-name metadata row
+    emitter.instruction("ldr x30, [sp], #16");                                  // restore caller linkage
     emitter.instruction("ret");                                                 // leave the class-name span available until program exit
-    emitter.label(&format!("__rt_finfo_{suffix}_empty"));
-    // -- return no class metadata when the resource has no matching wrapper --
-    emitter.instruction("mov x0, #0");                                          // no missing stream_stat method was found
+    emitter.label(&empty);
+    emitter.instruction("mov x0, #0");                                          // no matching wrapper metadata was found
+    emitter.instruction("ldr x30, [sp], #16");                                  // restore caller linkage
     emitter.instruction("ret");                                                 // return a null metadata pointer
 }
 
-/// Emits the x86_64 leaf probe using only SysV caller-saved registers.
+/// x86_64 counterpart of [`emit_aarch64_probe`].
 fn emit_x86_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
-    // -- resolve the displayed PHP resource ID without minting or changing an ID --
-    abi::emit_symbol_address(emitter, "r8", "_resource_id_vals");
-    abi::emit_symbol_address(emitter, "r9", "_resource_id_keys");
-    emitter.instruction("xor ecx, ecx");                                        // start at the first resource-ID slot
-    emitter.label(&format!("__rt_finfo_{suffix}_scan"));
-    emitter.instruction(&format!("cmp rcx, {RESOURCE_ID_TABLE_SLOTS}"));        // bound the resource-ID scan
-    emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // absent resource IDs have no wrapper metadata
-    emitter.instruction("cmp QWORD PTR [r8 + rcx * 8], rdi");                   // match the caller's displayed resource ID
-    emitter.instruction(&format!("je __rt_finfo_{suffix}_found"));              // resolve the native payload after a match
-    emitter.instruction("inc rcx");                                             // inspect the next resource-ID slot
-    emitter.instruction(&format!("jmp __rt_finfo_{suffix}_scan"));              // continue the bounded scan
-    emitter.label(&format!("__rt_finfo_{suffix}_found"));
-    emitter.instruction("mov rax, QWORD PTR [r9 + rcx * 8]");                   // load the native resource payload
+    let empty = format!("__rt_finfo_{suffix}_empty");
+    emitter.instruction("sub rsp, 8");                                          // align the stack at the registry lookup call
+    abi::emit_call_label(emitter, "__rt_resource_lookup_php_id");
+    emitter.instruction("add rsp, 8");                                          // release the call-alignment slot
+    emitter.instruction("test rax, rax");                                       // did a live stream carry this displayed id?
+    emitter.instruction(&format!("jz {empty}"));                                // no live stream carries this displayed id
+    emitter.instruction(&format!(
+        "mov rax, QWORD PTR [rax + {}]",
+        SLOT_STATE_PTR_OFFSET
+    ));                                                                         // read the stream state behind the slot
+    emitter.instruction("test rax, rax");                                       // a closed slot owns no wrapper state
+    emitter.instruction(&format!("jz {empty}"));                                // nothing to resolve
+    emitter.instruction(&format!(
+        "mov rax, QWORD PTR [rax + {}]",
+        STREAM_FD_OFFSET
+    ));                                                                         // read the backend descriptor
     emitter.instruction("sub rax, 0x40000000");                                 // convert a wrapper descriptor into its handle-table index
-    emitter.instruction("cmp rax, 256");                                        // reject non-wrapper payloads and out-of-range slots
-    emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // unsigned comparison also rejects descriptors below the base
-    abi::emit_symbol_address(emitter, "r8", "_user_wrapper_handles");
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_user_wrapper_handles_cap", 0);
+    emitter.instruction("cmp rax, r9");                                         // reject non-wrapper payloads and out-of-range slots
+    emitter.instruction(&format!("jae {empty}"));                               // unsigned comparison also rejects descriptors below the base
+    abi::emit_symbol_address(emitter, "r8", "_user_wrapper_handles_ptr");
+    emitter.instruction("mov r8, QWORD PTR [r8]");                              // the growable wrapper-handle table
+    emitter.instruction("test r8, r8");                                         // no wrapper has ever been opened
+    emitter.instruction(&format!("jz {empty}"));                                // nothing to resolve
     emitter.instruction("mov rax, QWORD PTR [r8 + rax * 8]");                   // borrow the live wrapper object
     emitter.instruction("test rax, rax");                                       // detect a cleared wrapper handle
-    emitter.instruction(&format!("jz __rt_finfo_{suffix}_empty"));              // closed handles expose no metadata
+    emitter.instruction(&format!("jz {empty}"));                                // closed handles expose no metadata
     emitter.instruction("mov rax, QWORD PTR [rax]");                            // read the object's dense class ID
     abi::emit_load_symbol_to_reg(emitter, "r9", "_class_name_count", 0);
     emitter.instruction("cmp rax, r9");                                         // check class metadata bounds before any table access
-    emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // reject unknown runtime class IDs
+    emitter.instruction(&format!("jae {empty}"));                               // reject unknown runtime class IDs
     abi::emit_symbol_address(emitter, "r8", "_user_wrapper_vtable_ptrs");
     emitter.instruction("mov r8, QWORD PTR [r8 + rax * 8]");                    // load the wrapper class's method table
     emitter.instruction("test r8, r8");                                         // detect a class without a wrapper vtable
-    emitter.instruction(&format!("jz __rt_finfo_{suffix}_empty"));              // tolerate classes without a wrapper method table
+    emitter.instruction(&format!("jz {empty}"));                                // tolerate an absent wrapper method table
     if missing_stat {
         emitter.instruction("cmp QWORD PTR [r8 + 64], 0");                      // vtable slot eight is stream_stat
-        emitter.instruction(&format!("jne __rt_finfo_{suffix}_empty"));         // implemented methods need no missing-method warning
+        emitter.instruction(&format!("jne {empty}"));                           // implemented methods need no missing-method warning
     }
     abi::emit_symbol_address(emitter, "r8", "_class_name_entries");
     emitter.instruction("shl rax, 4");                                          // scale the class ID by its 16-byte pointer/length row
     emitter.instruction("add rax, r8");                                         // return the immutable class-name metadata row
     emitter.instruction("ret");                                                 // leave the class-name span available until program exit
-    emitter.label(&format!("__rt_finfo_{suffix}_empty"));
-    emitter.instruction("xor eax, eax");                                        // no missing stream_stat method was found
+    emitter.label(&empty);
+    emitter.instruction("xor eax, eax");                                        // no matching wrapper metadata was found
     emitter.instruction("ret");                                                 // return a null metadata pointer
 }

@@ -667,10 +667,17 @@ pub(super) fn verify_zip_phar_signature(
 /// Reads the signature of the phar at `path`, returning the flag and the raw
 /// signature/digest bytes. Native PHARs use the `GBMB` trailer; tar/zip phars use
 /// the `.phar/signature.bin` entry.
+///
+/// This backs `Phar::getSignature()`, which reports the stored metadata. A hash
+/// signature stays reportable when an `<archive>.pubkey` sidecar exists: php keeps
+/// returning it after `setSignatureAlgorithm()` downgrades an OpenSSL-signed archive,
+/// and only READS of the downgraded archive are refused (CVE-2026-128090). An OpenSSL
+/// signature, by contrast, is reported only when the key can actually authenticate it,
+/// which is why `getSignature()` answers `false` before the sidecar is written.
 pub(super) fn read_signature_info(path: &[u8]) -> Option<(u32, Vec<u8>)> {
     let fs_path = std::path::Path::new(std::str::from_utf8(path).ok()?);
-    let (data, _) = read_verified_archive(fs_path)?;
-    match signing_format(&data)? {
+    let data = std::fs::read(fs_path).ok()?;
+    let (flag, digest) = match signing_format(&data)? {
         ArchiveFormat::Zip => parse_signature_bin(&read_zip_signature(&data)?),
         ArchiveFormat::Tar => parse_signature_bin(&read_tar_signature(&data)?),
         ArchiveFormat::NativePhar => {
@@ -690,7 +697,14 @@ pub(super) fn read_signature_info(path: &[u8]) -> Option<(u32, Vec<u8>)> {
                 Some((flags, data.get(start..n - 8)?.to_vec()))
             }
         }
-    }
+    }?;
+    // Authenticate exactly what the signature CLAIMS: an OpenSSL signature needs the
+    // sidecar key, a hash signature never does. Passing the sidecar's existence instead
+    // is what hid a downgraded hash signature behind the OpenSSL policy.
+    let openssl_expected = is_openssl_signature_flag(flag);
+    let public_key = read_archive_public_key(fs_path);
+    parse_archive_with_public_key(&data, public_key.as_ref(), openssl_expected, false)?;
+    Some((flag, digest))
 }
 
 /// Returns the uppercase hex of the PHAR's signature/digest bytes (PHP

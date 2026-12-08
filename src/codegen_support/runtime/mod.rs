@@ -38,7 +38,7 @@ pub(crate) use exceptions::deep_cleanup::Scope as CleanupScope;
 mod fibers;
 /// Runtime helpers for generator state management (yield, resume, stack frames).
 pub(crate) mod generators;
-mod io;
+pub(crate) mod io;
 /// The shared PHP `float`→`int` conversion (`__rt_php_float_to_int`).
 mod numeric;
 mod objects;
@@ -48,7 +48,9 @@ mod pointers;
 /// The two-architecture macro assembler the ported ext/standard helpers are written on.
 mod portable;
 mod resource_ids;
+pub(crate) mod resources;
 mod resource_inventory;
+#[allow(unused_imports)]
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
 pub(crate) use strings::PROCESS_RESOURCE_KIND;
@@ -61,6 +63,10 @@ pub(crate) mod spl;
 /// emitted runtime and fails when a `call` would hand its callee a misaligned stack.
 #[cfg(test)]
 mod sysv_call_alignment;
+/// A source audit of the x86_64 release-helper argument register. Test-only: a `mov rdi`
+/// feeding `__rt_decref_*` / `__rt_heap_free*` links fine and silently leaks the value.
+#[cfg(test)]
+mod x86_release_argument_tests;
 mod strings;
 pub(crate) use strings::concat_scratch::scratch_capacity as concat_scratch_capacity;
 /// The separator `http_build_query()` uses when the call passes none.
@@ -104,7 +110,9 @@ pub(crate) use data::{
 };
 /// Emit fixed runtime data section (symbols, constants, type metadata).
 pub(crate) use data::emit_runtime_data_user;
-pub(crate) use data::{is_user_filter_contract_method, is_user_wrapper_contract_method};
+pub(crate) use data::{
+    is_user_filter_contract_method, is_user_wrapper_contract_method, is_user_wrapper_marker_method,
+};
 /// Emit user-program-specific runtime data section.
 pub(crate) use emitters::emit_runtime;
 /// The PHP 8.5 NAN-to-bool coercion probe, reached from `src/codegen/lower_inst` float

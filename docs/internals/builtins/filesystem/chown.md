@@ -37,7 +37,7 @@ description: "Compiler internals for chown(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function chown(string $filename, string $user): bool
+function chown(string $filename, string|int $user): bool
 ```
 
 ## What the type checker enforces

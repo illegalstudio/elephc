@@ -12,6 +12,9 @@ use super::*;
 /// Dynamic eval expressions evaluated by the interpreter against runtime cells.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum EvalExpr {
+    /// `@expr` — php's error-suppression operator: diagnostics raised while the inner
+    /// expression evaluates are silenced; its VALUE and any exception pass through.
+    ErrorSuppress(Box<EvalExpr>),
     /// Native default metadata raises an Error lazily, without crossing a compiled callback.
     DeferredDefaultError(String),
     Array(Vec<EvalArrayElement>),
@@ -219,8 +222,6 @@ pub enum EvalExpr {
         left: Box<EvalExpr>,
         right: Box<EvalExpr>,
     },
-    /// PHP's `@` operator: the operand runs with only fatal error levels reported.
-    ErrorSuppress(Box<EvalExpr>),
     /// `throw` in expression position. It raises its operand and never yields a value.
     Throw(Box<EvalExpr>),
     /// The receiver of a property fetch inside a `const` initializer. PHP evaluates the fetch

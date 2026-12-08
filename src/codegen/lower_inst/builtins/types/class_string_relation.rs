@@ -17,6 +17,7 @@
 //!   splits its candidate list at NUL bytes.
 
 use super::*;
+use crate::codegen::lower_inst::predicates;
 
 /// Emits a relation test for a dynamic string subject and a literal target.
 pub(super) fn lower(

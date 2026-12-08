@@ -64,6 +64,8 @@ mod transient_string_ownership;
 mod openssl;
 #[path = "strings/parse_url.rs"]
 mod parse_url;
+#[path = "strings/scanf.rs"]
+mod scanf;
 #[path = "strings/offset_warnings.rs"]
 mod offset_warnings;
 #[path = "strings/offset_writes.rs"]

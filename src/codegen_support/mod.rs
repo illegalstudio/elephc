@@ -23,6 +23,7 @@ pub(crate) mod dynamic_new;
 mod emitted_classes;
 pub(crate) mod curl;
 pub(crate) mod emit;
+#[allow(dead_code)]
 pub(crate) mod fd_tables;
 pub(crate) mod hash_crypto;
 pub(crate) mod iconv_bridge;

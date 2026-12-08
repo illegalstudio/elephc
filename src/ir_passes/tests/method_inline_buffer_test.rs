@@ -57,7 +57,13 @@ fn checked_managed_buffer_accessors_inline_on_every_target() {
         for &block in &inner.blocks {
             for &id in &update.blocks[block.as_raw() as usize].instructions {
                 let inst = &update.instructions[id.as_raw() as usize];
-                assert!(!matches!(inst.op, Op::MethodCall | Op::PropGet | Op::BufferResolve | Op::BufferGet | Op::BufferSet),
+                // `PropGet`, `BufferGet` and `BufferSet` are allowed in the loop: the inliner
+                // releases the callee's owning internal locals at the continuation (the body
+                // would otherwise leak one buffer per iteration), and that release is a
+                // conservative refcount/heap operation, so LICM no longer hoists the
+                // accessor's property and buffer reads out of the loop. The splice itself is
+                // what this test pins: no method calls, and no unresolved buffer descriptor.
+                assert!(!matches!(inst.op, Op::MethodCall | Op::BufferResolve),
                     "{target}: hot-loop {:?} survived\n{}", inst.op, crate::ir::print_function(update));
             }
         }

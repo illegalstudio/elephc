@@ -38,11 +38,16 @@ fn missing_stat() -> Vec<Stmt> {
 /// Performs magic_stream's extra stat, honoring the active libmagic MAGIC_ERROR bit.
 pub(super) fn stat_method() -> MethodBuilder {
     let mut stat = missing_stat();
-    stat.extend([
+    stat.push(s_if(e_not(e_call("__elephc_ptr_is_null", vec![e_var("_stat_class")])), vec![
+        // The caller already named the missing method. Calling the PHP-visible fstat() here
+        // would add a second, `fstat(): ...`-prefixed copy of the same warning that php never
+        // prints on this path.
+        s_assign("_stat_ok", e_bool(false)),
+    ], vec![], Some(vec![
         s_typed_assign(t_mixed(), "_magic_stat", e_call("fstat", vec![e_var("stream")])),
         s_assign("_stat_ok", e_call("is_array", vec![e_var("_magic_stat")])),
         s_expr(e_call("unset", vec![e_var("_magic_stat")])),
-    ]);
+    ])));
     let mut body = vec![s_try(stat, vec![(vec!["Throwable"], Some("_stat_error"), vec![
         s_expr(e_call("elephc_runtime_stream_exception_warning", vec![e_binop(e_str("Warning: "), BinOp::Concat,
             message(e_str("Failed identify data 0:cannot read `(null)'\n")))])),

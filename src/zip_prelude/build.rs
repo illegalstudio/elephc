@@ -3000,7 +3000,18 @@ fn decl_class_elephczipmemorystream() -> Stmt {
                     s_if(
                         e_index(e_index(e_self_static_prop("streams"), e_this_prop("__elephc_key")), e_str("closed")),
                         vec![
-                            s_expr(e_call("__elephc_builtin_warning", vec![e_str("stream_get_contents(): Zip stream error: Containing zip archive was closed")])),
+                            // `stream_read` may run after `stream_eof()` already reported the closed
+                            // archive; php prints the sentence once per stream, so both callbacks
+                            // share the one `closed_warned` latch.
+                            s_if(
+                                e_not(e_index(e_index(e_self_static_prop("streams"), e_this_prop("__elephc_key")), e_str("closed_warned"))),
+                                vec![
+                                    s_nested_array_assign(e_index(e_index(e_self_static_prop("streams"), e_this_prop("__elephc_key")), e_str("closed_warned")), e_bool(true)),
+                                    s_expr(e_call("__elephc_builtin_warning", vec![e_str("stream_get_contents(): Zip stream error: Containing zip archive was closed")])),
+                                ],
+                                vec![],
+                                None,
+                            ),
                             s_return(e_str("")),
                         ],
                         vec![],
@@ -3216,7 +3227,13 @@ fn decl_class_elephczipstreamwrapper() -> Stmt {
                         vec![],
                         None,
                     ),
-                    s_assign("context", e_call("stream_context_get_default", vec![])),
+                    // php hands the CALLER's context to the wrapper as `$this->context`;
+                    // the default context only stands in when the engine had none.
+                    s_assign("context", e_ternary(
+                        e_binop(e_this_prop("context"), BinOp::StrictEq, e_null()),
+                        e_call("stream_context_get_default", vec![]),
+                        e_this_prop("context"),
+                    )),
                     s_assign("context_options", e_call("stream_context_get_options", vec![e_var("context")])),
                     s_if(
                         e_call("isset", vec![e_index(e_index(e_var("context_options"), e_str("zip")), e_str("password"))]),
@@ -3288,7 +3305,8 @@ fn decl_class_elephczipstreamwrapper() -> Stmt {
                     s_if(
                         e_not(e_this_prop("__elephc_seekable")),
                         vec![
-                            s_expr(e_call("__elephc_builtin_warning", vec![e_str("fseek(): Stream does not support seeking")])),
+                            // Silent: the ENGINE names the caller (`fseek()` or `rewind()`) when a
+                            // direct zip stream refuses, and a wrapper cannot know which it was.
                             s_return(e_bool(false)),
                         ],
                         vec![],

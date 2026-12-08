@@ -347,16 +347,17 @@ fn test_method_global_declaration_uses_final_top_level_environment() {
 }
 
 /// A body error raised while a top-level call resolves the function is reported once, although
-/// the driver drops `Cannot index non-array` as stale when the final top-level pass is clean:
+/// the driver drops initial top-level errors as stale when the final top-level pass is clean:
 /// no later pass walks the failed body again, and the program compiled into a binary that
-/// crashed at run time.
+/// crashed at run time. A scalar PROPERTY read is still a compile error (a scalar OFFSET is
+/// php's runtime warning now, see `tests/codegen/offset_on_scalar.rs`).
 #[test]
-fn test_function_body_index_error_from_top_level_call_is_reported() {
+fn test_function_body_property_error_from_top_level_call_is_reported() {
     let messages = checker_error_messages(
-        "<?php function h(int $n) { $x = 5; return $x[0]; } var_dump(h(1));",
+        "<?php function h(int $n) { $x = 5; return $x->value; } var_dump(h(1));",
     );
     assert_eq!(
-        messages.iter().filter(|message| *message == "Cannot index non-array").count(),
+        messages.iter().filter(|message| *message == "Property access requires an object or typed pointer").count(),
         1,
         "{:?}",
         messages
@@ -378,11 +379,17 @@ fn test_function_body_undefined_property_from_top_level_call_is_reported() {
 /// is walked again at its next call in the final pass, from that call's argument types.
 #[test]
 fn test_untyped_function_body_errors_from_top_level_call_are_reported() {
+    // Scalar array offsets are a runtime warning in PHP 8, not a compile error, so this pins
+    // the recovery path on a genuine static type error instead.
     let messages = checker_error_messages(
-        "<?php function h($n) { $x = 5; return $x[0] + $n; } var_dump(h(1));",
+        "<?php function h($n) { return strlen([1]) + $n; } var_dump(h(1));",
     );
     assert_eq!(
-        messages.iter().filter(|message| *message == "Cannot index non-array").count(),
+        messages
+            .iter()
+            .filter(|message| *message
+                == "strlen(): Argument #1 ($string) must be of type string, array given")
+            .count(),
         1,
         "{:?}",
         messages
@@ -414,8 +421,8 @@ fn test_rewalk_refreshes_helper_return_built_from_late_static_property() {
 /// `f(1)` refuses.
 #[test]
 fn test_untyped_function_body_error_reached_through_callbacks_is_reported() {
-    let f = "function f($n) { $x = 5; return $x[0] + $n; }";
-    let c = "function c($a, $b) { $x = 5; return $x[0] + $a - $b; }";
+    let f = "function f($n) { $x = 5; return $x->value + $n; }";
+    let c = "function c($a, $b) { $x = 5; return $x->value + $a - $b; }";
     let programs = [
         format!("<?php {f} print_r(array_map('f', [1, 2]));"),
         format!("<?php {f} print_r(array_filter([1, 2], 'f'));"),
@@ -427,13 +434,13 @@ fn test_untyped_function_body_error_reached_through_callbacks_is_reported() {
         format!("<?php {f} $a = [1]; var_dump(call_user_func_array('f', $a));"),
         format!("<?php {f} $a = ['n' => 1]; var_dump(call_user_func_array('f', $a));"),
         format!("<?php {f} $a = [0 => 1]; var_dump(call_user_func_array('f', $a));"),
-        "<?php function f(&$n) { $x = 5; return $x[0] + $n; } $a = [1]; \
+        "<?php function f(&$n) { $x = 5; return $x->value + $n; } $a = [1]; \
             var_dump(call_user_func_array('f', $a));"
             .to_string(),
-        "<?php function f($n, &$r) { $x = 5; return $x[0] + $n; } $a = [[1], 2]; \
+        "<?php function f($n, &$r) { $x = 5; return $x->value + $n; } $a = [[1], 2]; \
             var_dump(call_user_func_array('f', $a));"
             .to_string(),
-        "<?php function f($n, $m) { $x = 5; return $x[0] + $n; } $a = [1, 'x']; \
+        "<?php function f($n, $m) { $x = 5; return $x->value + $n; } $a = [1, 'x']; \
             var_dump(call_user_func_array('f', $a));"
             .to_string(),
         format!("<?php {f} $a = []; var_dump(call_user_func_array('f', $a));"),
@@ -465,7 +472,7 @@ fn test_untyped_function_body_error_reached_through_callbacks_is_reported() {
         ),
         format!("<?php {f} var_dump(call_user_func('f', 1, 2)); echo f(1);"),
         format!("<?php {f} $h = f(...); var_dump($h(1, 2)); echo f(1);"),
-        "<?php function id<T>(T $x) { $a = 5; return $a[0]; } \
+        "<?php function id<T>(T $x) { $a = 5; return $a->value; } \
             print_r(array_map('id', [1, 2])); echo id(1);"
             .to_string(),
         format!("<?php {f} function w($n) {{ return array_map('f', [$n]); }} print_r(w(1));"),
@@ -473,7 +480,7 @@ fn test_untyped_function_body_error_reached_through_callbacks_is_reported() {
     for program in &programs {
         let messages = checker_error_messages(program);
         assert_eq!(
-            messages.iter().filter(|message| *message == "Cannot index non-array").count(),
+            messages.iter().filter(|message| *message == "Property access requires an object or typed pointer").count(),
             1,
             "{}: {:?}",
             program,
@@ -521,13 +528,13 @@ fn test_callback_rewalk_refreshes_helper_return_built_from_late_static_property(
 fn test_failed_body_rewalk_survives_calls_under_eval_barrier() {
     for call in ["array_map('f', [1]);", "call_user_func('f', 1);", "f(1);"] {
         let program = format!(
-            "<?php function f($n) {{ $x = 5; return $x[0] + $n; }} \
+            "<?php function f($n) {{ $x = 5; return $x->value + $n; }} \
              function outer() {{ $bad = C::$v[0]; eval(\"\"); {call} return $bad; }} \
              class C {{ public static $v; }} echo outer(); C::$v = [9]; echo f(1);"
         );
         let messages = checker_error_messages(&program);
         assert_eq!(
-            messages.iter().filter(|message| *message == "Cannot index non-array").count(),
+            messages.iter().filter(|message| *message == "Property access requires an object or typed pointer").count(),
             1,
             "{}: {:?}",
             program,
@@ -594,10 +601,13 @@ fn test_call_user_func_array_variable_list_rewalk_accepts_valid_body() {
     }
 }
 
-/// A `call_user_func` spread of a union of array shapes whose value types differ binds the
-/// untyped parameter to the union of those value types, as a packed `array<int|float>` does,
-/// so indexing an `int|float` parameter is reported once. Joining the differing value types
-/// to `mixed` accepted the body, and the final pass then dropped the first walk's error.
+/// A `call_user_func` spread of a union of array shapes whose value types differ still binds the
+/// untyped parameter to the union of those value types, as a packed `array<int|float>` does.
+///
+/// The body is ACCEPTED now: indexing an `int`/`float` is php's `Trying to access array offset`
+/// warning and answers NULL, not a compile error (see `tests/codegen/offset_on_scalar.rs`). The
+/// binding is exercised by all three descriptor forms below; joining the differing value types to
+/// `mixed` is no longer observable through a diagnostic.
 #[test]
 fn test_union_spread_rewalk_binds_union_of_differing_value_types() {
     let f = "function f($n) { return $n[0]; } \
@@ -607,14 +617,7 @@ fn test_union_spread_rewalk_binds_union_of_differing_value_types() {
         "var_dump(call_user_func(f(...), ...$a));",
         "$h = f(...); var_dump(call_user_func($h, ...$a));",
     ] {
-        let program = format!("<?php {f} {call}");
-        let messages = checker_error_messages(&program);
-        assert_eq!(
-            messages,
-            vec!["Cannot index non-array".to_string()],
-            "{}",
-            program
-        );
+        expect_no_error(&format!("<?php {f} {call}"));
     }
 }
 

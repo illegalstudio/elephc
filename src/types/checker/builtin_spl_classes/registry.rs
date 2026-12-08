@@ -173,6 +173,38 @@ fn ensure_no_class_redeclarations(
 mod tests {
     use super::*;
 
+    /// Verifies every class the registration inserts can be REACHED by the scan that gates it.
+    ///
+    /// The two sides are separate lists: one decides what gets registered, the other whether to
+    /// register at all. `ZipArchive` was in the first and neither of the others, so the compiler
+    /// carried a class no program could name — "Undefined class: ZipArchive" from a build that
+    /// defines it. Reading both sides here is what makes the next omission a red test.
+    #[test]
+    fn every_registered_class_is_reachable_by_the_gate() {
+        let mut interfaces = HashMap::new();
+        let mut classes = HashMap::new();
+        super::super::inject_builtin_spl_classes(&mut interfaces, &mut classes, true)
+            .expect("the builtin classes must register");
+        let reachable: std::collections::HashSet<String> = SPL_CLASS_NAMES
+            .iter()
+            .chain(PHAR_CLASS_NAMES.iter())
+                .map(|name| php_symbol_key(name))
+            .collect();
+        let unreachable: Vec<&String> = classes
+            .keys()
+            // A `__Elephc`-prefixed class is SYNTHETIC: the prefix cannot appear in PHP source, so
+            // no program names it and none needs to — it is registered alongside the class that
+            // uses it, and reached through that one.
+            .filter(|name| !name.starts_with("__Elephc"))
+            .filter(|name| !reachable.contains(&php_symbol_key(name)))
+            .collect();
+        assert!(
+            unreachable.is_empty(),
+            "these classes are registered but no program can name them, because the gate that \
+             decides whether to register does not list them: {unreachable:?}"
+        );
+    }
+
     /// Parses user-facing PHP the way the checker driver receives it.
     fn parse(source: &str) -> Vec<crate::parser::ast::Stmt> {
         let tokens = crate::lexer::tokenize(source).expect("test source must tokenize");

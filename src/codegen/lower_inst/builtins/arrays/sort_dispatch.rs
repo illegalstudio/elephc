@@ -10,7 +10,6 @@
 use super::*;
 use crate::codegen::lower_inst::receiver_place::ReceiverPlace;
 
-
 /// Calls a key set-operation helper after validating associative-array hash operands.
 pub(super) fn lower_assoc_array_key_set_op(
     ctx: &mut FunctionContext<'_>,
@@ -243,13 +242,68 @@ pub(super) fn lower_indexed_array_sort(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 1)?;
     let array = expect_operand(inst, 0)?;
-    if matches!(name, "sort" | "rsort")
-        && ctx.value_php_type(array)?.codegen_repr() == PhpType::Mixed
-    {
+    let operand_ty = ctx.value_php_type(array)?;
+    // An `array|false` union — `$d = scandir($dir); sort($d);` — arrives BOXED. The payload is
+    // sorted in place, so the box keeps pointing at the sorted storage and no write-back is
+    // needed; a runtime `false` throws php's TypeError, worded exactly as php words it. The
+    // copy-on-write split is skipped: the box owns its array, so the sort mutates the only
+    // storage the value has, which is also why `ensure_unique_sort_source` has nothing to do.
+    if let Some(member) = operand_ty.array_or_false_member().cloned() {
+        let elem_ty = indexed_sort_element_type(member, name, str_helper.is_some())?;
+        ctx.load_value_to_result(array)?;
+        let sortable = ctx.next_label(&format!("{}_union_array", name));
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("ldr x9, [x0]");                        // the boxed payload tag
+                ctx.emitter.instruction("cmp x9, #4");                          // an indexed array?
+                ctx.emitter.instruction(&format!("b.eq {}", sortable));         // branch to {}
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov r9, QWORD PTR [rax]");             // the boxed payload tag
+                ctx.emitter.instruction("cmp r9, 4");                           // an indexed array?
+                ctx.emitter.instruction(&format!("je {}", sortable));           // branch to {}
+            }
+        }
+        let message = format!(
+            "{}(): Argument #1 ($array) must be of type array, false given",
+            name
+        );
+        let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+        let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+        abi::emit_symbol_address(ctx.emitter, ptr_reg, &message_label);
+        abi::emit_load_int_immediate(ctx.emitter, len_reg, message_len as i64);
+        super::super::exceptions::emit_type_error_from_string_result(ctx);
+        ctx.emitter.label(&sortable);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("ldr x0, [x0, #8]");                    // the raw array the box owns
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");        // the raw array the box owns
+                ctx.emitter.instruction("mov rdi, rax");                        // the sort helpers take rdi
+            }
+        }
+        if elem_ty == PhpType::Mixed {
+            emit_mixed_slot_sort(ctx, name)?;
+        } else {
+            let helper = if elem_ty == PhpType::Str {
+                str_helper.expect("string sort helper is required after validation")
+            } else {
+                int_helper
+            };
+            abi::emit_call_label(ctx.emitter, helper);
+        }
+        abi::emit_load_int_immediate(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            0x7fff_ffff_ffff_fffe,
+        );
+        return store_if_result(ctx, inst);
+    }
+    if matches!(name, "sort" | "rsort") && operand_ty.codegen_repr() == PhpType::Mixed {
         return super::boxed_mutation::lower_boxed_array_sort(ctx, inst, array, name);
     }
-    let elem_ty =
-        indexed_sort_element_type(ctx.value_php_type(array)?, name, str_helper.is_some())?;
+    let elem_ty = indexed_sort_element_type(operand_ty, name, str_helper.is_some())?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable(name)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
@@ -282,19 +336,14 @@ pub(super) fn lower_indexed_array_sort(
         // keeps float values arriving through declared array receivers coherent
         // with the homogeneous float path above.
         emit_mixed_slot_sort(ctx, name)?;
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            1,
-        );
-        return store_if_result(ctx, inst);
-    }
-    let helper = if elem_ty == PhpType::Str {
-        str_helper.expect("string sort helper is required after validation")
     } else {
-        int_helper
-    };
-    abi::emit_call_label(ctx.emitter, helper);
+        let helper = if elem_ty == PhpType::Str {
+            str_helper.expect("string sort helper is required after validation")
+        } else {
+            int_helper
+        };
+        abi::emit_call_label(ctx.emitter, helper);
+    }
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
@@ -313,7 +362,15 @@ pub(super) fn lower_indexed_array_shuffle(ctx: &mut FunctionContext<'_>, inst: &
     ) {
         return lower_hash_shuffle(ctx, inst, array);
     }
-    eight_byte_indexed_array_element_type(ctx.value_php_type(array)?, "shuffle")?;
+    // String arrays store 16-byte (ptr, len) slots the 8-byte swap would tear in half,
+    // pairing one string's pointer with another's length; they get their own helper.
+    let helper = match ctx.value_php_type(array)?.codegen_repr() {
+        PhpType::Array(elem) if elem.codegen_repr() == PhpType::Str => "__rt_shuffle_str",
+        ty => {
+            eight_byte_indexed_array_element_type(ty, "shuffle")?;
+            "__rt_shuffle"
+        }
+    };
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable("shuffle")?;
     receiver.prepare_consuming_storeback(ctx, array)?;
@@ -328,7 +385,7 @@ pub(super) fn lower_indexed_array_shuffle(ctx: &mut FunctionContext<'_>, inst: &
         }
     }
     crate::codegen::random::publish_elephc_random_function_pointers(ctx.emitter);
-    abi::emit_call_label(ctx.emitter, "__rt_shuffle");
+    abi::emit_call_label(ctx.emitter, helper);
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
@@ -763,7 +820,7 @@ fn emit_float_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()>
         "sort" => 0,
         "rsort" => 1,
         other => return Err(CodegenIrError::unsupported(format!(
-            "{other} over indexed-array elements of PHP type Float"
+            "{other} indexed-array element PHP type Float"
         ))),
     };
     let direction_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
@@ -779,7 +836,7 @@ pub(super) fn emit_mixed_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) ->
         "sort" => 0,
         "rsort" => 1,
         other => return Err(CodegenIrError::unsupported(format!(
-            "{other} over indexed-array elements of PHP type Mixed"
+            "{other} indexed-array element PHP type Mixed"
         ))),
     };
     abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
@@ -806,6 +863,10 @@ pub(super) fn indexed_sort_element_type(ty: PhpType, name: &str, allow_strings: 
     match ty.codegen_repr() {
         PhpType::Array(elem) => {
             let elem = elem.codegen_repr();
+            // `Mixed` rides the same route as a user comparator: an 8-byte boxed cell per slot,
+            // ordered by `__rt_php_compare`. Only the sorts that take a comparator can carry it,
+            // which is the same condition `allow_strings` already expresses — `asort`/`arsort`
+            // permute slots with no comparator at all.
             if matches!(elem, PhpType::Int | PhpType::Void | PhpType::Never)
                 || (allow_strings && matches!(elem, PhpType::Str | PhpType::Mixed | PhpType::Float))
             {

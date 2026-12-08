@@ -22,7 +22,15 @@ class OwnedStreamParamsFilter extends php_user_filter {
         if (self::$throwOnCreate) { throw new RuntimeException('create'); }
         return !self::$rejectOnCreate;
     }
-    public function filter(string $data): string { return $data . $this->params['suffix']; }
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $consumed += $bucket->datalen;
+            $bucket->data .= $this->params['suffix'];
+            $bucket->datalen = strlen($bucket->data);
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
+    }
     public function onClose(): void {
         echo 'close|';
         if (self::$throwOnClose) { throw new RuntimeException('close'); }
@@ -73,7 +81,7 @@ fwrite($stream, 'hello'); rewind($stream); echo fread($stream, 64);
 try { fclose($stream); } catch (RuntimeException $error) { echo 'caught|'; }
 "#, &[&[], &["x"], &["x", "x"], &["x", "x", "x"], &["x", "x", "x", "x"], &["x", "x", "x", "x", "x"], &["x", "x", "x", "x", "x", "x"], &["x", "x", "x", "x", "x", "x", "x"], &["x", "x", "x", "x", "x", "x", "x", "x"]]);
     // PHP keeps a filter whose onCreate throws attached until fclose; refusal retires it immediately.
-    let expected = ["40|40|hello>close|drop|", "40|fresh|hello>close|drop|", "missing|hello", "40|all|hello>>close|drop|", "40|throw|hello>close|drop|caught|", "40|40|both|hello>>close|drop|close|drop|", "40|default|hello>close|drop|", "40|created|hello>close|drop|", "40|drop|rejected|hello"];
+    let expected = ["40|40|hello>close|drop|", "40|fresh|hello>close|drop|", "missing|hello", "40|40|all|hello>>close|drop|close|drop|", "40|throw|hello>close|drop|caught|", "40|40|both|hello>>close|drop|close|drop|", "40|default|hello>close|drop|", "40|created|hello>close|drop|", "40|drop|rejected|hello"];
     assert_eq!(runs.len(), expected.len());
     let mut failures = Vec::new();
     for (mode, (out, expected)) in runs.iter().zip(expected).enumerate() {
@@ -94,10 +102,15 @@ fn test_stream_filter_string_result_owners_bundle() {
     let runs = compile_and_run_with_heap_debug_per_argv(r#"<?php
 class StreamResultOwnerFilter extends php_user_filter {
     private string $bytes = 'borrowed-bytes';
-    public function filter(string $data): string {
-        if ($this->params === 'owned') { return str_repeat('f', 17); }
-        if ($this->params === 'borrowed') { return $this->bytes; }
-        return $data;
+    public function filter($in, $out, &$consumed, bool $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $consumed += $bucket->datalen;
+            if ($this->params === 'owned') { $bucket->data = str_repeat('f', 17); }
+            elseif ($this->params === 'borrowed') { $bucket->data = $this->bytes; }
+            $bucket->datalen = strlen($bucket->data);
+            stream_bucket_append($out, $bucket);
+        }
+        return PSFS_PASS_ON;
     }
 }
 stream_filter_register('owner.result', 'StreamResultOwnerFilter');
@@ -165,7 +178,7 @@ fn test_user_filter_self_removal_during_callback_is_safe() {
     let out = compile_and_run_with_heap_debug(r#"<?php
 class SelfRemovingFilter extends php_user_filter {
     public static mixed $handle = null;
-    public static mixed $stream = null;
+    public static mixed $bucketStream = null;
     public static array $spray = [];
     public function filter($in, $out, &$consumed, bool $closing): int {
         while ($bucket = stream_bucket_make_writeable($in)) {
@@ -178,24 +191,24 @@ class SelfRemovingFilter extends php_user_filter {
             echo stream_filter_remove($filter) ? 'removed|' : 'failed|';
             // Reclaim the freed instance while this callback is still running.
             for ($i = 0; $i < 128; $i++) {
-                self::$spray[] = stream_bucket_new(self::$stream, str_repeat('x', 96));
+                self::$spray[] = stream_bucket_new(self::$bucketStream, str_repeat('x', 96));
             }
         }
         return PSFS_PASS_ON;
     }
     public function onClose(): void { echo 'closed|'; }
-    public function __destruct(): void { echo 'dropped|'; }
+    public function __destruct() { echo 'dropped|'; }
 }
 stream_filter_register('self.removing', 'SelfRemovingFilter');
-$stream = fopen('php://temp', 'w+b');
+$stream = fopen('php://memory', 'w+b');
 fwrite($stream, 'payload');
 rewind($stream);
-SelfRemovingFilter::$stream = $stream;
+SelfRemovingFilter::$bucketStream = $stream;
 SelfRemovingFilter::$handle = stream_filter_append($stream, 'self.removing', STREAM_FILTER_READ);
 echo stream_get_contents($stream), '|done|';
 fclose($stream);
 SelfRemovingFilter::$spray = [];
-SelfRemovingFilter::$stream = null;
+SelfRemovingFilter::$bucketStream = null;
 "#);
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "closed|dropped|removed|payload|done|", "{}", out.stderr);

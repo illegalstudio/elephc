@@ -123,6 +123,9 @@ fn callback_reaches_eir_as_string(cx: &mut BuiltinCheckCtx) -> Result<bool, Comp
 /// of reach here: `check_arity` already refuses more than two arguments.)
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
+    // An `array|false` union (scandir, glob, file) reads through to its array member;
+    // the argument lowering pairs the acceptance with an unbox-or-throw for the `false`.
+    let arr_ty = arr_ty.array_or_false_member().cloned().unwrap_or(arr_ty);
     // `array_map(null, $a)` with one array is the identity: php returns `$a`, keys and elements
     // untouched. Typing it as the mapped `array<mixed>` gave the result a raw-array slot while the
     // identity lowering boxes, and `array_map(null, ["direct"])` printed four garbage integers.

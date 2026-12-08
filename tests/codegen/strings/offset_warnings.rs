@@ -14,8 +14,8 @@ use crate::support::*;
 fn test_string_offset_out_of_bounds_warnings() {
     let out = compile_and_run_capture("<?php var_dump('abc'[99]); var_dump('abc'[-4]);");
     assert_eq!(out.stdout, "string(0) \"\"\nstring(0) \"\"\n");
-    assert!(out.stderr.contains("Uninitialized string offset 99"), "{}", out.stderr);
-    assert!(out.stderr.contains("Uninitialized string offset -4"), "{}", out.stderr);
+    assert!(out.diagnostics.contains("Uninitialized string offset 99"), "{}", out.stderr);
+    assert!(out.diagnostics.contains("Uninitialized string offset -4"), "{}", out.stderr);
 }
 
 /// Checks normal and suppressed string indexing keep their existing results.
@@ -75,8 +75,8 @@ fn test_string_offset_empty_missing_is_silent() {
 fn test_string_offset_float_read_warns_once() {
     let out = compile_and_run_capture("<?php $offset = 1.9; echo 'abc'[$offset];");
     assert_eq!(out.stdout, "b");
-    assert_eq!(out.stderr.matches("Warning: String offset cast occurred").count(), 1, "{}", out.stderr);
-    assert!(!out.stderr.contains("Implicit conversion from float"), "{}", out.stderr);
+    assert_eq!(out.diagnostics.matches("Warning: String offset cast occurred").count(), 1, "{}", out.stderr);
+    assert!(!out.diagnostics.contains("Implicit conversion from float"), "{}", out.stderr);
 }
 
 /// Even an integral-valued float triggers PHP's string offset cast warning.
@@ -84,7 +84,7 @@ fn test_string_offset_float_read_warns_once() {
 fn test_string_offset_integral_float_read_warns_once() {
     let out = compile_and_run_capture("<?php echo 'abc'[1.0];");
     assert_eq!(out.stdout, "b");
-    assert_eq!(out.stderr.matches("Warning: String offset cast occurred").count(), 1, "{}", out.stderr);
+    assert_eq!(out.diagnostics.matches("Warning: String offset cast occurred").count(), 1, "{}", out.stderr);
 }
 
 /// A boxed float retains the string-offset warning when the other branch is a string.
@@ -92,7 +92,7 @@ fn test_string_offset_integral_float_read_warns_once() {
 fn test_string_offset_boxed_float_read_warns_once() {
     let out = compile_and_run_capture("<?php $offset = $argc > 0 ? 1.9 : '1'; echo 'abc'[$offset];");
     assert_eq!(out.stdout, "b");
-    assert_eq!(out.stderr.matches("Warning: String offset cast occurred").count(), 1, "{}", out.stderr);
+    assert_eq!(out.diagnostics.matches("Warning: String offset cast occurred").count(), 1, "{}", out.stderr);
 }
 
 /// A cast warning handler can update a boxed variable before the string fetch.

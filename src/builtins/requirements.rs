@@ -57,6 +57,22 @@ pub fn file_get_contents_requirements(
         {
             vec![BuiltinRequirement::Bridge("elephc_tls")]
         }
+        // A literal `zip://` URL reads through the bridge at RUN time, so — unlike a literal
+        // `phar://` URL, whose entry is extracted during lowering — it really does need the
+        // bridge linked in. It needs nothing else: a ZIP entry is inflated inside the bridge.
+        Some(ExprKind::StringLiteral(url)) if url.starts_with("zip://") => {
+            vec![BuiltinRequirement::Bridge("elephc_phar")]
+        }
+        // A `compress.*://` URL decompresses through the same opener `fopen()` uses, so it needs
+        // the same library. It used to need nothing because the read never reached that opener —
+        // it opened the URL as a filename and failed — so making the read work is what makes the
+        // requirement real.
+        Some(ExprKind::StringLiteral(url)) if url.starts_with("compress.zlib://") => {
+            vec![BuiltinRequirement::SystemLibrary("z")]
+        }
+        Some(ExprKind::StringLiteral(url)) if url.starts_with("compress.bzip2://") => {
+            vec![BuiltinRequirement::SystemLibrary("bz2")]
+        }
         Some(ExprKind::StringLiteral(_)) => Vec::new(),
         _ => vec![
             BuiltinRequirement::Bridge("elephc_tls"),
@@ -67,7 +83,55 @@ pub fn file_get_contents_requirements(
     }
 }
 
-/// Resolves PHAR libraries needed by `file_put_contents()` from its filename expression.
+/// Resolves libraries needed by `file()` from a filename that is a literal URL.
+///
+/// Unlike `file_get_contents()`, `file()` is the local-line reader the testing runtime uses
+/// with a path that is only known at run time. Treating every non-literal path as a possible
+/// `https://` or `compress.*://` URL made every `elephc test` binary link the TLS, PHAR,
+/// zlib and bzip2 libraries, which fails on hosts without libbz2. A literal URL still links
+/// what it needs; a computed URL is covered by [`compression_url_library`] when its literal
+/// prefix appears in the source, and otherwise stays a local path.
+pub fn file_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    let Some(ExprKind::StringLiteral(url)) = input.args.first().map(|arg| &arg.kind) else {
+        return Vec::new();
+    };
+    match url {
+        url if url.starts_with("https://") || url.starts_with("ftps://") => {
+            vec![BuiltinRequirement::Bridge("elephc_tls")]
+        }
+        url if url.starts_with("zip://") => vec![BuiltinRequirement::Bridge("elephc_phar")],
+        url if url.starts_with("compress.zlib://") => {
+            vec![BuiltinRequirement::SystemLibrary("z")]
+        }
+        url if url.starts_with("compress.bzip2://") => {
+            vec![BuiltinRequirement::SystemLibrary("bz2")]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Returns the compression library a literal `compress.*://` URL needs, if any.
+///
+/// `file()` cannot require every compression library for a path it only knows at run time:
+/// that is exactly the path the testing runtime passes. A source may still spell the URL's
+/// literal prefix in an interpolated string or a concatenation, so the checker records the
+/// library when it sees that prefix anywhere. The requirement is deliberately limited to the
+/// compression schemes; TLS and PHAR stay tied to a literal argument at the call site.
+pub fn compression_url_library(value: &str) -> Option<&'static str> {
+    if value.starts_with("compress.zlib://") {
+        Some("z")
+    } else if value.starts_with("compress.bzip2://") {
+        Some("bz2")
+    } else {
+        None
+    }
+}
+
+/// Resolves PHAR and compression libraries needed by `file_put_contents()` from its filename.
+///
+/// A `compress.zlib://` filename compresses through libz exactly as `fopen()` does, so it needs
+/// the same `-lz` the fopen route already asks for. Without this the deflate symbols the write
+/// route emits reach the linker unresolved.
 pub fn file_put_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
@@ -76,6 +140,9 @@ pub fn file_put_contents_requirements(
             BuiltinRequirement::Bridge("elephc_phar"),
             BuiltinRequirement::Bridge("elephc_crypto"),
         ],
+        Some(ExprKind::StringLiteral(url)) if url.starts_with("compress.zlib://") => {
+            vec![BuiltinRequirement::SystemLibrary("z")]
+        }
         Some(ExprKind::StringLiteral(_)) => Vec::new(),
         _ => vec![BuiltinRequirement::Bridge("elephc_phar")],
     }
@@ -102,7 +169,9 @@ pub fn fsockopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<Builti
 pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
     let Some(ExprKind::StringLiteral(filename)) = input.args.first().map(|arg| &arg.kind) else {
         return vec![
+            BuiltinRequirement::Bridge("elephc_tls"),
             BuiltinRequirement::Bridge("elephc_phar"),
+            BuiltinRequirement::Bridge("elephc_crypto"),
             BuiltinRequirement::SystemLibrary("z"),
             BuiltinRequirement::SystemLibrary("bz2"),
         ];
@@ -125,6 +194,12 @@ pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinReq
     if filename.starts_with("phar://") && write_mode {
         requirements.push(BuiltinRequirement::Bridge("elephc_phar"));
         requirements.push(BuiltinRequirement::Bridge("elephc_crypto"));
+    }
+    // A literal `zip://` open reads its archive at run time through the bridge, in EVERY mode:
+    // the read modes to serve the entry, and the refused write modes because the lowering still
+    // publishes the bridge pointer before the runtime gate turns the open down.
+    if filename.starts_with("zip://") {
+        requirements.push(BuiltinRequirement::Bridge("elephc_phar"));
     }
     requirements
 }
@@ -204,12 +279,23 @@ pub fn mb_stripos_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<Built
     mb_case_requirements(input, 3)
 }
 
-/// Resolves libraries needed by a literal stream filter name.
+/// Resolves libraries needed by a stream filter name.
+///
+/// A name that is not a literal reaches the compression filters too: the lowering emits every
+/// inline-shape attach sequence at the call site and picks between them by comparing the run-time
+/// name, because those filters install a per-fd handle no run-time name table can reconstruct.
+/// Those sequences reference `deflate`, `BZ2_bzCompress` and `iconv_open` whichever branch runs,
+/// so all three libraries have to be linked — asking for none left the symbols unresolved at
+/// link time.
 pub fn stream_filter_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
     let Some(ExprKind::StringLiteral(filter)) = input.args.get(1).map(|arg| &arg.kind) else {
-        return Vec::new();
+        return vec![
+            BuiltinRequirement::SystemLibrary("z"),
+            BuiltinRequirement::SystemLibrary("bz2"),
+            BuiltinRequirement::MacOsLibrary("iconv"),
+        ];
     };
     if matches!(filter.as_str(), "zlib.deflate" | "zlib.inflate") {
         vec![BuiltinRequirement::SystemLibrary("z")]
@@ -369,6 +455,25 @@ mod tests {
         assert_eq!(
             stream_filter_requirements(&input(&zlib_filter)),
             vec![BuiltinRequirement::SystemLibrary("z")]
+        );
+    }
+
+    /// Verifies a runtime `fopen` path conservatively links every reachable wrapper dependency.
+    #[test]
+    fn dynamic_fopen_requirements_cover_tls_phar_crypto_and_compression() {
+        let dynamic = [Expr::new(
+            ExprKind::Variable("path".to_string()),
+            Span::dummy(),
+        )];
+        assert_eq!(
+            fopen_requirements(&input(&dynamic)),
+            vec![
+                BuiltinRequirement::Bridge("elephc_tls"),
+                BuiltinRequirement::Bridge("elephc_phar"),
+                BuiltinRequirement::Bridge("elephc_crypto"),
+                BuiltinRequirement::SystemLibrary("z"),
+                BuiltinRequirement::SystemLibrary("bz2"),
+            ]
         );
     }
 }

@@ -47,6 +47,14 @@ pub(in crate::interpreter) fn eval_builtin_implode(
                 );
             }
         }
+        // The two-argument form runs PHP's three measured checks in order: the separator
+        // must have a string form, then the array/`?array` table check, then the null
+        // overload sentence naming both parameters.
+        if let [separator, array] = args {
+            super::super::array::array_arg_check::eval_expect_implode_args(
+                *separator, *array, context, values,
+            )?;
+        }
         eval_implode_named_result("implode", args, context, values)
     })
 }
@@ -119,11 +127,19 @@ pub(in crate::interpreter) fn eval_implode_result(
 }
 
 /// Dispatches evaluated `implode()` calls through the builtin leaf.
+///
+/// The evaluated-argument road needs the eval context for the same reason the direct one
+/// does: a badly typed argument leaves through a catchable `TypeError`, not a fatal.
 pub(in crate::interpreter) fn eval_implode_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if let [separator, array] = evaluated_args {
+        super::super::array::array_arg_check::eval_expect_implode_args(
+            *separator, *array, context, values,
+        )?;
+    }
     eval_implode_named_result("implode", evaluated_args, context, values)
 }
 

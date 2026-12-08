@@ -110,7 +110,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, QWORD PTR [rbp - 8]");                        // restore the callee-saved register
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame; rsp stays 16-byte aligned
     abi::emit_call_label(emitter, "__rt_throw_current");                        // unwind to the nearest PHP catch handler
-    emitter.instruction("ret");                                                 // unreachable: throw_current does not return here
+    emitter.instruction("ud2");                                                 // unreachable: throw_current does not return here
 }
 
 /// Allocates and initializes one compact x86_64 Throwable in `rax`.

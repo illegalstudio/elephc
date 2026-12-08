@@ -224,7 +224,7 @@ fn emit_setter(
     ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
     let (argument, argument_owner) = ctx.with_independent_write_receiver(|ctx| {
         let argument = if let Some(signature) = signature.as_ref() {
-            crate::ir_lower::expr::coerce_scalar_arg_to_param_storage(ctx, signature, 0, borrowed, &expression)
+            crate::ir_lower::expr::coerce_scalar_arg_to_param_storage(ctx, signature, 0, borrowed, &expression, None)
         } else { borrowed };
         crate::ir_lower::expr::root_owned_call_operand(ctx, argument, span)
     });

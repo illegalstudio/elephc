@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::codegen_support::runtime::exceptions::emit_protected_status;
-use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+use crate::codegen_support::try_handlers::TRY_HANDLER_NATIVE_RECORD_SIZE;
 use elephc_builtin_contract::RuntimeBuiltinStatus;
 
 /// Calls the existing unary value helpers behind an exception handler on each ABI.
@@ -59,10 +59,10 @@ fn call_value_helper(emitter: &mut Emitter, name: &str) {
     let result = abi::int_result_reg(emitter);
     let fatal = format!("__rt_eval_{name}_no_result");
     let done = format!("__rt_eval_{name}_result");
-    abi::emit_load_temporary_stack_slot(emitter, arg, TRY_HANDLER_SLOT_SIZE);
+    abi::emit_load_temporary_stack_slot(emitter, arg, TRY_HANDLER_NATIVE_RECORD_SIZE);
     emitter.bl_c(&format!("__elephc_eval_value_{name}"));
     abi::emit_branch_if_int_result_zero(emitter, &fatal);
-    abi::emit_load_temporary_stack_slot(emitter, output, TRY_HANDLER_SLOT_SIZE + 8);
+    abi::emit_load_temporary_stack_slot(emitter, output, TRY_HANDLER_NATIVE_RECORD_SIZE + 8);
     abi::emit_store_to_address(emitter, result, output, 0);
     abi::emit_load_int_immediate(emitter, result, RuntimeBuiltinStatus::Success as i64);
     abi::emit_jump(emitter, &done);

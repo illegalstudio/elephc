@@ -191,9 +191,6 @@ pub(super) fn lower(
         RuntimeFnId::Sprintf => Some({
             crate::codegen::lower_inst::builtins::strings::lower_sprintf(ctx, inst)
         }),
-        RuntimeFnId::Sscanf => Some({
-            crate::codegen::lower_inst::builtins::strings::lower_sscanf(ctx, inst)
-        }),
         RuntimeFnId::Addcslashes => Some({
             crate::codegen::lower_inst::builtins::strings::lower_binary_string_runtime(
                     ctx,
@@ -205,6 +202,9 @@ pub(super) fn lower(
         RuntimeFnId::StrContains => Some({
             crate::codegen::lower_inst::builtins::strings::lower_str_contains(ctx, inst)
         }),
+        RuntimeFnId::StrGetcsv => Some({
+            crate::codegen::lower_inst::builtins::io::lower_str_getcsv(ctx, inst)
+        }),
         RuntimeFnId::StrEndsWith => Some({
             crate::codegen::lower_inst::builtins::strings::lower_binary_string_runtime(
                     ctx,
@@ -212,9 +212,6 @@ pub(super) fn lower(
                     "str_ends_with",
                     "__rt_str_ends_with",
                 )
-        }),
-        RuntimeFnId::StrGetcsv => Some({
-            crate::codegen::lower_inst::builtins::io::lower_str_getcsv(ctx, inst)
         }),
         RuntimeFnId::StrIreplace => Some({
             crate::codegen::lower_inst::builtins::strings::lower_string_replace(

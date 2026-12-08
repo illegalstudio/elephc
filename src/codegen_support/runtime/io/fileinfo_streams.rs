@@ -107,9 +107,10 @@ fn emit_wrapper_query(emitter: &mut Emitter) {
             emitter.instruction("str xzr, [sp, #16]");                          // begin at registration slot zero
             emitter.label("__rt_fileinfo_wrapper_scan");
             emitter.instruction("ldr x9, [sp, #16]");                           // load the current registration index
-            emitter.instruction("cmp x9, #64");                                 // bound the scan by the registration table's capacity
+            super::emit_load_table_cap(emitter, "x11");                         // the growable table's allocated slot count
+            emitter.instruction("cmp x9, x11");                                 // bound the scan by the registration table's capacity
             emitter.instruction("b.ge __rt_fileinfo_wrapper_missing");          // return false after inspecting every slot
-            abi::emit_symbol_address(emitter, "x10", "_user_wrappers");
+            super::emit_load_table_base(emitter, "x10");                        // registration table heap base
             emitter.instruction("add x10, x10, x9, lsl #5");                    // locate the 32-byte registration record
             emitter.instruction("ldr x1, [x10]");                               // load its retained protocol bytes
             emitter.instruction("cbz x1, __rt_fileinfo_wrapper_next");          // skip empty registration slots
@@ -143,9 +144,10 @@ fn emit_wrapper_query(emitter: &mut Emitter) {
             emitter.instruction("mov QWORD PTR [rsp + 16], 0");                 // begin at registration slot zero
             emitter.label("__rt_fileinfo_wrapper_scan");
             emitter.instruction("mov r9, QWORD PTR [rsp + 16]");                // load the current registration index
-            emitter.instruction("cmp r9, 64");                                  // bound the scan by the registration table's capacity
+            super::emit_load_table_cap(emitter, "rdx");                         // the growable table's allocated slot count
+            emitter.instruction("cmp r9, rdx");                                 // bound the scan by the registration table's capacity
             emitter.instruction("jge __rt_fileinfo_wrapper_missing");           // return false after inspecting every slot
-            abi::emit_symbol_address(emitter, "r10", "_user_wrappers");
+            super::emit_load_table_base(emitter, "r10");                        // registration table heap base
             emitter.instruction("shl r9, 5");                                   // scale the index by the 32-byte record size
             emitter.instruction("add r10, r9");                                 // locate the current registration
             emitter.instruction("mov rsi, QWORD PTR [r10]");                    // load its retained protocol bytes

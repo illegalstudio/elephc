@@ -200,11 +200,19 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     emit_mixed_gettype_case(ctx, &object_case, b"object", &done);
     let closed_resource = ctx.next_label("gettype_mixed_closed_resource");
     ctx.emitter.label(&resource_case);
+    // A registry-owned stream keeps a POSITIVE opaque handle even after close; its lifecycle
+    // lives in the registry slot, not in the Mixed payload sign. Ask the same helper
+    // get_resource_type() uses before naming the resource state.
     match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction(&format!("tbnz x1, #63, {closed_resource}")), // a negative payload preserves the id of a closed resource
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x1");                              // pass the opaque resource handle to the registry probe
+            abi::emit_call_label(ctx.emitter, "__rt_resource_kind_if_open");
+            ctx.emitter.instruction(&format!("cbz x0, {closed_resource}"));     // no live slot: the handle is closed
+        }
         Arch::X86_64 => {
-            ctx.emitter.instruction("test rdi, rdi");                           // inspect the signed native resource payload
-            ctx.emitter.instruction(&format!("js {closed_resource}"));          // a negative payload belongs to a closed resource
+            abi::emit_call_label(ctx.emitter, "__rt_resource_kind_if_open");   // rdi already holds the opaque resource handle
+            ctx.emitter.instruction("test rax, rax");                           // did the registry resolve a live slot?
+            ctx.emitter.instruction(&format!("jz {closed_resource}"));          // no live slot: the handle is closed
         }
     }
     emit_type_name_result(ctx, b"resource");

@@ -1,14 +1,14 @@
 //! Purpose:
-//! Declarative eval registry entry and implementation for `str_getcsv`.
+//! Declarative eval registry entry for `str_getcsv`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::hooks::{direct, values}` through `StrGetcsv`.
+//! - `crate::interpreter::builtins::string`.
 //!
 //! Key details:
-//! - Parsing and control validation share the `fgetcsv()` engine in
-//!   `crate::interpreter::builtins::filesystem::csv`; string mode never reads further lines,
-//!   so an unterminated enclosure keeps the rest of the string.
-//! - An omitted `$escape` raises PHP 8.4+'s `E_DEPRECATED` notice; an empty string yields `[null]`.
+//! - Parses with the port of php-src's `php_fgetcsv()` in `filesystem::csv_record`, the reader
+//!   `fgetcsv()` shares: a blank subject is the single-element `[null]` array php-src builds with
+//!   `php_bc_fgetcsv_empty_line()`, and a newline is only structural at the very end.
+//! - An omitted `$escape` is deprecated since php 8.4, as for `fgetcsv()` and `fputcsv()`.
 
 eval_builtin! {
     contract: "str_getcsv",
@@ -19,38 +19,70 @@ eval_builtin! {
 
 use super::super::super::*;
 
-/// Evaluates PHP `str_getcsv($string, $separator = ",", $enclosure = "\"", $escape = "\\")`.
+/// Evaluates PHP `str_getcsv()` over its subject and optional control characters.
 pub(in crate::interpreter) fn eval_builtin_str_getcsv(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if !(1..=4).contains(&args.len()) {
+    if args.is_empty() || args.len() > 4 {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let mut evaluated = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated.push(eval_expr(arg, context, scope, values)?);
+    let subject = eval_expr(&args[0], context, scope, values)?;
+    let mut controls = Vec::new();
+    for arg in &args[1..] {
+        controls.push(eval_expr(arg, context, scope, values)?);
     }
-    eval_str_getcsv_values_result(&evaluated, context, values)
+    eval_str_getcsv_result(subject, &controls, context, values)
 }
 
-/// Applies PHP `str_getcsv()` to already-evaluated arguments.
-pub(in crate::interpreter) fn eval_str_getcsv_values_result(
-    evaluated_args: &[RuntimeCellHandle],
+/// Parses one CSV record out of an evaluated string.
+pub(in crate::interpreter) fn eval_str_getcsv_result(
+    subject: RuntimeCellHandle,
+    controls: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [subject, rest @ ..] = evaluated_args else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    if rest.len() > 3 {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    let arg = |index: usize| rest.get(index).copied();
-    let controls = eval_csv_controls("str_getcsv", 2, arg(0), arg(1), arg(2), context, values)?;
-    let record = values.string_bytes(*subject)?;
-    let fields = eval_csv_parse(record, controls, || None);
-    eval_csv_fields_array(&fields, values)
+    // php validates each control BEFORE it parses: exactly one character for the separator and
+    // the enclosure, empty or one for the escape. An empty escape is doubling mode, which the
+    // parser below spells as a ZERO escape byte — it is not a way to reach the `"\\"` default.
+    use crate::interpreter::{eval_csv_control_byte, CsvControlArgument};
+    let separator = eval_csv_control_byte(
+        controls.first().copied(),
+        b',',
+        CsvControlArgument {
+            function: "str_getcsv",
+            position: 2,
+            parameter: "separator",
+            empty_allowed: false,
+        },
+        context,
+        values,
+    )?;
+    let enclosure = eval_csv_control_byte(
+        controls.get(1).copied(),
+        b'"',
+        CsvControlArgument {
+            function: "str_getcsv",
+            position: 3,
+            parameter: "enclosure",
+            empty_allowed: false,
+        },
+        context,
+        values,
+    )?;
+    let escape = crate::interpreter::eval_csv_escape_argument(
+        controls.get(2).copied(),
+        "str_getcsv",
+        4,
+        context,
+        values,
+    )?;
+
+    // php hands the whole subject to `php_fgetcsv()` with no stream behind it, so a quoted
+    // field that runs past a newline simply ends with the subject.
+    let subject = values.string_bytes(subject)?;
+    let record = crate::interpreter::eval_php_fgetcsv(subject, separator, enclosure, escape, || None);
+    crate::interpreter::eval_csv_record_array(record, values)
 }

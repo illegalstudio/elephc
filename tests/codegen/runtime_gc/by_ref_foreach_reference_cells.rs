@@ -452,7 +452,7 @@ echo count($a[0]), "\n";
 "#,
     );
     assert_eq!(out.stdout, "1\n", "stderr: {}", out.stderr);
-    assert!(out.stderr.contains("Undefined array key"), "stderr: {}", out.stderr);
+    assert!(out.diagnostics.contains("Undefined array key"), "stderr: {}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "stderr: {}", out.stderr);
 }
 
@@ -470,7 +470,7 @@ echo count($a), "\n";
     );
     assert_eq!(out.stdout, "1\n", "stderr: {}", out.stderr);
     assert!(
-        out.stderr.contains("Undefined array key \"missing\""),
+        out.diagnostics.contains("Undefined array key \"missing\""),
         "stderr: {}",
         out.stderr
     );
@@ -493,7 +493,7 @@ echo "done\n";
 "#,
     );
     assert_eq!(out.stdout, "done\n", "stderr: {}", out.stderr);
-    assert!(out.stderr.contains("foreach() argument must be of type array|object"), "stderr: {}", out.stderr);
+    assert!(out.diagnostics.contains("foreach() argument must be of type array|object"), "stderr: {}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "stderr: {}", out.stderr);
 }
 

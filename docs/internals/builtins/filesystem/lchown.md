@@ -37,7 +37,7 @@ description: "Compiler internals for lchown(): lowering path, type checks, and r
 ## Signature summary
 
 ```php
-function lchown(string $filename, string $user): bool
+function lchown(string $filename, string|int $user): bool
 ```
 
 ## What the type checker enforces

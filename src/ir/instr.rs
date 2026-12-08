@@ -1101,6 +1101,18 @@ pub enum Op {
     LoadCalledClassId,
     DataAddr,
     LoadLocal,
+    /// Reads a local that no store definitely reached: warns and answers `null`.
+    ///
+    /// PHP does not refuse these programs. `zval_undefined_cv` (php-src
+    /// `Zend/zend_execute.c:280`) raises `Warning: Undefined variable $name` and returns
+    /// `&EG(uninitialized_zval)`, so the read IS null and execution continues. Lowering a read of
+    /// a never-stored slot as an ordinary `LoadLocal` reads uninitialized stack instead, which
+    /// segfaults the moment the value is dereferenced.
+    ///
+    /// The immediate is the variable NAME; the whole diagnostic is composed at compile time from
+    /// it. `MAY_WARN` is what gives the instruction its source line, through the same publisher
+    /// every other warning uses.
+    WarnedNull,
     StoreLocal,
     UnsetLocal,
     ZeroLocalSlot,
@@ -1746,6 +1758,9 @@ impl Op {
             LoadCalledClassId => E::READS_LOCAL,
             LoadLocal | LoadStaticLocal | ClosureCapture => E::READS_LOCAL,
             LoadRefCell => E::READS_LOCAL | E::READS_HEAP,
+            // Reads nothing — the point is that there is nothing to read — but it WARNS, and
+            // `MAY_WARN` is the gate the per-instruction location publisher runs on.
+            WarnedNull => E::MAY_WARN,
             LoadLocalRefCellPtr => E::READS_LOCAL,
             LoadRefCellValue => E::READS_LOCAL | E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP,
             StoreLocal | UnsetLocal | ZeroLocalSlot | ListUnpack | FinallyEnter | FinallyExit => {
@@ -2090,7 +2105,16 @@ impl Op {
     pub fn allows_effect_refinement(self) -> bool {
         matches!(
             self,
-            Op::IDiv
+            // Whether an echo can warn depends on WHAT is echoed, not on the opcode: a float
+            // reaching the formatter can be NaN, which PHP warns about, and an array prints
+            // `Array` with a conversion warning, while a string literal cannot warn at all.
+            // Declaring `MAY_WARN` unconditionally would make every `echo "..."` in every program
+            // pay for the location stores; refining it per site keeps that pay-for-use, which is
+            // the same reason the call opcodes below refine theirs. `print` renders through the
+            // same path and refines for the same reason.
+            Op::EchoValue
+                | Op::PrintValue
+                | Op::IDiv
                 | Op::ISDiv
                 | Op::ISMod
                 | Op::FDiv
@@ -2133,6 +2157,7 @@ impl Op {
             LoadCalledClassId => "load_called_class_id",
             DataAddr => "data_addr",
             LoadLocal => "load_local",
+            WarnedNull => "warned_null",
             StoreLocal => "store_local",
             UnsetLocal => "unset_local",
             ZeroLocalSlot => "zero_local_slot",

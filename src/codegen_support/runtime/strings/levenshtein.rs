@@ -211,6 +211,9 @@ fn emit_levenshtein_linux_x86_64(e: &mut Emitter) {
 
     // -- the last cell is the distance --
     e.instruction("mov rbx, QWORD PTR [rax + rcx * 8]");                        // distance, kept in a callee-saved register
+    // `rax` still holds the row this helper allocated; spell the RAX argument convention
+    // out because the loop updated `rdi` (the string cursor) since the last call.
+    e.instruction("mov rax, rax");                                              // __rt_heap_free reads its pointer from rax
     e.instruction("call __rt_heap_free");                                       // release the row
     e.instruction("mov rax, rbx");                                              // return the distance
     e.instruction("add rsp, 64");                                               // release the spill slots

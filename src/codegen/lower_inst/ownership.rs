@@ -8,6 +8,8 @@
 //! Key details:
 //! - `Acquire` turns PHP strings into heap-owned storage so local slots do not
 //!   alias transient concat buffers or immutable data-section literals.
+//! - Resources retain and release their opaque handles through the authoritative
+//!   runtime resource registry rather than heap-block reference counts.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -71,7 +73,12 @@ pub(super) fn lower_acquire(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         return super::arithmetic::stack_cell::lower_box(ctx, inst, cell);
     }
     let value = expect_operand(inst, 0)?;
+    let raw_ty = ctx.raw_value_php_type(value)?;
     let ty = ctx.load_value_to_result(value)?;
+    if matches!(raw_ty, PhpType::Resource(_)) {
+        retain_loaded_resource(ctx);
+        return store_if_result(ctx, inst);
+    }
     if crate::codegen::stack_numeric::is_stack_value(ctx.function, &ctx.numeric_cell_offsets, value) {
         return store_if_result(ctx, inst);
     }
@@ -319,7 +326,12 @@ pub(in crate::codegen::lower_inst) fn release_value_if_owned(ctx: &mut FunctionC
         return release_normalized_string_cast_copies(ctx, value);
     }
 
+    let raw_ty = ctx.raw_value_php_type(value)?;
     let ty = ctx.load_value_to_result(value)?;
+    if matches!(raw_ty, PhpType::Resource(_)) {
+        release_loaded_resource(ctx);
+        return Ok(());
+    }
     match ty {
         PhpType::Str => {
             // Free this string before nested cast copies. The nested release
@@ -521,4 +533,23 @@ pub(super) fn release_loaded_string(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
         }
     }
+}
+
+/// Retains the loaded opaque resource handle and leaves it as the acquire result.
+///
+/// The runtime helper accepts the normal target integer argument and returns the
+/// same handle, allowing `store_if_result` to forward the acquired value.
+fn retain_loaded_resource(ctx: &mut FunctionContext<'_>) {
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the loaded opaque resource handle to the registry retain helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_resource_retain");
+}
+
+/// Releases the loaded opaque resource handle through the runtime registry.
+fn release_loaded_resource(ctx: &mut FunctionContext<'_>) {
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the loaded opaque resource handle to the registry release helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_resource_release");
 }

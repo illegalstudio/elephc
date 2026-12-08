@@ -37,12 +37,12 @@ description: "Compiler internals for fwrite(): lowering path, type checks, and r
 ## Signature summary
 
 ```php
-function fwrite(resource $stream, string $data): mixed
+function fwrite(resource $stream, string $data, mixed $length = null): mixed
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 2 arguments.
+- **Arity**: takes 2–3 arguments (1 optional).
 
 ## Eval interpreter (magician)
 

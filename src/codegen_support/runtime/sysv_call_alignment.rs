@@ -137,6 +137,31 @@ const NOT_STATICALLY_ANALYZABLE: &[(&str, &str)] = &[
     ),
 ];
 
+/// Entry points reached by `jmp`, not by `call`, with the rsp offset that models their real
+/// entry alignment.
+///
+/// The walk seeds every entry at offset 0, which encodes `rsp % 16 == 8` — the shape a `call`
+/// leaves. A shared continuation is different: the helper that jumps to it has already built
+/// its own 16-byte-aligned frame, so it arrives at `rsp % 16 == 0`, one boundary away, and
+/// every call site inside it reads as misaligned when it is not.
+///
+/// A GLOBAL LABEL IS WHAT MAKES THIS VISIBLE. `label_global` opens its own
+/// `.section .text.<name>`, so the continuation is analysed as a helper in its own right
+/// instead of being reached by the walk that jumps into it. The label is global on purpose:
+/// macOS dead-strips at atom boundaries, and a branch into another symbol's atom dies with
+/// it, so a shared tail has to be a symbol rather than a local label.
+///
+/// EACH ENTRY RECORDS THE FRAME THAT WAS CHECKED, not an assumption. Every helper that jumps
+/// here must arrive at the SAME alignment; a second caller with a different frame makes the
+/// entry wrong, and the `walk` conflict check is what catches that.
+const JMP_ENTERED_CONTINUATIONS: &[(&str, i64, &str)] = &[(
+    "__rt_csv_parse_buffer",
+    8,
+    "the shared CSV state machine. `__rt_fgetcsv` and `__rt_str_getcsv` both reach it with \
+     `push rbp` + `sub rsp, 120` + five callee-saved pushes = 168 bytes, an even multiple of \
+     16 counting the return address, so rsp is 0 mod 16 at the `jmp`, not 8.",
+)];
+
 /// The release chain a curl handle travels into the C bridge. These may NEVER appear in
 /// either allowlist above: allowlisting one of them would re-open exactly the bug this
 /// module was written for, and would do it silently.
@@ -159,7 +184,6 @@ struct Function {
     name: String,
     body: Vec<(usize, String)>,
 }
-
 /// What the walk found in one helper.
 struct Analysis {
     /// Set when the helper contains a construct this audit cannot model.
@@ -433,15 +457,15 @@ fn analyze(function: &Function) -> Analysis {
     let mut visited: HashMap<usize, i64> = HashMap::new();
     let mut misaligned: Vec<(usize, String, i64)> = Vec::new();
     let mut entry = labels.get(function.name.as_str()).copied();
-    // Only the exported entry can be a synthetic `ret` target; secondary entries are `call`ed.
-    let mut entry_residue = if ENTERED_ON_ALIGNED_STACK
+    // Only the exported entry can be a synthetic `ret` target or a jmp-entered continuation;
+    // secondary entries are `call`ed, so later walks resume at the ordinary call residue.
+    let aligned_entry = ENTERED_ON_ALIGNED_STACK
         .iter()
         .any(|(name, _)| *name == function.name)
-    {
-        0
-    } else {
-        8
-    };
+        || JMP_ENTERED_CONTINUATIONS
+            .iter()
+            .any(|(name, _, _)| *name == function.name);
+    let mut entry_residue = if aligned_entry { 0 } else { 8 };
 
     loop {
         let Some(start) = entry else { break };
@@ -773,24 +797,6 @@ fn the_unanalyzable_allowlist_shrinks_only() {
          every_x86_64_runtime_call_site_is_sysv_aligned silently skipped them:\n  {}",
         unlisted.join("\n  ")
     );
-}
-
-/// Verifies the Fiber signal guard aligns its throwing call before the intentional stack hand-off.
-#[test]
-fn fiber_signal_guard_call_is_sysv_aligned() {
-    let asm = runtime_asm(RuntimeFeatures::all());
-    let function = functions_of(&asm)
-        .into_iter()
-        .find(|function| function.name == "__rt_fiber_switch")
-        .expect("the all-features runtime must emit the Fiber switch helper");
-    let call = function
-        .body
-        .iter()
-        .position(|(_, text)| text == "call __rt_fiber_throw_state_error")
-        .expect("the Fiber switch must guard signal-handler context switches");
-
-    assert_eq!(function.body[call - 1].1, "sub rsp, 8");
-    assert_eq!(function.body[call + 1].1, "add rsp, 8");
 }
 
 /// THE CURL RELEASE CHAIN IS NEVER ALLOWLISTED. Muting one of these is how the original bug

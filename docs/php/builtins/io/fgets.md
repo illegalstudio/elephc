@@ -6,13 +6,14 @@ description: "Gets line from file pointer."
 ## fgets()
 
 ```php
-function fgets(resource $stream): mixed
+function fgets(resource $stream, mixed $length = null): mixed
 ```
 
 Gets line from file pointer.
 
 **Parameters**:
 - `$stream` (`resource`)
+- `$length` (`mixed`), default `null`, optional
 
 **Returns**: `mixed`
 

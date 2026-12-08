@@ -76,6 +76,8 @@ use super::*;
             RuntimeFeatures { mbregex: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { mbstring_mime: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { phar_archive: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { phar_bridge: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { compress_wrappers: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { descriptor_invoker: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { eval_bridge: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { eval_scope: true, ..RuntimeFeatures::none() },
