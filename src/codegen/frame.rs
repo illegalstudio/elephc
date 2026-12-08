@@ -16,6 +16,8 @@
 //!   of register-neutral instructions, so the unwinder, frame cleanup callbacks, generator
 //!   wrappers and native hosts that keep state in it across PHP calls get it back intact.
 //! - Web handlers preserve every host callee-saved register before request reset can run.
+//! - The CLI and `--web` process entries select PHP's startup `LC_CTYPE` (`C.UTF-8`, else
+//!   `C`) before any PHP code runs; library entries leave the host's locale alone.
 
 use std::collections::{HashMap, HashSet};
 
@@ -486,6 +488,8 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     // is never guarded — it is the root of every call chain and runs before the floor exists.
     stack_guard::emit_stack_limit_init_call(ctx.emitter);
     crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
+    // php_module_startup() selects C.UTF-8 for LC_CTYPE before any script runs.
+    crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
     if module_uses_gc_timing(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_gc_request_start");
     }
@@ -1321,6 +1325,8 @@ pub(super) fn emit_web_entry_stub(
     ctx.emitter.comment("enable web heap-guard flag");
     abi::emit_enable_web_heap_guard_flag(ctx.emitter);
     crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
+    // Once in the master, like php_module_startup(): every forked worker inherits it.
+    crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
     // `--heap-debug` turns on its validation the same way: once, here in the master, so every
     // forked worker inherits it. `emit_main_prologue` does this for a CLI program, but a `--web`
     // build never runs that prologue, so the flag stayed 0 and `--heap-debug` did nothing.

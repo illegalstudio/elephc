@@ -251,7 +251,8 @@ mod tests {
         // +4: `metaphone`, `hebrev`, `convert_uuencode`, `convert_uudecode`.
         // +1: `strcoll`, which calls libc's function.
         // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
-        assert_eq!(contracts().len(), 1921 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +2: `escapeshellarg` and `escapeshellcmd`, which classify bytes with libc `mblen()`.
+        assert_eq!(contracts().len(), 1923 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

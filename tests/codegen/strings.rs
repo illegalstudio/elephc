@@ -42,6 +42,8 @@ mod encoding;
 mod ctype;
 #[path = "strings/setlocale.rs"]
 mod setlocale;
+#[path = "strings/escapeshell.rs"]
+mod escapeshell;
 #[path = "strings/inet.rs"]
 mod inet;
 #[path = "strings/iconv.rs"]

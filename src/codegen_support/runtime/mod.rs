@@ -118,6 +118,11 @@ pub(crate) use arrays::heap_live_bases::emit_reset as emit_heap_live_bases_reset
 /// The call-stack overflow guard's shared symbol name. Codegen's prologue check and the
 /// runtime emitter must name the same `.comm` word or the guard silently never fires.
 pub(crate) use system::STACK_LIMIT_SYMBOL;
+/// PHP's startup `LC_CTYPE` (`__rt_startup_locale`), selected once by each process entry.
+pub(crate) use system::emit_startup_locale_call;
+/// What `__rt_escapeshellarg` / `__rt_escapeshellcmd` report, and the cached
+/// `sysconf(_SC_ARG_MAX)` their `ValueError` messages quote.
+pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
 /// Emit full runtime helpers (orchestrates all runtime sections).
 pub(crate) use fibers::{
     FIBER_CALLABLE_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,

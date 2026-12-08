@@ -89,7 +89,7 @@ pub(crate) use search::{
     lower_substr_replace,
 };
 pub(crate) use standard::{
-    lower_convert_uudecode, lower_htmlspecialchars_decode, lower_levenshtein, lower_str_shuffle,
+    lower_convert_uudecode, lower_escapeshell, lower_htmlspecialchars_decode, lower_levenshtein, lower_str_shuffle,
     lower_similar_text, lower_str_step, lower_string_with_limit, lower_strcoll, lower_strnatcmp, lower_get_html_translation_table, lower_strtok, lower_unpack,
     lower_version_compare,
 };

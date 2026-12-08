@@ -32,6 +32,16 @@ sidebar:
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
 | `system()` | `system($command): string` | Execute, output to stdout |
 | `passthru()` | `passthru($command): void` | Execute, pass raw output |
+| `escapeshellarg()` | `escapeshellarg(string $arg): string` | Wrap a string in single quotes so the shell reads it as one argument, writing each `'` as `'\''` |
+| `escapeshellcmd()` | `escapeshellcmd(string $command): string` | Backslash the shell metacharacters of a command line; a quote keeps its backslash unless a matching quote follows it |
+
+`escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
+active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte
+that starts no valid character is dropped. A compiled program starts with PHP's
+`LC_CTYPE=C.UTF-8` (or `C` where the C library has no such locale), so UTF-8 text survives
+and stray bytes such as `"\xFF"` disappear until `setlocale()` selects another locale. Both
+throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
+`ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
 
 ## The environment and the CLI superglobals
 
