@@ -363,6 +363,43 @@ int32_t elephc_pcre2_v1_exec(
     return 0;
 }
 
+/* Reports the name of the last (*MARK:name) verb the most recent match passed, which PHP
+ * exposes as $matches['MARK'].
+ *
+ * Returns zero and writes the name when there is one, and one otherwise, with the outputs
+ * cleared. The caller asks only after a successful exec: pcre2_get_mark() also reports a
+ * mark passed on the way to a failed match, which PHP does not surface.
+ *
+ * The name is NUL-terminated inside the compiled pattern, so it stays valid until
+ * elephc_pcre2_v1_free(). Its length stops at the first NUL, like php-src's
+ * add_assoc_string(). */
+int32_t elephc_pcre2_v1_last_mark(
+    void *opaque_handle,
+    const char **mark_out,
+    uint64_t *mark_len_out
+) {
+    elephc_pcre2_v1_handle *handle = (elephc_pcre2_v1_handle *)opaque_handle;
+    PCRE2_SPTR mark;
+
+    if (mark_out != NULL) {
+        *mark_out = NULL;
+    }
+    if (mark_len_out != NULL) {
+        *mark_len_out = 0;
+    }
+    if (handle == NULL || mark_out == NULL || mark_len_out == NULL
+        || handle->regex.re_match_data == NULL) {
+        return 1;
+    }
+    mark = pcre2_get_mark((pcre2_match_data *)handle->regex.re_match_data);
+    if (mark == NULL) {
+        return 1;
+    }
+    *mark_out = (const char *)mark;
+    *mark_len_out = (uint64_t)strlen((const char *)mark);
+    return 0;
+}
+
 void elephc_pcre2_v1_free(void *opaque_handle) {
     elephc_pcre2_v1_handle *handle = (elephc_pcre2_v1_handle *)opaque_handle;
     if (handle == NULL) {
