@@ -3735,8 +3735,13 @@ fn emit_class_callable_methods(out: &mut String, class_name: &str, class_info: &
 /// Emits the static-callable method table for ReflectionMethod support on static methods.
 /// For each class with public static methods, emits class-name and method-name labels,
 /// then builds an entries table of (class_name_ptr, class_name_len, method_name_ptr, method_name_len).
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`) also lists its methods
+/// under that name, so `is_callable([$name, 'm'])` holds for the written name of a PHPDoc
+/// template.
 fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String, &ClassInfo)]) {
     let mut entries = Vec::new();
+    let mut aliases = Vec::new();
     for (class_name, class_info) in sorted_classes {
         let mut public_static_methods: Vec<&String> = class_info
             .static_methods
@@ -3766,17 +3771,33 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
                 escaped_ascii(method_name)
             ));
             entries.push((class_info.class_id, class_name.as_str(), method_name.as_str()));
+            if let Some(php_name) = class_info.php_name.as_ref().filter(|_| class_info.owns_php_name) {
+                aliases.push((class_info.class_id, php_name.as_str(), method_name.as_str()));
+            }
+        }
+        if let Some(php_name) = class_info.php_name.as_ref().filter(|_| class_info.owns_php_name) {
+            out.push_str(&format!(
+                ".globl _class_callable_static_php_name_{0}\n_class_callable_static_php_name_{0}:\n    .ascii \"{1}\"\n",
+                class_info.class_id,
+                escaped_ascii(php_name)
+            ));
         }
     }
 
     out.push_str(".p2align 3\n");
     out.push_str(".globl _class_callable_static_method_count\n_class_callable_static_method_count:\n");
-    out.push_str(&format!("    .quad {}\n", entries.len()));
+    out.push_str(&format!("    .quad {}\n", entries.len() + aliases.len()));
     out.push_str(".globl _class_callable_static_method_table\n_class_callable_static_method_table:\n");
-    for (class_id, class_name, method_name) in entries {
+    let rows = entries
+        .into_iter()
+        .map(|(class_id, class_name, method_name)| ("class_name", class_id, class_name, method_name))
+        .chain(aliases.into_iter().map(|(class_id, php_name, method_name)| {
+            ("php_name", class_id, php_name, method_name)
+        }));
+    for (label_kind, class_id, class_name, method_name) in rows {
         out.push_str(&format!(
-            "    .quad _class_callable_static_class_name_{}\n",
-            class_id
+            "    .quad _class_callable_static_{}_{}\n",
+            label_kind, class_id
         ));
         out.push_str(&format!("    .quad {}\n", class_name.len()));
         out.push_str(&format!(

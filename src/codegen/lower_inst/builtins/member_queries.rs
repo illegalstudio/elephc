@@ -568,10 +568,7 @@ pub(in crate::codegen::lower_inst) fn static_method_string_is_callable(
     class_name: &str,
     method_name: &str,
 ) -> bool {
-    let class_key = php_symbol_key(class_name.trim_start_matches('\\'));
-    let Some((_, class_info)) = ctx.module.class_infos.iter().find(|(candidate, _)| {
-        php_symbol_key(candidate.trim_start_matches('\\')) == class_key
-    }) else {
+    let Some((_, class_info)) = lookup_class_info(ctx, class_name) else {
         return false;
     };
     let method_key = php_symbol_key(method_name);

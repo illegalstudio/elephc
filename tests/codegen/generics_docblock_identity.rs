@@ -135,6 +135,32 @@ echo get_class(Box::make()), "|", get_class($copy), ":", strtoupper($copy->get()
     );
 }
 
+/// Callable arrays and `Class::method` strings that name the template select the owner's static
+/// method, written literally or built from `get_class()` at run time.
+#[test]
+fn test_docblock_template_name_in_static_callables() {
+    let source = r#"<?php
+/** @template T */
+class Box {
+    public static function make(): string { return "ok"; }
+}
+function unused(Box $b): void {}
+$name = get_class(new Box());
+var_export([
+    is_callable(['Box', 'make']),
+    is_callable([$name, 'make']),
+    is_callable('Box::make'),
+    is_callable($name . '::make'),
+]);
+echo "\n", call_user_func(['Box', 'make']), call_user_func([$name, 'make']),
+    call_user_func($name . '::make'), "\n";
+"#;
+    assert_eq!(
+        compile_cli_file_and_run_with_flags(source, &[]),
+        "array (\n  0 => true,\n  1 => true,\n  2 => true,\n  3 => true,\n)\nokokok\n"
+    );
+}
+
 /// A sole instantiation answers runtime lookups of the written name, so a serialized object
 /// still round-trips when the program never builds the bare reading.
 #[test]

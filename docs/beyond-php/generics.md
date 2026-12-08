@@ -1195,12 +1195,15 @@ echo get_class($number), '|', $text::class, '|', var_export(get_class($number) =
 written name. Storage, static properties and dispatch stay per instantiation, and
 `--report-generics` still lists each one. Native `class Box<T>` keeps its instantiated names.
 
-A lookup by the written name (`new $name()`, `unserialize()`, `class_exists('Box')`) resolves to
-the instantiation a bare `Box` mention reads as (`Box<mixed>` here, or the bound, default or
-native hint each parameter falls back to). When the program never builds that one but builds
-exactly one other instantiation, the lookup resolves to that instead. With several
-instantiations and no bare one, the written name does not resolve by name, and
-`class_exists('Box')` is `false`. Reflection does not follow this rule yet.
+A lookup by the written name resolves to the instantiation a bare `Box` mention reads as
+(`Box<mixed>` here, or the bound, default or native hint each parameter falls back to). That
+covers `new $name()`, `unserialize()`, `class_exists('Box')`, `method_exists()`,
+`get_class_methods()`, `$name::make()`, `is_callable()` and callable arrays such as
+`['Box', 'make']` or `[$name, 'make']`. When the program never builds that instantiation but
+builds exactly one other, the lookup resolves to that instead. With several instantiations and
+no bare one, the written name does not resolve by name, and `class_exists('Box')` is `false`.
+Reflection does not follow this rule yet, and a literal `'Box::make'` string callback is still
+rejected at compile time; a `'Box::make'` string built at run time resolves.
 
 Rules that keep an existing codebase safe:
 
