@@ -107,7 +107,11 @@ fn build_status_array<V: RuntimeValueOps>(
     let owners = StagedRuntimeOwners::default();
     with_runtime_owners(&(&array, &owners), || {
         let built = build(&array, &owners, values);
-        let cleanup = owners.release_with_policy(CleanupErrorPolicy::Last, |cell| values.release(cell));
+        let cleanup = owners.release_with_policy(
+            elephc_memoir::runtime_owners::ReleaseOrder::Forward,
+            CleanupErrorPolicy::Last,
+            |cell| values.release(cell),
+        );
         array.finish(cleanup.and(built), |cell| values.release(cell))
     })
 }

@@ -46,7 +46,7 @@ pub(in crate::interpreter) fn update(
             output.replace(Some(result));
             Ok(())
         })();
-        let cleanup = owners.take_all().release(
+        let cleanup = owners.release_with_policy(
             ReleaseOrder::Reverse,
             CleanupErrorPolicy::First,
             |owner| values.release(owner),

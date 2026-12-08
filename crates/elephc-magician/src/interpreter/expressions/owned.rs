@@ -40,7 +40,7 @@ pub(in crate::interpreter) fn eval_output_value(
             if value != original { owners.stage(value); }
             values.echo(value)
         })();
-        let cleanup = owners.take_all().release(
+        let cleanup = owners.release_with_policy(
             ReleaseOrder::Reverse,
             CleanupErrorPolicy::Last,
             |value| eval_release_value(context, values, value),
@@ -147,7 +147,7 @@ fn eval_owned_read<V: RuntimeValueOps>(
             output.replace(Some(value));
             Ok(())
         });
-        let cleanup = owners.take_all().release(
+        let cleanup = owners.release_with_policy(
             ReleaseOrder::Reverse,
             CleanupErrorPolicy::Last,
             |value| eval_release_value(context, values, value),

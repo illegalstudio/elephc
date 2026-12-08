@@ -424,14 +424,15 @@ pub(super) fn eval_reflection_object_dynamic_property_array_result(
         return Ok(result);
     }
     let mut result = EvalArrayBuilder::from_owned(values, result);
-    let Some(object) = eval_reflection_object_reflected_object(reflection_object, context, result.values())?
-    else {
-        return Ok(result.finish());
-    };
-    let property_names =
-        eval_reflection_object_dynamic_property_names(object, reflected_name, context, result.values());
-    result.values().release(object)?;
-    let property_names = property_names?;
+    let property_names = result.with_values(|values| {
+        let Some(object) = eval_reflection_object_reflected_object(reflection_object, context, values)?
+        else {
+            return Ok(Vec::new());
+        };
+        let names = eval_reflection_object_dynamic_property_names(object, reflected_name, context, values);
+        values.release(object)?;
+        names
+    })?;
     for name in property_names {
         let member = eval_reflection_dynamic_property_metadata(reflected_name);
         if !eval_reflection_member_matches_filter(&member, filter) {

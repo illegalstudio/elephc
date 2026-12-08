@@ -752,6 +752,13 @@ fn owned_cells_except(
     cells
 }
 
+impl RuntimeOwners for ElephcEvalScope {
+    /// Publishes the live scope leases while the current Fiber is suspended.
+    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut crate::value::RuntimeCell)) {
+        self.visit_owned_cell_slots(visit);
+    }
+}
+
 impl Default for ElephcEvalScope {
     /// Creates the default empty materialized activation scope.
     fn default() -> Self {
