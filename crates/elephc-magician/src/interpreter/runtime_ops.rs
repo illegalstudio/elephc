@@ -934,6 +934,8 @@ pub trait RuntimeValueOps {
     fn php_object_handle(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
 
     /// Returns the object identity that would be freed by releasing this owned cell, if any.
+    ///
+    /// The query only inspects the current cell and owner counts. It cannot run PHP or collect.
     fn final_object_identity_for_release(
         &mut self,
         value: RuntimeCellHandle,
