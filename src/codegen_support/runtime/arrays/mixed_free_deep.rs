@@ -63,6 +63,39 @@ mod tests {
         }
     }
 
+    /// Only childless tags reach the frameless heap release on every supported target.
+    #[test]
+    fn childless_mixed_boxes_tail_release_before_the_cleanup_frame() {
+        for name in [
+            "macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64",
+        ] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_mixed_free_deep(&mut emitter, RuntimeFeatures::none());
+            let asm = emitter.output();
+            let (gate, cleanup) = asm.split_once("__rt_mixed_free_deep_with_child:\n").unwrap();
+            let (checks, release) = gate.split_once("__rt_mixed_free_deep_childless:\n").unwrap();
+            let (string, scalar, null, tail, frame) = match target.arch {
+                Arch::AArch64 => (
+                    "cmp x9, #1\n    b.eq __rt_mixed_free_deep_with_child",
+                    "cmp x9, #3\n    b.ls __rt_mixed_free_deep_childless",
+                    "cmp x9, #8\n    b.ne __rt_mixed_free_deep_with_child",
+                    "b __rt_heap_free", "stp x29, x30",
+                ),
+                Arch::X86_64 => (
+                    "cmp r10, 1\n    je __rt_mixed_free_deep_with_child",
+                    "cmp r10, 3\n    jbe __rt_mixed_free_deep_childless",
+                    "cmp r10, 8\n    jne __rt_mixed_free_deep_with_child",
+                    "jmp __rt_heap_free", "push rbp",
+                ),
+            };
+            assert!(checks.find(string).unwrap() < checks.find(scalar).unwrap(), "{name}");
+            assert!(checks.find(scalar).unwrap() < checks.find(null).unwrap(), "{name}");
+            assert_eq!(release.trim(), tail, "{name}");
+            assert!(cleanup.contains(frame), "{name}");
+        }
+    }
+
     /// The two kind-specific destructor arms appear only for a program whose EIR can produce
     /// that kind, and each one follows its OWN bit.
     ///
