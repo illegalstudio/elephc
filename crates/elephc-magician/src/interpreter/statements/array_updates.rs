@@ -144,17 +144,15 @@ pub(in crate::interpreter) fn eval_release_value(
     values: &mut impl RuntimeValueOps,
     value: RuntimeCellHandle,
 ) -> Result<(), EvalStatus> {
+    let identity = values.final_object_identity_for_release(value.borrowed());
+    let Ok(Some(object)) = identity else {
+        let released = values.release(value);
+        return identity.map(|_| ()).and(released);
+    };
+
     let owner = RuntimeOwnerSlot::new(value);
     with_runtime_owners(&owner, || {
-        let value = owner.borrowed();
-        let destructor = values
-            .final_object_identity_for_release(value)
-            .and_then(|identity| match identity {
-                Some(identity) => {
-                    eval_dynamic_destructor_for_release(identity, value, context, values)
-                }
-                None => Ok(()),
-            });
+        let destructor = eval_dynamic_destructor_for_release(object, owner.borrowed(), context, values);
         // Native release publishes the detached cell through its own Memoir batch. Do not
         // return early: the destructor consumes its receiver lease, not this final owner.
         let released = values.release(owner.take());
