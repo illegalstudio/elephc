@@ -38,15 +38,31 @@
 //!   kind 2 is stamped by the runtime helper `__rt_hash_init` rather than by a lowering,
 //!   so no EIR call names it.
 
-use crate::Emitter;
-use crate::cleanup::Scope;
-use crate::Arch;
-use crate::ValueFeatures;
+use crate::{abi, Arch, Emitter, ValueFeatures, ValueTag, SCALAR_VALUE_TAGS};
 
-const CLEANUP: Scope = Scope { arm: 16, x86: 32 };
 const STREAM_WRAPPER: &str = "__rt_mixed_free_deep_resource_stream_wrapper";
 const DIRECTORY_WRAPPER: &str = "__rt_mixed_free_deep_resource_directory_wrapper";
 const FREE_BOX: &str = "__rt_mixed_free_deep_box";
+
+/// Frees a box with no child storage without setting up a deep cleanup frame.
+fn emit_release_childless_box(emitter: &mut impl Emitter) {
+    let child = "__rt_mixed_free_deep_with_child";
+    let free = "__rt_mixed_free_deep_childless";
+    let (tag, equal, lower_or_equal, not_equal) = match emitter.arch() {
+        Arch::AArch64 => ("x9", "b.eq", "b.ls", "b.ne"),
+        Arch::X86_64 => ("r10", "je", "jbe", "jne"),
+    };
+    abi::emit_load_from_address(emitter, tag, abi::int_result_reg(emitter), 0);
+    crate::emit_compare_value_tag(emitter, tag, ValueTag::STRING);
+    emitter.instruction(&format!("{equal} {child}"));                           // keep retirement of persistent string storage
+    crate::emit_compare_value_tag(emitter, tag, SCALAR_VALUE_TAGS.last());
+    emitter.instruction(&format!("{lower_or_equal} {free}"));                   // numeric and boolean cells own only the box
+    crate::emit_compare_value_tag(emitter, tag, ValueTag::NULL);
+    emitter.instruction(&format!("{not_equal} {child}"));                       // keep deep retirement for other or unknown tags
+    emitter.label(free);
+    abi::emit_jump(emitter, "__rt_heap_free");
+    emitter.label(child);
+}
 
 /// Closes a final-owner descriptor only when it belongs to the userspace wrapper table.
 fn emit_release_wrapper(emitter: &mut impl Emitter, label: &str, close: &str) {
@@ -59,12 +75,12 @@ fn emit_release_wrapper(emitter: &mut impl Emitter, label: &str, close: &str) {
     emitter.emit_load_int_immediate(scratch, limit);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, x10");                                  // reject synthetic handles outside the wrapper table
-            emitter.instruction(&format!("b.hs {FREE_BOX}"));                    // leave other resource kinds to their own cleanup
+            emitter.instruction("cmp x0, x10");                                 // reject synthetic handles outside the wrapper table
+            emitter.instruction(&format!("b.hs {FREE_BOX}"));                   // leave other resource kinds to their own cleanup
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rdi, r10");                                 // reject synthetic handles outside the wrapper table
-            emitter.instruction(&format!("jae {FREE_BOX}"));                     // leave other resource kinds to their own cleanup
+            emitter.instruction("cmp rdi, r10");                                // reject synthetic handles outside the wrapper table
+            emitter.instruction(&format!("jae {FREE_BOX}"));                    // leave other resource kinds to their own cleanup
         }
     }
     super::deep_cleanup::invoke(emitter, close, fd);
@@ -85,6 +101,7 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     emitter.label_global("__rt_mixed_free_deep");
 
     emitter.instruction("cbz x0, __rt_mixed_free_deep_done");                   // skip null mixed cells immediately
+    emit_release_childless_box(emitter);
 
     crate::abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("str x0, [sp, #0]");                                    // save the mixed pointer across child release
@@ -293,7 +310,6 @@ pub fn emit_mixed_free_deep(emitter: &mut impl Emitter, features: ValueFeatures)
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the mixed pointer after child release
 
     emitter.instruction("bl __rt_heap_free");                                   // free the mixed cell storage itself
-    CLEANUP.finish(emitter);
 
     super::deep_cleanup::finish(emitter, "__rt_mixed_free_deep_return");
     emitter.label("__rt_mixed_free_deep_done");
@@ -313,6 +329,7 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     emitter.instruction("test rax, rax");                                       // skip null mixed cells immediately because they do not own heap storage
 
     emitter.instruction("jz __rt_mixed_free_deep_done");                        // null mixed values need no release work
+    emit_release_childless_box(emitter);
 
     crate::abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the mixed pointer across any nested child release helper call
@@ -518,7 +535,6 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Value
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the mixed pointer after the optional child release helper call
 
     emitter.instruction("call __rt_heap_free");                                 // release the mixed box storage itself through the shared x86_64 heap wrapper
-    CLEANUP.finish(emitter);
 
     super::deep_cleanup::finish(emitter, "__rt_mixed_free_deep_return");
     emitter.label("__rt_mixed_free_deep_done");
