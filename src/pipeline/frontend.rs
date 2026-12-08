@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use super::*;
 
 /// Produces the finalized physical AST or reports the same fatal diagnostics as the CLI pipeline.
-pub(super) fn read_and_parse(
+pub(crate) fn read_and_parse(
     filename: &str,
     source_mode: SourceMode,
     defines: &HashSet<String>,

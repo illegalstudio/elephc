@@ -149,7 +149,7 @@ fn compiler_hang_is_a_finding() {
     assert_eq!(saved[0].1, "COMPILER-TIMEOUT");
 }
 
-/// A crash of `elephc check` (the prescreen) is a finding as well.
+/// A crash of `elephc build --check` (the prescreen) is a finding as well.
 #[test]
 fn check_panic_is_a_finding() {
     let fault = "echo \"thread 'main' panicked at src/x.rs:1:1:\" >&2; exit 101";

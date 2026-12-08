@@ -239,9 +239,10 @@ timing labels.
 You do not have to run the whole pipeline. Several flags stop early or dump an
 intermediate artifact:
 
-- [`elephc check` / `--check`](output-and-diagnostics.md#elephc-check-and---check) normally runs the front end
-  only; when `#[Export]` is present it also lowers EIR and runs library and PHP
-  extension call-graph safety without emitting code.
+- [`elephc scan`](scanner.md) runs the full front end plus the type checker and stops
+  with a capability report; the legacy
+  [`--check` / `--emit-ir` analysis modes](output-and-diagnostics.md#elephc-scan-and-the-legacy---check)
+  print the compiler's own lines instead.
 - [`--emit-ir`](output-and-diagnostics.md#--emit-ir) prints EIR (after `ir-opt`) and stops.
 - [`--emit-asm`](output-and-diagnostics.md#--emit-asm) writes assembly and stops before
   runtime-object preparation, native assembly, or linking.

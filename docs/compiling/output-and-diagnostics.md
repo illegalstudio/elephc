@@ -64,23 +64,31 @@ elephc build --emit-ir --no-ir-opt hello.php
 
 See [The EIR Design](../internals/the-ir.md) for how to read the output.
 
-### `elephc check` and `--check`
+### `elephc scan` (and the legacy `--check`)
 
-Runs lexing, parsing, name resolution, and type checking, then reports errors
-and warnings without writing assembly or a binary. When the source contains
-`#[Export]`, it additionally lowers EIR and runs the cdylib call-graph safety
-validator, so `--check` cannot report a false success for a library whose
-export reaches a fatal or opaque path.
+`elephc scan` is the analysis command: it runs lexing, parsing, name resolution, the
+autoload prelude probe, every prelude injection decision, and the full type checker,
+then prints a severity-grouped capability report and exits with a CI threshold code —
+without writing assembly or a binary. See the
+[scanner page](scanner.md) for the report shape. `--emit-ir` and `--emit-asm`
+are analysis modes `scan` refuses (it prints its own report).
 
 ```bash
-elephc check hello.php
-elephc build --check hello.php   # same analysis
+elephc scan hello.php
+elephc scan hello.php --json report.json --fail-on blocking
 ```
 
-`elephc check` is `build` in analysis-only mode: it accepts the same options, and the
-same combinations are refused.
+```bash
+elephc build --check hello.php   # legacy: the compiler's own success line
+```
+
+The legacy `--check` build flag runs the same analysis path and prints `Checked '…'`
+(exit 0) or the first compiler diagnostic (exit 1); it accepts the same options, and the
+same combinations are refused. It is kept for process-level suites until they migrate
+to `elephc scan` and appears in the build reference under Output, marked LEGACY.
 
 `--emit-ir`, `--emit-asm`, and `--check` are mutually exclusive.
+`--json`, `--html` and `--fail-on` are scan options.
 
 ### `--source-map`
 

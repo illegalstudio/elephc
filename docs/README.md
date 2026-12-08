@@ -27,6 +27,7 @@ Everything about driving the compiler: the command-line flags and the full path 
 - [Compiling Overview](compiling/overview.md) — basic invocation, output naming, defaults, and a map of this section
 - [The compilation pipeline](compiling/compilation-pipeline.md) — every phase from source text to binary, in order
 - [CLI reference](compiling/cli-reference.md) — the complete, authoritative list of every flag, value, default, and env override
+- [Scanner: capability report](compiling/scanner.md) — what a program needs from elephc before any build runs: `elephc scan`
 - [Targets and cross-compilation](compiling/targets.md) — the supported target matrix and `--target`
 - [Native dependencies](compiling/native-dependencies.md) — declare, lock, build, cache, diagnose, and explicitly prune curated native packages with `elephc native`
 - [Optimization and codegen controls](compiling/optimization.md) — `--ir-opt` (EIR identity, peephole, and dead-instruction passes), `--regalloc`, `--null-repr`

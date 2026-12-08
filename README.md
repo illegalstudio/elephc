@@ -152,6 +152,17 @@ elephc build hello.lfc
 ./hello
 ```
 
+Before a large build, `elephc scan` reads the same frontend and reports what the build will
+need — managed native packages, capability flags, and the blockers the frontend already
+proves — as findings with source sites, a `--json` sidecar, and CI-friendly exit codes
+(`--fail-on blocking|stub|advisory`):
+
+```bash
+elephc scan myfile.php
+```
+
+See [the scanner report](docs/compiling/scanner.md).
+
 LFC files always expose elephc extensions. In mixed projects, `--strict-php`
 still audits every physical `.php` file while included or autoloaded `.lfc`
 files keep their extension-enabled profile. See

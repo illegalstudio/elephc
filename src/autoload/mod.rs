@@ -120,7 +120,14 @@ fn run_collecting_included_on_compiler_stack(
             let known = collect_declared_functions(&prefix).into_iter()
                 .chain(collect_declared_functions(&program)).collect::<Vec<_>>();
             let (loaded, loaded_includes) =
-                load_autoloaded_file(&canonical, base_dir, defines, &known)?;
+                match load_autoloaded_file(&canonical, base_dir, defines, &known) {
+                    Ok(loaded) => loaded,
+                    Err(error) if crate::scanner::session_active() => {
+                        crate::scanner::record_broken_file(&canonical, &error, &[]);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
             nested_includes.extend(loaded_includes);
             prefix.extend(loaded);
         }
@@ -144,7 +151,14 @@ fn run_collecting_included_on_compiler_stack(
                 let canonical = path.canonicalize().unwrap_or(path);
                 if included.insert(canonical.clone()) {
                     let (loaded, loaded_includes) =
-                        load_autoloaded_file(&canonical, base_dir, defines, &known_functions)?;
+                        match load_autoloaded_file(&canonical, base_dir, defines, &known_functions) {
+                            Ok(loaded) => loaded,
+                            Err(error) if crate::scanner::session_active() => {
+                                crate::scanner::record_broken_file(&canonical, &error, &[]);
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
                     nested_includes.extend(loaded_includes);
                     insertions.push((stmt_idx, loaded));
                 }

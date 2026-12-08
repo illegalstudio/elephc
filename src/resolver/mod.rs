@@ -174,17 +174,15 @@ fn resolve_collecting_includes_with_defines_inner(
         return Ok((resolved, included_files));
     }
 
-    let prelude_span = discovery
-        .declarations
-        .first()
-        .map(|stmt| stmt.span)
-        .unwrap_or_else(Span::dummy);
+    // The prelude wrapper is synthetic. Borrowing the first declaration's span would make
+    // the wrapper look like it came from that declaration's file, so a file with a broken
+    // include could take the whole prelude (and every healthy file's declarations) with it.
     let mut resolved_with_prelude = vec![Stmt::new(
         StmtKind::NamespaceBlock {
             name: None,
             body: discovery.declarations,
         },
-        prelude_span,
+        Span::dummy(),
     )];
     resolved_with_prelude.extend(resolved);
     Ok((resolved_with_prelude, included_files))
