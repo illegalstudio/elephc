@@ -46,6 +46,7 @@ mod mktime;
 mod pcre_to_posix;
 mod pcntl;
 mod pcntl_data;
+mod preg_mark;
 mod preg_match;
 mod preg_match_all;
 mod preg_match_all_capture;
@@ -117,6 +118,7 @@ pub(crate) use pcntl::{
     emit_pcntl_rusage_array, emit_pcntl_siginfo_array, emit_pcntl_signal_dispatch,
 };
 pub(crate) use pcntl_data::emit_pcntl_data;
+pub(crate) use preg_mark::{emit_preg_capture_mark, emit_preg_mark_data};
 pub(crate) use preg_match::emit_preg_match;
 pub(crate) use preg_match_all::emit_preg_match_all;
 pub(crate) use preg_replace::emit_preg_replace;

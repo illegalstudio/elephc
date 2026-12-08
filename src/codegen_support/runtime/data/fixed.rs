@@ -1834,6 +1834,9 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _locale_utf8_name\n_locale_utf8_name:\n    .asciz \"C.UTF-8\"\n");
     out.push_str(".globl _locale_env_name\n_locale_env_name:\n    .asciz \"\"\n");
     out.push_str(&system::emit_json_data());
+    if features.regex {
+        out.push_str(&system::emit_preg_mark_data());
+    }
     out.push_str(&system::emit_preg_error_data());
     out.push_str(&system::emit_date_data());
     out.push_str(&system::emit_strtotime_data());
