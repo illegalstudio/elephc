@@ -7,6 +7,7 @@
 //! Key details:
 //! - Includes the APM fixed-data slots from main 8fd1043dbe.
 //! - The current baseline includes reviewed value-ownership fixes rebased through main 3faa35c4d9.
+//! - Childless mixed cells are released directly without a deep cleanup frame.
 //! - All supported targets cover independent emission flags and optional memory features.
 //! - Fixed-data bytes and dead-strip label bookkeeping participate in each fingerprint.
 
@@ -40,7 +41,7 @@ fn memoir_values_and_memory_data_preserve_assembly() {
         }
     }
     assert_eq!(actual.join("\n"), include_str!("memoir_values_baseline.txt").trim(),
-        "value helpers or fixed runtime data changed during extraction");
+        "value helpers or fixed runtime data changed against the reviewed baseline");
 }
 
 /// Emits the complete moved value-helper inventory through the real compiler adapter.
