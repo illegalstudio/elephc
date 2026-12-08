@@ -68,20 +68,30 @@ pub(in crate::interpreter) fn scope_entry(
     scope: &ElephcEvalScope,
     name: &str,
 ) -> Option<ScopeEntry> {
+    read_scope_binding(context, scope, name, ElephcEvalScope::entry)
+}
+
+/// Resolves the local or global binding before reading its value or metadata.
+fn read_scope_binding<R>(
+    context: &ElephcEvalContext,
+    scope: &ElephcEvalScope,
+    name: &str,
+    read: impl FnOnce(&ElephcEvalScope, &str) -> Option<R>,
+) -> Option<R> {
     let Some(global_name) = eval_global_target(context, scope, name) else {
-        return scope.entry(name);
+        return read(scope, name);
     };
     let Some(global_scope) = context.global_scope_ptr() else {
-        return scope.entry(name);
+        return read(scope, name);
     };
     let current_scope = scope as *const ElephcEvalScope as *mut ElephcEvalScope;
     if global_scope == current_scope {
-        return scope.entry(global_name);
+        return read(scope, global_name);
     }
     unsafe {
         global_scope
             .as_ref()
-            .and_then(|scope| scope.entry(global_name))
+            .and_then(|scope| read(scope, global_name))
     }
 }
 
@@ -91,10 +101,7 @@ pub(in crate::interpreter) fn visible_scope_cell(
     scope: &ElephcEvalScope,
     name: &str,
 ) -> Option<RuntimeCellHandle> {
-    scope_entry(context, scope, name)
-        .filter(|entry| entry.flags().is_visible())
-        .map(ScopeEntry::cell)
-        .map(RuntimeCellHandle::borrowed)
+    read_scope_binding(context, scope, name, ElephcEvalScope::visible_cell)
 }
 
 /// Validates a variable write and consumes owned input on rejection, following global aliases.
@@ -414,15 +421,13 @@ pub(in crate::interpreter) fn finish_activation_scope(
 
 /// Retires every displaced scope owner while exposing the remaining leases to the collector.
 pub(in crate::interpreter) fn retire_replaced_scope_cells(
-    replaced: impl IntoIterator<Item = RuntimeCellHandle>,
+    replaced: impl Into<elephc_memoir::runtime_owners::RuntimeOwnerBatch>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    use elephc_memoir::runtime_owners::{
-        CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch,
-    };
+    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};
     retire_eval_owner_batch(
-        RuntimeOwnerBatch::new(replaced),
+        replaced.into(),
         ReleaseOrder::Forward,
         CleanupErrorPolicy::First,
         context,
@@ -440,11 +445,12 @@ pub(in crate::interpreter) fn retire_eval_owner_batch(
 ) -> Result<(), EvalStatus> {
     use crate::runtime_hooks::owner_frames::with_runtime_owners;
 
-    with_runtime_owners(&owners, || {
-        owners.release(order, errors, |cell| {
-            eval_release_value(context, values, cell)
-        })
-    })
+    let release = |cell| eval_release_value(context, values, cell);
+    // The release roots its own cell after detachment. Only other slots need this frame.
+    if owners.len() <= 1 {
+        return owners.release(order, errors, release);
+    }
+    with_runtime_owners(&owners, || owners.release(order, errors, release))
 }
 
 /// Retires a detached batch before transferring a rooted operation result.
