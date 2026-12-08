@@ -1511,19 +1511,21 @@ Every parsed hash entry is inserted through `__rt_unser_store_entry` instead of 
 ### Regex routines
 
 **Files:** `system/preg_strip.rs`, `system/pcre_to_posix.rs`,
-`system/mb_ereg_match.rs`, `system/preg_match.rs`,
+`system/mb_ereg_match.rs`, `system/preg_match.rs`, `system/preg_mark.rs`,
 `system/preg_match_all.rs`, `system/preg_match_all_capture.rs`,
 `system/preg_replace.rs`, `system/preg_replace_callback.rs`,
 `system/preg_split.rs`; the embedded shim
 source is `src/native_deps/recipes/pcre2_shim.c`.
 
 Generated runtime assembly calls only the versioned
-`elephc_pcre2_v1_compile`, `elephc_pcre2_v1_exec`, and
+`elephc_pcre2_v1_compile`, `elephc_pcre2_v1_exec`, `elephc_pcre2_v1_last_mark`, and
 `elephc_pcre2_v1_free` ABI. The Elephc-owned C shim uses PCRE2's POSIX wrapper
 internally, but no `regex_t`, `regmatch_t`, `regoff_t`, or other PCRE2-owned
 layout crosses the boundary. `compile` returns an opaque handle and slot count;
 `exec` writes fixed 16-byte `[start, end]` signed-64-bit pairs, initializing
-unmatched and surplus slots to `[-1, -1]`.
+unmatched and surplus slots to `[-1, -1]`. `last_mark` returns the name of the
+last `(*MARK:name)` verb on the matching path of the latest successful `exec`, as
+a pointer into the compiled pattern that stays valid until `free`.
 
 `__rt_preg_strip` parses PHP delimiters the way php-src does (leading whitespace,
 bracket pairs with nesting, the first unescaped closer) and maps the modifiers
@@ -1558,6 +1560,7 @@ maps the stored `_preg_last_error` code to PHP's message table.
 |---|---|---|---|
 | `__rt_preg_match` | Test if a regex matches the subject string. Compiles the pattern, executes once, frees. The removed `/e` modifier and a failed compile return the failure sentinel before a match result is produced | pattern + subject strings | `x0`/`rax` = 1 (match), 0 (no match), or -1 (PHP `false`) |
 | `__rt_preg_match_capture` | Test once and materialize PHP's optional `$matches` array from the shim-reported slot count and fixed offset pairs, omitting trailing unmatched captures while keeping interior unmatched captures as empty strings. `/e` is rejected before compilation. The -1 path still returns a fresh empty array so the caller can release it without storing it | pattern + subject strings | `x0`/`rax` = 1, 0, or -1; `x1`/`rdx` = matches array pointer |
+| `__rt_preg_capture_mark` | Add PHP's `MARK` entry to the finished row of a boxed `preg_match()` capture. Asks the shim for the last mark of the match; when there is one, rebuilds the packed `array<mixed>` row as hash storage with `__rt_array_to_hash` (numbered groups keep their integer keys), releases the row, and inserts `MARK` last as a boxed Mixed string. Without a mark the row is returned unchanged. Called by the single-match mode of `__rt_preg_match_all_capture` before it frees the regex, which owns the name. The typed `array<string>` helper never calls it: the checker selects the boxed form for every pattern that may report a mark | `x0`/`rdi` = live regex handle, `x1`/`rsi` = owned matches row | `x0`/`rax` = owned matches array or hash |
 | `__rt_preg_match_all` | Count all non-overlapping matches by repeatedly executing the regex with advancing offsets | pattern + subject strings | `x0` = match count |
 | `__rt_preg_match_all_capture` | Fill `preg_match_all()`'s by-reference `$matches` for numbered groups. `PREG_PATTERN_ORDER` uses `$matches[group][match]`, `PREG_SET_ORDER` uses `$matches[match][group]`, `PREG_OFFSET_CAPTURE` boxes `[value, offset]`, and `PREG_UNMATCHED_AS_NULL` uses null (offset `-1` with offset capture). Unsupported extra flag bits, or both order bits at once, return count 0 and `[]` | pattern + subject strings + flags | `x0`/`rax` = match count, `x1`/`rdx` = matches array |
 | `__rt_preg_replace` | Replace all regex matches with a replacement string. Builds the result incrementally in the concat buffer and expands `$0`..`$99` / `\0`..`\99` from the PCRE2 capture vector. Every exec searches the whole subject with `REG_STARTEND`, and later ones use the shim's global continuation, so empty matches and the subject end behave like php-src | pattern + replacement + subject | `x1`/`x2` = result string |

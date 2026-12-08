@@ -68,6 +68,7 @@ mod codegen {
     mod uri_php_src;
     mod uri;
     mod preg_match_window;
+    mod preg_match_mark;
     mod serialize;
     mod random;
     mod sodium;
