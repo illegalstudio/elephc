@@ -21,9 +21,7 @@ pub(in crate::interpreter) fn execute_static_var_stmt(
 ) -> Result<(), EvalStatus> {
     let Some(function_name) = context.current_function().map(str::to_string) else {
         let value = eval_expr(init, context, scope, values)?;
-        let replaced = scope
-            .set(name.to_string(), value, ScopeCellOwnership::Owned)
-            .into_iter();
+        let replaced = scope.set(name.to_string(), value, ScopeCellOwnership::Owned);
         crate::interpreter::scope_cells::retire_replaced_scope_cells(
             replaced, context, values,
         )?;
@@ -39,9 +37,7 @@ pub(in crate::interpreter) fn execute_static_var_stmt(
         let _ = context.set_static_local(function_name.clone(), name.to_string(), value);
         value
     };
-    let replaced = scope
-        .set(name.to_string(), value, ScopeCellOwnership::Borrowed)
-        .into_iter();
+    let replaced = scope.set(name.to_string(), value, ScopeCellOwnership::Borrowed);
     crate::interpreter::scope_cells::retire_replaced_scope_cells(
         replaced, context, values,
     )?;
