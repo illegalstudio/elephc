@@ -83,6 +83,9 @@ pub(crate) fn emit_runtime_data_fixed(
     elephc_memoir::data::append_string_scratch_storage(&mut out, heap_size, &target);
 
     out.push_str(&comm_directive(super::WEB_STREAM_CLOSE_SLOT, 8, target));
+    if features.process_resource {
+        elephc_memoir::values::mixed_free_deep::PROC_RELEASE.append(&mut out, &target);
+    }
     // User boundary code reads this value from its linked runtime, including cached objects.
     elephc_memoir::data::append_string_scratch_capacity(&mut out, heap_size);
 
@@ -1699,6 +1702,9 @@ pub(crate) fn emit_runtime_data_fixed(
         }
     }
     out.push_str(".globl _resource_type_stream_filter\n_resource_type_stream_filter:\n    .ascii \"stream filter\"\n");
+    if features.process_resource {
+        out.push_str(".globl _resource_type_process\n_resource_type_process:\n    .ascii \"process\"\n");
+    }
     out.push_str(".globl _resource_type_unknown\n_resource_type_unknown:\n    .ascii \"Unknown\"\n");
     out.push_str(".globl _fmt_g\n_fmt_g:\n    .asciz \"%.14G\"\n");
     out.push_str(".globl _fmt_star_e\n_fmt_star_e:\n    .asciz \"%.*e\"\n");
@@ -1883,6 +1889,24 @@ fn emit_builtin_callable_data(target: Target) -> String {
         out.push_str(&format!("    .quad {}\n", name.len()));
     }
     out
+}
+
+/// Emits the fixed runtime data covered by the memory assembly fingerprints.
+///
+/// The compiler's callable catalogue changes when builtins are added or Cargo features
+/// change. Its placement in this data section is independent of Memoir's storage.
+#[cfg(test)]
+pub(crate) fn emit_fixed_data_for_memory_fingerprint(
+    heap_size: usize,
+    target: Target,
+    php_version: PhpVersion,
+    features: crate::codegen_support::RuntimeFeatures,
+) -> String {
+    let mut fixed = emit_runtime_data_fixed(heap_size, target, php_version, features);
+    let callable_data = emit_builtin_callable_data(target);
+    let start = fixed.find(&callable_data).expect("fixed data contains the callable table");
+    fixed.replace_range(start..start + callable_data.len(), "");
+    fixed
 }
 
 /// Emit the `php_uname_mode_len_msg` and `php_uname_mode_value_msg`

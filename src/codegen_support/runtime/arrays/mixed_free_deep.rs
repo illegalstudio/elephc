@@ -28,6 +28,7 @@ mod tests {
         compare: &'static str,
         popen_branch: &'static str,
         dir_branch: &'static str,
+        process_branch: &'static str,
     }
 
     const LADDERS: &[LadderShapes] = &[
@@ -37,6 +38,7 @@ mod tests {
             compare: "cmp x9, #",
             popen_branch: "b.eq __rt_mixed_free_deep_resource_popen\n",
             dir_branch: "b.eq __rt_mixed_free_deep_resource_dir\n",
+            process_branch: "b.eq __rt_mixed_free_deep_resource_proc\n",
         },
         LadderShapes {
             platform: Platform::Linux,
@@ -44,6 +46,7 @@ mod tests {
             compare: "cmp r9, ",
             popen_branch: "je __rt_mixed_free_deep_resource_popen\n",
             dir_branch: "je __rt_mixed_free_deep_resource_dir\n",
+            process_branch: "je __rt_mixed_free_deep_resource_proc\n",
         },
     ];
 
@@ -200,7 +203,7 @@ mod tests {
 
     /// The ladder tests the SAME number the lowering stamps.
     ///
-    /// `RuntimeFnId::resource_cleanup_kind` is the one authority: the lowering stamps `stamp()`
+    /// `RuntimeFnId::resource_cleanup_kind` is the one authority: the lowering stamps `resource_kind()`
     /// into the Mixed high payload word, and `lowered_runtime_features` turns that same answer
     /// into the bit gating the arm here. Nothing else ties this emitter's literal to it, so
     /// renumbering a kind on one side only is caught here rather than by a resource that quietly
@@ -213,6 +216,7 @@ mod tests {
             for (kind, branch) in [
                 (ResourceCleanupKind::PopenPipe, shapes.popen_branch),
                 (ResourceCleanupKind::Directory, shapes.dir_branch),
+                (ResourceCleanupKind::Process, shapes.process_branch),
             ] {
                 let dispatch =
                     format!("{}{}\n    {}", shapes.compare, kind.resource_kind(), branch);
@@ -223,6 +227,36 @@ mod tests {
                     kind.resource_kind()
                 );
             }
+        }
+    }
+
+    /// Process cleanup only references the optional bridge slot when its producer is present.
+    #[test]
+    fn process_release_is_emitted_only_for_process_resources() {
+        let label = "__rt_mixed_free_deep_resource_proc:\n";
+        let slot = elephc_memoir::values::mixed_free_deep::PROC_RELEASE.symbol;
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut plain = Emitter::new(target);
+            emit_mixed_free_deep(&mut plain, RuntimeFeatures::none());
+            let assembly = plain.output();
+            assert!(!assembly.contains(label), "{name}");
+            assert!(!assembly.contains(slot), "{name}");
+
+            let mut proc = Emitter::new(target);
+            emit_mixed_free_deep(
+                &mut proc,
+                RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() },
+            );
+            let assembly = proc.output();
+            let (_, arm) = assembly.split_once(label).unwrap();
+            let (arm, _) = arm.split_once("__rt_mixed_free_deep_string:\n").unwrap();
+            assert!(arm.contains(slot), "{name}");
+            let (sentinel, call) = match target.arch {
+                Arch::AArch64 => ("tbnz x0, #63", "blr x9"),
+                Arch::X86_64 => ("js __rt_mixed_free_deep_box", "call r9"),
+            };
+            assert!(arm.find(sentinel).unwrap() < arm.find(call).unwrap(), "{name}");
         }
     }
 }

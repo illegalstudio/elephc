@@ -20,6 +20,8 @@ mod serialization;
 pub(crate) use elephc_memoir::interop::serializable::SerializableReturnAbi;
 
 pub(crate) use fixed::emit_runtime_data_fixed;
+#[cfg(test)]
+pub(crate) use fixed::emit_fixed_data_for_memory_fingerprint;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
 pub(crate) use user::emit_runtime_data_user;
 pub(crate) use user::is_uri_opaque_handle;

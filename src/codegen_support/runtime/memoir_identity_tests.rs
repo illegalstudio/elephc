@@ -44,7 +44,7 @@ fn memoir_identity_preserve_assembly() {
             let mut emitter = emit_identity(Target::parse(name).unwrap(), mode);
             let mut labels = emitter.take_internal_labels().into_iter().collect::<Vec<_>>();
             labels.sort();
-            let fixed = data::emit_runtime_data_fixed(
+            let fixed = data::emit_fixed_data_for_memory_fingerprint(
                 262_144,
                 Target::parse(name).unwrap(),
                 PhpVersion::default(),

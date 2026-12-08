@@ -49,7 +49,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_string_offset_warning(emitter);
     strings::emit_itoa_into(emitter);
     strings::emit_resource_to_string(emitter);
-    strings::emit_resource_type_name(emitter, features.pgsql_legacy_resources);
+    strings::emit_resource_type_name(emitter, features.pgsql_legacy_resources, features.process_resource);
     strings::emit_resource_write_stdout(emitter);
     strings::emit_php_num_scan(emitter);
     strings::emit_ftoa(emitter);

@@ -94,7 +94,15 @@ pub(super) fn box_stream_fd_or_false_result_kind(
     label_prefix: &str,
     cleanup: ResourceCleanupKind,
 ) {
-    let kind = cleanup.resource_kind();
+    box_resource_payload_or_false_result(ctx, label_prefix, cleanup.resource_kind());
+}
+
+/// Boxes a native handle with its resource subtype, returning PHP false on failure.
+pub(super) fn box_resource_payload_or_false_result(
+    ctx: &mut FunctionContext<'_>,
+    label_prefix: &str,
+    kind: elephc_memoir::ResourceKind,
+) {
     let false_label = ctx.next_label(&format!("{}_false", label_prefix));
     let done_label = ctx.next_label(&format!("{}_done", label_prefix));
     match ctx.emitter.target.arch {
