@@ -435,6 +435,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         (with_crates.contains("ftp"), "ftp"),
         (with_crates.contains("readline"), "readline"),
         (with_crates.contains("ffi"), "ffi"),
+        (with_crates.contains("intl"), "intl"),
     ]
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
