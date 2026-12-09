@@ -66,7 +66,7 @@ pub fn emit_compare_stride_to_slot_width(
             emitter.instruction(&format!("cmp {scratch}, #{}", width.bytes())); // compare the runtime stride with the selected slot family
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {scratch}, {}", width.bytes())); // compare the runtime stride with the selected slot family
+            emitter.instruction(&format!("cmp {scratch}, {}", width.bytes()));  // compare the runtime stride with the selected slot family
         }
     }
 }
@@ -910,6 +910,27 @@ pub fn emit_store_indexed_word(
             emitter.instruction(&format!("mov QWORD PTR [{array} + {PACKED_PAYLOAD_OFFSET} + {index} * 8], {value}")); // transfer the prepared word to its slot
         }
     }
+}
+
+/// Moves a selected word to an earlier vacant slot, leaving exactly one owner edge.
+pub fn emit_transfer_word_for_compaction(
+    emitter: &mut impl Emitter, array: &str, from: &str, to: &str, word: &str, scratch: &str, kept: &str,
+) {
+    emitter.instruction(&format!("cmp {from}, {to}"));                          // check whether the selected word already occupies its destination
+    emitter.emit_branch_if_equal_wide(kept);
+    emit_store_indexed_word(emitter, array, to, word, scratch);
+    emit_indexed_word_address(emitter, array, from, scratch);
+    emitter.emit_store_zero_to_address(scratch, 0);
+}
+
+/// Detaches a rejected Mixed owner while the packed array still visits all other slots.
+pub fn emit_drop_mixed_word_for_compaction(
+    emitter: &mut impl Emitter, array: &str, index: &str, word: &str, scratch: &str,
+) {
+    emit_indexed_word_address(emitter, array, index, scratch);
+    emitter.emit_store_zero_to_address(scratch, 0);
+    emitter.emit_reg_move(emitter.int_result_reg(), word);
+    crate::values::mixed_transfer::emit_discard_owned_box(emitter);
 }
 
 /// Borrows a checked word at a constant delta from a dynamic packed index.
