@@ -67,6 +67,29 @@ pub fn emit_owned_mixed_string(emitter: &mut impl Emitter, owned: &str) {
     emitter.label(owned);
 }
 
+/// Copies a borrowed string payload or scalar formatting result exactly once before releasing its box.
+pub fn emit_persist_owned_box_string(emitter: &mut impl Emitter, persist: &str) {
+    let result = emitter.int_result_reg();
+    emitter.emit_push_reg(result);
+    emitter.emit_call_label("__rt_mixed_unbox");
+    match emitter.arch() {
+        Arch::AArch64 => {
+            crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::STRING); // existing strings borrow the payload held by the saved Mixed owner
+            emitter.instruction(&format!("b.eq {persist}"));                    // avoid the string cast's extra owned copy
+        }
+        Arch::X86_64 => {
+            crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::STRING);                                  // identify an existing string before replacing the tag register
+            emitter.instruction("mov rax, rdi");                                // adapt the borrowed string payload to the string-result ABI
+            emitter.instruction(&format!("je {persist}"));                      // avoid allocating a string copy that persistence would duplicate
+        }
+    }
+    emitter.emit_load_temporary_stack_slot(result, 0);
+    emitter.emit_call_label("__rt_mixed_cast_string");
+    emitter.label(persist);
+    emitter.emit_call_label("__rt_str_persist");
+    emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::String);
+}
+
 /// Detaches one refcounted low payload from an owned Mixed box and consumes the box.
 pub fn emit_detach_owned_refcounted_payload(emitter: &mut impl Emitter) {
     emit_convert_owned_box(emitter, ResultShape::OwnedWord, |emitter| {
@@ -123,16 +146,44 @@ pub fn emit_conversion_callbacks(emitter: &mut impl Emitter) {
 }
 
 /// Retires the owned Mixed box in the caller's top stack slot while preserving a result.
+///
+/// The spill preserves the result registers. Any heap owner must already be reachable or
+/// otherwise safe across retirement, since the spill is not a collector root.
 pub fn emit_retire_stacked_owned_box_preserving_result<E: Emitter>(
     emitter: &mut E,
     shape: ResultShape<'_>,
 ) {
+    emit_retire_stacked_box_and_release(emitter, shape, RESULT_SPILL);
+}
+
+/// Retains a result word borrowed from the stacked box, then retires the box.
+pub fn emit_retain_result_and_retire_stacked_box(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_incref");
+    emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::OwnedWord);
+}
+
+/// Publishes a replacement box at the saved destination before releasing its previous owner.
+///
+/// The previous box occupies the top stack slot, followed by its destination address.
+pub fn emit_publish_stacked_box_replacement(emitter: &mut impl Emitter, address: &str) {
+    let result = emitter.int_result_reg();
+    emitter.emit_load_temporary_stack_slot(address, RESULT_SPILL);
+    emitter.emit_store_to_address(result, address, 0);
+    emit_retire_stacked_box_and_release(emitter, ResultShape::OwnedWord, 2 * RESULT_SPILL);
+}
+
+/// Spills the result while retiring the old box, then discards the caller's saved slots.
+fn emit_retire_stacked_box_and_release(
+    emitter: &mut impl Emitter,
+    shape: ResultShape<'_>,
+    stacked_bytes: usize,
+) {
     emit_push_result(emitter, shape);
     let source = emitter.int_result_reg();
-    emitter.emit_load_temporary_stack_slot(source, 16);
+    emitter.emit_load_temporary_stack_slot(source, RESULT_SPILL);
     emitter.emit_call_label("__rt_decref_mixed");
     emit_restore_result(emitter, shape);
-    emitter.emit_release_temporary_stack(16);
+    emitter.emit_release_temporary_stack(stacked_bytes);
 }
 
 /// Retires the owned Mixed box in the caller's top stack slot and returns native null.

@@ -9,55 +9,14 @@
 //! - A completed context detaches only its prefix before restoring any suspended outer parser.
 //! - Bounded cleanup finishes every release and retires a discarded parse result before throwing.
 
-use crate::codegen_support::{abi, emit::Emitter};
-use crate::codegen_support::runtime::exceptions::emit_guarded_cleanup_call;
+use crate::codegen_support::emit::Emitter;
+use elephc_memoir::scoped_owners;
 
 /// Emits context-owned data retention, prefix detachment and bounded completion helpers.
 pub(super) fn emit_unserialize_temporaries(emitter: &mut Emitter) {
-    emit_defer_data(emitter);
-    emit_detach_data(emitter);
-    emit_finish_data(emitter);
-}
-
-/// Emits scoped owner storage through the compiler-selected parser state.
-fn emit_defer_data(emitter: &mut Emitter) {
-    elephc_memoir::scoped_owners::emit_defer_unserialize_data(emitter);
-}
-
-/// Emits scoped owner storage through the compiler-selected parser state.
-fn emit_detach_data(emitter: &mut Emitter) {
-    elephc_memoir::scoped_owners::emit_detach_unserialize_data(emitter);
-}
-
-/// Releases detached data after context restoration, returning the parsed owner or propagating cleanup.
-fn emit_finish_data(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    emitter.blank();
-    emitter.label_global("__rt_unserialize_finish_data");
-    abi::emit_frame_prologue(emitter, 64);
-    abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 8);
-    abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), 16);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
-    abi::store_at_offset(emitter, result, 24);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
-    abi::emit_store_zero_to_local_slot(emitter, 32);
-    elephc_memoir::scoped_owners::emit_drain_detached_data(emitter);
-    emitter.label("__rt_unserialize_finish_data_done");
-    abi::load_at_offset(emitter, result, 32);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_unserialize_finish_data_return");
-    abi::load_at_offset(emitter, result, 8);
-    abi::emit_store_zero_to_local_slot(emitter, 8);
-    emit_guarded_cleanup_call(emitter, "__rt_decref_mixed", result, 24);
-    abi::load_at_offset(emitter, result, 24);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
-    abi::emit_frame_restore(emitter, 64);
-    abi::emit_jump(emitter, "__rt_throw_current");
-    emitter.label("__rt_unserialize_finish_data_return");
-    abi::load_at_offset(emitter, result, 24);
-    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
-    abi::load_at_offset(emitter, result, 8);
-    abi::emit_frame_restore(emitter, 64);
-    abi::emit_return(emitter);
+    scoped_owners::emit_defer_unserialize_data(emitter);
+    scoped_owners::emit_detach_unserialize_data(emitter);
+    scoped_owners::emit_finish_unserialize_data(emitter);
 }
 
 #[cfg(test)]

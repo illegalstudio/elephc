@@ -7,6 +7,7 @@
 //! Key details:
 //! - Late-static class lookup keeps target-specific lowering isolated here.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
 #[cfg(test)]
@@ -157,27 +158,18 @@ fn emit_branch_if_mixed_numeric_scalar(
     if owned {
         // The native slot still owns the source payload. Retiring this extra snapshot cannot
         // destroy that payload, and every outgoing branch must first drop the snapshot lease.
-        abi::emit_push_reg(emitter, tag);
-        abi::emit_load_temporary_stack_slot(emitter, tag, 16);
-        abi::emit_call_label(emitter, "__rt_decref_mixed");
-        abi::emit_pop_reg(emitter, tag);
-        abi::emit_release_temporary_stack(emitter, 16);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+            emitter, ResultShape::Word,
+        );
     }
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            // -- accept numeric scalar tags on AArch64 --
-            for value in [0, 2, 3] {
-                emitter.instruction(&format!("cmp {tag}, #{value}"));           // accept an integer, float, or boolean payload
-                emitter.instruction(&format!("b.eq {label}"));                  // retain the selective mask for this scalar
-            }
-        }
-        Arch::X86_64 => {
-            // -- accept numeric scalar tags on x86_64 --
-            for value in [0, 2, 3] {
-                emitter.instruction(&format!("cmp {tag}, {value}"));            // accept an integer, float, or boolean payload
-                emitter.instruction(&format!("je {label}"));                    // retain the selective mask for this scalar
-            }
-        }
+    let branch = match emitter.target.arch {
+        Arch::AArch64 => "b.eq",
+        Arch::X86_64 => "je",
+    };
+    use elephc_memoir::ValueTag;
+    for value in [ValueTag::INT, ValueTag::FLOAT, ValueTag::BOOL] {
+        elephc_memoir::emit_compare_value_tag(emitter, tag, value);
+        emitter.instruction(&format!("{branch} {label}"));                     // retain the selective mask for this scalar
     }
 }
 

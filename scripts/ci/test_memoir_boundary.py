@@ -1190,6 +1190,33 @@ for symbol in [
             ["fd-storage-access"],
         )
 
+    def test_stacked_mixed_box_retirement_requires_memoir(self):
+        """Retiring an input while spilling a result is one Memoir transaction."""
+        source = """
+            abi::emit_push_reg(ctx.emitter, result);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
+            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+            abi::emit_pop_reg(ctx.emitter, result);
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+        """
+        retained = source.replace(
+            "abi::emit_load_temporary_stack_slot",
+            'abi::emit_call_label(ctx.emitter, "__rt_incref");\n'
+            "            abi::emit_load_temporary_stack_slot",
+        )
+        typed = source.replace(
+            'abi::emit_call_label(ctx.emitter, "__rt_decref_mixed")',
+            "abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed)",
+        )
+        two_slots = source.replace("stack(ctx.emitter, 16)", "stack(ctx.emitter, 32)")
+        for direct in (source, retained, typed, two_slots):
+            findings = audit_semantic_memory_transactions("src/runtime.rs", direct)
+            self.assertEqual([finding.code for finding in findings], ["stacked-box-retirement"])
+        self.assertEqual(audit_semantic_memory_transactions(
+            "src/runtime.rs",
+            "mixed_transfer::emit_retire_stacked_owned_box_preserving_result(emitter, ResultShape::Word);",
+        ), [])
+
     def test_terminal_and_batch_migrations_are_guarded(self):
         """Keep terminal fixed points, graph cleanup and fallible owner batches centralized."""
         for path, helper in {
@@ -1268,8 +1295,10 @@ for symbol in [
             "crates/elephc-magician/src/interpreter/expressions/control_operators.rs": "with_runtime_owners(&thrown",
             "crates/elephc-magician/src/interpreter/statements/property_dimension_guards.rs": "with_runtime_owners(&current",
             "crates/elephc-magician/src/interpreter/builtins/array/iterator_apply.rs": "with_eval_operands",
-            "crates/elephc-magician/src/interpreter/builtins/core/print_r.rs": "with_eval_value_lease",
-            "crates/elephc-magician/src/interpreter/builtins/core/var_dump.rs": "with_eval_value_lease",
+            "crates/elephc-magician/src/interpreter/builtins/core/print_r.rs": "values.echo_bytes(",
+            "crates/elephc-magician/src/interpreter/builtins/core/var_dump.rs": "values.echo_bytes(",
+            "crates/elephc-magician/src/interpreter/runtime_ops.rs": "with_consumed_runtime_cell(",
+            "crates/elephc-magician/src/interpreter/statements/property_update_expressions.rs": "finish_runtime_result(",
             "crates/elephc-magician/src/interpreter/builtins/symbols/function_exists.rs": "with_runtime_owners(&(&value, &result)",
             "crates/elephc-magician/src/interpreter/statements/const_declarations.rs": "with_runtime_owners(&value",
             "crates/elephc-magician/src/interpreter/statements/dispatch.rs": "with_runtime_owners(&(&current, &value)",

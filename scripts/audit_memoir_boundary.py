@@ -219,8 +219,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_defer_unserialize_data(",
             "pub fn emit_detach_unserialize_data(",
             "pub fn emit_promote_unserialize_data(",
+            "pub fn emit_finish_unserialize_data(",
         ),
-        "forbidden": ("pub struct ScopedOwnerState",),
+        "forbidden": ("pub struct ScopedOwnerState", "pub fn emit_drain_detached_data("),
     },
     "crates/elephc-memoir/src/reference_cells/validation_pins.rs": {
         "required": ("pub fn emit_clear_top(",),
@@ -925,6 +926,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-memoir/src/buffers/wrapper_results.rs": {
         "required": (
             "UserWrapperMethod::StreamCast", "emit_load_user_wrapper_cast_result_tag(",
+            "mixed_transfer::emit_move_string_owner_to_result(",
             "emit_retire_stacked_owned_box_preserving_result(",
         ),
     },
@@ -1479,8 +1481,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "callables::argument_storage::emit_allocate_mixed_array(",
             "callables::layout::emit_load_callback_environment_word(",
+            "mixed_transfer::emit_persist_owned_box_string(",
+            "mixed_transfer::emit_retire_stacked_owned_box_preserving_result(",
         ),
-        "forbidden": ("let slot_offset = (idx + 1) * 16",),
+        "forbidden": (
+            "let slot_offset = (idx + 1) * 16", "fn emit_release_preserved_mixed_result_after_cast(",
+        ),
     },
     "src/codegen_support/wrappers/callback.rs": {
         "required": ("callables::layout::emit_load_callback_environment_word(",),
@@ -2104,7 +2110,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/owned_arguments.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(", "finish_eval_owner_batch("),
+        "required": (
+            "StagedRuntimeOwners", "with_runtime_owners(", "finish_eval_owner_batch(",
+            "owners.take_ordered_then_remaining(",
+        ),
+        "production_forbidden": ("releases.append(owners.take_all())",),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/binding.rs": {
         "required": (
@@ -2410,13 +2420,35 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/native_debug.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(&owners"),
+        "required": ("StagedRuntimeOwners", "with_runtime_owners(&owners", "values.echo_bytes("),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/print_r.rs": {
-        "required": ("with_eval_value_lease", "StagedRuntimeOwners"),
+        "required": ("values.echo_bytes(", "StagedRuntimeOwners"),
+        "production_forbidden": ("values.echo(output)",),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/var_dump.rs": {
-        "required": ("with_eval_value_lease", "with_collection_cells(values,", "owners.stage(values.cast_int(value)?)"),
+        "required": ("values.echo_bytes(", "with_collection_cells(values,", "owners.stage(values.cast_int(value)?)"),
+        "production_forbidden": ("values.echo(output)",),
+    },
+    **{
+        f"crates/elephc-magician/src/interpreter/builtins/{name}.rs": {
+            "required": ("values.echo_bytes(",),
+            "production_forbidden": ("values.echo(output)", "values.echo(cell)"),
+        }
+        for name in (
+            "core/ob_start", "filesystem/fpassthru", "filesystem/readfile",
+            "formatting/printf", "formatting/vprintf",
+            "network_env/exec", "network_env/phpinfo",
+        )
+    },
+    "crates/elephc-magician/src/interpreter/runtime_ops.rs": {
+        "required": ("with_consumed_runtime_cell(", "fn echo_bytes("),
+    },
+    "crates/elephc-magician/src/interpreter/statements/property_update_expressions.rs": {
+        "required": (
+            "with_runtime_owners(&current", "with_runtime_owners(&source", "finish_runtime_result(",
+            "eval_owned_property_update(",
+        ),
     },
     "crates/elephc-magician/src/interpreter/builtins/symbols/function_exists.rs": {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&(&value, &result)"),
@@ -3395,7 +3427,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/user_wrapper_streams.rs": {
         "required": (
-            "with_collection_cells(", "owners.stage(result)",
+            "with_collection_cells(", "owners.stage(result)", "values.echo_bytes(",
             "with_eval_resource_origin(from, context, values,", "with_eval_resource_origin(to, context, values,",
         ),
         "forbidden": (
@@ -3403,6 +3435,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "let written = eval_int_value(result, values)?;",
             "let eof = values.truthy(result)?;",
         ),
+        "production_forbidden": ("values.echo(output)",),
     },
     "crates/elephc-magician/src/interpreter/builtins/filesystem/values_dispatch.rs": {
         "required": ("with_primary_resource_origin(evaluated_args, context, values,",),
@@ -3467,7 +3500,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/backtrace_runtime.rs": {
-        "required": ("owners.stage(eval_current_function_arg(",),
+        "required": ("owners.stage(eval_current_function_arg(", "values.echo_bytes("),
         "forbidden": ("values.release(value)?",),
     },
     "src/codegen_support/runtime/io/user_filter.rs": {
@@ -4001,8 +4034,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "scoped_owners::emit_defer_unserialize_data(",
             "scoped_owners::emit_detach_unserialize_data(",
+            "scoped_owners::emit_finish_unserialize_data(",
         ),
-        "production_forbidden": ('"_unser_temporaries"', '"_unser_active"'),
+        "production_forbidden": (
+            '"_unser_temporaries"', '"_unser_active"', '"__rt_unserialize_finish_data"',
+        ),
     },
     "src/codegen_support/runtime/system/unserialize/legacy_context.rs": {
         "required": ("scoped_owners::emit_promote_unserialize_data(",),
@@ -5065,6 +5101,22 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
             "mixed-transfer",
             location,
             "Mixed unbox, retain and source retirement must use Memoir's transfer transaction",
+        ))
+    stacked_box_retirement = re.search(
+        r"abi::emit_push_reg\(([^,\n]+), ([^\n]+)\);\s*"
+        r'(?:abi::emit_call_label\(\1, "__rt_incref"\);\s*)?'
+        r"abi::emit_load_temporary_stack_slot\(\1, \2, 16\);\s*"
+        r'(?:abi::emit_call_label\(\1, "__rt_decref_mixed"\)|'
+        r"abi::emit_decref_if_refcounted\(\1, &PhpType::Mixed\));\s*"
+        r"abi::emit_pop_reg\(\1, \2\);\s*"
+        r"abi::emit_release_temporary_stack\(\1, (?:16|32)\);",
+        production_source,
+    )
+    if stacked_box_retirement is not None:
+        findings.append(Finding(
+            "stacked-box-retirement",
+            location,
+            "retiring a stacked Mixed box while preserving a result must use Memoir",
         ))
     direct_fd_storage_access = re.search(
         r"\b(?:emit_fd_slot_(?:grow_)?address|emit_user_filter_instance_pair_address)\s*\(",

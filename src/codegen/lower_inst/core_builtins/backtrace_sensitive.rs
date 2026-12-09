@@ -8,6 +8,7 @@
 //! - Parameter attributes are already canonicalized by name resolution.
 //! - The wrapper owns a detached Mixed cell and never changes the active argument.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use crate::codegen::{abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed, Result};
 use crate::codegen::context::FunctionContext;
 use crate::types::PhpType;
@@ -63,11 +64,9 @@ pub(super) fn wrap_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) -> Result<
     }
     wrap(ctx)?;
     if !borrowed {
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-        abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+            ctx.emitter, ResultShape::OwnedWord,
+        );
     }
     Ok(())
 }
