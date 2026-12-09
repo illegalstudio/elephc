@@ -88,10 +88,7 @@ unsafe fn retire_inner(
 ) -> Result<(), EvalStatus> {
     let output = unsafe { RuntimeOwnerOut::prepare(throwable) }.ok_or(EvalStatus::RuntimeFatal)?;
     let registration = RESOURCES.get().and_then(|registry| {
-        let mut registry = registry.lock().unwrap_or_else(|error| error.into_inner());
-        let owner = registry.owner(cell as u64)?;
-        registry.take(cell as u64);
-        Some(owner)
+        registry.lock().unwrap_or_else(|error| error.into_inner()).take(cell as u64)
     });
     let Some((owner, resource)) = registration else { return Ok(()); };
     let context_ptr = owner as *mut ElephcEvalContext;

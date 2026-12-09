@@ -59,12 +59,12 @@ impl WeakResourceCells {
     }
 
     /// Takes a cell's owner record and clears its exact reverse lookup.
-    pub fn take(&mut self, cell: u64) -> Option<usize> {
+    pub fn take(&mut self, cell: u64) -> Option<(usize, i64)> {
         let owner = self.owners.remove(&cell)?;
         if self.payloads.get(&owner.payload) == Some(&cell) {
             self.payloads.remove(&owner.payload);
         }
-        Some(owner.context)
+        Some((owner.context, owner.payload))
     }
 
     /// Drops a registration when an explicit close came from its owning context.
@@ -91,7 +91,7 @@ mod tests {
         cells.clear_if_owned(8, 32);
         assert_eq!(cells.origin(40), Some(24));
         assert_eq!(cells.live_payloads(24), HashSet::from([40]));
-        assert_eq!(cells.take(8), Some(24));
+        assert_eq!(cells.take(8), Some((24, 40)));
         assert_eq!(cells.canonical_cell(40), None);
         assert_eq!(cells.owner(8), None);
         assert!(!cells.has_context(24));

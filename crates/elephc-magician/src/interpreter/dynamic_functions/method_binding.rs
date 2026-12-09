@@ -13,7 +13,8 @@
 use super::*;
 use crate::context::EvalFunctionArgsFrame;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, with_mutable_runtime_owners, with_runtime_owners,
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result,
+    with_mutable_runtime_owners, with_runtime_owners,
 };
 
 /// Bound arguments plus the activation metadata needed by PHP's `func_*` family.
@@ -880,12 +881,7 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
             values.cast_string(value).map(Some)
         }
         EvalParameterTypeVariant::String if tag == EVAL_TAG_OBJECT => {
-            let coerced = eval_dynamic_object_string_context_value(value, context, values)?;
-            if values.type_tag(coerced)? == EVAL_TAG_STRING {
-                Ok(Some(coerced))
-            } else {
-                Ok(None)
-            }
+            eval_dynamic_object_string_context_value(value, context, values).map(Some)
         }
         _ => Ok(None),
     }
@@ -1107,12 +1103,22 @@ fn eval_tostring_result_to_string(
     result: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if values.type_tag(result)? == EVAL_TAG_STRING {
-        return Ok(result);
-    }
-    let coerced = values.cast_string(result)?;
-    values.release(result)?;
-    Ok(coerced)
+    let source = RuntimeOwnerSlot::new(result);
+    with_runtime_owners(&source, || {
+        let tag = values.type_tag(source.borrowed());
+        if tag == Ok(EVAL_TAG_STRING) {
+            return Ok(source.take());
+        }
+        let coerced = tag.and_then(|_| values.cast_string(source.borrowed()));
+        finish_runtime_result(
+            coerced, ResultErrorPrecedence::Operation, values,
+            |values| {
+                source.take_optional().filter(|cell| !cell.is_borrowed())
+                    .map_or(Ok(()), |cell| values.release(cell))
+            },
+            |values, result| values.release(result),
+        )
+    })
 }
 
 /// Returns whether a runtime tag can be weakly coerced to string/bool parameters.
