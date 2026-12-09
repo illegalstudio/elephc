@@ -5702,7 +5702,6 @@ var_dump($function->getExtensionName());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getfilename_001() {
     let out = run_case(r#"<?php
 

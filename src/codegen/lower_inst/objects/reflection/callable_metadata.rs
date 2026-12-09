@@ -35,7 +35,7 @@ pub(super) fn reflection_function_metadata_for_name(
     ctx: &FunctionContext<'_>,
     function_name: &str,
 ) -> Result<ReflectionOwnerMetadata> {
-    let Some(function) = ctx.function_by_name(function_name) else {
+    let Some((function, reflected_name)) = reflection_function_by_name(ctx, function_name) else {
         if let Some((builtin_name, signature)) =
             reflection_builtin_function_signature(function_name)
         {
@@ -49,7 +49,6 @@ pub(super) fn reflection_function_metadata_for_name(
     let Some(signature) = function.signature.as_ref() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_name = function.name.trim_start_matches('\\').to_string();
     let required_parameter_count = reflection_required_parameter_count(signature);
     let type_metadata = reflection_return_type_metadata(signature);
     let declaring_function = ReflectionDeclaringFunctionMember::Function {
@@ -348,6 +347,26 @@ pub(super) fn reflection_builtin_function_metadata(
 
 pub(super) fn reflection_only_internal_function_names() -> &'static [&'static str] {
     &["extract"]
+}
+
+/// Resolves a PHP function name, including include-variant mangled declarations.
+pub(super) fn reflection_function_by_name<'a>(
+    ctx: &'a FunctionContext<'a>,
+    function_name: &str,
+) -> Option<(&'a crate::ir::Function, String)> {
+    if let Some(function) = ctx.function_by_name(function_name) {
+        return Some((function, function.name.trim_start_matches('\\').to_string()));
+    }
+    let key = php_symbol_key(function_name.trim_start_matches('\\'));
+    let suffix = format!("_{}", key);
+    ctx.module
+        .functions
+        .iter()
+        .find(|function| {
+            function.name.starts_with("__elephc_include_variant_")
+                && function.name.ends_with(&suffix)
+        })
+        .map(|function| (function, function_name.trim_start_matches('\\').to_string()))
 }
 
 /// Returns the PHP extension display name backing an internal function or method.

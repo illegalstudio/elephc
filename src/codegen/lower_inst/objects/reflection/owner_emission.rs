@@ -161,11 +161,8 @@ pub(super) fn reflection_source_metadata(
             let Some(name) = metadata.reflected_name.as_deref() else {
                 return (None, None, None, None);
             };
-            let span = ctx
-                .module
-                .functions
-                .iter()
-                .find(|function| php_symbol_key(function.display_name()) == php_symbol_key(name))
+            let span = reflection_function_by_name(ctx, name)
+                .map(|(function, _)| function)
                 .filter(|function| !function.flags.is_internal)
                 .and_then(|function| function.declaration_span);
             (span, format!("function:{}", php_symbol_key(name)))
