@@ -54,33 +54,38 @@ pub(in crate::interpreter) fn eval_builtin_stream_select_call(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
-        let (bound, _) = bind_evaluated_ref_builtin_args(
-            &["read", "write", "except", "seconds", "microseconds"],
-            &evaluated_args,
-            false,
-        )?;
-        let read = required_evaluated_ref_arg(&bound, 0)?;
-        let write = required_evaluated_ref_arg(&bound, 1)?;
-        let except = required_evaluated_ref_arg(&bound, 2)?;
-        let seconds = required_evaluated_ref_arg(&bound, 3)?;
-        let targets = vec![
-            read.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
-            write.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
-            except.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?,
-        ];
-        let mut selected_args = vec![read.value, write.value, except.value, seconds.value];
-        if let Some(microseconds) = optional_evaluated_ref_arg(&bound, 4) {
-            selected_args.push(microseconds.value);
-        }
-        with_collection_result(values, |values, result| {
-            result.replace(Some(eval_stream_select_result(&selected_args, context, values)?));
-            eval_write_stream_select_empty_arrays(&targets, context, values)
-        })
+        eval_stream_select_evaluated_call(&evaluated_args, context, values)
+    })
+}
+
+/// Keeps the result owned until all by-reference readiness arrays have been written back.
+pub(in crate::interpreter) fn eval_stream_select_evaluated_call(
+    args: &[EvaluatedCallArg], context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let (bound, _) = bind_evaluated_ref_builtin_args(
+        &["read", "write", "except", "seconds", "microseconds"], args, false,
+    )?;
+    let read = required_evaluated_ref_arg(&bound, 0)?;
+    let write = required_evaluated_ref_arg(&bound, 1)?;
+    let except = required_evaluated_ref_arg(&bound, 2)?;
+    let seconds = required_evaluated_ref_arg(&bound, 3)?;
+    let targets = [
+        read.ref_target.as_ref().ok_or(EvalStatus::RuntimeFatal)?,
+        write.ref_target.as_ref().ok_or(EvalStatus::RuntimeFatal)?,
+        except.ref_target.as_ref().ok_or(EvalStatus::RuntimeFatal)?,
+    ];
+    let mut selected_args = vec![read.value, write.value, except.value, seconds.value];
+    if let Some(microseconds) = optional_evaluated_ref_arg(&bound, 4) {
+        selected_args.push(microseconds.value);
+    }
+    with_collection_result(values, |values, result| {
+        result.replace(Some(eval_stream_select_result(&selected_args, context, values)?));
+        eval_write_stream_select_empty_arrays(&targets, context, values)
     })
 }
 
 /// Evaluates materialized `stream_select(...)` arguments.
-pub(in crate::interpreter) fn eval_stream_select_result(
+fn eval_stream_select_result(
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -113,7 +118,7 @@ fn eval_stream_select_by_value_ref_warnings(
 
 /// Writes conservative empty readiness arrays back to `stream_select()` lvalues.
 fn eval_write_stream_select_empty_arrays(
-    targets: &[EvalReferenceTarget],
+    targets: &[&EvalReferenceTarget],
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
