@@ -1579,7 +1579,6 @@ foreach ($classes as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionclass_getdefaultproperties_001() {
     let out = run_case(r#"<?php
 

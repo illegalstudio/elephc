@@ -162,22 +162,95 @@ pub(super) fn reflection_class_static_property_map_entries(
     ctx: &LoweringContext<'_, '_>,
     class_name: &str,
 ) -> Option<Vec<(String, String, PhpType)>> {
-    let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
-    Some(
-        class_info
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_static_property_names(ctx, class_name, 0, &mut names, &mut seen);
+    let mut entries = Vec::with_capacity(names.len());
+    for property in names {
+        let declaring_class = static_property_declaring_class(ctx, class_name, &property)
+            .unwrap_or_else(|| class_name.trim_start_matches('\\').to_string());
+        let property_ty = ctx
+            .classes
+            .get(declaring_class.trim_start_matches('\\'))
+            .and_then(|info| {
+                info.static_properties
+                    .iter()
+                    .find(|(name, _)| name == &property)
+                    .map(|(_, ty)| ty)
+            })?;
+        let property_ty = normalize_value_php_type(crate::types::eir_value_php_type(property_ty));
+        entries.push((property, declaring_class, property_ty));
+    }
+    Some(entries)
+}
+
+/// Appends a class's own static properties, then its ancestors', excluding private inheritance.
+fn collect_static_property_names(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    depth: usize,
+    names: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if depth > ctx.classes.len() {
+        return;
+    }
+    let Some(info) = ctx.classes.get(class_name.trim_start_matches('\\')) else {
+        return;
+    };
+    for name in &info.property_initialization_order {
+        if !info
             .static_properties
             .iter()
-            .map(|(property, property_ty)| {
-                let declaring_class = class_info
-                    .static_property_declaring_classes
-                    .get(property)
-                    .cloned()
-                    .unwrap_or_else(|| class_name.trim_start_matches('\\').to_string());
-                let property_ty = normalize_value_php_type(crate::types::eir_value_php_type(property_ty));
-                (property.clone(), declaring_class, property_ty)
-            })
-            .collect(),
-    )
+            .any(|(property, _)| property == name)
+        {
+            continue;
+        }
+        if info
+            .static_property_declaring_classes
+            .get(name)
+            .is_some_and(|declaring| declaring != class_name.trim_start_matches('\\'))
+        {
+            continue;
+        }
+        if depth > 0
+            && matches!(
+                info.static_property_visibilities.get(name),
+                Some(crate::parser::ast::Visibility::Private)
+            )
+        {
+            continue;
+        }
+        if seen.insert(name.clone()) {
+            names.push(name.clone());
+        }
+    }
+    if let Some(parent) = info.parent.as_deref() {
+        if parent.trim_start_matches('\\') != class_name.trim_start_matches('\\') {
+            collect_static_property_names(ctx, parent, depth + 1, names, seen);
+        }
+    }
+}
+
+/// Returns the class that declares a visible static property.
+fn static_property_declaring_class(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    property: &str,
+) -> Option<String> {
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let info = ctx.classes.get(current)?;
+        if info.static_properties.iter().any(|(name, _)| name == property) {
+            return info
+                .static_property_declaring_classes
+                .get(property)
+                .cloned()
+                .or_else(|| Some(current.to_string()));
+        }
+        current = info.parent.as_deref()?.trim_start_matches('\\');
+    }
+    None
 }
 
 /// Boxes a concrete PHP value into the runtime `Mixed` cell representation.

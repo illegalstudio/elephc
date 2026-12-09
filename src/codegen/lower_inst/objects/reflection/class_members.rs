@@ -299,20 +299,87 @@ pub(super) fn reflection_class_constant_members(
 /// Returns materializable property defaults for `ReflectionClass::getDefaultProperties()`.
 pub(super) fn reflection_class_default_property_members(
     ctx: &FunctionContext<'_>,
+    class_name: &str,
     info: &crate::types::ClassInfo,
     property_names: &[String],
 ) -> Vec<ReflectionDefaultPropertyMember> {
-    property_names
-        .iter()
+    let mut ordered = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // php orders getDefaultProperties() as: own static, inherited static, own instance,
+    // inherited instance. Private properties of ancestors are not inherited.
+    collect_default_property_order(ctx, class_name, true, 0, &mut ordered, &mut seen);
+    collect_default_property_order(ctx, class_name, false, 0, &mut ordered, &mut seen);
+    if ordered.is_empty() {
+        ordered.extend(property_names.iter().cloned());
+    }
+    ordered
+        .into_iter()
         .filter_map(|property_name| {
-            reflection_property_default_value(ctx, info, property_name).map(|value| {
+            reflection_property_default_value(ctx, info, &property_name).map(|value| {
                 ReflectionDefaultPropertyMember {
-                    name: property_name.clone(),
+                    name: property_name,
                     value,
                 }
             })
         })
         .collect()
+}
+
+/// Appends one level's static or instance defaults in PHP's declaration order.
+fn collect_default_property_order(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    static_properties: bool,
+    depth: usize,
+    ordered: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if depth > ctx.module.class_infos.len() {
+        return;
+    }
+    let Some((resolved_name, info)) = resolve_reflection_class(ctx, class_name) else {
+        return;
+    };
+    for name in &info.property_initialization_order {
+        let is_static = info
+            .static_properties
+            .iter()
+            .any(|(property_name, _)| property_name == name);
+        if is_static != static_properties {
+            continue;
+        }
+        let declaring = if static_properties {
+            info.static_property_declaring_classes.get(name)
+        } else {
+            info.property_declaring_classes.get(name)
+        };
+        if declaring.is_some_and(|declaring| declaring != resolved_name) {
+            continue;
+        }
+        let visibility = if static_properties {
+            info.static_property_visibilities.get(name)
+        } else {
+            info.property_visibilities.get(name)
+        };
+        if depth > 0 && matches!(visibility, Some(Visibility::Private)) {
+            continue;
+        }
+        if seen.insert(name.clone()) {
+            ordered.push(name.clone());
+        }
+    }
+    if let Some(parent) = info.parent.as_deref() {
+        if parent != resolved_name {
+            collect_default_property_order(
+                ctx,
+                parent,
+                static_properties,
+                depth + 1,
+                ordered,
+                seen,
+            );
+        }
+    }
 }
 
 /// Returns materializable interface constant values for ReflectionClass metadata.
