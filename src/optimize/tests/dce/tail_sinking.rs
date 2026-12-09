@@ -332,9 +332,79 @@ fn test_tail_stays_out_of_a_branch_that_boxes_a_local_on_one_path() {
     };
 
     let decisions = HashSet::from([store]);
-    let sunk = crate::optimize::eliminate_dead_code(program.clone(), decisions.clone(), HashSet::new());
+    let sunk = crate::optimize::eliminate_dead_code(program.clone(), decisions.clone(), HashSet::new(), HashSet::new());
     assert_eq!(body_len(&sunk), 1, "a store that is boxed on every path lets the tail sink");
 
-    let kept = crate::optimize::eliminate_dead_code(program, decisions.clone(), decisions);
+    let kept = crate::optimize::eliminate_dead_code(program, decisions.clone(), decisions, HashSet::new());
     assert_eq!(body_len(&kept), 2, "the tail must stay after the branch");
+}
+
+/// Verifies that a tail containing a nullable property read stays after the branch. Sinking it
+/// into the arm that skips the assignment would lower the read against a `Void` receiver
+/// (`CheckResult::nullable_property_read_sites`, #2699).
+#[test]
+fn test_eliminate_dead_code_keeps_nullable_property_read_after_the_branch() {
+    let read_span = Span::new(4, 1);
+    let read = Expr::new(
+        ExprKind::PropertyAccess {
+            object: Box::new(Expr::var("c")),
+            property: "n".to_string(),
+        },
+        read_span,
+    );
+    let program = vec![Stmt::new(
+        StmtKind::FunctionDecl {
+            name: "main".into(),
+            type_params: Vec::new(),
+            params: Vec::new(),
+            param_attributes: Vec::new(),
+            variadic: None,
+            variadic_by_ref: false,
+            variadic_type: None,
+            return_type: None,
+            by_ref_return: false,
+            body: vec![
+                Stmt::new(
+                    StmtKind::If {
+                        condition: Expr::var("flag"),
+                        then_body: vec![Stmt::new(
+                            StmtKind::Assign {
+                                name: "c".into(),
+                                value: Expr::int_lit(1),
+                            },
+                            Span::new(2, 1),
+                        )],
+                        elseif_clauses: Vec::new(),
+                        else_body: None,
+                    },
+                    Span::new(2, 1),
+                ),
+                Stmt::new(StmtKind::Echo(read), Span::new(3, 1)),
+            ],
+        },
+        Span::dummy(),
+    )];
+
+    let sites = HashSet::from([read_span]);
+    let kept = crate::optimize::eliminate_dead_code(
+        program.clone(),
+        HashSet::new(),
+        HashSet::new(),
+        sites,
+    );
+    let StmtKind::FunctionDecl { body, .. } = &kept[0].kind else {
+        panic!("expected function");
+    };
+    assert_eq!(body.len(), 2, "the nullable read must stay after the if: {kept:?}");
+
+    let sunk = crate::optimize::eliminate_dead_code(
+        program,
+        HashSet::new(),
+        HashSet::new(),
+        HashSet::new(),
+    );
+    let StmtKind::FunctionDecl { body, .. } = &sunk[0].kind else {
+        panic!("expected function");
+    };
+    assert_eq!(body.len(), 1, "without the site the tail sinks into the branch: {sunk:?}");
 }

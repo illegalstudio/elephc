@@ -321,6 +321,7 @@ try { Consumer::$valid = 'value'; } catch (Error $e) { echo 'write'; }
     );
     let optimized = optimizer.eliminate_dead_code(
         parsed, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
+        check.nullable_property_read_sites.clone(),
     );
     assert_eq!(optimized.iter().filter(|statement| {
         matches!(&statement.kind, crate::parser::ast::StmtKind::Try { catches, .. } if !catches.is_empty())
@@ -341,7 +342,7 @@ try { (new Consumer())->value(9); } catch (Error $error) { echo 'bad'; }
 try { Consumer::staticValue(value: 9); } catch (Error $error) { echo 'bad'; }
 "#;
     let parsed = crate::parser::parse(&crate::lexer::tokenize(source).unwrap()).unwrap();
-    let compatibility = crate::optimize::eliminate_dead_code(parsed.clone(), Default::default(), Default::default());
+    let compatibility = crate::optimize::eliminate_dead_code(parsed.clone(), Default::default(), Default::default(), Default::default());
     assert_eq!(compatibility.iter().filter(|statement| {
         matches!(&statement.kind, crate::parser::ast::StmtKind::Try { catches, .. } if !catches.is_empty())
     }).count(), 4, "AST-only defaults must remain conservative without checker metadata");
@@ -352,6 +353,7 @@ try { Consumer::staticValue(value: 9); } catch (Error $error) { echo 'bad'; }
     );
     let optimized = optimizer.eliminate_dead_code(
         parsed, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
+        check.nullable_property_read_sites.clone(),
     );
     assert_eq!(optimized.iter().filter(|statement| {
         matches!(&statement.kind, crate::parser::ast::StmtKind::Try { catches, .. } if !catches.is_empty())
@@ -378,6 +380,7 @@ catch (Error $error) {{ echo 'default'; }}
         );
         let optimized = optimizer.eliminate_dead_code(
         parsed, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
+        check.nullable_property_read_sites.clone(),
     );
         assert!(optimized.iter().any(|statement| matches!(&statement.kind,
             crate::parser::ast::StmtKind::Try { catches, .. } if catches.iter().any(|catch|
