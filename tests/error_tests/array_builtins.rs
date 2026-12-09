@@ -1007,6 +1007,42 @@ fn test_error_array_find_wrong_args() {
     );
 }
 
+/// Verifies that array_find_key() with a single argument reports an arity error.
+#[test]
+fn test_error_array_find_key_wrong_args() {
+    expect_error(
+        "<?php array_find_key([1, 2]);",
+        "array_find_key() takes exactly 2 arguments",
+    );
+}
+
+/// Verifies that array_find_key() rejects a non-array first argument, naming itself.
+#[test]
+fn test_error_array_find_key_first_argument_must_be_array() {
+    expect_error(
+        "<?php array_find_key(5, fn($v) => true);",
+        "array_find_key() first argument must be array",
+    );
+}
+
+/// Verifies that array_change_key_case() and http_build_query() reject an argument whose
+/// static type can hold neither an array nor (for the second) an object.
+#[test]
+fn test_error_standard_container_arguments_must_be_containers() {
+    expect_error(
+        "<?php array_change_key_case(\"x\");",
+        "array_change_key_case() argument #1 must be array",
+    );
+    expect_error(
+        "<?php http_build_query(5);",
+        "http_build_query() argument #1 ($data) must be an array or an object",
+    );
+    expect_error(
+        "<?php http_build_query(data: \"a=1\");",
+        "http_build_query() argument #1 ($data) must be an array or an object",
+    );
+}
+
 /// Verifies that array_any() with a single argument reports an arity error.
 #[test]
 fn test_error_array_any_wrong_args() {

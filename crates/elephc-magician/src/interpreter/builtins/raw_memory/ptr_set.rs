@@ -69,14 +69,10 @@ pub(super) fn eval_pointer_write_result(
 
 /// Casts one eval value to PHP float and returns its exact IEEE 754 payload.
 ///
-/// `eval_float_value()` goes through the PHP string form, which keeps only `precision`
-/// significant digits; raw memory stores need every bit of the double.
+/// Raw memory stores need every bit of the double, which `eval_float_value()` preserves.
 pub(super) fn eval_exact_float_payload(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    super::super::collection_builder::with_collection_cells(values, |values, owners| {
-        let float = owners.stage(values.cast_float(value)?);
-        values.raw_value_word(float.borrowed()).map(f64::from_bits)
-    })
+    eval_float_value(value, values)
 }

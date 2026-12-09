@@ -147,8 +147,9 @@ def _check_backend_contracts(
         # by-reference sodium mutators, the 36 ftp_* functions, the 13 readline*
         # functions, the 13 readline* functions, the Intl prelude, the 19 System V IPC
         # functions and the 123 PostgreSQL functions, all implemented by injected
-        # preludes.
-        "prelude": 543 + 123 + 137 + 19,
+        # preludes. The version prelude also declares `uniqid`, `get_debug_type` and the
+        # deprecated `socket_set_timeout`.
+        "prelude": 546 + 123 + 137 + 19,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the

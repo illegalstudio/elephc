@@ -124,7 +124,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         (
             "version_prelude",
             crate::version_prelude::version_declarations(
-                &["zend_version", "php_sapi_name", "ini_restore"],
+                &["zend_version", "php_sapi_name", "ini_restore", "uniqid", "get_debug_type", "socket_set_timeout"],
                 crate::web_prelude::PhpVersion::Php85,
                 true,
             ),
@@ -595,7 +595,8 @@ fn prelude_contracts_match_their_injected_signatures() {
 /// Returns the parameters of `function <name>(...)` declared in one prelude source.
 ///
 /// Returns `None` when the prelude does not declare the function at all. A match
-/// counts only when nothing but whitespace precedes it on its line, which rejects
+/// counts only when nothing but whitespace, or the `extern` keyword of a libc declaration,
+/// precedes it on its line, which rejects
 /// both a longer identifier (`__elephc_curl_easy_body(` for the contract name
 /// `curl_easy_body`) and a prose mention inside a `//` or `*` comment line.
 fn parse_prelude_declaration(source: &str, name: &str) -> Option<Vec<PreludeParam>> {
@@ -604,7 +605,8 @@ fn parse_prelude_declaration(source: &str, name: &str) -> Option<Vec<PreludePara
         .match_indices(&needle)
         .find(|(index, _)| {
             let line_start = source[..*index].rfind('\n').map_or(0, |offset| offset + 1);
-            source[line_start..*index].chars().all(char::is_whitespace)
+            // A libc function PHP exposes under the same name is declared `extern function`.
+            matches!(source[line_start..*index].trim(), "" | "extern")
         })?
         .0;
     let open = start + needle.len();
@@ -704,6 +706,10 @@ fn parse_prelude_param(raw: &str, function: &str) -> PreludeParam {
 fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
     let declared = declared.trim().trim_start_matches('?').trim();
     let scalar = match expected {
+        // An `extern` declaration spells the C width; every C integer is a PHP `int`.
+        TypeSpec::Int if matches!(declared, "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "u64") => {
+            return true;
+        }
         TypeSpec::Int => "int",
         TypeSpec::Float => "float",
         TypeSpec::Str => "string",

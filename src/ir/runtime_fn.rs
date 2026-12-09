@@ -105,6 +105,8 @@ pub enum RuntimeFnId {
     /// Fused `is_*($packedMixedArray[$intIndex])` predicate that reads the stored tag in place.
     ArrayElementTypeCheck,
     ArrayFind,
+    /// `array_find_key()`: the key-returning mode of the keyed predicate scan.
+    ArrayFindKey,
     /// Boxes the first value of an array in insertion order for `array_first()`.
     ArrayFirst,
     ArrayFlip,
@@ -157,8 +159,26 @@ pub enum RuntimeFnId {
     ArraySumProbeSmall,
     /// Cached small-array dispatch for the raw `array_sum()` reducer.
     ArraySumIntCached,
+    /// `array_change_key_case()`: the array with its string keys folded to one case.
+    ArrayChangeKeyCase,
     ArrayUdiff,
     ArrayUintersect,
+    /// `array_diff_ukey()`: entries of the first array whose key the comparator matches in no other.
+    ArrayDiffUkey,
+    /// `array_intersect_ukey()`: entries of the first array whose key the comparator matches in the other.
+    ArrayIntersectUkey,
+    /// `array_diff_uassoc()`: difference by string value and comparator-matched key.
+    ArrayDiffUassoc,
+    /// `array_intersect_uassoc()`: intersection by string value and comparator-matched key.
+    ArrayIntersectUassoc,
+    /// `array_udiff_assoc()`: difference by comparator-matched value under the same key.
+    ArrayUdiffAssoc,
+    /// `array_uintersect_assoc()`: intersection by comparator-matched value under the same key.
+    ArrayUintersectAssoc,
+    /// `array_udiff_uassoc()`: difference by value comparator and key comparator.
+    ArrayUdiffUassoc,
+    /// `array_uintersect_uassoc()`: intersection by value comparator and key comparator.
+    ArrayUintersectUassoc,
     ArrayUnique,
     ArrayUnshift,
     ArrayValues,
@@ -382,9 +402,12 @@ pub enum RuntimeFnId {
     /// Length of `bin2hex()` output for a PHP string, without encoding it.
     Bin2HexLen,
     Acos,
+    Acosh,
     Asin,
+    Asinh,
     Atan,
     Atan2,
+    Atanh,
     BaseConvert,
     BcAdd,
     BcNumberAdd,
@@ -424,14 +447,17 @@ pub enum RuntimeFnId {
     Decoct,
     Deg2rad,
     Exp,
+    Expm1,
     Fdiv,
     Floor,
     Fmod,
+    Fpow,
     Hexdec,
     Hypot,
     Intdiv,
     Log,
     Log10,
+    Log1p,
     Log2,
     Max,
     Min,
@@ -883,11 +909,54 @@ pub enum RuntimeFnId {
     StrriposInt,
     Strripos,
     Strrpos,
+    /// `strrchr()`: the haystack from the last occurrence of the needle's first byte.
+    Strrchr,
+    /// `strspn()`: length of the leading segment made only of listed bytes.
+    Strspn,
+    /// `strcspn()`: length of the leading segment made of no listed byte.
+    Strcspn,
+    /// `strnatcmp()`: natural-order comparison.
+    Strnatcmp,
+    /// `strnatcasecmp()`: case-insensitive natural-order comparison.
+    Strnatcasecmp,
+    /// `strcoll()`: libc collation under the active `LC_COLLATE`.
+    Strcoll,
+    /// `str_increment()`: alphanumeric successor of a string.
+    StrIncrement,
+    /// `str_decrement()`: alphanumeric predecessor of a string.
+    StrDecrement,
+    /// `str_shuffle()`: seeded Fisher-Yates permutation of a string's bytes.
+    StrShuffle,
+    /// `levenshtein()`: weighted edit distance between two byte strings.
+    Levenshtein,
+    /// `convert_uudecode()`: decodes uuencoded data, or warns and returns `false`.
+    ConvertUudecode,
+    /// `unpack()`: the array a binary string unpacks to under a format, or `false`.
+    Unpack,
+    /// `http_build_query()`: the URL-encoded query string of an array or object.
+    HttpBuildQuery,
+    /// `get_html_translation_table()`: the characters and entities `htmlentities()` maps.
+    GetHtmlTranslationTable,
+    /// `strtok()`: the stateful tokenizer; a null token continues the held string.
+    Strtok,
+    /// `htmlspecialchars_decode()`: decodes the five special-character entities.
+    HtmlspecialcharsDecode,
+    /// `version_compare()`: php-src version ordering, optionally tested against an operator.
+    VersionCompare,
+    /// `similar_text()`: two operands count the matching bytes, a third (that count) asks
+    /// for the percentage instead.
+    SimilarText,
+    /// `hebrev()`: logical to visual Hebrew text.
+    Hebrev,
+    /// `metaphone()`: the metaphone key of a word.
+    Metaphone,
     Strtr,
     Strstr,
     /// Allocation-free `strlen(strstr(...))` observed only through the string length.
     StrstrLen,
     Substr,
+    /// `substr_compare()`: binary or case-insensitive comparison from an offset.
+    SubstrCompare,
     SubstrCount,
     SubstrReplace,
     Trim,
@@ -1125,6 +1194,10 @@ impl RuntimeFnId {
                 _ => PhpType::Array(Box::new(PhpType::Mixed)),
             },
             RuntimeFnId::ArrayKeys => PhpType::Array(Box::new(PhpType::Mixed)),
+            RuntimeFnId::GetHtmlTranslationTable => PhpType::AssocArray {
+                key: Box::new(PhpType::Str),
+                value: Box::new(PhpType::Str),
+            },
             // The removed-elements array copies the receiver's payload slots, so its element
             // layout is the receiver's. A type-changing `$replacement` promotes that receiver to
             // `array<mixed>` during lowering, and the checker's pre-promotion `array<int>` no
@@ -1326,12 +1399,38 @@ impl RuntimeFnId {
                     *name_ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
                 }
             }
+            RuntimeFnId::GetHtmlTranslationTable => {
+                // Every route receives the helper's hash of strings; the registry's plain
+                // `array` would have an FCC wrapper box it as a hash of boxed values.
+                sig.return_type = PhpType::AssocArray {
+                    key: Box::new(PhpType::Str),
+                    value: Box::new(PhpType::Str),
+                };
+            }
+            RuntimeFnId::Strtok | RuntimeFnId::VersionCompare | RuntimeFnId::HttpBuildQuery => {
+                // `strtok($string, null)` continues the held string, a null `$operator`
+                // asks for the three-way result and a null `$arg_separator` selects the
+                // default one: null is not the empty string for any of them.
+                let nullable = if self == RuntimeFnId::Strtok { 1 } else { 2 };
+                if let Some((_, ty)) = sig.params.get_mut(nullable) {
+                    *ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
+                }
+            }
             RuntimeFnId::PregReplaceCallback => {
                 if let Some((_, callback_ty)) = sig.params.get_mut(1) {
                     *callback_ty = PhpType::Callable;
                 }
             }
-            RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect => {
+            RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect
+            | RuntimeFnId::ArrayDiffUkey
+            | RuntimeFnId::ArrayIntersectUkey
+            | RuntimeFnId::ArrayDiffUassoc
+            | RuntimeFnId::ArrayIntersectUassoc
+            | RuntimeFnId::ArrayUdiffAssoc
+            | RuntimeFnId::ArrayUintersectAssoc
+            | RuntimeFnId::ArrayUdiffUassoc
+            | RuntimeFnId::ArrayUintersectUassoc
+            | RuntimeFnId::ArrayChangeKeyCase => {
                 // Every invocation route receives the same owned hash-capable Mixed cell.
                 // Do not let an FCC wrapper narrow that ABI to a packed Array<Mixed> pointer.
                 sig.return_type = PhpType::php_array();
@@ -1413,6 +1512,9 @@ impl RuntimeFnId {
             // parameter). `array_slice()`'s return type is pinned to that boxed PHP array,
             // because the wrapper has no per-call-site checked type to read.
             RuntimeFnId::ArrayChunk => truncate_callable_params(sig, 2),
+            // `similar_text()` stores `$percent` into the caller's variable, which a wrapper's
+            // parameter is not: a dynamic call counts the matching bytes of its two strings.
+            RuntimeFnId::SimilarText => truncate_callable_params(sig, 2),
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct => {
                 set_callable_param_type(sig, 0, PhpType::php_array());
@@ -1511,9 +1613,17 @@ impl RuntimeFnId {
             // Callback results and snapshots can run destructors independently of the callback body.
             // Keep every observable callback effect, but classify I/O at the nested runtime
             // boundary that performs it, not at the surrounding array operation.
-            RuntimeFnId::ArrayFilter | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayAny
+            RuntimeFnId::ArrayFilter | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayFindKey | RuntimeFnId::ArrayAny
             | RuntimeFnId::ArrayAll | RuntimeFnId::ArrayReduce | RuntimeFnId::ArrayUdiff
             | RuntimeFnId::ArrayUintersect | RuntimeFnId::ArrayWalk
+            | RuntimeFnId::ArrayDiffUkey
+            | RuntimeFnId::ArrayIntersectUkey
+            | RuntimeFnId::ArrayDiffUassoc
+            | RuntimeFnId::ArrayIntersectUassoc
+            | RuntimeFnId::ArrayUdiffAssoc
+            | RuntimeFnId::ArrayUintersectAssoc
+            | RuntimeFnId::ArrayUdiffUassoc
+            | RuntimeFnId::ArrayUintersectUassoc
             | RuntimeFnId::ArrayWalkRecursive => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -1587,15 +1697,17 @@ impl RuntimeFnId {
             // arbitrary PHP. Discarded calls must retain these observable effects.
             // I/O inside those callbacks is monitored at its own runtime boundary;
             // the join itself does not perform a network or blocking operation.
-            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags |
-            RuntimeFnId::ArrayDiff | RuntimeFnId::ArrayDiffAssoc |
-            RuntimeFnId::ArrayIntersect | RuntimeFnId::ArrayIntersectAssoc => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip
+            | RuntimeFnId::StripTags | RuntimeFnId::ArrayChangeKeyCase
+            | RuntimeFnId::ArrayDiff | RuntimeFnId::ArrayDiffAssoc
+            | RuntimeFnId::ArrayIntersect | RuntimeFnId::ArrayIntersectAssoc => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             RuntimeFnId::Abs |
             RuntimeFnId::Acos |
+            RuntimeFnId::Acosh |
             RuntimeFnId::ArrayColumn |
             RuntimeFnId::ArrayDiffKey |
             RuntimeFnId::ArrayFillKeys |
@@ -1609,6 +1721,7 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySlice |
             RuntimeFnId::ArrayUnique |
             RuntimeFnId::Asin |
+            RuntimeFnId::Asinh |
             RuntimeFnId::Atan |
             // `base64_decode()` only reads the subject's bytes and writes its answer into a
             // fresh concat reservation; even `$strict = true` reports a bad character as a
@@ -1616,6 +1729,7 @@ impl RuntimeFnId {
             // when an unused call is eliminated.
             RuntimeFnId::Base64Decode |
             RuntimeFnId::Atan2 |
+            RuntimeFnId::Atanh |
             RuntimeFnId::Ceil |
             RuntimeFnId::Chr |
             RuntimeFnId::Cos |
@@ -1627,9 +1741,11 @@ impl RuntimeFnId {
             RuntimeFnId::Decoct |
             RuntimeFnId::Deg2rad |
             RuntimeFnId::Exp |
+            RuntimeFnId::Expm1 |
             RuntimeFnId::Fdiv |
             RuntimeFnId::Floor |
             RuntimeFnId::Fmod |
+            RuntimeFnId::Fpow |
             RuntimeFnId::GetResourceId |
             RuntimeFnId::GetResourceType |
             RuntimeFnId::Gettype |
@@ -1639,6 +1755,7 @@ impl RuntimeFnId {
             RuntimeFnId::HtmlEntityDecode |
             RuntimeFnId::Htmlentities |
             RuntimeFnId::Htmlspecialchars |
+            RuntimeFnId::HtmlspecialcharsDecode |
             RuntimeFnId::Hexdec |
             RuntimeFnId::Hypot |
             RuntimeFnId::InetNtop |
@@ -1651,6 +1768,7 @@ impl RuntimeFnId {
             RuntimeFnId::Lcfirst |
             RuntimeFnId::Log |
             RuntimeFnId::Log10 |
+            RuntimeFnId::Log1p |
             RuntimeFnId::Log2 |
             RuntimeFnId::Long2ip |
             RuntimeFnId::Md5 |
@@ -1671,6 +1789,14 @@ impl RuntimeFnId {
             RuntimeFnId::StrStartsWith |
             RuntimeFnId::Strcasecmp |
             RuntimeFnId::Strcmp |
+            RuntimeFnId::Levenshtein |
+            RuntimeFnId::Hebrev |
+            RuntimeFnId::SimilarText |
+            RuntimeFnId::Strrchr |
+            RuntimeFnId::Strspn |
+            RuntimeFnId::Strcspn |
+            RuntimeFnId::Strnatcmp |
+            RuntimeFnId::Strnatcasecmp |
             RuntimeFnId::Strstr |
             RuntimeFnId::Substr |
             RuntimeFnId::SubstrReplace |
@@ -1730,6 +1856,11 @@ impl RuntimeFnId {
             | RuntimeFnId::Strpos
             | RuntimeFnId::Strripos
             | RuntimeFnId::Strrpos
+            | RuntimeFnId::SubstrCompare
+            | RuntimeFnId::VersionCompare
+            | RuntimeFnId::StrIncrement
+            | RuntimeFnId::Metaphone
+            | RuntimeFnId::StrDecrement
             | RuntimeFnId::SubstrCount
             | RuntimeFnId::BaseConvert
             | RuntimeFnId::ChunkSplit
@@ -1742,7 +1873,9 @@ impl RuntimeFnId {
             | RuntimeFnId::PregLastError
             | RuntimeFnId::PregLastErrorMsg
             | RuntimeFnId::DateDefaultTimezoneGet
-            | RuntimeFnId::ObGetLevel => crate::ir::Effects::READS_GLOBAL,
+            | RuntimeFnId::ObGetLevel
+            // `setlocale()` changes what `strcoll()` answers, so it is not a pure function.
+            | RuntimeFnId::Strcoll => crate::ir::Effects::READS_GLOBAL,
             RuntimeFnId::SplAutoloadExtensions => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits()
                     | crate::ir::Effects::WRITES_GLOBAL.bits(),
@@ -1932,6 +2065,10 @@ impl RuntimeFnId {
             RuntimeFnId::Rand => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_PROCESS.bits()
                     | crate::ir::Effects::WRITES_PROCESS.bits(),
+            ),
+            // `str_shuffle()` draws from, and so advances, the global Mt19937 state.
+            RuntimeFnId::StrShuffle => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_PROCESS.bits() | crate::ir::Effects::WRITES_PROCESS.bits(),
             ),
             // `mt_rand()` and `random_int()` raise a catchable `ValueError` for an inverted
             // `[min, max]` range; `rand()` silently swaps the bounds instead.
@@ -2165,9 +2302,17 @@ impl RuntimeFnId {
             RuntimeFnId::JsonDecodeCount => RuntimeFnId::JsonDecode.effects(),
             // Carry, predicate-result and snapshot cleanup can invoke destructors independently
             // of the selected callback's effect summary. Validation may also throw.
-            RuntimeFnId::ArrayFilter | RuntimeFnId::ArrayReduce | RuntimeFnId::ArrayFind
+            RuntimeFnId::ArrayFilter | RuntimeFnId::ArrayReduce | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayFindKey
             | RuntimeFnId::ArrayAny | RuntimeFnId::ArrayAll
             | RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect
+            | RuntimeFnId::ArrayDiffUkey
+            | RuntimeFnId::ArrayIntersectUkey
+            | RuntimeFnId::ArrayDiffUassoc
+            | RuntimeFnId::ArrayIntersectUassoc
+            | RuntimeFnId::ArrayUdiffAssoc
+            | RuntimeFnId::ArrayUintersectAssoc
+            | RuntimeFnId::ArrayUdiffUassoc
+            | RuntimeFnId::ArrayUintersectUassoc
             | RuntimeFnId::ArrayWalk | RuntimeFnId::ArrayWalkRecursive => self.effects(),
             RuntimeFnId::PregReplaceCallback => E::from_bits_retain(
                 E::READS_HEAP.bits()
@@ -2202,7 +2347,8 @@ impl RuntimeFnId {
         match self {
             RuntimeFnId::MtRand
             | RuntimeFnId::Rand
-            | RuntimeFnId::Shuffle => MonitoringPolicy::GenericTiming,
+            | RuntimeFnId::Shuffle
+            | RuntimeFnId::StrShuffle => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -2416,7 +2562,8 @@ impl RuntimeFnId {
             // and `array_rand`/`shuffle` reach the same state through a published slot.
             RuntimeFnId::MtRand
             | RuntimeFnId::Rand
-            | RuntimeFnId::Shuffle => &[BuiltinRequirement::Bridge("elephc_random")],
+            | RuntimeFnId::Shuffle
+            | RuntimeFnId::StrShuffle => &[BuiltinRequirement::Bridge("elephc_random")],
             RuntimeFnId::ElephcPharBzip2Archive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharDecompressArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharGetFileMetadata => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -2859,12 +3006,38 @@ impl RuntimeFnId {
             | RuntimeFnId::Uasort
             | RuntimeFnId::IteratorApply
             | RuntimeFnId::PregReplaceCallback
-            | RuntimeFnId::ArrayFind
+            | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayFindKey
             | RuntimeFnId::ArrayAny
             | RuntimeFnId::ArrayAll => Some(1),
-            RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect => Some(2),
+            RuntimeFnId::ArrayUdiff | RuntimeFnId::ArrayUintersect
+            | RuntimeFnId::ArrayDiffUkey
+            | RuntimeFnId::ArrayIntersectUkey
+            | RuntimeFnId::ArrayDiffUassoc
+            | RuntimeFnId::ArrayIntersectUassoc
+            | RuntimeFnId::ArrayUdiffAssoc
+            | RuntimeFnId::ArrayUintersectAssoc
+            | RuntimeFnId::ArrayUdiffUassoc
+            | RuntimeFnId::ArrayUintersectUassoc
+            => Some(2),
             _ => None,
         }
+    }
+
+    /// Returns the second callback operand of a builtin that takes two comparators: the key
+    /// comparator of `array_udiff_uassoc()` and `array_uintersect_uassoc()`. Every consumer
+    /// of `string_callback_operand_index()` that inspects the operand inspects this one too.
+    pub const fn second_string_callback_operand_index(self) -> Option<usize> {
+        match self {
+            RuntimeFnId::ArrayUdiffUassoc | RuntimeFnId::ArrayUintersectUassoc => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Returns every callback operand inspected for runtime string dispatch, in call order.
+    pub fn string_callback_operand_indices(self) -> impl Iterator<Item = usize> {
+        self.string_callback_operand_index()
+            .into_iter()
+            .chain(self.second_string_callback_operand_index())
     }
 
     /// Returns whether this operation performs dynamic callable lookup.
@@ -3137,7 +3310,7 @@ impl RuntimeFnId {
                 // `ArrayKeys` / `ArrayValues` were already listed here; this was the gap.
                 | RuntimeFnId::ArrayCountValues
                 | RuntimeFnId::ArrayFlip
-                | RuntimeFnId::ArrayFind
+                | RuntimeFnId::ArrayFind | RuntimeFnId::ArrayFindKey
                 | RuntimeFnId::ArrayFilter
                 | RuntimeFnId::ArrayIntersect
                 | RuntimeFnId::ArrayIntersectAssoc
@@ -3174,6 +3347,17 @@ impl RuntimeFnId {
                 // retain each selected value independently of both borrowed source operands.
                 | RuntimeFnId::ArrayUdiff
                 | RuntimeFnId::ArrayUintersect
+                | RuntimeFnId::ArrayChangeKeyCase
+                // The translation table is a hash built for the call.
+                | RuntimeFnId::GetHtmlTranslationTable
+                | RuntimeFnId::ArrayDiffUkey
+                | RuntimeFnId::ArrayIntersectUkey
+                | RuntimeFnId::ArrayDiffUassoc
+                | RuntimeFnId::ArrayIntersectUassoc
+                | RuntimeFnId::ArrayUdiffAssoc
+                | RuntimeFnId::ArrayUintersectAssoc
+                | RuntimeFnId::ArrayUdiffUassoc
+                | RuntimeFnId::ArrayUintersectUassoc
                 | RuntimeFnId::ArrayUnique
                 | RuntimeFnId::ArrayValues
                 // `base64_decode()`'s result is `string|false`, so its lowering boxes BOTH
@@ -3282,6 +3466,8 @@ impl RuntimeFnId {
                 // its release, leaking one block per call — measured unbounded, 10 calls left
                 // 10 live blocks, so a `--web` worker calling it per request grows forever.
                 | RuntimeFnId::Getcwd
+                // `http_build_query()` persists the text it streamed into its own buffer.
+                | RuntimeFnId::HttpBuildQuery
                 | RuntimeFnId::GraphemeStrrev
                 // `getenv($name)` boxes `false` or an owned copy made by `__rt_str_persist`
                 // in a fresh Mixed cell. `getenv()` boxes a newly built environment hash.
@@ -3371,6 +3557,12 @@ impl RuntimeFnId {
                 // temporary alive for the boxed result's whole lifetime, which leaked one
                 // block per iteration for `strstr($h, $cond ? "a" : "b")` in a loop.
                 | RuntimeFnId::Strstr
+                // `strrchr()` shares that lowering, so its boxed result is a fresh copy too.
+                | RuntimeFnId::Strrchr
+                | RuntimeFnId::ConvertUudecode
+                | RuntimeFnId::Unpack
+                | RuntimeFnId::Strtok
+                | RuntimeFnId::VersionCompare
                 // `tempnam()` persists the path written by `mkstemp()` into its local buffer.
                 | RuntimeFnId::Tempnam
                 // `array_splice()` always answers with the array `__rt_array_new` allocated for
@@ -3426,6 +3618,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HtmlEntityDecode
                 | RuntimeFnId::Htmlentities
                 | RuntimeFnId::Htmlspecialchars
+                | RuntimeFnId::HtmlspecialcharsDecode
                 // Both network conversions build a fresh boxed string or false; the packed
                 // address or textual address is only read. The default MayAlias bucket kept
                 // an owned `inet_pton()`/Mixed-to-string temporary alive for the result's
@@ -3447,6 +3640,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::PhpUname
                 // Repetition uses separate concat storage and cannot alias its subject.
                 | RuntimeFnId::StrRepeat
+                // The stepped or shuffled copy is written into its own concat reservation.
+                | RuntimeFnId::StrIncrement
+                | RuntimeFnId::Hebrev
+                | RuntimeFnId::Metaphone
+                | RuntimeFnId::StrDecrement
+                | RuntimeFnId::StrShuffle
                 // Wire bytes occupy concat storage, never an operand's allocation. This also
                 // keeps temporary inputs pinned while serialization hooks can unwind.
                 | RuntimeFnId::Serialize
@@ -3478,6 +3677,7 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayFillKeys => "array_fill_keys",
             RuntimeFnId::ArrayFilter => "array_filter",
             RuntimeFnId::ArrayFind => "array_find",
+            RuntimeFnId::ArrayFindKey => "array_find_key",
             RuntimeFnId::ArrayFirst => "array_first",
             RuntimeFnId::ArrayCountValues => "array_count_values",
             RuntimeFnId::ArrayFlip => "array_flip",
@@ -3520,8 +3720,17 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySumInt => "array_sum_int_value",
             RuntimeFnId::ArraySumProbeSmall => "array_sum_probe_small",
             RuntimeFnId::ArraySumIntCached => "array_sum_int_cached",
+            RuntimeFnId::ArrayChangeKeyCase => "array_change_key_case",
             RuntimeFnId::ArrayUdiff => "array_udiff",
             RuntimeFnId::ArrayUintersect => "array_uintersect",
+            RuntimeFnId::ArrayDiffUkey => "array_diff_ukey",
+            RuntimeFnId::ArrayIntersectUkey => "array_intersect_ukey",
+            RuntimeFnId::ArrayDiffUassoc => "array_diff_uassoc",
+            RuntimeFnId::ArrayIntersectUassoc => "array_intersect_uassoc",
+            RuntimeFnId::ArrayUdiffAssoc => "array_udiff_assoc",
+            RuntimeFnId::ArrayUintersectAssoc => "array_uintersect_assoc",
+            RuntimeFnId::ArrayUdiffUassoc => "array_udiff_uassoc",
+            RuntimeFnId::ArrayUintersectUassoc => "array_uintersect_uassoc",
             RuntimeFnId::ArrayUnique => "array_unique",
             RuntimeFnId::ArrayUnshift => "array_unshift",
             RuntimeFnId::ArrayValues => "array_values",
@@ -3741,9 +3950,12 @@ impl RuntimeFnId {
             RuntimeFnId::AbsInt => "abs_int",
             RuntimeFnId::Base64EncodedLen => "base64_encoded_len",
             RuntimeFnId::Acos => "acos",
+            RuntimeFnId::Acosh => "acosh",
             RuntimeFnId::Asin => "asin",
+            RuntimeFnId::Asinh => "asinh",
             RuntimeFnId::Atan => "atan",
             RuntimeFnId::Atan2 => "atan2",
+            RuntimeFnId::Atanh => "atanh",
             RuntimeFnId::BcAdd => "bcadd",
             RuntimeFnId::BcNumberAdd => "__elephc_bcnumber_add",
             RuntimeFnId::BcCeil => "bcceil",
@@ -3783,14 +3995,17 @@ impl RuntimeFnId {
             RuntimeFnId::Decoct => "decoct",
             RuntimeFnId::Deg2rad => "deg2rad",
             RuntimeFnId::Exp => "exp",
+            RuntimeFnId::Expm1 => "expm1",
             RuntimeFnId::Fdiv => "fdiv",
             RuntimeFnId::Floor => "floor",
             RuntimeFnId::Fmod => "fmod",
+            RuntimeFnId::Fpow => "fpow",
             RuntimeFnId::Hexdec => "hexdec",
             RuntimeFnId::Hypot => "hypot",
             RuntimeFnId::Intdiv => "intdiv",
             RuntimeFnId::Log => "log",
             RuntimeFnId::Log10 => "log10",
+            RuntimeFnId::Log1p => "log1p",
             RuntimeFnId::Log2 => "log2",
             RuntimeFnId::Max => "max",
             RuntimeFnId::Min => "min",
@@ -4117,6 +4332,26 @@ impl RuntimeFnId {
             RuntimeFnId::StrriposInt => "strripos_int",
             RuntimeFnId::Strripos => "strripos",
             RuntimeFnId::Strrpos => "strrpos",
+            RuntimeFnId::Strrchr => "strrchr",
+            RuntimeFnId::Strspn => "strspn",
+            RuntimeFnId::Strcspn => "strcspn",
+            RuntimeFnId::VersionCompare => "version_compare",
+            RuntimeFnId::Levenshtein => "levenshtein",
+            RuntimeFnId::Hebrev => "hebrev",
+            RuntimeFnId::Metaphone => "metaphone",
+            RuntimeFnId::SimilarText => "similar_text",
+            RuntimeFnId::ConvertUudecode => "convert_uudecode",
+            RuntimeFnId::Unpack => "unpack",
+            RuntimeFnId::HttpBuildQuery => "http_build_query",
+            RuntimeFnId::GetHtmlTranslationTable => "get_html_translation_table",
+            RuntimeFnId::Strtok => "strtok",
+            RuntimeFnId::HtmlspecialcharsDecode => "htmlspecialchars_decode",
+            RuntimeFnId::Strnatcmp => "strnatcmp",
+            RuntimeFnId::Strnatcasecmp => "strnatcasecmp",
+            RuntimeFnId::Strcoll => "strcoll",
+            RuntimeFnId::StrIncrement => "str_increment",
+            RuntimeFnId::StrDecrement => "str_decrement",
+            RuntimeFnId::StrShuffle => "str_shuffle",
             RuntimeFnId::Strtr => "strtr",
             RuntimeFnId::Strstr => "strstr",
             RuntimeFnId::StrstrLen => "strstr_len",
@@ -4130,6 +4365,7 @@ impl RuntimeFnId {
             RuntimeFnId::Ip2longInt => "ip2long_int",
             RuntimeFnId::StripTagsLen => "strip_tags_len",
             RuntimeFnId::Substr => "substr",
+            RuntimeFnId::SubstrCompare => "substr_compare",
             RuntimeFnId::SubstrCount => "substr_count",
             RuntimeFnId::SubstrReplace => "substr_replace",
             RuntimeFnId::Trim => "trim",

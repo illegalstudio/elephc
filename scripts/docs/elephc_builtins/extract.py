@@ -697,6 +697,10 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     "ftok": PRELUDE_SOURCES["sysvmsg"],
+    # Version-prelude functions whose contract area belongs to another prelude:
+    # `get_debug_type` is `Area::Types`, `socket_set_timeout` is `Area::Io`.
+    "get_debug_type": PRELUDE_SOURCES["system"],
+    "socket_set_timeout": PRELUDE_SOURCES["system"],
     "pack": (
         "pack_prelude.rs",
         "pack",
@@ -763,7 +767,10 @@ def find_prelude_declaration(source: str, canonical: str):
     )
     if intl is not None:
         return intl
-    return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
+    # A PHP-source prelude can also expose a libc function through an `extern` declaration.
+    return re.search(
+        rf"^(?:extern\s+)?function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE
+    )
 
 
 def find_pgsql_builder(source: str, candidate: str, name: str):

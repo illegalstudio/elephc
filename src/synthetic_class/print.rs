@@ -466,11 +466,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             "{indent}global ${};",
             vars.join(", $")
         ),
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "{indent}{} = {};",
-            expression(target),
-            expression(value)
-        ),
         StmtKind::StaticPropertyAssign {
             receiver,
             property,
@@ -797,6 +792,15 @@ fn type_expr(ty: &TypeExpr) -> String {
 fn c_type(ty: &CType) -> &'static str {
     match ty {
         CType::Int => "int",
+        CType::IntWidth(width) => match (width.bits(), width.signed()) {
+            (8, true) => "i8",
+            (8, false) => "u8",
+            (16, true) => "i16",
+            (16, false) => "u16",
+            (32, true) => "i32",
+            (32, false) => "u32",
+            _ => "u64",
+        },
         CType::Float => "float",
         CType::Str => "string",
         CType::NullableStr => "?string",

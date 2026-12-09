@@ -2719,7 +2719,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/arrays/array_strict_eq.rs": {
         "required": (
-            "packed_slots::emit_project_runtime_value(",
+            "array_iteration::emit_array_iter_next(",
             "layout::emit_store_mixed_triple(",
             "layout::emit_temporary_mixed_cell_address(",
         ),
@@ -2729,6 +2729,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "instruction(\"stp x3, x4, [sp, #0]\")",
             "instruction(\"stp x3, x4, [sp, #32]\")",
         ),
+        "production_forbidden": ('label_global("__rt_array_iter_next")',),
     },
     "src/codegen_support/runtime/objects/mixed_array_fetch_for_write.rs": {
         "required": (
@@ -2768,8 +2769,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET", "24 + index * 8"),
     },
     "src/codegen_support/runtime/arrays/array_udiff_uintersect.rs": {
-        "required": ("CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box("),
+        "required": (
+            "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
+            "array_iteration::emit_frame_entry(", "emit_stage_cast_owner(",
+        ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
+    },
+    "src/codegen_support/runtime/arrays/array_change_key_case.rs": {
+        "required": ("array_iteration::emit_frame_entry(",),
+        "production_forbidden": ('"__rt_array_iter_next"', "ENTRY - 8", "ENTRY - 16"),
     },
     "src/codegen_support/runtime/arrays/array_reduce_boxed.rs": {
         "required": (
@@ -2779,8 +2787,33 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
     },
     "src/codegen_support/runtime/arrays/array_predicate_boxed.rs": {
-        "required": ("CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box("),
+        "required": (
+            "CleanupBoundary::new(", "FramedArguments(", "arguments.emit_box(",
+            "array_iteration::emit_frame_entry(",
+        ),
         "forbidden": ("emit_save_frame_try_prefix", "TRY_HANDLER_JMP_BUF_OFFSET"),
+    },
+    "src/codegen_support/runtime/strings/strcoll.rs": {
+        "required": ("CStringPairFrame::new(", "COLLATION_OPERANDS.emit_stage(", "COLLATION_OPERANDS.emit_release("),
+        "production_forbidden": ("__rt_heap_alloc", "__rt_heap_free"),
+    },
+    "src/codegen_support/runtime/strings/strtok.rs": {
+        "required": (
+            "tokenizer_state::emit_replace(", "tokenizer_state::emit_borrow(",
+            "tokenizer_state::emit_save_position(", "tokenizer_state::emit_release_active(",
+            "tokenizer_state::emit_shutdown(",
+        ),
+        "production_forbidden": (
+            "_strtok_ptr", "_strtok_len", "_strtok_pos", "_strtok_active", "__rt_heap_free_safe",
+        ),
+    },
+    "src/codegen_support/runtime/strings/http_build_query.rs": {
+        "required": (
+            "query_owners::emit_publish_output(", "query_owners::emit_publish_walk(",
+            "query_owners::emit_detach(", "query_owners::emit_callbacks(",
+            "frame_owners::emit_allocate_bytes_with_spare(",
+        ),
+        "production_forbidden": ('a.call("__rt_heap_alloc")', 'a.call("__rt_heap_free")'),
     },
     "src/codegen_support/runtime/arrays/array_numeric_aggregate.rs": {
         "required": (
@@ -3016,6 +3049,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "serialize_registry::append_data(",
             "reference_registry::append_unserialize_storage(",
             "owned_handoff::append_socket_storage(",
+            "tokenizer_state::append_storage(",
             "append_deferred_capture_storage(",
             "mbstring_catalog::OWNER.storage().append(",
             "system_scratch::STRTOTIME_ISO.append(",
@@ -3041,6 +3075,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "comm_directive(\"_unser_count",
             "comm_directive(\"_unser_values",
             "comm_directive(\"_php_error_handler_",
+            "comm_directive(\"_strtok_",
             "comm_directive(\"_php_exception_handler_",
             "comm_directive(\"_accept_peer_",
             "comm_directive(\"_recvfrom_addr_",
@@ -3353,8 +3388,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/interpreter/builtins/raw_memory/ptr_set.rs": {
         "required": (
-            "with_collection_cells(values,",
-            "owners.stage(values.cast_float(value)?)",
+            "eval_float_value(value, values)",
             "runtime_pointer::write_integer(",
         ),
         "forbidden": ("write_unaligned",),

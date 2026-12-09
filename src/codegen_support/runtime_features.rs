@@ -301,6 +301,12 @@ pub fn link_requirements_for_runtime_features(features: RuntimeFeatures) -> Vec<
         // Regex is a separate optional capability registered only when enabled.
         requirements.push(LinkRequirement::Bridge("elephc_magician"));
         requirements.push(LinkRequirement::Bridge("elephc_bcmath"));
+        // The eval catalog registers the callable wrapper of every runtime-bridge builtin,
+        // and a wrapper references the bridge its builtin calls (`str_shuffle` and the
+        // Mt19937 state) whether or not the AOT source names that builtin.
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            requirements.push(LinkRequirement::Bridge(library));
+        }
     }
     if features.native_reference_validation {
         requirements.push(LinkRequirement::Bridge("elephc_reference"));
@@ -1280,9 +1286,19 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         "preg_replace_callback" => return true,
         "call_user_func" | "call_user_func_array" | "array_map" => args.first(),
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
-        | "uasort" | "uksort" | "iterator_apply" | "array_find"
+        | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
         | "array_any" | "array_all" => args.get(1),
-        "array_udiff" | "array_uintersect" => args.get(2),
+        "array_udiff" | "array_uintersect" | "array_diff_ukey" | "array_intersect_ukey"
+        | "array_diff_uassoc" | "array_intersect_uassoc" | "array_udiff_assoc"
+        | "array_uintersect_assoc" => args.get(2),
+        // Two comparators: either one may be a runtime callable.
+        "array_udiff_uassoc" | "array_uintersect_uassoc" => {
+            return args
+                .iter()
+                .skip(2)
+                .take(2)
+                .any(callback_arg_may_be_runtime_dispatch);
+        }
         _ => return false,
     };
     callback.is_some_and(callback_arg_may_be_runtime_dispatch)
@@ -1392,7 +1408,8 @@ mod tests {
         assert!(link_requirements_for_runtime_features(RuntimeFeatures::none()).is_empty());
     }
 
-    /// Verifies eval requests Magician and shared scalar bridges without an unused MIME provider.
+    /// Verifies eval requests Magician, the runtime-bridge libraries (`elephc_random`) and the
+    /// shared scalar bridges without an unused MIME provider.
     #[test]
     fn test_eval_runtime_features_require_magician_and_bcmath_bridges() {
         assert_eq!(
@@ -1403,6 +1420,7 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1437,7 +1455,8 @@ mod tests {
         assert_eq!(combined.cache_key_bits(), process.cache_key_bits() | ffi.cache_key_bits());
     }
 
-    /// Verifies eval plus regex requests PCRE2 and both eval bridge archives.
+    /// Verifies eval plus regex requests PCRE2, the eval bridge archives and the runtime-bridge
+    /// libraries.
     #[test]
     fn test_eval_with_regex_requires_managed_pcre2_and_magician_bridge() {
         assert_eq!(
@@ -1450,6 +1469,7 @@ mod tests {
                 LinkRequirement::NativePackage("pcre2"),
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1640,6 +1660,7 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
+                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );

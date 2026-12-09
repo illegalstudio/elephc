@@ -5525,27 +5525,31 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             self.invalidate_escaped_callable_locals();
         }
-        if let Some(callback_index) = runtime_callback_operand_index(op, immediate) {
-            let binding = operands
-                .get(callback_index)
-                .and_then(|operand| self.static_callable_binding_for_operand(*operand));
-            match binding {
-                Some(StaticCallableBinding::Closure { captures, .. }) => {
-                    self.invalidate_callable_capture_locals(&captures);
+        let callback_indices = runtime_callback_operand_indices(op, immediate);
+        if !callback_indices.is_empty() {
+            // A builtin with two comparators invokes both: each one invalidates what it can reach.
+            for callback_index in callback_indices {
+                let binding = operands
+                    .get(callback_index)
+                    .and_then(|operand| self.static_callable_binding_for_operand(*operand));
+                match binding {
+                    Some(StaticCallableBinding::Closure { captures, .. }) => {
+                        self.invalidate_callable_capture_locals(&captures);
+                    }
+                    Some(StaticCallableBinding::UserFunction(function)) => {
+                        self.invalidate_callable_user_function(&function, None, &[]);
+                    }
+                    Some(
+                        StaticCallableBinding::StaticMethod { .. }
+                        | StaticCallableBinding::StaticMethodDescriptor { .. }
+                        | StaticCallableBinding::InstanceMethod { .. },
+                    ) => self.invalidate_escaped_callable_locals(),
+                    Some(
+                        StaticCallableBinding::ExternFunction(_)
+                        | StaticCallableBinding::Builtin(_),
+                    ) => {}
+                    None => self.invalidate_escaped_callable_locals(),
                 }
-                Some(StaticCallableBinding::UserFunction(function)) => {
-                    self.invalidate_callable_user_function(&function, None, &[]);
-                }
-                Some(
-                    StaticCallableBinding::StaticMethod { .. }
-                    | StaticCallableBinding::StaticMethodDescriptor { .. }
-                    | StaticCallableBinding::InstanceMethod { .. },
-                ) => self.invalidate_escaped_callable_locals(),
-                Some(
-                    StaticCallableBinding::ExternFunction(_)
-                    | StaticCallableBinding::Builtin(_),
-                ) => {}
-                None => self.invalidate_escaped_callable_locals(),
             }
             return;
         }
@@ -6609,6 +6613,22 @@ pub(super) fn runtime_callback_operand_index(op: Op, immediate: Option<&Immediat
         return None;
     };
     target.string_callback_operand_index()
+}
+
+/// Returns every callback operand of a runtime helper that invokes PHP code, in call order:
+/// one for most helpers, two for a set operation with a value and a key comparator.
+fn runtime_callback_operand_indices(op: Op, immediate: Option<&Immediate>) -> Vec<usize> {
+    let (
+        Op::RuntimeCall,
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::Function(target)
+            | crate::ir::RuntimeCallTarget::ProfiledFunction { target, .. },
+        )),
+    ) = (op, immediate)
+    else {
+        return Vec::new();
+    };
+    target.string_callback_operand_indices().collect()
 }
 
 /// Returns whether one emitted operation invokes PHP through an unresolved target.

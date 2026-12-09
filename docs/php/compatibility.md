@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1654 / 2175** (76%), classes **218 / 329** (66%), constants **1917 / 3189** (60%).
+Overall coverage: functions **1710 / 2175** (79%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
 
 ## Coverage by PHP module
 
@@ -70,7 +70,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 410 / 545 · 75% | 3 / 6 · 50% | 183 / 400 · 46% |
+| `standard` | 466 / 545 · 86% | 3 / 6 · 50% | 318 / 400 · 80% |
 | [`sysvmsg`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | 5 / 5 · 100% |
 | [`sysvsem`](./sysv.md#functions) | 4 / 4 · 100% | 1 / 1 · 100% | - |
 | [`sysvshm`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | - |
@@ -100,8 +100,8 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 410 / 359
-- `standard` constants: 183 / 153
+- `standard` functions: 466 / 413
+- `standard` constants: 318 / 288
 - `zip` functions: 10 / 0
 
 Of those functions, 233 from `exif`, `gd`, `mysqli`, `pdo`, `random`, `session`, `zip` are implemented by PHP preludes and have no shared `eval_builtin!` binding. This count is separate from OPcache's dedicated interpreter handlers and native prelude dispatch, which are counted as supported inside `eval()`. See **eval() coverage of the prelude-implemented modules** under [Known limitations](#known-limitations) for what is tracked.

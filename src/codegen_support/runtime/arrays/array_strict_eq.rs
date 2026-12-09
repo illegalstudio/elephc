@@ -21,7 +21,7 @@
 //!   (0), so their elements compare by raw payload bits; heterogeneous arrays box each element
 //!   (value_type 7) and keep full per-element type precision.
 
-use elephc_memoir::values::packed_slots;
+use elephc_memoir::values::array_iteration;
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -44,13 +44,11 @@ use crate::codegen_support::platform::Arch;
 ///
 /// Delegates to `emit_array_strict_eq_linux_x86_64` on x86_64.
 pub fn emit_array_strict_eq(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_array_strict_eq_linux_x86_64(emitter);
-        return;
+    match emitter.target.arch {
+        Arch::AArch64 => emit_array_strict_eq_aarch64(emitter),
+        Arch::X86_64 => emit_array_strict_eq_linux_x86_64(emitter),
     }
-
-    emit_array_strict_eq_aarch64(emitter);
-    emit_array_iter_next_aarch64(emitter);
+    array_iteration::emit_array_iter_next(emitter);
 }
 
 /// Emits the AArch64 `__rt_array_strict_eq` deep-equality driver.
@@ -132,58 +130,7 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the strict-equality boolean in x0
 }
 
-/// Emits the AArch64 `__rt_array_iter_next` uniform logical iterator.
-fn emit_array_iter_next_aarch64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: array_iter_next ---");
-    emitter.label_global("__rt_array_iter_next");
-
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
-    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND); // is the operand a hash container?
-    emitter.instruction("b.eq __rt_array_iter_next_hash");                      // hashes delegate to the ordered hash iterator
-
-    // -- packed indexed array: keys are the sequential indices 0..len-1 --
-    packed_slots::emit_load_length(emitter, "x10", "x0");
-    emitter.instruction("cmp x1, x10");                                         // has the cursor walked past the last element?
-    emitter.instruction("b.ge __rt_array_iter_next_done");                      // exhausted packed arrays report the done sentinel
-    emitter.instruction("add x13, x1, #1");                                     // x13 = next cursor = index + 1
-    packed_slots::emit_project_runtime_value(
-        emitter,
-        "x0",
-        "x1",
-        "x3",
-        "x4",
-        "x5",
-        "x14",
-        "__rt_array_iter_next_packed_project",
-    );
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x3", "x4", "x9", "__rt_array_iter_next_packed_tag_ready");
-    emitter.instruction("mov x0, x13");                                         // x0 = next cursor
-    emitter.instruction("mov x2, #-1");                                         // key high word = -1 marks an integer key
-    emitter.instruction("ret");                                                 // x1 already holds the integer key = the index
-
-    emitter.label("__rt_array_iter_next_done");
-    emitter.instruction("mov x0, #-1");                                         // report the done sentinel (no more entries)
-    emitter.instruction("ret");                                                 // return to the lock-step driver
-
-    // -- hash container: reuse the ordered insertion-order iterator and remap its registers --
-    emitter.label("__rt_array_iter_next_hash");
-    emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve the caller frame before the nested call
-    emitter.instruction("mov x29, sp");                                         // establish a minimal frame for the hash iterator call
-    emitter.instruction("bl __rt_hash_iter_next_value");                        // x0=next, x1=key_ptr, x2=key_len, x3=lo, x4=hi, x5=tag
-    emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the caller frame after the hash iterator returns
-    emitter.instruction("mov x9, x5");                                          // stash the hash value tag before remapping
-    emitter.instruction("mov x10, x3");                                         // stash the hash value low word before remapping
-    emitter.instruction("mov x11, x4");                                         // stash the hash value high word before remapping
-    emitter.instruction("mov x3, x9");                                          // value tag into the uniform slot
-    emitter.instruction("mov x4, x10");                                         // value low word into the uniform slot
-    emitter.instruction("mov x5, x11");                                         // value high word into the uniform slot
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x3", "x4", "x9", "__rt_array_iter_next_hash_tag_ready");
-    emitter.instruction("ret");                                                 // x0/x1/x2 already carry next cursor and key (lo, hi)
-}
-
-/// Emits the x86_64 Linux `__rt_array_strict_eq` and `__rt_array_iter_next` helpers.
+/// Emits the x86_64 Linux `__rt_array_strict_eq` helper.
 ///
 /// Mirrors the AArch64 semantics using the System V AMD64 ABI: `rdi`/`rsi` carry the two array
 /// pointers (or the array pointer and cursor), and the boolean / iterator results return in `rax`
@@ -271,48 +218,4 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop r12");                                             // restore callee-saved r12
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the strict-equality boolean in rax
-
-    // -- uniform logical iterator --
-    emitter.blank();
-    emitter.comment("--- runtime: array_iter_next ---");
-    emitter.label_global("__rt_array_iter_next");
-
-    elephc_memoir::heap_kind::emit_load_metadata(emitter, "rax", "rdi");
-    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "rax", "rax");
-    elephc_memoir::heap_kind::emit_compare_kind(emitter, "rax", elephc_memoir::layout::HASH_KIND); // is the operand a hash container?
-    emitter.instruction("je __rt_array_iter_next_hash");                        // hashes delegate to the ordered hash iterator
-
-    packed_slots::emit_load_length(emitter, "rax", "rdi");
-    emitter.instruction("cmp rsi, rax");                                        // has the cursor walked past the last element?
-    emitter.instruction("jge __rt_array_iter_next_done");                       // exhausted packed arrays report the done sentinel
-    emitter.instruction("mov rcx, rsi");                                        // key low word = the integer index
-    emitter.instruction("mov rdx, -1");                                         // key high word = -1 marks an integer key
-    packed_slots::emit_project_runtime_value(
-        emitter,
-        "rdi",
-        "rsi",
-        "r8",
-        "r9",
-        "r10",
-        "r11",
-        "__rt_array_iter_next_packed_project",
-    );
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "r8", "r9", "r11", "__rt_array_iter_next_packed_tag_ready");
-    emitter.instruction("lea rax, [rsi + 1]");                                  // next cursor = index + 1
-    emitter.instruction("ret");                                                 // rcx/rdx carry the integer key; r8/r9/r10 the value
-
-    emitter.label("__rt_array_iter_next_done");
-    emitter.instruction("mov rax, -1");                                         // report the done sentinel (no more entries)
-    emitter.instruction("ret");                                                 // return to the lock-step driver
-
-    emitter.label("__rt_array_iter_next_hash");
-    emitter.instruction("sub rsp, 8");                                          // align the stack to 16 bytes for the SysV call
-    emitter.instruction("call __rt_hash_iter_next_value");                      // rdi=hash, rsi=cursor -> rax=next, rdi=key_ptr, rdx=key_len, rcx=lo, r8=hi, r9=tag
-    emitter.instruction("add rsp, 8");                                          // restore the stack pointer after the call
-    emitter.instruction("mov r10, r8");                                         // value high word from the hash entry
-    emitter.instruction("mov r8, r9");                                          // value tag from the hash entry
-    emitter.instruction("mov r9, rcx");                                         // value low word from the hash entry
-    emitter.instruction("mov rcx, rdi");                                        // key low word = the entry key pointer / int value
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "r8", "r9", "r11", "__rt_array_iter_next_hash_tag_ready");
-    emitter.instruction("ret");                                                 // rax=next cursor, rdx already holds the key high word
 }

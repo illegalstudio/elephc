@@ -242,6 +242,33 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!("    .byte {folded}\n"));
     }
     out.push_str(".globl _hex_digits\n_hex_digits:\n    .ascii \"0123456789abcdef\"\n");
+    out.push_str(&format!(
+        ".globl _soundex_codes\n_soundex_codes:\n    .ascii \"{}\"\n",
+        crate::codegen_support::runtime::strings::SOUNDEX_CODES
+    ));
+    for (symbol, text) in crate::codegen_support::runtime::strings::unpack_messages()
+        .into_iter()
+        .chain(crate::codegen_support::runtime::strings::http_build_query_texts())
+    {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
+    }
+    for (symbol, table) in crate::codegen_support::runtime::strings::html_translation_tables() {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n"));
+        for row in table.chunks(32) {
+            let bytes: Vec<String> = row.iter().map(|byte| byte.to_string()).collect();
+            out.push_str(&format!("    .byte {}\n", bytes.join(", ")));
+        }
+    }
+    for (symbol, table) in [
+        ("_hebrev_class", crate::codegen_support::runtime::strings::hebrev_class_table()),
+        ("_hebrev_mirror", crate::codegen_support::runtime::strings::hebrev_mirror_table()),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n"));
+        for row in table.chunks(16) {
+            let bytes: Vec<String> = row.iter().map(|byte| byte.to_string()).collect();
+            out.push_str(&format!("    .byte {}\n", bytes.join(", ")));
+        }
+    }
     out.push_str(".p2align 8\n.globl _crc32_table\n_crc32_table:\n");
     for entry in crate::codegen_support::runtime::strings::CRC32_TABLE {
         out.push_str(&format!("    .long {entry}\n"));
@@ -1652,6 +1679,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _ftp_pbsz_cmd\n_ftp_pbsz_cmd:\n    .ascii \"PBSZ 0\\x0d\\n\"\n");
     out.push_str(".globl _ftp_prot_p_cmd\n_ftp_prot_p_cmd:\n    .ascii \"PROT P\\x0d\\n\"\n");
     elephc_memoir::strings::owned_handoff::append_socket_storage(&mut out, &target);
+    elephc_memoir::strings::tokenizer_state::append_storage(&mut out, &target);
     io_scratch::PROTOCOLS.append(&mut out, &target);
     out.push_str(".globl _etc_protocols_path\n_etc_protocols_path:\n    .asciz \"/etc/protocols\"\n");
     io_scratch::SERVICES.append(&mut out, &target);

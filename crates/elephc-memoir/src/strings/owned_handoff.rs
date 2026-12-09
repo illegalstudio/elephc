@@ -41,6 +41,24 @@ pub fn emit_publish_native_string_result(emitter: &mut impl Emitter, out: &str, 
     }
 }
 
+/// Stores the text a string cast just returned in `owner` when the cast reports it as an
+/// owned copy, and zero otherwise. The text registers are left as the cast returned them.
+pub fn emit_stage_cast_owner(emitter: &mut impl Emitter, owner: FrameOffset) {
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x15, #0");                                 // did the cast return an owned copy?
+            emitter.instruction("csel x10, x1, xzr, ne");                       // an owned text is freed after the comparison
+            abi::store_at_offset(emitter, "x10", owner.bytes());
+        }
+        Arch::X86_64 => {
+            emitter.instruction("xor r10d, r10d");                              // a borrowed text has no owner to free
+            emitter.instruction("test r11, r11");                               // did the cast return an owned copy?
+            emitter.instruction("cmovnz r10, rax");                             // an owned text is freed after the comparison
+            abi::store_at_offset(emitter, "r10", owner.bytes());
+        }
+    }
+}
+
 /// A pointer/length pair whose pointer owns one runtime string allocation.
 #[derive(Clone, Copy)]
 pub struct OwnedStringHandoff {
@@ -140,21 +158,21 @@ pub fn emit_persist_owned_string_result(emitter: &mut impl Emitter, adopted: &st
 pub fn emit_stage_array_string_result(emitter: &mut impl Emitter, adopted: &str) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction("str x1, [sp, #8]");                           // preserve the temporary cast pointer
-            emitter.instruction("bl __rt_str_persist");                        // adopt or copy the cast result
+            emitter.instruction("str x1, [sp, #8]");                            // preserve the temporary cast pointer
+            emitter.instruction("bl __rt_str_persist");                         // adopt or copy the cast result
             emitter.instruction("stp x1, x2, [sp, #16]");                       // stage the independently owned pointer and length
-            emitter.instruction("ldr x0, [sp, #8]");                           // reload the cast pointer for retirement
-            emitter.instruction("cmp x0, x1");                               // persistence may adopt a transient block
-            emitter.instruction(&format!("b.eq {adopted}"));                  // keep the block the result now owns
+            emitter.instruction("ldr x0, [sp, #8]");                            // reload the cast pointer for retirement
+            emitter.instruction("cmp x0, x1");                                  // persistence may adopt a transient block
+            emitter.instruction(&format!("b.eq {adopted}"));                    // keep the block the result now owns
         }
         Arch::X86_64 => {
             emitter.instruction("mov QWORD PTR [rsp + 8], rax");                // preserve the temporary cast pointer
-            emitter.instruction("call __rt_str_persist");                      // adopt or copy the cast result
-            emitter.instruction("mov QWORD PTR [rsp + 16], rax");              // stage the independently owned pointer
-            emitter.instruction("mov QWORD PTR [rsp + 24], rdx");              // stage the persisted byte length
-            emitter.instruction("mov rax, QWORD PTR [rsp + 8]");               // reload the cast pointer for retirement
+            emitter.instruction("call __rt_str_persist");                       // adopt or copy the cast result
+            emitter.instruction("mov QWORD PTR [rsp + 16], rax");               // stage the independently owned pointer
+            emitter.instruction("mov QWORD PTR [rsp + 24], rdx");               // stage the persisted byte length
+            emitter.instruction("mov rax, QWORD PTR [rsp + 8]");                // reload the cast pointer for retirement
             emitter.instruction("cmp rax, QWORD PTR [rsp + 16]");               // persistence may adopt a transient block
-            emitter.instruction(&format!("je {adopted}"));                    // keep the block the result now owns
+            emitter.instruction(&format!("je {adopted}"));                      // keep the block the result now owns
         }
     }
     emitter.emit_call_label("__rt_heap_free");
@@ -168,16 +186,16 @@ pub fn emit_retire_optional_string(
 ) {
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x0, [sp, #{spill}]"));           // load an independent owner or empty slot
-            emitter.instruction(&format!("cbz x0, {empty}"));                 // skip empty storage
+            emitter.instruction(&format!("ldr x0, [sp, #{spill}]"));            // load an independent owner or empty slot
+            emitter.instruction(&format!("cbz x0, {empty}"));                   // skip empty storage
             if reusable {
-                emitter.instruction(&format!("str xzr, [sp, #{spill}]"));      // clear the owner before the slot is reused
+                emitter.instruction(&format!("str xzr, [sp, #{spill}]"));       // clear the owner before the slot is reused
             }
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {spill}]")); // load an independent owner or empty slot
-            emitter.instruction("test rax, rax");                             // check whether a temporary was recorded
-            emitter.instruction(&format!("jz {empty}"));                     // skip empty storage
+            emitter.instruction("test rax, rax");                               // check whether a temporary was recorded
+            emitter.instruction(&format!("jz {empty}"));                        // skip empty storage
             if reusable {
                 emitter.instruction(&format!("mov QWORD PTR [rbp - {spill}], 0")); // clear the owner before reuse
             }
@@ -299,12 +317,12 @@ impl EvalStringResult {
         abi::emit_branch_if_int_result_zero(emitter, &success);
         match emitter.arch() {
             Arch::AArch64 => {
-                emitter.instruction("cmp x0, #3");                               // check for an uncaught eval Throwable
-                emitter.instruction(&format!("b.eq {throwable}"));                // consume the exception result
+                emitter.instruction("cmp x0, #3");                              // check for an uncaught eval Throwable
+                emitter.instruction(&format!("b.eq {throwable}"));              // consume the exception result
             }
             Arch::X86_64 => {
-                emitter.instruction("cmp rax, 3");                               // check for an uncaught eval Throwable
-                emitter.instruction(&format!("je {throwable}"));                  // consume the exception result
+                emitter.instruction("cmp rax, 3");                              // check for an uncaught eval Throwable
+                emitter.instruction(&format!("je {throwable}"));                // consume the exception result
             }
         }
         self.emit_retire_input(emitter, &format!("{prefix}_missing_input"), false);

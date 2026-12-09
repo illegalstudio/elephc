@@ -877,6 +877,8 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
     emit_main_persistent_root_stabilization(ctx, &final_properties);
     emit_eval_context_epilogue_cleanup(ctx);
     emit_main_persistent_root_stabilization(ctx, &final_properties);
+    // Retire the string retained by strtok after the last callback can replace it.
+    emit_terminal_cleanup_call(ctx.emitter, elephc_memoir::strings::tokenizer_state::SHUTDOWN);
     ctx.unwinding_cleanup = inherited_unwinding;
     if !inherited_unwinding {
         emit_pending_shutdown_exception(ctx.emitter);

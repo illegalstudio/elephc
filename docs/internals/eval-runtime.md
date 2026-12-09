@@ -304,6 +304,23 @@ When interpreter fallback is required, generated code performs these steps:
 8. Reload dirty, created or unset scope entries and propagate return/fatal/
    throwable state through the normal generated runtime paths.
 
+The catalog also carries the runtime-bridge builtins: registry builtins the
+interpreter does not implement, listed by
+`elephc_builtin_contract::eval_runtime_bridge_names()`. Registration
+(`src/codegen/lower_inst/builtins/eval/runtime_bridge.rs`) publishes each one
+as an internal native function whose entry is the builtin's callable wrapper,
+so a fragment that calls it runs the `__rt_*` routine compiled code runs.
+Scalar parameters the contract declares nullable keep `null` in the registered
+signature. Magician binds these functions with PHP's internal-function rules
+(`crates/elephc-magician/src/interpreter/builtins/runtime_bridge.rs`): the
+contract deprecation, the deprecation and cast of `null` passed to a
+non-nullable scalar, and the internal `ArgumentCountError` wording. A builtin
+deprecated under the selected profile registers a wrapper variant that does not
+raise the deprecation again; the wrapper compiled dynamic calls use (first-class
+callables, string callables, callbacks) raises it at its entry. Because the
+wrappers are emitted for every eval host, the host links the bridge libraries
+they reference even when the program never names the builtin.
+
 A bounded proof permits the first 512 straight-line numeric scalar evals in
 one activation to execute while the native catalog remains unpublished. The
 next eval uses the existing full-catalog path before flushing scope owners,

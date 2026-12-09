@@ -428,6 +428,7 @@ impl Checker {
                         if preg_output_type(preg_capture.as_ref(), arg, idx).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
                             || prelude_output_type(builtin_name, arg, idx).is_some()
+                            || similar_text_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -482,6 +483,13 @@ impl Checker {
                         }
                     }
                     if let Some(output_ty) = prelude_output_type(builtin_name, arg, idx) {
+                        if let Some(name) = output_variable(arg) {
+                            self.record_local_storage_effect(name, &output_ty);
+                            self.definitely_bound_locals.insert(name.clone());
+                            env.insert(name.clone(), output_ty);
+                        }
+                    }
+                    if let Some(output_ty) = similar_text_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
@@ -992,6 +1000,19 @@ fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpTyp
         _ => parameters.get(index).copied()?.to_string(),
     };
     outputs.contains(&parameter.as_str()).then_some(PhpType::Mixed)
+}
+
+/// Returns the post-call type of `similar_text()`'s write-only `$percent` output: the
+/// percentage the builtin's lowering assigns, so the variable is a `float` after the call.
+fn similar_text_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    if php_symbol_key(builtin) != "similar_text" {
+        return None;
+    }
+    let is_percent = match &arg.kind {
+        ExprKind::NamedArg { name, .. } => php_symbol_key(name) == "percent",
+        _ => index == 2,
+    };
+    is_percent.then_some(PhpType::Float)
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.

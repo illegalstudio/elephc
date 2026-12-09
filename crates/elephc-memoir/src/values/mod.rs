@@ -48,6 +48,7 @@ pub mod boxed_offset_row;
 pub mod array_to_mixed;
 pub mod array_to_pointer_words;
 pub mod array_header;
+pub mod array_iteration;
 pub mod container_header;
 pub mod hash_to_mixed;
 pub mod array_to_hash;

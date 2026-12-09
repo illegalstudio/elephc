@@ -234,6 +234,16 @@ fn eval_support_json(contract: &BuiltinContract) -> Value {
         });
     }
 
+    // Magician reaches these compiled runtime routines through the builtin's callable wrapper,
+    // which the eval host registers in the native-function catalog.
+    if matches!(eval_support(contract), BackendSupport::Implemented(BackendImplementation::RuntimeBridge)) {
+        return json!({
+            "supported": true,
+            "kind": "runtime-bridge",
+            "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+        });
+    }
+
     match eval_support(contract) {
         BackendSupport::Unsupported(reason) => json!({
             "supported": false,
@@ -343,6 +353,7 @@ fn implementation_name(implementation: BackendImplementation) -> &'static str {
         BackendImplementation::LanguageIntrinsic => "language-intrinsic",
         BackendImplementation::Interpreter => "interpreter",
         BackendImplementation::NameResolverRewrite => "name-resolver-rewrite",
+        BackendImplementation::RuntimeBridge => "runtime-bridge",
     }
 }
 

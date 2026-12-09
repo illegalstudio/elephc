@@ -110,3 +110,30 @@ for ($i = 0; $i < 3; $i++) {
 }
 "#, &"predicate failure|1|".repeat(3));
 }
+
+/// `array_find_key()` returns the first matching entry's own key (int or string), `null` when
+/// nothing matches, stops at the first match, and leaves a clean heap after a callback throws.
+#[test]
+fn test_array_find_key_returns_matching_key_and_short_circuits() {
+    assert_predicate_output(r#"<?php
+function probe(array $values): void {
+    var_dump(array_find_key($values, static fn(mixed $value, mixed $key): bool => $value === "hit"));
+    var_dump(array_find_key($values, static fn($value) => is_array($value)));
+    var_dump(array_find_key($values, static fn($value, $key) => $key === "missing"));
+}
+probe(["a" => 1, 5 => "hit", "name" => "hit", "nested" => [1, 2]]);
+probe([10, "hit", [3]]);
+probe([]);
+$calls = 0;
+$key = array_find_key(["x" => 1, "y" => 2, "z" => 3], function ($v, $k) use (&$calls) { $calls++; return $v >= 2; });
+echo $key, "|", $calls, "|", gettype($key), "\n";
+$long = str_repeat("k", 40);
+$found = array_find_key([$long => 1, "other" => 2], fn($v) => $v === 1);
+echo strlen($found), "|", $found === $long ? "same" : "different", "\n";
+echo ARRAY_FIND_KEY([3 => "c", 4 => "d"], fn($v) => $v === "d"), "\n";
+try {
+    array_find_key(["a" => 1, "b" => 2], function ($v, $k) { if ($k === "b") { throw new RuntimeException("stop at " . $k); } return false; });
+} catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+var_dump(function_exists('array_find_key'));
+"#, "int(5)\nstring(6) \"nested\"\nNULL\nint(1)\nint(2)\nNULL\nNULL\nNULL\nNULL\ny|2|string\n40|same\n4\nstop at b\nbool(true)\n");
+}

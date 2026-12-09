@@ -188,6 +188,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     }
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
     abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
+    // The string `strtok()` holds lives in the arena reset below: forget it first.
+    abi::emit_call_label(emitter, "__rt_strtok_release");
     abi::emit_call_label(emitter, "__rt_diag_reset");
     emit_gc_state_reset(emitter);
 

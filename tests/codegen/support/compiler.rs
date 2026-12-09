@@ -735,6 +735,20 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     {
         check_result.required_libraries.push("elephc_uri".to_string());
     }
+    // Mirror `pipeline::backend`: an eval host emits the callable wrapper of every
+    // runtime-bridge builtin, so it links the bridges those wrappers call.
+    if ir_module.required_runtime_features.eval_bridge
+        || check_result
+            .required_libraries
+            .iter()
+            .any(|library| library == "elephc_magician")
+    {
+        for library in elephc::builtins::registry::eval_runtime_bridge_libraries() {
+            if !check_result.required_libraries.iter().any(|required| required == library) {
+                check_result.required_libraries.push(library.to_string());
+            }
+        }
+    }
     // Mirror `pipeline::backend`: Core/mbstring INI overrides reach the shared request
     // configuration only when the program uses the shared runtime. This is what makes
     // `ini_get('filter.default_flags')` report the fixture `--INI--` value.

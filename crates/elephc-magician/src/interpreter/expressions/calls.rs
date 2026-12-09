@@ -211,10 +211,16 @@ fn eval_call_with_error_name(
     if let Some(function) = context.native_function(name) {
         return eval_native_function(function, args, context, scope, values);
     }
-    // Native-prelude functions exist only when their host registered the declaration.
+    // Native-prelude functions exist only when their host registered the declaration, and
+    // runtime-bridge builtins only when the host registered their compiled wrapper.
     // Other catalogued builtins retain their unavailable-capability diagnostic.
     if elephc_builtin_contract::lookup(name).is_some_and(|contract| {
-        eval_support(contract) != BackendSupport::Implemented(BackendImplementation::Prelude)
+        !matches!(
+            eval_support(contract),
+            BackendSupport::Implemented(
+                BackendImplementation::Prelude | BackendImplementation::RuntimeBridge
+            )
+        )
     }) {
         return Err(EvalStatus::UnsupportedConstruct);
     }

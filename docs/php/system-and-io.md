@@ -26,6 +26,7 @@ sidebar:
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
+| `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
 | `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, see below |
 | `exec()` | `exec($command): string` | Execute command, return output |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
@@ -515,6 +516,7 @@ wrappers are documented in [Streams](streams.md).
 | `filesize()` | `filesize($filename): int\|false` | File size in bytes; `false` when the path cannot be stat'ed. An empty file is `0`, not `false` |
 | `filemtime()` | `filemtime($filename): int\|false` | Modification time as a Unix timestamp; `false` when the path cannot be stat'ed |
 | `disk_free_space()` | `disk_free_space($directory): float\|false` | Free bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed. A full filesystem reports `0.0`, which is a success |
+| `diskfreespace()` | `diskfreespace($directory): float\|false` | Alias of `disk_free_space()` |
 | `disk_total_space()` | `disk_total_space($directory): float\|false` | Total bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed |
 | `copy()` | `copy($source, $dest): bool` | Copy file |
 | `rename()` | `rename($old, $new): bool` | Rename/move |

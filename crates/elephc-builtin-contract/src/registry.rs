@@ -233,7 +233,25 @@ mod tests {
         // The Intl packet adds its catalog on top of the CSV/pgsql/curl surface.
         // +13: the rest of ext/hash (key derivation, file and stream digests,
         // `hash_hmac_algos`, `md5_file`, `sha1_file`, the deprecated `mhash*` family).
-        assert_eq!(contracts().len(), 1865 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +13: the eleven ext/standard aliases (`doubleval`, `fputs`, `pos`, `key_exists`,
+        // `strchr`, `set_file_buffer`, `diskfreespace`, `socket_get_status`,
+        // `socket_set_blocking`, `socket_set_timeout`, `stream_register_wrapper`) and the
+        // `uniqid` / `get_debug_type` contracts of the version prelude.
+        // +6: `acosh`, `asinh`, `atanh`, `expm1`, `log1p` and PHP 8.4's `fpow`.
+        // +1: `array_find_key()`, the key-returning mode of the `array_find()` scan.
+        // +1: `array_change_key_case()`.
+        // +8: the keyed callback set operations (`array_diff_ukey`,
+        // `array_diff_uassoc`, `array_udiff_assoc`, `array_udiff_uassoc` and their
+        // `intersect` counterparts).
+        // +19: ext/standard string functions (`strrchr`, `strspn`, `strcspn`,
+        // `substr_compare`, `str_shuffle`, `soundex`, `levenshtein`, `utf8_encode`,
+        // `utf8_decode`, `strnatcmp`, `strnatcasecmp`, `version_compare`, `str_increment`,
+        // `str_decrement`, `stripcslashes`, `quoted_printable_decode`,
+        // `htmlspecialchars_decode`, `similar_text`, `strtok`).
+        // +4: `metaphone`, `hebrev`, `convert_uuencode`, `convert_uudecode`.
+        // +1: `strcoll`, which calls libc's function.
+        // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
+        assert_eq!(contracts().len(), 1921 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

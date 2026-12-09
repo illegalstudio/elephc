@@ -122,6 +122,48 @@ expect_builtin_arity_error!(
     "atan() takes exactly 1 argument"
 );
 
+// Tests `acosh()` arity error when called with no arguments.
+expect_builtin_arity_error!(
+    test_error_acosh_wrong_args,
+    "<?php acosh();",
+    "acosh() takes exactly 1 argument"
+);
+
+// Tests `asinh()` arity error when called with no arguments.
+expect_builtin_arity_error!(
+    test_error_asinh_wrong_args,
+    "<?php asinh();",
+    "asinh() takes exactly 1 argument"
+);
+
+// Tests `atanh()` arity error when called with no arguments.
+expect_builtin_arity_error!(
+    test_error_atanh_wrong_args,
+    "<?php atanh();",
+    "atanh() takes exactly 1 argument"
+);
+
+// Tests `expm1()` arity error when called with no arguments.
+expect_builtin_arity_error!(
+    test_error_expm1_wrong_args,
+    "<?php expm1();",
+    "expm1() takes exactly 1 argument"
+);
+
+// Tests `log1p()` arity error when called with no arguments.
+expect_builtin_arity_error!(
+    test_error_log1p_wrong_args,
+    "<?php log1p();",
+    "log1p() takes exactly 1 argument"
+);
+
+// Tests `fpow()` arity error when called with one argument.
+expect_builtin_arity_error!(
+    test_error_fpow_wrong_args,
+    "<?php fpow(2);",
+    "fpow() takes exactly 2 arguments"
+);
+
 // Tests `sinh()` arity error when called with no arguments.
 expect_builtin_arity_error!(
     test_error_sinh_wrong_args,

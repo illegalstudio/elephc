@@ -57,6 +57,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         // first, then prune those resources while the protected shutdown scope is still active.
         scope.call(emitter, "__rt_web_inventory_prune", false);
     }
+    scope.call(emitter, elephc_memoir::strings::tokenizer_state::SHUTDOWN, false);
     // -- preserve a pending Throwable until the generated PHP catch can log it --
     scope.finish(emitter);
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, value);

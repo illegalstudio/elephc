@@ -39,3 +39,5 @@ pub mod concat_checkpoint;
 pub mod format_buffer;
 pub mod mbstring_catalog;
 pub mod regex_callback_storage;
+pub mod tokenizer_state;
+pub mod query_owners;

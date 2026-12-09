@@ -78,7 +78,9 @@ pub fn emit_strncasecmp(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // hand the byte difference back to the caller
 
     emitter.label("__rt_strncasecmp_len");
-    emitter.instruction("sub x0, x9, x10");                                     // tiebreak on the TRUNCATED lengths, never the raw ones
+    emitter.instruction("cmp x9, x10");                                         // order the two compared lengths
+    emitter.instruction("cset x0, hi");                                         // a longer first operand compares as 1, equal lengths as 0
+    emitter.instruction("csinv x0, x0, xzr, hs");                               // a shorter first operand compares as -1 (php 8.2+ never returns the raw difference)
     emitter.instruction("ret");                                                 // hand the length difference back to the caller
 }
 
@@ -135,7 +137,9 @@ fn emit_strncasecmp_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // hand the byte difference back to the caller
 
     emitter.label("__rt_strncasecmp_len_linux_x86_64");
-    emitter.instruction("mov rax, r9");                                         // seed the tiebreak from the first effective length
-    emitter.instruction("sub rax, r10");                                        // tiebreak on the TRUNCATED lengths, never the raw ones
+    emitter.instruction("xor eax, eax");                                        // clear the result before the flag-preserving sequence below
+    emitter.instruction("cmp r9, r10");                                         // order the two compared lengths
+    emitter.instruction("seta al");                                             // a longer first operand compares as 1, equal lengths as 0
+    emitter.instruction("sbb rax, 0");                                          // a shorter first operand borrows down to -1 (php 8.2+ never returns the raw difference)
     emitter.instruction("ret");                                                 // hand the length difference back to the caller
 }

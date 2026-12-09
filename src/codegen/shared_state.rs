@@ -161,6 +161,9 @@ struct RuntimeCallWrapperCacheEntry {
     name: String,
     signature: FunctionSig,
     strict_php: bool,
+    /// Whether the wrapper raises its builtin's contract deprecation (see
+    /// `RuntimeCallWrapperKind::Builtin`); extern wrappers never do.
+    reports_deprecation: bool,
     label: String,
 }
 
@@ -522,12 +525,14 @@ impl SharedCodegenState {
         name: &str,
         signature: &FunctionSig,
         strict_php: bool,
+        reports_deprecation: bool,
     ) -> Option<String> {
         cached_runtime_call_wrapper(
             &self.runtime_builtin_wrappers,
             name,
             signature,
             strict_php,
+            reports_deprecation,
         )
     }
 
@@ -537,6 +542,7 @@ impl SharedCodegenState {
         name: &str,
         signature: &FunctionSig,
         strict_php: bool,
+        reports_deprecation: bool,
         label: &str,
     ) {
         cache_runtime_call_wrapper(
@@ -544,6 +550,7 @@ impl SharedCodegenState {
             name,
             signature,
             strict_php,
+            reports_deprecation,
             label,
         );
     }
@@ -554,7 +561,7 @@ impl SharedCodegenState {
         name: &str,
         signature: &FunctionSig,
     ) -> Option<String> {
-        cached_runtime_call_wrapper(&self.runtime_extern_wrappers, name, signature, false)
+        cached_runtime_call_wrapper(&self.runtime_extern_wrappers, name, signature, false, false)
     }
 
     /// Records a synthetic extern wrapper for module-wide reuse.
@@ -569,6 +576,7 @@ impl SharedCodegenState {
             name,
             signature,
             false,
+            false,
             label,
         );
     }
@@ -580,6 +588,7 @@ fn cached_runtime_call_wrapper(
     name: &str,
     signature: &FunctionSig,
     strict_php: bool,
+    reports_deprecation: bool,
 ) -> Option<String> {
     entries
         .iter()
@@ -587,6 +596,7 @@ fn cached_runtime_call_wrapper(
             entry.name == name
                 && entry.signature == *signature
                 && entry.strict_php == strict_php
+                && entry.reports_deprecation == reports_deprecation
         })
         .map(|entry| entry.label.clone())
 }
@@ -597,12 +607,14 @@ fn cache_runtime_call_wrapper(
     name: &str,
     signature: &FunctionSig,
     strict_php: bool,
+    reports_deprecation: bool,
     label: &str,
 ) {
     entries.push(RuntimeCallWrapperCacheEntry {
         name: name.to_string(),
         signature: signature.clone(),
         strict_php,
+        reports_deprecation,
         label: label.to_string(),
     });
 }
