@@ -187,6 +187,93 @@ pub(super) fn lower_reflection_class_static_property_value_call(
     }
 }
 
+/// Lowers `ReflectionClass::getConstant()` for statically-known class/name pairs.
+pub(super) fn lower_reflection_class_get_constant_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    object_expr: Option<&Expr>,
+    method: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    if php_symbol_key(method) != "getconstant" {
+        return None;
+    }
+    let class_name = reflection_class_reflected_class(ctx, object_expr?)?;
+    let args = reflection_class_new_instance_args(args);
+    let [arg] = args.as_slice() else {
+        return None;
+    };
+    let ExprKind::StringLiteral(constant_name) = &arg.kind else {
+        return None;
+    };
+    if let Some(value) = reflection_class_constant_value_for_name(ctx, &class_name, constant_name) {
+        return Some(lower_expr(ctx, &value));
+    }
+    if reflection_class_has_constant_name(ctx, &class_name, constant_name) {
+        // Enum cases and interface constants are materialized by the generic metadata path.
+        return None;
+    }
+    emit_reflection_get_constant_deprecation(ctx, expr);
+    Some(lower_bool_literal(ctx, false, expr))
+}
+
+/// Returns whether a class-like exposes a constant or enum case with this name.
+fn reflection_class_has_constant_name(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    constant_name: &str,
+) -> bool {
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let Some(info) = ctx.classes.get(current) else {
+            break;
+        };
+        if info.constants.contains_key(constant_name)
+            || info.constant_order.iter().any(|name| name == constant_name)
+        {
+            return true;
+        }
+        for interface_name in &info.interfaces {
+            if ctx
+                .interfaces
+                .get(interface_name.trim_start_matches('\\'))
+                .is_some_and(|interface| {
+                    interface.constants.contains_key(constant_name)
+                        || interface.constant_order.iter().any(|name| name == constant_name)
+                })
+            {
+                return true;
+            }
+        }
+        let Some(parent) = info.parent.as_deref() else {
+            break;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    ctx.enums.get(class_name.trim_start_matches('\\')).is_some_and(|info| {
+        info.cases.iter().any(|case| case.name == constant_name)
+    })
+}
+
+/// Emits php's deprecation for a missing `ReflectionClass::getConstant()` name.
+fn emit_reflection_get_constant_deprecation(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) {
+    let message = "ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists";
+    let operation = crate::ir::CoreBuiltinOp::BuiltinDeprecated;
+    let message = lower_string_literal(ctx, message, expr);
+    let level = lower_int_literal(ctx, 16_384, expr);
+    let source_path = ctx.source_path().unwrap_or("unknown").to_string();
+    let file = lower_string_literal(ctx, &source_path, expr);
+    let line = lower_int_literal(ctx, i64::from(expr.span.line), expr);
+    ctx.emit_value(
+        Op::CoreBuiltin,
+        vec![message.value, level.value, file.value, line.value],
+        Some(Immediate::I64(operation.as_i64())),
+        PhpType::Bool,
+        operation.effects(),
+        Some(expr.span),
+    );
+}
+
 /// Lowers statically-known filtered ReflectionClass member-list calls.
 pub(super) fn lower_reflection_class_member_list_call(
     ctx: &mut LoweringContext<'_, '_>,

@@ -139,6 +139,13 @@ pub(super) fn lower_method_call(
         return lower_reflection_class_new_instance_without_constructor(ctx, Some(object_expr), object, args, expr);
     }
     if op == Op::MethodCall {
+        if let Some(value) =
+            lower_reflection_class_get_constant_call(ctx, Some(object_expr), method, args, expr)
+        {
+            return value;
+        }
+    }
+    if op == Op::MethodCall {
         if let Some(value) = lower_reflection_class_static_property_value_call(
             ctx,
             Some(object_expr),

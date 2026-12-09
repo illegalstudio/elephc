@@ -702,7 +702,6 @@ var_dump($class->hasConstant("c2"));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_022() {
     let out = run_case(r#"<?php
 class Foo {
