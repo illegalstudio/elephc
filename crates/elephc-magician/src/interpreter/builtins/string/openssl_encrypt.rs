@@ -198,17 +198,14 @@ fn eval_openssl_encrypt_bound_result(
         let output = super::base64_encode::eval_base64_encode_bytes(&output);
         values.string(&output)?
     };
-    if let Some(target) = tag_target.filter(|_| !tag.is_empty()) {
+    let Some(target) = tag_target.filter(|_| !tag.is_empty()) else {
+        return Ok(result);
+    };
+    with_eval_cell_replacement(result, context, values, |result, context, values| {
         let tag = values.string_bytes_value(&tag)?;
-        eval_write_direct_ref_target(
-            target,
-            tag,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    Ok(result)
+        eval_write_direct_ref_target(target, tag, context, values, Some(ScopeCellOwnership::Owned))?;
+        Ok(Some(result))
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Returns one required bound OpenSSL argument.

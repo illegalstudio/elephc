@@ -91,18 +91,7 @@ fn eval_curl_getinfo_result(
         let Some(json) = json else {
             return values.bool_value(false);
         };
-        let json_cell = values.string_bytes_value(&json)?;
-        let associative = values.bool_value(true)?;
-        let decoded = crate::interpreter::builtins::json::eval_json_decode_values_result(
-            &[json_cell, associative],
-            context,
-            values,
-        )?;
-        return if values.is_array_like(decoded)? {
-            Ok(decoded)
-        } else {
-            values.bool_value(false)
-        };
+        return eval_curl_json_array(&json, context, values);
     };
 
     if option == CURLINFO_PRIVATE {
@@ -119,18 +108,7 @@ fn eval_curl_getinfo_result(
         let Some(json) = json else {
             return values.bool_value(false);
         };
-        let json_cell = values.string_bytes_value(&json)?;
-        let associative = values.bool_value(true)?;
-        let decoded = crate::interpreter::builtins::json::eval_json_decode_values_result(
-            &[json_cell, associative],
-            context,
-            values,
-        )?;
-        return if values.is_array_like(decoded)? {
-            Ok(decoded)
-        } else {
-            values.bool_value(false)
-        };
+        return eval_curl_json_array(&json, context, values);
     }
 
     let Ok(info) = i32::try_from(option) else {

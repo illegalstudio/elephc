@@ -141,25 +141,21 @@ pub(in crate::interpreter) fn eval_iterator_apply_result(
     let aggregate = !eval_foreach_object_is_a(iterator, "Iterator", context, values)?
         && eval_foreach_object_is_a(iterator, "IteratorAggregate", context, values)?;
     let count = if aggregate {
-        use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
-
-        let iterator = RuntimeOwnerSlot::new(eval_method_call_result(
+        let iterator = eval_method_call_result(
             iterator,
             "getIterator",
             Vec::new(),
             context,
             values,
-        )?);
-        with_runtime_owners(&iterator, || {
-            let result = eval_iterator_apply_iterator_object(
-                iterator.borrowed(),
+        )?;
+        with_consumed_eval_cell(iterator, context, values, |iterator, context, values| {
+            eval_iterator_apply_iterator_object(
+                iterator,
                 callback,
                 &callback_args,
                 context,
                 values,
-            );
-            let released = eval_release_value(context, values, iterator.take());
-            result.and_then(|count| released.map(|()| count))
+            )
         })?
     } else {
         eval_iterator_apply_iterator_object(iterator, callback, &callback_args, context, values)?
@@ -220,12 +216,5 @@ pub(in crate::interpreter) fn eval_iterator_apply_iterator_object(
 fn truthy_owned_result(
     value: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
-
-    let value = RuntimeOwnerSlot::new(value);
-    with_runtime_owners(&value, || {
-        let truth = values.truthy(value.borrowed());
-        let released = eval_release_value(context, values, value.take());
-        truth.and_then(|truth| released.map(|()| truth))
-    })
+    with_consumed_eval_cell(value, context, values, |value, _, values| values.truthy(value))
 }

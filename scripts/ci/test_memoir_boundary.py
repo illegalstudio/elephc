@@ -1291,7 +1291,7 @@ for symbol in [
             "crates/elephc-magician/src/interpreter/generics/types.rs": "owners.stage(values.array_iter_value(",
             "crates/elephc-magician/src/interpreter/builtins/json/json_decode.rs": "with_collection_result",
             "crates/elephc-magician/src/ffi/execute.rs": "with_runtime_scope_owners",
-            "crates/elephc-magician/src/interpreter/include_exec.rs": "with_runtime_owners(&source",
+            "crates/elephc-magician/src/interpreter/include_exec.rs": "with_consumed_eval_cell(source,",
             "crates/elephc-magician/src/interpreter/expressions/control_operators.rs": "with_runtime_owners(&thrown",
             "crates/elephc-magician/src/interpreter/statements/property_dimension_guards.rs": "with_runtime_owners(&current",
             "crates/elephc-magician/src/interpreter/builtins/array/iterator_apply.rs": "with_eval_operands",

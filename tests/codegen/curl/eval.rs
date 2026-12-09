@@ -1701,6 +1701,28 @@ fn eval_rejected_curl_init_leaves_the_handle_surface_healthy() {
 // directly through `eval_php_profile::scoped_profile`. The AOT half already has its own
 // coverage in `tests/error_tests/curl.rs`.
 
+/// Native JSON metadata becomes PHP arrays without leaking synthetic decoder operands.
+#[test]
+fn eval_curl_json_metadata_retires_temporary_owners() {
+    if skip_without_curl_native("eval_curl_json_metadata_retires_temporary_owners") {
+        return;
+    }
+    let fragments = [
+        r#"echo isset(curl_version()["version"]) ? "version" : "missing";"#,
+        r#"$handle = curl_init(); echo isset(curl_getinfo($handle)["url"]) ? "info" : "missing"; unset($handle);"#,
+        r#"$handle = curl_init(); $certs = curl_getinfo($handle, CURLINFO_CERTINFO); echo (is_array($certs) || $certs === false) ? "certs" : "invalid"; unset($handle, $certs);"#,
+    ];
+    let outputs = compile_and_run_with_heap_debug_per_argv(
+        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
+        &[&[fragments[0]], &[fragments[1]], &[fragments[2]]],
+    );
+    for (out, expected) in outputs.iter().zip(["version", "info", "certs"]) {
+        assert!(out.success, "{}", out.stderr);
+        assert_eq!(out.stdout, expected, "{}", out.stderr);
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    }
+}
+
 /// Array-method receivers survive clearing their own slot and are retired after each transfer.
 #[test]
 fn eval_curl_array_callback_receiver_ownership() {

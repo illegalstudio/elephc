@@ -59,17 +59,9 @@ pub(super) fn with_owned_receiver<V: RuntimeValueOps>(
         -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let object = eval_owned_expr(object, context, scope, values)?;
-    let object = RuntimeOwnerSlot::new(object);
-    let output = RuntimeOwnerSlot::empty();
-    with_runtime_owners(&(&object, &output), || {
-        let operation = read(object.borrowed(), context, scope, values).and_then(|value| {
-            let value = if value.is_borrowed() { values.retain(value)? } else { value };
-            output.replace(Some(value));
-            Ok(())
-        });
-        let cleanup = eval_release_value(context, values, object.take());
-        output.finish(operation.and(cleanup), |value| eval_release_value(context, values, value))
-    })
+    with_eval_cell_replacement(object, context, values, |object, context, values| {
+        read(object, context, scope, values).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Copies a variable's value and preserves array side metadata.

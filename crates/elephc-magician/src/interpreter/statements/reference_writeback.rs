@@ -272,9 +272,9 @@ pub(super) fn write_back_method_variadic_ref_args(
     }
     for (key, target) in &bound_arg.variadic_ref_targets {
         let value = values.array_get(entry.cell(), *key)?;
-        let written = write_back_method_ref_target(target, value.borrowed(), context, values);
-        let released = release_expr_result(value, context, values);
-        written.and(released)?;
+        with_consumed_eval_cell(value, context, values, |value, context, values| {
+            write_back_method_ref_target(target, value, context, values)
+        })?;
     }
     Ok(())
 }

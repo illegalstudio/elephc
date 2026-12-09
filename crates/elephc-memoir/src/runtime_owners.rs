@@ -579,6 +579,15 @@ impl RuntimeOwnerSlot {
         operation.map(|()| output)
     }
 
+    /// Completes an optional result without exposing the vacant-slot representation.
+    pub fn finish_optional<E>(
+        &self,
+        operation: Result<(), E>,
+        release: impl FnOnce(RuntimeCellHandle) -> Result<(), E>,
+    ) -> Result<Option<RuntimeCellHandle>, E> {
+        self.finish(operation, release).map(|output| (!output.is_null()).then_some(output))
+    }
+
     /// Reports whether this slot has already relinquished its lease.
     pub fn is_empty(&self) -> bool {
         self.0.get().is_null()
@@ -605,34 +614,42 @@ impl RuntimeOwnerReplacement {
     /// The operation error wins when no result was produced. A cleanup failure discards one
     /// already-published replacement before it escapes. Borrowed distinct results acquire their
     /// own lease before the original owner is retired.
-    pub fn finish<E: Copy, S>(
+    pub fn finish<E, S>(
         &self,
         result: Result<RuntimeCellHandle, E>,
         state: &mut S,
-        mut acquire: impl FnMut(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
-        mut release: impl FnMut(&mut S, RuntimeCellHandle) -> Result<(), E>,
+        acquire: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
+        release: impl FnMut(&mut S, RuntimeCellHandle) -> Result<(), E>,
     ) -> Result<RuntimeCellHandle, E> {
-        if matches!(result, Ok(result) if result == self.original.borrowed()) {
+        self.finish_optional(result.map(Some), state, acquire, release)
+            .map(|output| output.expect("a successful transformation publishes one cell"))
+    }
+
+    /// Transfers a returned lease or retires the source when the operation returns no cell.
+    /// A borrowed alias reuses the source owner. An independently acquired alias owns its own lease.
+    pub fn finish_optional<E, S>(
+        &self,
+        result: Result<Option<RuntimeCellHandle>, E>,
+        state: &mut S,
+        acquire: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
+        mut release: impl FnMut(&mut S, RuntimeCellHandle) -> Result<(), E>,
+    ) -> Result<Option<RuntimeCellHandle>, E> {
+        if matches!(result, Ok(Some(result)) if result.is_borrowed() && result == self.original.borrowed()) {
             let original = self.original.take();
             return if original.is_borrowed() {
-                acquire(state, original)
+                acquire(state, original).map(Some)
             } else {
-                Ok(original)
+                Ok(Some(original))
             };
         }
-        let result = match result {
-            Ok(result) if result.is_borrowed() => acquire(state, result),
-            result => result,
-        };
-
-        let replacement = match result {
-            Ok(replacement) => {
+        let operation = result.and_then(|result| {
+            if let Some(result) = result {
+                let replacement = if result.is_borrowed() { acquire(state, result)? } else { result };
                 debug_assert!(!replacement.is_null() && !replacement.is_borrowed());
                 self.replacement.publish(replacement);
-                Some(replacement)
             }
-            Err(_) => None,
-        };
+            Ok(())
+        });
         let cleanup = self
             .original
             .take_optional()
@@ -644,19 +661,7 @@ impl RuntimeOwnerReplacement {
                 }
             });
 
-        match (result, cleanup) {
-            (Err(status), _) => Err(status),
-            (Ok(_), Ok(())) => Ok(self.replacement.take()),
-            (Ok(_), Err(status)) => {
-                if replacement.is_some() {
-                    let _ = self
-                        .replacement
-                        .take_optional()
-                        .map(|replacement| release(state, replacement));
-                }
-                Err(status)
-            }
-        }
+        self.replacement.finish_optional(operation.and(cleanup), |cell| release(state, cell))
     }
 }
 
@@ -1448,6 +1453,42 @@ mod tests {
 
         assert_eq!(result, Ok(cell));
         assert_eq!(events, ["acquire"]);
+    }
+
+    /// Two independent leases of the same pointer still retire the source on replacement.
+    #[test]
+    fn runtime_owner_replacement_retires_independent_same_cell_lease() {
+        let cell = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let owner = RuntimeOwnerReplacement::new(cell);
+        let mut released = Vec::new();
+
+        let result = owner.finish_optional(
+            Ok(Some(cell)),
+            &mut released,
+            |_, _| -> Result<RuntimeCellHandle, ()> { unreachable!() },
+            |released, cell| { released.push(cell); Ok(()) },
+        );
+
+        assert_eq!(result, Ok(Some(cell)));
+        assert_eq!(released, [cell]);
+    }
+
+    /// A short circuit still retires its receiver and reports a failing destructor.
+    #[test]
+    fn runtime_owner_replacement_retires_receiver_without_successor() {
+        let cell = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        for cleanup in [Ok(()), Err("destructor")] {
+            let owner = RuntimeOwnerReplacement::new(cell);
+            let mut released = Vec::new();
+            let result = owner.finish_optional(
+                Ok(None),
+                &mut released,
+                |_, _| -> Result<RuntimeCellHandle, &str> { unreachable!() },
+                |released, cell| { released.push(cell); cleanup },
+            );
+            assert_eq!(result, cleanup.map(|()| None));
+            assert_eq!(released, [cell]);
+        }
     }
 
     /// Distinct borrowed replacement is acquired before the original owner is retired.

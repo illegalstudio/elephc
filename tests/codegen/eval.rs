@@ -10409,6 +10409,29 @@ echo function_exists("sscanf");');
     assert_eq!(out, "John:1.5:30:-25:-2.5e3:ok:1");
 }
 
+/// A stream line feeds the eval scanner without leaving behind a boxed input string.
+#[test]
+fn test_eval_fscanf_retires_input_line() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+    $stream = fopen("php://memory", "w+");
+    fwrite($stream, "42 maple\n");
+    rewind($stream);
+    $match = fscanf($stream, "%d %s");
+    echo $match[0], "|", $match[1], "|";
+    fclose($stream);
+    unset($match, $stream);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "42|maple|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies eval `min()` and `max()` select numeric values directly and through callables.
 #[test]
 fn test_eval_dispatches_min_max_builtin_calls() {

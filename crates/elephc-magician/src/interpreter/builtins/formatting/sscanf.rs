@@ -31,12 +31,10 @@ pub(in crate::interpreter) fn eval_builtin_sscanf(
     if args.len() < 2 {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let input = eval_expr(&args[0], context, scope, values)?;
-    let format = eval_expr(&args[1], context, scope, values)?;
-    for arg in &args[2..] {
-        eval_expr(arg, context, scope, values)?;
-    }
-    eval_sscanf_result(input, format, values)
+    let args: Vec<_> = args.iter().collect();
+    with_eval_operands(&args, context, scope, values, |args, _, _, values| {
+        eval_sscanf_values_result(args, values)
+    })
 }
 
 
@@ -52,14 +50,23 @@ pub(in crate::interpreter) fn eval_sscanf_values_result(
 }
 
 /// Parses one string through the eval `sscanf()` subset and returns an indexed array.
-pub(in crate::interpreter) fn eval_sscanf_result(
+fn eval_sscanf_result(
     input: RuntimeCellHandle,
     format: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let input = values.string_bytes(input)?;
+    eval_sscanf_bytes_result(&input, format, values)
+}
+
+/// Scans caller-owned bytes without creating an intermediate runtime string.
+pub(in crate::interpreter) fn eval_sscanf_bytes_result(
+    input: &[u8],
+    format: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let format = values.string_bytes(format)?;
-    let matches = eval_sscanf_matches(&input, &format);
+    let matches = eval_sscanf_matches(input, &format);
     let mut result = EvalArrayBuilder::indexed(values, matches.len())?;
     for (index, matched) in matches.iter().enumerate() {
         result.index(index, |values| values.string_bytes_value(matched))?;
