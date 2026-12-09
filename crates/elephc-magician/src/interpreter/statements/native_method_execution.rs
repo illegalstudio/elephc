@@ -8,7 +8,9 @@
 //! - Checked and unchecked entry points share binding, bridge scope, and reference-mode handling.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, finish_runtime_result, with_runtime_owners,
+};
 
 /// Calls one generated/AOT method from positional values and a prevalidated bridge scope.
 pub(in crate::interpreter) fn eval_native_method_with_positional_values_unchecked_bridge_scope(
@@ -256,27 +258,22 @@ pub(super) fn eval_native_method_with_evaluated_args_unchecked_bridge_scope_with
             let _native_context = push_native_frame_context(context);
             values.method_call(object, method_name, native_bound_arg_values(&bound_args))
         };
-        let result = result.map(RuntimeOwnerSlot::new);
-        let writeback = with_runtime_owners(&result.as_ref().ok(), || {
-            write_back_native_callable_ref_args(&bound_args, context, values)
-        });
-        let result = match (result, writeback) {
-            (Ok(result), Err(status)) => {
-                let _ = release_expr_result(result.take(), context, values);
-                Err(status)
-            }
-            (Err(status), _) => Err(status),
-            (Ok(result), Ok(())) => eval_declared_native_return_value(
-                Some(&callee),
-                return_type.as_ref(),
-                Some(signature_owner),
-                called_class_scope.or(Some(class_name)),
-                result.take(),
-                context,
-                values,
-            ),
-        };
-        result
+        let result = finish_runtime_result(
+            result,
+            ResultErrorPrecedence::Operation,
+            &mut (&mut *context, &mut *values),
+            |(context, values)| write_back_native_callable_ref_args(&bound_args, context, *values),
+            |(context, values), result| release_expr_result(result, context, *values),
+        )?;
+        eval_declared_native_return_value(
+            Some(&callee),
+            return_type.as_ref(),
+            Some(signature_owner),
+            called_class_scope.or(Some(class_name)),
+            result,
+            context,
+            values,
+        )
     });
     finish_native_bound_call(result, &bound_args, context, values)
 }
@@ -468,27 +465,22 @@ pub(super) fn eval_native_static_method_with_evaluated_args_unchecked_bridge_sco
                 values.static_method_call(class_name, method_name, native_bound_arg_values(&bound_args))
             }
         })();
-        let result = result.map(RuntimeOwnerSlot::new);
-        let writeback = with_runtime_owners(&result.as_ref().ok(), || {
-            write_back_native_callable_ref_args(&bound_args, context, values)
-        });
-        let result = match (result, writeback) {
-            (Ok(result), Err(status)) => {
-                let _ = release_expr_result(result.take(), context, values);
-                Err(status)
-            }
-            (Err(status), _) => Err(status),
-            (Ok(result), Ok(())) => eval_declared_native_return_value(
-                Some(&callee),
-                return_type.as_ref(),
-                Some(signature_owner),
-                called_class_scope.or(Some(class_name)),
-                result.take(),
-                context,
-                values,
-            ),
-        };
-        result
+        let result = finish_runtime_result(
+            result,
+            ResultErrorPrecedence::Operation,
+            &mut (&mut *context, &mut *values),
+            |(context, values)| write_back_native_callable_ref_args(&bound_args, context, *values),
+            |(context, values), result| release_expr_result(result, context, *values),
+        )?;
+        eval_declared_native_return_value(
+            Some(&callee),
+            return_type.as_ref(),
+            Some(signature_owner),
+            called_class_scope.or(Some(class_name)),
+            result,
+            context,
+            values,
+        )
     });
     finish_native_bound_call(result, &bound_args, context, values)
 }

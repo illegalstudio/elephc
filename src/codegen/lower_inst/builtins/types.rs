@@ -1187,7 +1187,7 @@ fn emit_no_arg_class_name_lookup(ctx: &mut FunctionContext<'_>, name: &str) {
     let result = if name == "get_parent_class" {
         parent_of(ctx, class_name)
     } else {
-        class_name.to_string()
+        crate::types::visible_class_name(&ctx.module.class_infos, class_name).to_string()
     };
     emit_string_result(ctx, result.as_bytes());
 }
@@ -1867,6 +1867,9 @@ fn emit_string_array_fill_x86_64(ctx: &mut FunctionContext<'_>, names: &[String]
 }
 
 /// Looks up a class by PHP-style case-insensitive name.
+///
+/// The written name of a PHPDoc template resolves to the instantiation that owns it
+/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
 fn lookup_class<'a>(ctx: &'a FunctionContext<'_>, name: &str) -> Option<&'a ClassInfo> {
     let clean = name.trim_start_matches('\\');
     let key = php_symbol_key(clean);
@@ -1874,6 +1877,12 @@ fn lookup_class<'a>(ctx: &'a FunctionContext<'_>, name: &str) -> Option<&'a Clas
         .class_infos
         .iter()
         .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == key)
+        .or_else(|| {
+            ctx.module.class_infos.iter().find(|(_, info)| {
+                info.owns_php_name
+                    && info.php_name.as_deref().is_some_and(|php_name| php_symbol_key(php_name) == key)
+            })
+        })
         .map(|(_, info)| info)
 }
 
@@ -1893,13 +1902,19 @@ fn parent_of(ctx: &FunctionContext<'_>, class_name: &str) -> String {
     ctx.module
         .class_infos
         .get(class_name.trim_start_matches('\\'))
-        .and_then(|info| info.parent.clone())
+        .and_then(|info| info.parent.as_deref())
+        .map(|parent| crate::types::visible_class_name(&ctx.module.class_infos, parent).to_string())
         .unwrap_or_default()
 }
 
 /// Returns a known class's parent, distinguishing parentless from invalid names.
 fn parent_of_existing(ctx: &FunctionContext<'_>, class_name: &str) -> Option<String> {
-    lookup_class(ctx, class_name).map(|info| info.parent.clone().unwrap_or_default())
+    lookup_class(ctx, class_name).map(|info| {
+        info.parent
+            .as_deref()
+            .map(|parent| crate::types::visible_class_name(&ctx.module.class_infos, parent).to_string())
+            .unwrap_or_default()
+    })
 }
 
 /// Returns a string literal value defined by a `ConstStr` operand.

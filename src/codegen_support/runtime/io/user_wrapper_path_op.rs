@@ -29,7 +29,7 @@
 use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use super::MIN_WRAPPER_SCHEME_LEN;
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits `__rt_user_wrapper_path_op(path_ptr, path_len, slot, a3, a4) -> 1/0`.
 ///
@@ -126,8 +126,7 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
 
     // -- look up the method in the per-class vtable at the requested slot --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x10", "x9");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the requested vtable slot index
     stream_tables::emit_load_user_wrapper_method_slot(emitter, "x11", "x10", "x9");
@@ -247,8 +246,7 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
 
     // -- look up the method in the per-class vtable at the requested slot --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
-    emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r10", "r9");
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the requested vtable slot index
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r8", "r10");
     emitter.instruction("mov rcx, r9");                                         // the slot is a runtime argument, so the shift count is too
@@ -387,8 +385,7 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
 
     // -- look up rename in the per-class user-wrapper vtable (slot 16) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x10", "x9");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
     stream_tables::emit_load_user_wrapper_method(
         emitter,
@@ -509,8 +506,7 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
 
     // -- look up rename in the per-class user-wrapper vtable (slot 16) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
-    abi::emit_symbol_address(emitter, "r10", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
-    emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");                   // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r10", "r9");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r9", "r10");
     stream_tables::emit_load_user_wrapper_method(
         emitter,

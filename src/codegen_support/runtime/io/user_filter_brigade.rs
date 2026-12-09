@@ -125,9 +125,9 @@ pub fn emit_user_filter_brigade_invoke(emitter: &mut Emitter) {
     // -- select parameter representations from the source method signature --
     load(emitter, 0, arg0);
     emitter.instruction(if arm { "ldr x9, [x0]" } else { "mov r9, QWORD PTR [rdi]" });// recover the receiver class ID
-    abi::emit_symbol_address(emitter, if arm { "x10" } else { "r10" }, "_user_filter_vtable_ptrs");
-    // The symbol register differs on SysV, so the common lookup below is target-selected.
-    emitter.instruction(if arm { "ldr x10, [x10, x9, lsl #3]" } else { "mov r10, QWORD PTR [r10 + r9 * 8]" });// select the class's filter table
+    stream_tables::StreamClassTable::FilterMethods.emit_load(
+        emitter, if arm { "x10" } else { "r10" }, if arm { "x9" } else { "r9" },
+    );
     stream_tables::emit_load_user_filter_vtable_field(
         emitter,
         if arm { "x9" } else { "r9" },

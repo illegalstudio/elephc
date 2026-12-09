@@ -25,10 +25,7 @@
 use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
 
 use elephc_memoir::heap_kind::{HeapStart, emit_branch_outside_heap};
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-/// The synthetic user-wrapper fd marker bit (`0x40000000 | slot`).
-const FD_WRAPPER_BIT: u32 = 0x4000_0000;
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits `__rt_user_wrapper_stream_cast(fd, cast_as) -> real_fd | fd | -1`.
 ///
@@ -51,11 +48,11 @@ pub fn emit_user_wrapper_stream_cast(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
     // -- passthrough for ordinary (non-wrapper) descriptors --
-    emitter.instruction(&format!("tst x0, #{:#x}", FD_WRAPPER_BIT));            // is the synthetic user-wrapper fd bit set?
+    emitter.instruction(&format!("tst x0, #{:#x}", stream_tables::WRAPPER_FD_BASE));            // is the synthetic user-wrapper fd bit set?
     emitter.instruction("b.eq __rt_uwcast_passthrough");                        // real OS fd → return it unchanged
 
     // $cast_as stays in x1 across both lookups (neither touches it).
-    emit_handle_lookup(emitter, "__rt_uwcast_neg1");                            // resolve obj into x0; missing handle → -1
+    stream_tables::emit_borrow_wrapper_owner(emitter, "__rt_uwcast_neg1");
     emit_method_lookup(emitter, "__rt_uwcast_neg1");                            // resolve stream_cast method into x11; missing → -1
 
     // -- call stream_cast($this, $cast_as) → resource fd (or boxed/false) in x0 --
@@ -90,24 +87,11 @@ pub fn emit_user_wrapper_stream_cast(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the resolved descriptor
 }
 
-/// AArch64: resolve the wrapper object for the synthetic fd in `x0` into `x0`.
-/// Branches to `missing_label` when the handle slot is empty.
-fn emit_handle_lookup(emitter: &mut Emitter, missing_label: &str) {
-    // slot = fd - 0x40000000 (low 6 bits select the handle); reuse the same
-    // shift-and-subtract sequence as the other wrapper dispatch helpers.
-    emitter.instruction("mov w9, #0x4000");                                     // high half of the synthetic fd base (0x4000 << 16 = 0x40000000)
-    emitter.instruction("lsl x9, x9, #16");                                     // form 0x40000000 in x9
-    emitter.instruction("sub x9, x0, x9");                                      // x9 = fd - 0x40000000 = handle slot index
-    stream_tables::emit_load_wrapper_owner(emitter, "x10", "x9", "x0");
-    emitter.instruction(&format!("cbz x0, {}", missing_label));                 // slot empty (fclose'd or never registered): not selectable
-}
-
 /// AArch64: resolve the stream_cast method pointer for the object in `x0` into
 /// `x11`. Branches to `missing_label` when the wrapper class omits the method.
 fn emit_method_lookup(emitter: &mut Emitter, missing_label: &str) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x0");
-    abi::emit_symbol_address(emitter, "x11", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x11", "x10");
     stream_tables::emit_load_user_wrapper_method(
         emitter,
         "x11",
@@ -127,17 +111,13 @@ fn emit_user_wrapper_stream_cast_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
 
     // -- passthrough for ordinary (non-wrapper) descriptors --
-    emitter.instruction(&format!("test rdi, {:#x}", FD_WRAPPER_BIT));           // is the synthetic user-wrapper fd bit set?
+    emitter.instruction(&format!("test rdi, {:#x}", stream_tables::WRAPPER_FD_BASE));           // is the synthetic user-wrapper fd bit set?
     emitter.instruction("jz __rt_uwcast_passthrough_x86");                      // real OS fd → return it unchanged
 
     // $cast_as stays in rsi across both lookups (neither touches it).
-    emitter.instruction(&format!("sub rdi, {:#x}", FD_WRAPPER_BIT));            // rdi = fd - 0x40000000 = handle slot index
-    stream_tables::emit_load_wrapper_owner(emitter, "r10", "rdi", "rdi");
-    emitter.instruction("test rdi, rdi");                                       // is the slot empty?
-    emitter.instruction("jz __rt_uwcast_neg1_x86");                             // fclose'd or never registered: not selectable
+    stream_tables::emit_borrow_wrapper_owner(emitter, "__rt_uwcast_neg1_x86");
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rdi");
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r11", "r10");
     stream_tables::emit_load_user_wrapper_method(
         emitter,
         "r11",

@@ -181,24 +181,21 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     // -- php-src assigns the stream context RESOURCE before stream_open; SimpleXML refuses it --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x10", "_class_native_xml");             // per-class native SimpleXML flag table
-    emitter.instruction("ldrb w10, [x10, x9]");                                 // load this class's native-view flag
+    elephc_memoir::values::class_metadata::emit_load_native_xml_class_flag(emitter, "x10", "x9", "w10");
     emitter.instruction("cbnz w10, __rt_fopen_uw_xml_fail");                    // XML classes raise the chained context TypeError
 
     // -- assign the engine-owned `$context` property before stream_open --
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object
-    emitter.instruction("ldr x9, [x0]");                                        // class id stored at the object head
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_context_ptrs");     // per-class context initializer table
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // resolve the class's public __set initializer
+    WRAPPER_OWNERS.emit_load_receiver(emitter, "x0");
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
+    stream_tables::StreamClassTable::WrapperContext.emit_load(emitter, "x10", "x9");
     emitter.instruction("cbz x10, __rt_fopen_uw_context_done");                 // no __set → nothing observes the write
     emitter.instruction("blr x10");                                             // invoke __set("context", null)
     emitter.label("__rt_fopen_uw_context_done");
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object for stream_open dispatch
+    WRAPPER_OWNERS.emit_load_receiver(emitter, "x0");
 
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "x10", "x9");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "x13", "x10");
     emitter.instruction(&format!("and x13, x13, #{}", 1usize << UserWrapperMethod::StreamOpen.slot())); // retain the stream_open result-shape bit
     emitter.instruction("str x13, [sp, #56]");                                  // save the flag across the handle-slot scan and the call
@@ -414,26 +411,23 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     // -- php-src assigns the stream context RESOURCE before stream_open; SimpleXML refuses it --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
-    abi::emit_symbol_address(emitter, "r11", "_class_native_xml");             // per-class native SimpleXML flag table
-    emitter.instruction("movzx r10d, BYTE PTR [r11 + r10]");                    // load this class's native-view flag
+    elephc_memoir::values::class_metadata::emit_load_native_xml_class_flag(emitter, "r11", "r10", "r10d");
     emitter.instruction("test r10d, r10d");                                     // is this a SimpleXMLElement subclass?
     emitter.instruction("jnz __rt_fopen_uw_xml_fail_x86");                      // XML classes raise the chained context TypeError
 
     // -- assign the engine-owned `$context` property before stream_open --
-    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class id stored at the object head
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_context_ptrs");     // per-class context initializer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // resolve the class's public __set initializer
+    WRAPPER_OWNERS.emit_load_receiver(emitter, "rax");
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
+    stream_tables::StreamClassTable::WrapperContext.emit_load(emitter, "r11", "r10");
     emitter.instruction("test r11, r11");                                       // no __set → nothing observes the write
     emitter.instruction("jz __rt_fopen_uw_context_done_x86");                   // skip the initializer call
     emitter.instruction("call r11");                                            // invoke __set("context", null)
     emitter.label("__rt_fopen_uw_context_done_x86");
-    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object for stream_open dispatch
+    WRAPPER_OWNERS.emit_load_receiver(emitter, "rax");
 
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r10", "rax");
-    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
-    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // per-class user-wrapper vtable for the resolved class
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(emitter, "r11", "r10");
     stream_tables::emit_load_user_wrapper_boxed_mask(emitter, "r10", "r11");
     emitter.instruction(&format!("and r10, {}", 1usize << UserWrapperMethod::StreamOpen.slot())); // retain the stream_open result-shape bit
     emitter.instruction("mov QWORD PTR [rsp + 56], r10");                       // save the flag across the handle-slot scan and the call

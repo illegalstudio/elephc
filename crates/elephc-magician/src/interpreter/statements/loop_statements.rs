@@ -9,7 +9,9 @@
 //! - By-value foreach owns its evaluated receiver through every body exit and retires it afterward.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// Executes a PHP `static $name = expr;` declaration in the current eval scope.
 pub(in crate::interpreter) fn execute_static_var_stmt(
@@ -52,8 +54,6 @@ pub(in crate::interpreter) fn execute_switch_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
-
     let subject = RuntimeOwnerSlot::new(eval_expr(expr, context, scope, values)?);
     with_runtime_owners(&subject, || {
         let executed = (|| {
@@ -112,13 +112,13 @@ pub(in crate::interpreter) fn execute_switch_stmt(
             }
             Ok(EvalControl::None)
         })();
-        let cleanup = with_runtime_owners(&executed.as_ref().ok(), || {
-            release_expr_result(subject.take(), context, values)
-        });
-        match (executed, cleanup) {
-            (Err(status), _) | (_, Err(status)) => Err(status),
-            (Ok(control), Ok(())) => Ok(control),
-        }
+        finish_runtime_result(
+            executed,
+            ResultErrorPrecedence::Operation,
+            &mut (context, values),
+            |(context, values)| release_expr_result(subject.take(), context, *values),
+            |(context, values), control| discard_loop_control(control, context, *values),
+        )
     })
 }
 
@@ -224,19 +224,13 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
         ),
         _ => Err(EvalStatus::RuntimeFatal),
     });
-    let released = with_runtime_owners(&result.as_ref().ok(), || {
-        eval_release_value(context, values, array.take())
-    });
-    match (result, released) {
-        (Ok(control), Ok(())) => Ok(control),
-        (Err(status), _) => Err(status),
-        (Ok(control), Err(status)) => {
-            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                let _ = eval_release_value(context, values, value);
-            }
-            Err(status)
-        }
-    }
+    finish_runtime_result(
+        result,
+        ResultErrorPrecedence::Operation,
+        &mut (context, values),
+        |(context, values)| eval_release_value(context, *values, array.take()),
+        |(context, values), control| discard_loop_control(control, context, *values),
+    )
 }
 
 /// Executes `foreach` over a PHP array value using insertion-order runtime hooks.
@@ -357,21 +351,29 @@ pub(super) fn execute_foreach_object_stmt(
             }
             _ => Err(EvalStatus::RuntimeFatal),
         });
-        let released = with_runtime_owners(&result.as_ref().ok(), || {
-            eval_release_value(context, values, iterator.take())
-        });
-        return match (result, released) {
-            (Ok(control), Ok(())) => Ok(control),
-            (Err(status), _) => Err(status),
-            (Ok(control), Err(status)) => {
-                if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                    let _ = eval_release_value(context, values, value);
-                }
-                Err(status)
-            }
-        };
+        return finish_runtime_result(
+            result,
+            ResultErrorPrecedence::Operation,
+            &mut (context, values),
+            |(context, values)| eval_release_value(context, *values, iterator.take()),
+            |(context, values), control| discard_loop_control(control, context, *values),
+        );
     }
     Err(EvalStatus::RuntimeFatal)
+}
+
+/// Retires a control value that could not escape its end-of-loop cleanup.
+fn discard_loop_control(
+    control: EvalControl,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    match control {
+        EvalControl::Return(value) | EvalControl::Throw(value) => {
+            release_expr_result(value, context, values)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Drives one Iterator object through PHP's `foreach` method-call sequence.

@@ -204,7 +204,7 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         level: i64,
         args: &[RuntimeCellHandle],
     ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-        use super::owner_frames::RuntimeOwnerSlot;
+        use super::owner_frames::{ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result};
 
         let arg_array = RuntimeOwnerSlot::new(self.array_new(args.len())?);
         super::owner_frames::with_runtime_owners(&arg_array, || {
@@ -244,30 +244,29 @@ impl RuntimeValueOps for ElephcRuntimeOps {
                     &mut invoked,
                 )
             };
-            let result = result.finish().0.map(RuntimeOwnerSlot::new);
-            super::owner_frames::with_runtime_owners(&result, || {
-                if let Err(cleanup_status) = self.release(arg_array.take()) {
-                    if let Some(result) = result.as_ref() { let _ = self.release(result.take()); }
-                    return Err(cleanup_status);
-                }
-                if status == EvalStatus::UncaughtThrowable.code() {
-                    if let Some(result) = result.as_ref() { let _ = self.release(result.take()); }
-                    let thrown = self.take_pending_native_throwable()
-                        .ok_or(EvalStatus::RuntimeFatal)?;
-                    self.schedule_pending_throw(thrown)?;
-                    return Err(EvalStatus::UncaughtThrowable);
-                }
-                if status != EvalStatus::Ok.code() {
-                    if let Some(result) = result.as_ref() { let _ = self.release(result.take()); }
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                if invoked == 0 {
-                    if let Some(result) = result.as_ref() { self.release(result.take())?; }
-                    return Ok(None);
-                }
-                result.as_ref().map(|result| result.take()).map(Some)
-                    .ok_or(EvalStatus::RuntimeFatal)
-            })
+            let result = finish_runtime_result(
+                Ok(result.finish().0),
+                ResultErrorPrecedence::Operation,
+                self,
+                |values| values.release(arg_array.take()),
+                |values, result| result.map_or(Ok(()), |result| values.release(result)),
+            )?;
+            if status == EvalStatus::UncaughtThrowable.code() {
+                if let Some(result) = result { let _ = self.release(result); }
+                let thrown = self.take_pending_native_throwable()
+                    .ok_or(EvalStatus::RuntimeFatal)?;
+                self.schedule_pending_throw(thrown)?;
+                return Err(EvalStatus::UncaughtThrowable);
+            }
+            if status != EvalStatus::Ok.code() {
+                if let Some(result) = result { let _ = self.release(result); }
+                return Err(EvalStatus::RuntimeFatal);
+            }
+            if invoked == 0 {
+                if let Some(result) = result { self.release(result)?; }
+                return Ok(None);
+            }
+            result.map(Some).ok_or(EvalStatus::RuntimeFatal)
         })
     }
 

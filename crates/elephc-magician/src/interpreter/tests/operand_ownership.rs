@@ -400,6 +400,30 @@ $value = new ThrowingEvalLease();
     values.release(thrown).unwrap();
 }
 
+/// A switch subject's throwing destructor retires a return value that can no longer escape.
+#[test]
+fn throwing_switch_subject_destructor_retires_abandoned_return() {
+    let mut values = FakeOps::default();
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let program = parse_fragment(br#"
+class SwitchSubjectOwner {
+    public function __destruct() { echo "subject;"; throw new Exception("release"); }
+}
+class SwitchReturnOwner {
+    public function __destruct() { echo "result;"; }
+}
+switch (new SwitchSubjectOwner()) {
+    default: return new SwitchReturnOwner();
+}
+"#).unwrap();
+    let result = execute_program_with_context(&mut context, &program, &mut scope, &mut values);
+    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+    assert_eq!(values.output, "subject;result;");
+    let thrown = context.take_pending_throw().expect("the subject destructor threw");
+    values.release(thrown).unwrap();
+}
+
 /// Adapters forwarding an argument receive a borrow that survives cleanup through a retained return.
 #[test]
 fn method_arguments_keep_borrowed_returns_alive() {

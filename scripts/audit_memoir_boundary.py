@@ -29,7 +29,9 @@ LEGACY_CENTRALIZED_MEMORY_SYMBOLS = {
     "_eof_flags", "_popen_files", "_dir_handles", "_zstream_handles", "_bzstream_handles",
     "_iconv_handles", "_iconv_write_options", "_tls_sessions", "_stream_chunk_size",
     "_stream_connect_host", "_php_wrapper_fds", "_fd_slot_sink", "_std_streams_marked",
-    "_class_name_count", "_class_name_entries", "_class_name_missing",
+    "_class_name_count", "_class_name_entries", "_class_identity_name_entries",
+    "_class_name_missing", "_class_native_xml", "_user_wrapper_vtable_ptrs",
+    "_user_wrapper_context_ptrs", "_user_filter_vtable_ptrs",
     "_user_wrappers", "_runtime_wrapper_class_buf", "_zip_stream_kind",
     "_zip_stream_uri_len", "_zip_stream_uri", "_zip_stream_mode_len", "_zip_stream_mode",
 }
@@ -894,6 +896,9 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/fopen.rs": {
         "required": (
             "WrapperHandleOwners::new(",
+            "WRAPPER_OWNERS.emit_load_receiver(",
+            "StreamClassTable::WrapperContext.emit_load(",
+            "emit_load_native_xml_class_flag(",
             "WRAPPER_OWNERS.emit_opened_path_address(",
             "WRAPPER_OWNERS.emit_publish_handle(",
             "WRAPPER_OWNERS.emit_retire(",
@@ -905,6 +910,10 @@ MIGRATED_SOURCE_CONTRACTS = {
             "io_scratch::OPENED_PATH",
             "stream_tables::emit_find_wrapper_slot(",
             "instruction(\"ldr x11, [x10]\")",
+        ),
+        "production_forbidden": (
+            'instruction("ldr x0, [sp, #32]")',
+            'instruction("mov rax, QWORD PTR [rsp + 32]")',
         ),
     },
     "src/codegen_support/runtime/io/user_wrapper_cast.rs": {
@@ -927,6 +936,10 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/fileinfo_cast.rs": {
         "required": (
             "emit_load_user_wrapper_cast_result_tag(",
+            "emit_borrow_wrapper_owner_from_fd(",
+            "layout::emit_load_mixed_tag(",
+            "layout::emit_load_mixed_low(",
+            "layout::emit_load_mixed_high(",
             "resource_weak::emit_id_table_addresses(",
             "resource_weak::emit_load_id_table_slot(",
         ),
@@ -940,6 +953,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "resource_weak::emit_id_table_addresses(",
             "resource_weak::emit_load_id_table_slot(",
+            "emit_borrow_wrapper_owner_from_fd(",
         ),
         "forbidden": ('"_resource_id_keys"', '"_resource_id_vals"'),
     },
@@ -2206,7 +2220,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/runtime_hooks/ops.rs": {
         "required": (
             "RuntimeOwnerSlot", "with_runtime_owners(&arg_array", "arg_array.complete_receiver_update(",
-            "with_runtime_abi_operands(", "RuntimeOwnerInOut::default()",
+            "with_runtime_abi_operands(", "RuntimeOwnerInOut::default()", "finish_runtime_result(",
         ),
         "production_forbidden": ("let mut result = std::ptr::null_mut()",),
     },
@@ -2267,7 +2281,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("with_runtime_scope_owners", "result.as_ref().ok()"),
     },
     "crates/elephc-magician/src/interpreter/statements/native_method_execution.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&result.as_ref().ok()"),
+        "required": ("finish_runtime_result(", "ResultErrorPrecedence::Operation"),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/call_user_func.rs": {
         "required": ("RuntimeOwnerSlot", "callback.borrowed()"),
@@ -2281,6 +2295,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/statements/loop_statements.rs": {
         "required": (
             "RuntimeOwnerSlot",
+            "finish_runtime_result(",
             "release_staged_cells(",
             "retire_replaced_scope_cells(",
         ),
@@ -2289,7 +2304,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&source", "with_runtime_owners(&path"),
     },
     "crates/elephc-magician/src/interpreter/expressions/control_operators.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&result.as_ref().ok()", "with_runtime_owners(&thrown"),
+        "required": ("finish_runtime_result(", "with_runtime_owners(&thrown"),
     },
     "crates/elephc-magician/src/interpreter/statements/property_dimension_guards.rs": {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&current"),
@@ -2856,6 +2871,12 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ClassRow",
             "ClassLookupRow",
             "ClassNameRow",
+            "ClassNameTable::Identity",
+            "table.append_rows(",
+            "StreamClassTable::WrapperMethods.append_rows(",
+            "StreamClassTable::WrapperContext.append_rows(",
+            "StreamClassTable::FilterMethods.append_rows(",
+            "append_native_xml_class_flags(",
             "UserWrapperMethod::ALL",
             "let vtable = UserWrapperVtable",
             "USER_WRAPPER_VTABLE_WORDS",

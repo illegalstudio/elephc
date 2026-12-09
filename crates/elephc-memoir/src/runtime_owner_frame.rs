@@ -99,6 +99,52 @@ pub unsafe fn retire_owner_batch<E>(
     }
 }
 
+/// Chooses which failure a result cleanup transaction returns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResultErrorPrecedence {
+    /// Preserve an operation error, then the cleanup error if discarding the result also fails.
+    Operation,
+    /// Prefer the last failure from cleanup or discarding the result.
+    Cleanup,
+}
+
+/// Keeps a successful result visible during cleanup, then transfers it or detaches it for discard.
+///
+/// # Safety
+/// If supplied, hooks must satisfy `with_owner_frame`. The discard callback consumes its detached
+/// cell and must keep it live as needed.
+pub unsafe fn finish_result_with_cleanup<T: RuntimeOwners, E, S>(
+    result: Result<T, E>,
+    hooks: Option<OwnerFrameHooks>,
+    precedence: ResultErrorPrecedence,
+    state: &mut S,
+    cleanup: impl FnOnce(&mut S) -> Result<(), E>,
+    discard: impl FnOnce(&mut S, T) -> Result<(), E>,
+) -> Result<T, E> {
+    let output = match result {
+        Ok(output) => output,
+        Err(error) => {
+            let cleaned = cleanup(state);
+            return match precedence {
+                ResultErrorPrecedence::Operation => Err(error),
+                ResultErrorPrecedence::Cleanup => cleaned.and(Err(error)),
+            };
+        }
+    };
+    let cleaned = match hooks {
+        Some(hooks) => unsafe { with_owner_frame(&output, hooks, || cleanup(state)) },
+        None => cleanup(state),
+    };
+    if let Err(error) = cleaned {
+        let discarded = discard(state, output);
+        if precedence == ResultErrorPrecedence::Cleanup {
+            discarded?;
+        }
+        return Err(error);
+    }
+    Ok(output)
+}
+
 /// Publishes an inventory whose contents may change between runtime suspension points.
 ///
 /// # Safety
@@ -265,5 +311,55 @@ mod tests {
         };
         assert_eq!(result, Ok(()));
         assert!(singleton.take_at(0).is_none());
+    }
+
+    /// Cleanup sees an owned result until the transaction detaches it for discard.
+    #[test]
+    fn result_cleanup_roots_the_owner_until_discard() {
+        let cell = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        for (precedence, expected) in [
+            (ResultErrorPrecedence::Operation, "cleanup"),
+            (ResultErrorPrecedence::Cleanup, "discard"),
+        ] {
+            let hooks = OwnerFrameHooks {
+                enter: enter_test_frame,
+                leave: leave_test_frame,
+                visit_slot: record_test_slot,
+            };
+            let result = unsafe {
+                finish_result_with_cleanup(
+                    Ok(cell), Some(hooks), precedence, &mut (),
+                    |_| {
+                        assert_eq!(collect_test_slots(), [8]);
+                        Err("cleanup")
+                    },
+                    |_, taken| {
+                        assert_eq!(taken, cell);
+                        assert!(ACTIVE_VISITOR.get().is_none());
+                        Err("discard")
+                    },
+                )
+            };
+            assert_eq!(result, Err(expected));
+            assert!(ACTIVE_VISITOR.get().is_none());
+        }
+    }
+
+    /// Operation errors still run cleanup and do not supply a result to the discard callback.
+    #[test]
+    fn result_cleanup_respects_failure_precedence() {
+        for (precedence, expected) in [
+            (ResultErrorPrecedence::Operation, "operation"),
+            (ResultErrorPrecedence::Cleanup, "cleanup"),
+        ] {
+            let result: Result<RuntimeCellHandle, &str> = unsafe {
+                finish_result_with_cleanup(
+                    Err("operation"), None, precedence, &mut (),
+                    |_| Err("cleanup"),
+                    |_, _| panic!("a failed operation has no result"),
+                )
+            };
+            assert_eq!(result, Err(expected));
+        }
     }
 }

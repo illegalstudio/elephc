@@ -15,7 +15,7 @@ use elephc_memoir::values::property_descriptor::{
     PropertyValueDescriptor, SerializedPropertyDescriptor,
 };
 use elephc_memoir::ValueTag;
-use elephc_memoir::values::class_metadata::{ClassLookupRow, ClassNameRow};
+use elephc_memoir::values::class_metadata::{ClassLookupRow, ClassNameRow, ClassNameTable};
 use elephc_memoir::values::reflection_metadata::{ClassRow, MemberRow, NameRow};
 use elephc_memoir::callables::layout::{
     FunctionNameRow, MethodNameRow, StaticMethodNameRow,
@@ -23,7 +23,7 @@ use elephc_memoir::callables::layout::{
 use elephc_memoir::buffers::stream_tables::{
     USER_WRAPPER_ADAPTED_RETURNS, USER_WRAPPER_DISCARD_HEAP, USER_WRAPPER_DISCARD_REFERENCE,
     USER_WRAPPER_DISCARD_STRING,
-    USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
+    StreamClassTable, USER_WRAPPER_VTABLE_SLOTS, USER_WRAPPER_VTABLE_WORDS, UserFilterVtable,
     UserWrapperMethod, UserWrapperVtable,
 };
 
@@ -50,18 +50,12 @@ fn emit_class_native_xml_table(
     class_name_by_id: &HashMap<u64, &String>,
     classes: &HashMap<String, ClassInfo>,
 ) {
-    out.push_str(".globl _class_native_xml\n_class_native_xml:\n");
-    match max_class_id {
-        Some(max) => {
-            for class_id in 0..=max {
-                let native = class_name_by_id.get(&class_id).is_some_and(|name| {
-                    crate::types::builtin_classes::has_native_dimensions(name, classes)
-                });
-                out.push_str(&format!("    .byte {}\n", u8::from(native)));
-            }
-        }
-        None => out.push_str("    .byte 0\n"),
-    }
+    let flags = (0..=max_class_id.unwrap_or(0)).map(|class_id| {
+        max_class_id.is_some() && class_name_by_id.get(&class_id).is_some_and(|name| {
+            crate::types::builtin_classes::has_native_dimensions(name, classes)
+        })
+    });
+    elephc_memoir::values::class_metadata::append_native_xml_class_flags(out, flags);
 }
 
 /// Returns whether a declared property is compiler storage hidden from PHP enumeration.
@@ -213,6 +207,12 @@ pub(crate) fn emit_runtime_data_user(
         .iter()
         .map(|(name, class_info)| (class_info.class_id, *name))
         .collect();
+    // What PHP code observes, which differs from the compiled name only for an instantiation of
+    // a PHPDoc class template (`ClassInfo::php_name`).
+    let class_visible_name_by_id: HashMap<u64, &String> = sorted_classes
+        .iter()
+        .map(|(name, class_info)| (class_info.class_id, class_info.php_name.as_ref().unwrap_or(*name)))
+        .collect();
     let max_class_id = sorted_classes.iter().map(|(_, class_info)| class_info.class_id).max();
 
     out.push_str(".data\n");
@@ -220,7 +220,7 @@ pub(crate) fn emit_runtime_data_user(
     emit_callable_function_data(&mut out, functions, function_variant_groups);
     out.push_str(".p2align 3\n");
     super::instanceof::emit_instanceof_target_lookup_data(&mut out, &sorted_interfaces, &sorted_classes);
-    emit_class_name_lookup_data(&mut out, max_class_id, &class_name_by_id);
+    emit_class_name_lookup_data(&mut out, max_class_id, &class_visible_name_by_id, &class_name_by_id);
     emit_ffi_dump_name_data(&mut out, classes);
     super::throwable_previous::emit_previous_slots(&mut out, max_class_id, &class_info_by_id);
     emit_class_native_xml_table(&mut out, max_class_id, &class_name_by_id, classes);
@@ -1124,55 +1124,28 @@ pub(crate) fn emit_runtime_data_user(
     }
     out.push_str(".globl _class_has_call_missing\n_class_has_call_missing:\n    .byte 0\n");
 
-    out.push_str(".p2align 3\n");
-    out.push_str(".globl _user_wrapper_vtable_ptrs\n_user_wrapper_vtable_ptrs:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let class_publishes_wrapper_method = class_info_by_id
-                .get(&class_id)
-                .is_some_and(|class_info| class_has_user_wrapper_method(class_info));
-            if class_publishes_wrapper_method {
-                out.push_str(&format!("    .quad _user_wrapper_vtable_{}\n", class_id));
-            } else {
-                out.push_str("    .quad _user_wrapper_vtable_missing\n");
-            }
+    let class_ids = max_class_id.into_iter().flat_map(|max| 0..=max);
+    StreamClassTable::WrapperMethods.append_rows(&mut out, class_ids.clone().map(|class_id| {
+        if class_info_by_id.get(&class_id).is_some_and(|info| class_has_user_wrapper_method(info)) {
+            format!("_user_wrapper_vtable_{class_id}")
+        } else {
+            "_user_wrapper_vtable_missing".into()
         }
-    }
-
-    out.push_str(".p2align 3\n");
-    out.push_str(".globl _user_wrapper_context_ptrs\n_user_wrapper_context_ptrs:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let has_setter = class_info_by_id
-                .get(&class_id)
-                .is_some_and(|class_info| class_has_public_set_method(class_info));
-            if has_setter {
-                out.push_str(&format!(
-                    "    .quad {}\n",
-                    crate::names::function_symbol(&format!(
-                        "__elephc_user_wrapper_context_{class_id}"
-                    ))
-                ));
-            } else {
-                out.push_str("    .quad 0\n");
-            }
+    }));
+    StreamClassTable::WrapperContext.append_rows(&mut out, class_ids.clone().map(|class_id| {
+        if class_info_by_id.get(&class_id).is_some_and(|info| class_has_public_set_method(info)) {
+            crate::names::function_symbol(&format!("__elephc_user_wrapper_context_{class_id}"))
+        } else {
+            "0".into()
         }
-    }
-
-    out.push_str(".p2align 3\n");
-    out.push_str(".globl _user_filter_vtable_ptrs\n_user_filter_vtable_ptrs:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let class_publishes_filter_method = class_info_by_id
-                .get(&class_id)
-                .is_some_and(|class_info| class_has_user_filter_method(class_info));
-            if class_publishes_filter_method {
-                out.push_str(&format!("    .quad _user_filter_vtable_{}\n", class_id));
-            } else {
-                out.push_str("    .quad _user_filter_vtable_missing\n");
-            }
+    }));
+    StreamClassTable::FilterMethods.append_rows(&mut out, class_ids.map(|class_id| {
+        if class_info_by_id.get(&class_id).is_some_and(|info| class_has_user_filter_method(info)) {
+            format!("_user_filter_vtable_{class_id}")
+        } else {
+            "_user_filter_vtable_missing".into()
         }
-    }
+    }));
 
     out.push_str(".globl _class_interfaces_missing\n_class_interfaces_missing:\n");
     out.push_str("    .quad 0\n");
@@ -2085,38 +2058,45 @@ fn global_definition_symbol(line: &str) -> Option<&str> {
 
 /// Emits a dense class-id to class-name lookup table for runtime `get_class()`.
 ///
-/// Each `_class_name_entries` item is emitted through Memoir's `ClassNameRow`.
-/// Missing class ids point at `_class_name_missing` with length zero so runtime
-/// lookups can fail to an empty string without branching into undefined labels.
+/// Memoir emits the dense rows for the name visible to PHP and the compiled identity used by
+/// `new static`. Both share a class-id space and point missing ids at the same empty string.
 fn emit_class_name_lookup_data(
     out: &mut String,
     max_class_id: Option<u64>,
     class_name_by_id: &HashMap<u64, &String>,
+    compiled_name_by_id: &HashMap<u64, &String>,
 ) {
+    let renamed = |class_id: &u64| {
+        compiled_name_by_id
+            .get(class_id)
+            .filter(|compiled| class_name_by_id.get(class_id) != Some(*compiled))
+    };
     out.push_str(".p2align 3\n");
     out.push_str(".globl _class_name_count\n_class_name_count:\n");
     out.push_str(&format!(
         "    .quad {}\n",
         max_class_id.map_or(0, |class_id| class_id + 1)
     ));
-    out.push_str(".globl _class_name_entries\n_class_name_entries:\n");
-    if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let row = if let Some(class_name) = class_name_by_id.get(&class_id) {
+    for table in [ClassNameTable::Visible, ClassNameTable::Identity] {
+        let rows = max_class_id.into_iter().flat_map(|max| 0..=max).map(|class_id| {
+            if matches!(table, ClassNameTable::Identity) {
+                if let Some(compiled) = renamed(&class_id) {
+                    return ClassNameRow {
+                        name: format!("_class_identity_name_{class_id}"),
+                        name_len: compiled.len().to_string(),
+                    };
+                }
+            }
+            if let Some(class_name) = class_name_by_id.get(&class_id) {
                 ClassNameRow {
                     name: format!("_class_name_{class_id}"),
                     name_len: class_name.len().to_string(),
                 }
             } else {
-                ClassNameRow {
-                    name: "_class_name_missing".to_string(),
-                    name_len: "0".to_string(),
-                }
-            };
-            for word in row.into_words() {
-                out.push_str(&format!("    .quad {word}\n"));
+                ClassNameRow { name: "_class_name_missing".into(), name_len: "0".into() }
             }
-        }
+        });
+        table.append_rows(out, rows);
     }
     out.push_str(".globl _class_name_missing\n_class_name_missing:\n");
     out.push_str("    .byte 0\n");
@@ -2130,6 +2110,13 @@ fn emit_class_name_lookup_data(
                 class_id
             ));
             out.push_str(&format!("    .ascii \"{}\"\n", escaped_ascii(class_name)));
+            if let Some(compiled) = renamed(&class_id) {
+                out.push_str(&format!(
+                    ".globl _class_identity_name_{0}\n_class_identity_name_{0}:\n",
+                    class_id
+                ));
+                out.push_str(&format!("    .ascii \"{}\"\n", escaped_ascii(compiled)));
+            }
         }
     }
     out.push_str("    .p2align 3\n");
@@ -3341,11 +3328,22 @@ fn emit_callable_function_data(
 ///
 /// The accompanying `_classes_by_name_count` symbol holds the entry count
 /// so the runtime helper can bound its linear scan.
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`) contributes a second
+/// entry under that name, after every compiled name, so `new $name()` and `unserialize()` find
+/// the instantiation of a PHPDoc template that `Box` stands for.
 fn emit_classes_by_name_table(
     out: &mut String,
     sorted_classes: &[(&String, &ClassInfo)],
     classes: &HashMap<String, ClassInfo>,
 ) {
+    let php_name_owners: Vec<(&String, &ClassInfo, &String)> = sorted_classes
+        .iter()
+        .filter(|(_, class_info)| class_info.owns_php_name)
+        .filter_map(|(class_name, class_info)| {
+            class_info.php_name.as_ref().map(|php_name| (*class_name, *class_info, php_name))
+        })
+        .collect();
     for (class_name, class_info) in sorted_classes {
         out.push_str(&format!(
             ".globl _class_by_name_str_{0}\n_class_by_name_str_{0}:\n    .ascii \"{1}\"\n",
@@ -3353,18 +3351,31 @@ fn emit_classes_by_name_table(
             escaped_ascii(class_name)
         ));
     }
+    for (_, class_info, php_name) in &php_name_owners {
+        out.push_str(&format!(
+            ".globl _class_by_php_name_str_{0}\n_class_by_php_name_str_{0}:\n    .ascii \"{1}\"\n",
+            class_info.class_id,
+            escaped_ascii(php_name)
+        ));
+    }
     out.push_str(".p2align 3\n");
     out.push_str(".globl _classes_by_name_count\n_classes_by_name_count:\n");
-    out.push_str(&format!("    .quad {}\n", sorted_classes.len()));
+    out.push_str(&format!("    .quad {}\n", sorted_classes.len() + php_name_owners.len()));
     out.push_str(".globl _classes_by_name\n_classes_by_name:\n");
-    for (class_name, class_info) in sorted_classes {
+    let rows = sorted_classes
+        .iter()
+        .map(|&(class_name, class_info)| ("name", class_name, class_info, class_name))
+        .chain(php_name_owners.into_iter().map(|(class_name, class_info, php_name)| {
+            ("php_name", class_name, class_info, php_name)
+        }));
+    for (label_kind, class_name, class_info, lookup_name) in rows {
         let creation_line = crate::codegen_support::throwable_layout::ordinary_creation_line_offset(class_name, classes);
-        let obj_size = class_object_payload_size(class_name, class_info, creation_line.is_some());
+        let object_size = class_object_payload_size(class_name, class_info, creation_line.is_some());
         let row = ClassLookupRow {
-            name: format!("_class_by_name_str_{}", class_info.class_id),
-            name_len: class_name.len().to_string(),
+            name: format!("_class_by_{label_kind}_str_{}", class_info.class_id),
+            name_len: lookup_name.len().to_string(),
             class_id: class_info.class_id.to_string(),
-            object_size: obj_size.to_string(),
+            object_size: object_size.to_string(),
         };
         for word in row.into_words() {
             out.push_str(&format!("    .quad {word}\n"));
@@ -3750,8 +3761,13 @@ fn emit_class_callable_methods(out: &mut String, class_name: &str, class_info: &
 /// Emits the static-callable method table for ReflectionMethod support on static methods.
 /// For each class with public static methods, emits class-name and method-name labels,
 /// then builds an entries table of (class_name_ptr, class_name_len, method_name_ptr, method_name_len).
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`) also lists its methods
+/// under that name, so `is_callable([$name, 'm'])` holds for the written name of a PHPDoc
+/// template.
 fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String, &ClassInfo)]) {
     let mut entries = Vec::new();
+    let mut aliases = Vec::new();
     for (class_name, class_info) in sorted_classes {
         let mut public_static_methods: Vec<&String> = class_info
             .static_methods
@@ -3781,16 +3797,32 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
                 escaped_ascii(method_name)
             ));
             entries.push((class_info.class_id, class_name.as_str(), method_name.as_str()));
+            if let Some(php_name) = class_info.php_name.as_ref().filter(|_| class_info.owns_php_name) {
+                aliases.push((class_info.class_id, php_name.as_str(), method_name.as_str()));
+            }
+        }
+        if let Some(php_name) = class_info.php_name.as_ref().filter(|_| class_info.owns_php_name) {
+            out.push_str(&format!(
+                ".globl _class_callable_static_php_name_{0}\n_class_callable_static_php_name_{0}:\n    .ascii \"{1}\"\n",
+                class_info.class_id,
+                escaped_ascii(php_name)
+            ));
         }
     }
 
     out.push_str(".p2align 3\n");
     out.push_str(".globl _class_callable_static_method_count\n_class_callable_static_method_count:\n");
-    out.push_str(&format!("    .quad {}\n", entries.len()));
+    out.push_str(&format!("    .quad {}\n", entries.len() + aliases.len()));
     out.push_str(".globl _class_callable_static_method_table\n_class_callable_static_method_table:\n");
-    for (class_id, class_name, method_name) in entries {
+    let rows = entries
+        .into_iter()
+        .map(|(class_id, class_name, method_name)| ("class_name", class_id, class_name, method_name))
+        .chain(aliases.into_iter().map(|(class_id, php_name, method_name)| {
+            ("php_name", class_id, php_name, method_name)
+        }));
+    for (label_kind, class_id, class_name, method_name) in rows {
         let row = StaticMethodNameRow {
-            class_name: format!("_class_callable_static_class_name_{class_id}"),
+            class_name: format!("_class_callable_static_{label_kind}_{class_id}"),
             class_name_len: class_name.len().to_string(),
             method_name: format!(
                 "_class_callable_static_method_name_{}_{}",
@@ -5238,6 +5270,8 @@ mod tests {
             class_id,
             declaration_span: crate::span::Span::dummy(),
             is_internal: false,
+            php_name: None,
+            owns_php_name: false,
             parent: None,
             is_abstract: false,
             is_final: false,

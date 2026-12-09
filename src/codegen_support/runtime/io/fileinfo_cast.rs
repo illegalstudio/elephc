@@ -14,7 +14,7 @@ use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
 use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
-use elephc_memoir::{ValueTag, buffers::stream_tables, callback_result};
+use elephc_memoir::{ValueTag, buffers::stream_tables, callback_result, layout};
 
 /// Ownership tags of the normalized stream-cast callback result.
 const RESULT_OWNER_TAGS: callback_result::OwnerTags = callback_result::OwnerTags {
@@ -73,28 +73,22 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
         if arm { "x11" } else { "r11" },
     );
     abi::emit_store_to_address(emitter, arg, frame, 0);
-    abi::emit_load_int_immediate(emitter, a, 0x4000_0000);
-    emitter.instruction(if arm { "sub x9, x0, x9" } else { "sub r9, rdi" });    // isolate the synthetic wrapper slot, reversed on x86
-    if !arm {
-        emitter.instruction("neg r9");                                          // normalize the x86 subtraction to descriptor minus base
-    }
-    emitter.instruction(if arm { "cmp x9, #256" } else { "cmp r9, 256" });      // bound the wrapper handle table
-    emitter.instruction(if arm { "b.hs __rt_finfo_cast_done" } else { "jae __rt_finfo_cast_done" }); // ordinary descriptors have no user callback
-    elephc_memoir::buffers::stream_tables::emit_load_wrapper_owner(emitter, b, a, arg);
-    emitter.instruction(if arm { "cmp x0, #0" } else { "test rdi, rdi" });      // detect a retired wrapper handle
-    emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // ignore closed handles
+    stream_tables::emit_borrow_wrapper_owner_from_fd(emitter, arg, arg, "__rt_finfo_cast_done");
     // -- resolve the wrapper's typed stream-cast method and return representation --
-    emitter.instruction(if arm { "ldr x12, [x0]" } else { "mov r9, QWORD PTR [rdi]" }); // preserve the class ID across symbol-load scratch use
+    elephc_memoir::values::object_storage::emit_load_class_id(
+        emitter, if arm { "x12" } else { "r9" }, arg,
+    );
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, b);
     emitter.instruction(if arm { "cmp x12, x10" } else { "cmp r9, r10" });      // validate the dense class ID
     emitter.instruction(if arm { "b.hs __rt_finfo_cast_done" } else { "jae __rt_finfo_cast_done" }); // avoid invalid class metadata
-    abi::emit_symbol_address(emitter, b, "_user_wrapper_vtable_ptrs");
-    emitter.instruction(if arm { "ldr x10, [x10, x12, lsl #3]" } else { "mov r10, QWORD PTR [r10 + r9 * 8]" }); // borrow the class method table
+    stream_tables::StreamClassTable::WrapperMethods.emit_load(
+        emitter, b, if arm { "x12" } else { "r9" },
+    );
     emitter.instruction(if arm { "cmp x10, #0" } else { "test r10, r10" });     // tolerate an absent wrapper method table
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // leave ordinary classes untouched
     stream_tables::emit_load_user_wrapper_cast_result_tag(emitter, a, b);
     abi::emit_store_to_address(emitter, a, frame, 8);
-    abi::emit_load_from_address(emitter, c, b, 80);
+    stream_tables::emit_load_user_wrapper_method(emitter, c, b, stream_tables::UserWrapperMethod::StreamCast);
     emitter.instruction(if arm { "cmp x11, #0" } else { "test r11, r11" });     // vtable slot ten is stream_cast
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_missing" } else { "jz __rt_finfo_cast_missing" }); // let PHP issue the missing-method warning
     // -- invoke the callback once and retain its exact native return registers --
@@ -113,10 +107,12 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     emitter.instruction(if arm { "b.ne __rt_finfo_cast_classify" } else { "jne __rt_finfo_cast_classify" }); // raw results use the metadata tag
     emitter.instruction(if arm { "cmp x0, #0" } else { "test rax, rax" });      // tolerate a canonical null Mixed pointer
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // null is a quiet cast failure
-    for (source, destination) in [(0, 32), (8, 40), (16, 48)] {
-        abi::emit_load_from_address(emitter, a, ret, source);
-        abi::emit_store_to_address(emitter, a, frame, destination);
-    }
+    layout::emit_load_mixed_tag(emitter, a, ret);
+    abi::emit_store_to_address(emitter, a, frame, 32);
+    layout::emit_load_mixed_low(emitter, a, ret);
+    abi::emit_store_to_address(emitter, a, frame, 40);
+    layout::emit_load_mixed_high(emitter, a, ret);
+    abi::emit_store_to_address(emitter, a, frame, 48);
     emitter.instruction(if arm { "b __rt_finfo_cast_classify" } else { "jmp __rt_finfo_cast_classify" }); // classify the borrowed boxed payload
     emitter.label("__rt_finfo_cast_string");
     // -- normalize declared strings and floats into the common truthiness slots --
@@ -150,7 +146,7 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     emitter.label("__rt_finfo_cast_array");
     abi::emit_load_from_address(emitter, a, frame, 40);
     emit_branch_if_null_container(emitter, a, b, "__rt_finfo_cast_done");
-    abi::emit_load_from_address(emitter, a, a, 0);
+    elephc_memoir::values::container_header::emit_load_count(emitter, a, a);
     emitter.instruction(if arm { "cmp x9, #0" } else { "test r9, r9" });        // inspect the container's element count
     emitter.instruction(if arm { "b.eq __rt_finfo_cast_done" } else { "jz __rt_finfo_cast_done" }); // empty arrays are falsy
     emitter.instruction(if arm { "b __rt_finfo_cast_invalid" } else { "jmp __rt_finfo_cast_invalid" }); // nonempty arrays are invalid truthy results

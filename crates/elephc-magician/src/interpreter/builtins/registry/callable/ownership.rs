@@ -10,7 +10,9 @@
 //! - Returned aliases are retained before receiver cleanup; earlier failures keep precedence.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// A normalized callback plus the receiver owner acquired by an array read.
 #[must_use = "finish the callable scope or transfer its receiver owner"]
@@ -45,15 +47,13 @@ impl ResolvedEvalCallable {
             if !matches!(self.callable, EvaluatedCallable::ForeignContext { .. }) {
                 return result;
             }
-            let result = result.map(RuntimeOwnerSlot::new);
-            let inventory = result.as_ref().ok();
-            with_runtime_owners(&inventory, || {
-                let retired = finish_callable_contexts(self.callable, context);
-                match &result {
-                    Ok(result) => result.finish(retired, |cell| eval_release_value(context, values, cell)),
-                    Err(status) => Err(*status),
-                }
-            })
+            finish_runtime_result(
+                result,
+                ResultErrorPrecedence::Operation,
+                &mut (context, values),
+                |(context, _)| finish_callable_contexts(self.callable, context),
+                |(context, values), result| eval_release_value(context, *values, result),
+            )
         })
     }
 

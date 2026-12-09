@@ -202,6 +202,52 @@ const RESULT_ADAPTERS: usize = offset_of!(UserWrapperVtable<u64>, result_adapter
 const _: () = assert!(USER_WRAPPER_VTABLE_SLOTS == 23);
 const _: () = assert!(USER_WRAPPER_VTABLE_WORDS == 31);
 
+/// Class-indexed native stream dispatch pointers.
+#[derive(Clone, Copy)]
+pub enum StreamClassTable {
+    /// Methods and result adapters for a userspace stream wrapper.
+    WrapperMethods,
+    /// Optional context-property initializer for a userspace stream wrapper.
+    WrapperContext,
+    /// Methods for a userspace stream filter.
+    FilterMethods,
+}
+
+impl StreamClassTable {
+    /// Emits pointer entries in class-id order.
+    pub fn append_rows(self, out: &mut String, rows: impl IntoIterator<Item = impl std::fmt::Display>) {
+        use std::fmt::Write as _;
+        let symbol = self.symbol();
+        let _ = writeln!(out, ".p2align 3\n.globl {symbol}\n{symbol}:");
+        for row in rows {
+            let _ = writeln!(out, "    .quad {row}");
+        }
+    }
+
+    /// Loads the entry indexed by the selected class id into a distinct destination.
+    pub fn emit_load(self, emitter: &mut impl Emitter, destination: &str, class_id: &str) {
+        debug_assert_ne!(destination, class_id);
+        emitter.emit_symbol_address(destination, self.symbol());
+        match emitter.arch() {
+            Arch::AArch64 => emitter.instruction(&format!(
+                "ldr {destination}, [{destination}, {class_id}, lsl #3]"
+            )),                                                                 // index the class table in native pointer words
+            Arch::X86_64 => emitter.instruction(&format!(
+                "mov {destination}, QWORD PTR [{destination} + {class_id} * 8]"
+            )),                                                                 // index the class table in native pointer words
+        }
+    }
+
+    /// Returns the canonical symbol for this dispatch table.
+    const fn symbol(self) -> &'static str {
+        match self {
+            Self::WrapperMethods => "_user_wrapper_vtable_ptrs",
+            Self::WrapperContext => "_user_wrapper_context_ptrs",
+            Self::FilterMethods => "_user_filter_vtable_ptrs",
+        }
+    }
+}
+
 /// Loads one statically selected native method from a materialized user-wrapper vtable.
 pub fn emit_load_user_wrapper_method(
     emitter: &mut impl Emitter,
@@ -648,7 +694,14 @@ pub fn emit_take_wrapper_owner(emitter: &mut impl Emitter, missing: &str) {
 /// Borrows the receiver for a checked descriptor, leaving the slot index live.
 pub fn emit_borrow_wrapper_owner(emitter: &mut impl Emitter, missing: &str) {
     let receiver = emitter.int_arg_reg_name(0);
-    let (index, table) = emit_check_wrapper_index(emitter, receiver, missing);
+    emit_borrow_wrapper_owner_from_fd(emitter, receiver, receiver, missing);
+}
+
+/// Resolves a validated synthetic fd from a caller-selected register into a live receiver.
+pub fn emit_borrow_wrapper_owner_from_fd(
+    emitter: &mut impl Emitter, fd: &str, receiver: &str, missing: &str,
+) {
+    let (index, table) = emit_check_wrapper_index(emitter, fd, missing);
     emit_load_wrapper_owner(emitter, table, index, receiver);
     emitter.emit_branch_if_zero_wide(receiver, missing);
 }

@@ -810,6 +810,11 @@ for symbol in [
             "_stream_connect_host",
             "_php_wrapper_fds",
             "_fd_slot_sink",
+            "_class_identity_name_entries",
+            "_class_native_xml",
+            "_user_wrapper_vtable_ptrs",
+            "_user_wrapper_context_ptrs",
+            "_user_filter_vtable_ptrs",
         ):
             with self.subTest(symbol=symbol):
                 source = f'abi::emit_symbol_address(emitter, "x9", "{symbol}");'
@@ -833,6 +838,18 @@ for symbol in [
             'class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r11");'
         )
         self.assertEqual(audit_class_name_table_access("consumer.rs", source), [])
+
+    def test_fopen_cannot_reload_retired_receiver_slot(self):
+        """Reject the pre-Memoir receiver offsets in either native architecture."""
+        location = "src/codegen_support/runtime/io/fopen.rs"
+        contract = MIGRATED_SOURCE_CONTRACTS[location]
+        typed = "\n".join(contract["required"])
+        self.assertEqual(audit_migrated_source_contract(location, typed, contract), [])
+        for raw in ('instruction("ldr x0, [sp, #32]")',
+                    'instruction("mov rax, QWORD PTR [rsp + 32]")'):
+            with self.subTest(raw=raw):
+                findings = audit_migrated_source_contract(location, typed + "\n" + raw, contract)
+                self.assertEqual([finding.code for finding in findings], ["consumer-policy"])
 
     def test_repository_contracts_cover_all_eight_migration_groups(self):
         """Guard the owner, descriptor, Throwable, argument, header, symbol, global and tail groups."""

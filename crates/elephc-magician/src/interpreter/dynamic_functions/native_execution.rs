@@ -16,6 +16,7 @@
 //!   the order the invoker's container validation requires.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{ResultErrorPrecedence, finish_runtime_result};
 use crate::context::push_native_frame_context;
 use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
@@ -103,15 +104,15 @@ pub(in crate::interpreter) fn finish_native_invocation(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let result = result.and_then(|value| promote_borrowed_result(value, values))
-        .map(RuntimeOwnerSlot::new);
-    with_runtime_owners(&result.as_ref().ok(), || {
-        let writeback = write_back_native_function_ref_args(bound_args, context, values);
-        let result = result.as_ref().map_err(|status| *status).and_then(|slot| {
-            slot.finish(writeback, |cell| eval_release_value(context, values, cell))
-        });
-        finish_eval_argument_values(result, [arg_array.take()], context, values)
-    })
+    let result = result.and_then(|value| promote_borrowed_result(value, values));
+    let result = finish_runtime_result(
+        result,
+        ResultErrorPrecedence::Operation,
+        &mut (&mut *context, &mut *values),
+        |(context, values)| write_back_native_function_ref_args(bound_args, context, *values),
+        |(context, values), result| eval_release_value(context, *values, result),
+    );
+    finish_eval_argument_values(result, [arg_array.take()], context, values)
 }
 
 /// Builds the runtime container passed to descriptor-compatible native invokers.
@@ -284,11 +285,12 @@ fn publish_native_function_ref_conversion<V: RuntimeValueOps>(
     values: &mut V,
     release: impl FnOnce(&mut V) -> Result<(), EvalStatus>,
 ) -> Result<(), EvalStatus> {
-    let value = value.map(RuntimeOwnerSlot::new);
-    with_runtime_owners(&value.as_ref().ok(), || {
-        let released = release(values);
-        let value = value.as_ref().map_err(|status| *status)?
-            .finish(released, |cell| eval_release_value(context, values, cell))?;
-        write_back_owned_ref_target(target, value, context, values)
-    })
+    let value = finish_runtime_result(
+        value,
+        ResultErrorPrecedence::Operation,
+        &mut (&mut *context, &mut *values),
+        |(_, values)| release(*values),
+        |(context, values), value| eval_release_value(context, *values, value),
+    )?;
+    write_back_owned_ref_target(target, value, context, values)
 }

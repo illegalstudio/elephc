@@ -40,7 +40,12 @@ pub(super) fn walk_param<P: Pass>(
         let ty = pass.transform_param_type(&name, ty, default.as_ref(), by_ref, exported, span);
         pass.transform_value_type(ty, span)
     });
-    let default = default.map(|default| exprs::walk_expr(default, pass));
+    let default = default.map(|default| {
+        pass.enter_param_default(ty.as_ref());
+        let walked = exprs::walk_expr(default, pass);
+        pass.leave_param_default();
+        walked
+    });
     (name, ty, default, by_ref)
 }
 
@@ -287,6 +292,22 @@ pub(crate) trait Pass {
     fn transform_class_reference(&self, class_name: Name, _span: Span) -> Name {
         class_name
     }
+
+    /// Transforms the class a `new` expression constructs.
+    ///
+    /// Delegates to [`Pass::transform_class_reference`] by default. `generics::classes`
+    /// overrides it because a construction inside a parameter default can be resolved where a
+    /// static receiver must not be: `Box::class` there still names the written class.
+    fn transform_constructed_class(&self, class_name: Name, span: Span) -> Name {
+        self.transform_class_reference(class_name, span)
+    }
+
+    /// Called before walking a parameter default, with the parameter's declared type as already
+    /// transformed by [`Pass::transform_value_type`] (`None` for an untyped parameter).
+    fn enter_param_default(&mut self, _declared: Option<&TypeExpr>) {}
+
+    /// Called after walking a parameter default.
+    fn leave_param_default(&mut self) {}
 
     /// Rebinds a function referenced by a direct call or a first-class callable.
     fn transform_function_reference(&self, name: Name) -> Name { name }
