@@ -535,6 +535,7 @@ mod tests {
         assert_eq!(eval_internal, 169);
         // 36 registry builtins awaiting eval homes (the five `proc_*` functions and
         // `register_shutdown_function` among them),
+        // 35 registry builtins awaiting eval homes (the five `proc_*` functions among them),
         // plus the PHP-visible prelude-provided and name-resolver-rewritten functions eval
         // does not reach (see `eval_support`); the ten deprecated `zip_*` procedures, `pack`,
         // the sodium procedures outside the eight by-reference mutators, and the five password
