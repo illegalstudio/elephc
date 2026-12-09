@@ -36,6 +36,7 @@ pub use registry_fail::emit_buffer_registry_fail;
 pub use resolve::{emit_buffer_resolve, emit_buffer_try_resolve};
 pub use use_after_free::emit_buffer_use_after_free;
 pub mod output;
+pub mod output_callback;
 pub mod offset_pairs;
 pub mod diagnostic_buffer;
 pub mod fd_tables;

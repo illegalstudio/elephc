@@ -14,7 +14,8 @@ use crate::runtime_hooks::owner_frames::{
 };
 
 use elephc_memoir::runtime_owners::{
-    release_staged_cells, with_runtime_operand_owners, with_runtime_operand_slots,
+    RuntimeOwnerReplacement, release_staged_cells, with_runtime_operand_owners,
+    with_runtime_operand_slots,
 };
 
 /// Routes a pinned resource into its origin and reports exceptions to the caller.
@@ -195,6 +196,35 @@ pub(in crate::interpreter) fn consume_eval_truthiness<V: RuntimeValueOps>(
     value: RuntimeCellHandle, values: &mut V,
 ) -> Result<bool, EvalStatus> {
     with_consumed_runtime_cell(value, values, V::truthy, V::release)
+}
+
+/// Lends an eval result to a read and retires it with the interpreter's destructor policy.
+pub(in crate::interpreter) fn with_consumed_eval_cell<R, V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    read: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<R, EvalStatus>,
+) -> Result<R, EvalStatus> {
+    with_consumed_runtime_cell(value, &mut (context, values),
+        |(context, values), value| read(value, context, values),
+        |(context, values), value| eval_release_value(context, *values, value))
+}
+
+/// Keeps an eval receiver and its optional successor visible through invocation and retirement.
+pub(in crate::interpreter) fn with_eval_cell_replacement<V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    transform: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V)
+        -> Result<Option<RuntimeCellHandle>, EvalStatus>,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let owner = RuntimeOwnerReplacement::new(value);
+    with_runtime_owners(&owner, || {
+        let result = transform(owner.borrowed(), context, values);
+        owner.finish_optional(result, &mut (context, values),
+            |(_, values), value| promote_borrowed_result(value, *values),
+            |(context, values), value| eval_release_value(context, *values, value))
+    })
 }
 
 /// Retains a borrowed result before its source owner is released.

@@ -49,12 +49,10 @@ pub(in crate::interpreter) fn eval_builtin_fscanf(
     if args.len() < 2 {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let stream = eval_expr(&args[0], context, scope, values)?;
-    let format = eval_expr(&args[1], context, scope, values)?;
-    for arg in &args[2..] {
-        eval_expr(arg, context, scope, values)?;
-    }
-    eval_fscanf_result(stream, format, context, values)
+    let args: Vec<_> = args.iter().collect();
+    with_eval_operands(&args, context, scope, values, |args, context, _, values| {
+        eval_fscanf_declared_values_result(args, context, values)
+    })
 }
 
 /// Reads one line from a stream and scans it with the eval `sscanf()` subset.
@@ -71,6 +69,5 @@ pub(in crate::interpreter) fn eval_fscanf_result(
     else {
         return values.bool_value(false);
     };
-    let input = values.string_bytes_value(&line)?;
-    eval_sscanf_result(input, format, values)
+    eval_sscanf_bytes_result(&line, format, values)
 }
