@@ -8170,7 +8170,6 @@ foreach ($reflectionObjects as $reflectionObject) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isinternal_basic() {
     let out = run_case(r#"<?php
 class C {
@@ -8286,7 +8285,6 @@ var_dump($ro->isSubclassOf('X'));
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionobject_isuserdefined_basic() {
     let out = run_case(r#"<?php
 class C {

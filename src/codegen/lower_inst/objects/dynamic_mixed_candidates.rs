@@ -588,8 +588,14 @@ pub(super) fn emit_branch_if_dynamic_new_mixed_class_name_matches(
             abi::emit_symbol_address(ctx.emitter, "x3", &candidate_label);
             abi::emit_load_int_immediate(ctx.emitter, "x4", candidate_len as i64);
             abi::emit_call_label(ctx.emitter, "__rt_strcasecmp");
+            let trampoline = ctx.next_label("dynamic_new_class_match");
+            let after = ctx.next_label("dynamic_new_class_match_continue");
             ctx.emitter.instruction("cmp x0, #0");                              // check whether the dynamic class-string matches this AOT class
-            ctx.emitter.instruction(&format!("b.eq {}", matched_label));        // select this AOT allocation path on a class-name match
+            ctx.emitter.instruction(&format!("b.eq {}", trampoline));           // route the match through a long-range trampoline
+            ctx.emitter.instruction(&format!("b {}", after));                   // no match: continue the candidate chain
+            ctx.emitter.label(&trampoline);
+            ctx.emitter.instruction(&format!("b {}", matched_label));           // select this AOT allocation path on a class-name match
+            ctx.emitter.label(&after);
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);

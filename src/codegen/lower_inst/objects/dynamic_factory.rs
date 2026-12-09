@@ -359,9 +359,15 @@ pub(super) fn emit_compare_dynamic_new_class_id(
     abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, 0);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            let trampoline = ctx.next_label("dynamic_factory_match");
+            let after = ctx.next_label("dynamic_factory_match_continue");
             ctx.emitter
                 .instruction(&format!("cmp {}, #{}", scratch, class_id)); // compare the requested factory class with this candidate class id
-            ctx.emitter.instruction(&format!("b.eq {}", matched_label));        // branch when the runtime class-string selected this constructor
+            ctx.emitter.instruction(&format!("b.eq {}", trampoline));          // route the match through a long-range trampoline
+            ctx.emitter.instruction(&format!("b {}", after));                   // no match: continue the candidate chain
+            ctx.emitter.label(&trampoline);
+            ctx.emitter.instruction(&format!("b {}", matched_label));          // branch when the runtime class-string selected this constructor
+            ctx.emitter.label(&after);
         }
         Arch::X86_64 => {
             ctx.emitter

@@ -244,8 +244,14 @@ pub(super) fn emit_runtime_object_class_dispatch(
             ctx.emitter.instruction("ldr x9, [x0]");                            // load the object's concrete runtime class id
             for (candidate, label) in candidates.iter().zip(case_labels.iter()) {
                 abi::emit_load_int_immediate(ctx.emitter, "x10", candidate.class_id as i64);
+                let trampoline = ctx.next_label("reflection_object_match");
+                let after = ctx.next_label("reflection_object_match_continue");
                 ctx.emitter.instruction("cmp x9, x10");                         // compare the object class id with this reflection candidate
-                ctx.emitter.instruction(&format!("b.eq {}", label));            // select metadata for the matched runtime class
+                ctx.emitter.instruction(&format!("b.eq {}", trampoline));        // route the match through a long-range trampoline
+                ctx.emitter.instruction(&format!("b {}", after));               // no match: continue the candidate chain
+                ctx.emitter.label(&trampoline);
+                ctx.emitter.instruction(&format!("b {}", label));               // select metadata for the matched runtime class
+                ctx.emitter.label(&after);
             }
             ctx.emitter.instruction(&format!("b {}", fallback_label));          // fall back when no generated candidate matches
         }
