@@ -198,8 +198,12 @@ pub(super) fn lower_reflection_class_member_list_call(
     let class_name = reflection_class_reflected_class(ctx, object_expr?)?;
     let method_key = php_symbol_key(method);
     if method_key == "getconstants" {
-        let filter = reflection_class_get_constants_filter_arg(ctx, args)?;
-        let entries = reflection_class_constant_names_for_filter(ctx, &class_name, filter)?
+        let Some(filter) = reflection_class_get_constants_filter_arg(ctx, args)? else {
+            // The unfiltered path uses the richer generic metadata (interface and inherited
+            // ordering, typed values); the special path only owns modifier filtering.
+            return None;
+        };
+        let entries = reflection_class_constant_names_for_filter(ctx, &class_name, Some(filter))?
             .into_iter()
             .filter_map(|name| {
                 let value = reflection_class_constant_value_for_name(ctx, &class_name, &name)?;
@@ -231,10 +235,12 @@ pub(super) fn lower_reflection_class_member_list_call(
             )
         }
         "getreflectionconstants" => {
-            let filter = reflection_class_get_constants_filter_arg(ctx, args)?;
+            let Some(filter) = reflection_class_get_constants_filter_arg(ctx, args)? else {
+                return None;
+            };
             (
                 "ReflectionClassConstant",
-                reflection_class_constant_names_for_filter(ctx, &class_name, filter)?
+                reflection_class_constant_names_for_filter(ctx, &class_name, Some(filter))?
                     .into_iter()
                     .map(|constant| {
                         reflection_member_constructor_expr(
