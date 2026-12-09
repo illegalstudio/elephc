@@ -10,7 +10,7 @@
 //!   `dir_closedir()` releases it, while `readdir()`/`rewinddir()` reuse it.
 
 use super::super::super::*;
-use super::super::collection_builder::{with_collection_cells, with_collection_result};
+use super::super::collection_builder::with_collection_result;
 use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 use super::user_wrapper_streams::eval_user_wrapper_method;
 
@@ -40,20 +40,15 @@ pub(in crate::interpreter) fn eval_user_wrapper_opendir_result(
     )?);
     with_runtime_owners(&object, || {
         let opened = (|| {
-            let args = with_collection_cells(values, |values, owners| {
-                let path = owners.stage(values.string(path)?);
-                let options = owners.stage(values.int(0)?);
-                let _ = owners.take_all().transfer();
-                Ok(positional_args(vec![path, options]))
-            })?;
-            let result = eval_dynamic_method_with_owned_values(
-                &declaring_class, class.name(), &dir_opendir, object.borrowed(),
-                args, context, values,
+            let result = eval_dynamic_method_with_staged_values(
+                &declaring_class, class.name(), &dir_opendir, object.borrowed(), context, values,
+                |values, owners| {
+                    let path = owners.stage(values.string(path)?);
+                    let options = owners.stage(values.int(0)?);
+                    Ok(positional_args(vec![path, options]))
+                },
             )?;
-            with_collection_cells(values, |values, owners| {
-                let result = owners.stage(result);
-                values.truthy(result.borrowed())
-            })
+            consume_eval_truthiness(result, values)
         })();
         if matches!(opened, Ok(true)) {
             let id = context.stream_resources_mut().open_user_wrapper_directory(

@@ -190,6 +190,13 @@ pub(in crate::interpreter) fn eval_comparison_condition(
     })
 }
 
+/// Reads a temporary runtime result as a predicate and retires it even if conversion fails.
+pub(in crate::interpreter) fn consume_eval_truthiness<V: RuntimeValueOps>(
+    value: RuntimeCellHandle, values: &mut V,
+) -> Result<bool, EvalStatus> {
+    with_consumed_runtime_cell(value, values, V::truthy, V::release)
+}
+
 /// Retains a borrowed result before its source owner is released.
 pub(in crate::interpreter) fn promote_borrowed_result(
     value: RuntimeCellHandle,

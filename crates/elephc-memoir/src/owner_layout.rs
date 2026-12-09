@@ -492,25 +492,26 @@ impl EvalResultWords {
         }
     }
 
-    /// Transfers one owned result or returns it for retirement when the output is omitted.
+    /// Transfers an owned result or drains it and any cleanup throws when output is omitted.
     ///
     /// # Safety
     /// A non-null pointer must be aligned, writable and carry no outstanding owners.
     #[cfg(feature = "runtime")]
     #[allow(unsafe_code)]
-    pub unsafe fn publish_owned(
-        out: *mut Self, kind: EvalResultOwner, owner: crate::runtime_owners::RuntimeCellHandle,
-    ) -> Result<(), crate::runtime_owners::RuntimeCellHandle> {
+    pub unsafe fn publish_owned_or_retire(
+        out: *mut Self, kind: EvalResultOwner, mut owner: crate::runtime_owners::RuntimeCellHandle,
+        mut retire: impl FnMut(crate::runtime_owners::RuntimeCellHandle) -> Option<crate::runtime_owners::RuntimeCellHandle>,
+    ) {
         debug_assert!(!owner.is_borrowed(), "result records require an owned runtime cell");
         if out.is_null() {
-            return Err(owner);
+            while let Some(thrown) = retire(owner) { owner = thrown; }
+            return;
         }
         let value = match kind {
             EvalResultOwner::Value => Self { value_cell: owner.as_ptr(), ..Self::EMPTY },
             EvalResultOwner::Throwable => Self { kind: 3, error: owner.as_ptr(), ..Self::EMPTY },
         };
         unsafe { out.write(value); }
-        Ok(())
     }
 
     /// Resets result storage to the bridge's normal-null placeholder.
