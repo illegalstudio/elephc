@@ -47,7 +47,7 @@ pub(super) fn lower_array_assign_late_receiver(
             ctx.store_local(array, empty, empty_ty, Some(span));
             array_value = load_array_local_for_write(ctx, array, span);
             finish_array_local_set(
-                ctx, array, array_value, index, value, index_value, value_value, Vec::new(), span,
+                ctx, array, Some(array_value), index, value, index_value, value_value, Vec::new(), span,
                 key_already_diagnosed, None, true,
             );
         }
@@ -58,7 +58,7 @@ pub(super) fn lower_array_assign_late_receiver(
         }
         _ => {
             finish_array_local_set(
-                ctx, array, array_value, index, value, index_value, value_value, Vec::new(), span,
+                ctx, array, Some(array_value), index, value, index_value, value_value, Vec::new(), span,
                 key_already_diagnosed, None, true,
             );
         }

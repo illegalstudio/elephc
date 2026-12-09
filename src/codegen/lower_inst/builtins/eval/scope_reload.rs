@@ -59,6 +59,13 @@ fn store_mixed_scope_cell_to_logical_local(
     scope_reload_checks::guard_heap_replacement(ctx, &local.ty, &local.name, pending_throw, &rejected);
     match local.ty.codegen_repr() {
         PhpType::Mixed | PhpType::Union(_) => {
+            if ctx.local_stores_ref_cell_pointer(local.slot) {
+                // `$r =& $h` in the fragment turns `$h`'s entry into an eval reference wrapper.
+                // Stored through a reference-bound slot, the wrapper lands in the shared cell
+                // itself (a global's, or another local's), and native reads of it see NULL. The
+                // cell takes the referenced value; the fragment-side link ends with the eval.
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_deref");
+            }
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
             replace_owned_eval_local(ctx, local, pending_throw)?;
         }
@@ -241,6 +248,16 @@ pub(super) fn store_mixed_scope_cell_to_global(
     scope_reload_checks::guard_heap_replacement(ctx, &ty, &global.name, pending_throw, &rejected);
     match &ty {
         PhpType::Mixed | PhpType::Union(_) => {
+            if ctx.shared.uses_shared_ref_cell(ctx.module, &global.name) {
+                // The replaced owner is released even if this is the same borrowed cell.
+                // Acquire the new share first, and retire the old one on the guarded path.
+                abi::emit_call_label(ctx.emitter, "__rt_incref");
+                super::super::super::globals_constants::lower_replace_shared_global(
+                    ctx, &symbol, &PhpType::Mixed,
+                )?;
+                retire_eval_replacement_owner(ctx.emitter, &PhpType::Mixed, pending_throw);
+                return Ok(());
+            }
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
             replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
         }
@@ -272,6 +289,15 @@ pub(super) fn store_mixed_scope_cell_to_global(
             ctx.emitter
                 .instruction(&format!("mov {}, {}", result_reg, payload_reg));  // move the unboxed array payload into the ABI result register
             abi::emit_incref_if_refcounted(ctx.emitter, &ty);
+            if ctx.shared.uses_shared_ref_cell(ctx.module, &global.name) {
+                super::super::super::globals_constants::lower_replace_shared_global(
+                    ctx,
+                    &symbol,
+                    &ty,
+                )?;
+                retire_eval_replacement_owner(ctx.emitter, &ty, pending_throw);
+                return Ok(());
+            }
             replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
         }
         other => {
@@ -474,6 +500,12 @@ pub(super) fn store_missing_scope_entry_to_global(
     global: &EvalSyncGlobal,
     pending_throw: Option<usize>,
 ) -> Result<()> {
+    if ctx.shared.uses_shared_ref_cell(ctx.module, &global.name)
+        && !crate::superglobals::is_superglobal(&global.name)
+    {
+        super::super::super::globals_constants::unset_global_name(ctx, &global.name);
+        return Ok(());
+    }
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
@@ -504,6 +536,13 @@ pub(super) fn store_missing_scope_entry_to_global(
         }
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+            if ctx.shared.uses_shared_ref_cell(ctx.module, &global.name) {
+                return super::super::super::globals_constants::lower_store_shared_global(
+                    ctx,
+                    &symbol,
+                    &ty,
+                );
+            }
             replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
         }
         other => {
@@ -541,7 +580,8 @@ mod tests {
                 let pending: &[&str] = if target == "linux-x86_64" {
                     &["lea rdx, [rsp + 88]"]
                 } else {
-                    &["mov x2, sp", "add x2, x2, #88"]
+                    // `emit_sp_address` forms a near stack-slot address in one instruction.
+                    &["add x2, sp, #88"]
                 };
                 for &instruction in pending {
                     assert!(asm.contains(instruction), "{target}: {asm}");
@@ -558,7 +598,8 @@ mod tests {
         let cases = [
             (PhpType::Mixed, "__rt_decref_mixed"),
             (PhpType::Str, "__rt_heap_free_safe"),
-            (PhpType::Array(Box::new(PhpType::Mixed)), "__rt_decref_array"),
+            // `array<mixed>` may have been promoted to hash storage, so it releases by heap kind.
+            (PhpType::Array(Box::new(PhpType::Mixed)), "__rt_decref_any"),
             (PhpType::AssocArray { key: Box::new(PhpType::Str), value: Box::new(PhpType::Str) }, "__rt_decref_hash"),
         ];
         for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {

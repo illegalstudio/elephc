@@ -128,7 +128,7 @@ mod tests {
 
     /// Builds a scalar function signature with an optional compiler-generated collector.
     fn scalar_signature(hidden_collector: bool) -> FunctionSig {
-        let mut signature = FunctionSig {
+        let mut signature = FunctionSig { decl_line: 0,
             params: vec![("value".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: vec![Vec::new()],

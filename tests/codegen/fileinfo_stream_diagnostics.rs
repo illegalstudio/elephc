@@ -279,7 +279,7 @@ restore_error_handler();
     assert_eq!(out, expected);
 }
 
-/// Notification callbacks may perform another failed connection without replacing the outer cause.
+/// A refused connection fires no notification (php -n 8.5.6 prints only the warning and `failed`), so the failure cause stays the refusal.
 #[test]
 fn test_fileinfo_network_failure_notification_cause() {
     if fileinfo_native::skip("test_fileinfo_network_failure_notification_cause") { return; }
@@ -295,7 +295,7 @@ $f = new finfo(FILEINFO_MIME_TYPE);
 echo finfo_file($f, "http://127.0.0.1:{port}/", 0, $context) === false ? "failed\n" : "bad\n";
 restore_error_handler();
 "#);
-    assert_eq!(compile_and_run(&source), format!("notify\nfinfo_file(http://127.0.0.1:{port}/): Failed to open stream: Connection refused\nfailed\n"));
+    assert_eq!(compile_and_run(&source), format!("finfo_file(http://127.0.0.1:{port}/): Failed to open stream: Connection refused\nfailed\n"));
 }
 
 /// A failed initial TLS read propagates its handshake cause instead of identifying empty content.

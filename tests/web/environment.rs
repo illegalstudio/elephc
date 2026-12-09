@@ -143,6 +143,7 @@ class Reader {
 /// Runtime-sourced eval retains environment population even without an inline $_ENV reference.
 #[test]
 fn web_environment_opaque_eval_retains_population() {
+    let _eval = crate::with_eval();
     let dir = EnvironmentFixture(make_test_dir("web_environment_eval"));
     let binary = compile_web(&dir.0, r#"<?php
 $code = (string) getenv('ELEPHC_WEB_TEST_ENV');
@@ -177,7 +178,9 @@ fn web_environment_computed_eval_retains_population() {
 {binding}
 $fn('echo $_ENV["ELEPHC_WEB_TEST_ENV"]; $_ENV["ELEPHC_WEB_TEST_ENV"] = "changed";');
 "#);
-        let binary = compile_web(&dir.0, &source, stem);
+        // An eval reached through a function name held in a variable is not a syntactic
+        // `eval()`, so the interpreter is asked for explicitly.
+        let binary = compile_web_with_flags(&dir.0, &source, stem, &["--with-eval"]);
         let addr = format!("127.0.0.1:{}", free_port());
         let _server = environment_server(&binary, &addr, false);
         for _ in 0..2 {

@@ -291,6 +291,26 @@ var_dump($formatter->parse("NaN"));
     assert_eq!(out, "float(NAN)\n");
 }
 
+/// Verifies a numeric string binds weakly to `NumberFormatter` parameters.
+///
+/// Symfony's `MoneyType` passes `'123'` to `formatCurrency(float $amount, ...)` and PHP
+/// coerces it in weak mode; the intl prelude class must follow the ordinary coercive
+/// signature path instead of the strict compiler-injected-class path.
+#[test]
+fn test_review_number_formatter_coerces_numeric_string_arguments() {
+    if skip_without_intl("test_review_number_formatter_coerces_numeric_string_arguments") { return; }
+    let out = compile_and_run(
+        r#"<?php
+$currency = new NumberFormatter("en_US", NumberFormatter::CURRENCY);
+var_dump($currency->formatCurrency("123", "USD"));
+$decimal = new NumberFormatter("en_US", NumberFormatter::DECIMAL);
+var_dump($decimal->format("123"));
+var_dump($decimal->getAttribute("1"));
+"#,
+    );
+    assert_eq!(out, "string(7) \"$123.00\"\nstring(3) \"123\"\nint(1)\n");
+}
+
 /// Verifies `formatObject()` keeps the millisecond precision PHP exposes through ICU.
 #[test]
 fn test_review_intl_format_object_keeps_microseconds() {

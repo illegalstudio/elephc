@@ -451,7 +451,8 @@ elephc build app.php --with pdo,crypto
 elephc build app.php --with-pdo --with-crypto
 # Force-inject the mysqli surface (links the shared elephc_pdo bridge, without the PDO classes)
 elephc build app.php --with-mysqli
-# --with-eval force-links Magician; normal eval use is detected automatically
+# --with-eval links Magician, needed for an eval() of a computed string; a default build fails
+# on one with its file:line. [build] with = ["eval"] in elephc.toml does the same for every build.
 elephc build app.php --with-eval
 
 # Build a shared library exporting #[Export] functions instead of an executable
@@ -917,6 +918,7 @@ crates/
 ├── elephc-pdo/          # Multi-driver PDO bridge
 ├── elephc-pgsql/        # Procedural PostgreSQL bridge over managed libpq
 ├── elephc-phar/         # PHAR/tar/zip bridge
+├── elephc-proc/         # proc_open() process spawning and wait-status bridge
 ├── elephc-zip/          # ext/zip bridge over the catalog's static libzip
 ├── elephc-probe/        # Sampled profiling and authenticated service endpoint
 ├── elephc-random/       # PHP ext/random engines, CSPRNG, and global Mt19937 state bridge

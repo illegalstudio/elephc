@@ -8,7 +8,7 @@
 //! Key details:
 //! - Nested declarations and closures are resolved in isolated contexts to avoid leaking local traversal state.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::errors::CompileError;
@@ -67,15 +67,16 @@ pub(super) fn resolve_stmt_exprs(
             state,
             function_variants,
         )?),
-        StmtKind::IncludeOnceMark { label } => StmtKind::IncludeOnceMark { label },
+        StmtKind::IncludeOnceMark { source_path } => StmtKind::IncludeOnceMark { source_path },
         StmtKind::FunctionVariantGroup { name, variants } => {
             StmtKind::FunctionVariantGroup { name, variants }
         }
         StmtKind::FunctionVariantMark { name, variant } => {
             StmtKind::FunctionVariantMark { name, variant }
         }
-        StmtKind::IncludeOnceGuard { label, body } => StmtKind::IncludeOnceGuard {
-            label,
+        StmtKind::IncludeOnceGuard { source_path, required, body } => StmtKind::IncludeOnceGuard {
+            source_path,
+            required,
             body: resolve_isolated(
                 body,
                 base_dir,
@@ -126,7 +127,10 @@ pub(super) fn resolve_stmt_exprs(
             name,
             value: resolve_expr(value, base_dir, declared_once, include_chain, state, function_variants)?,
         },
-        StmtKind::RefAssign { target, source } => StmtKind::RefAssign { target, source },
+        StmtKind::RefAssign { target, source } => StmtKind::RefAssign {
+            target,
+            source: resolve_expr(source, base_dir, declared_once, include_chain, state, function_variants)?,
+        },
         StmtKind::TypedAssign {
             type_expr,
             name,
@@ -180,6 +184,22 @@ pub(super) fn resolve_stmt_exprs(
             )?),
             property,
             value: resolve_expr(value, base_dir, declared_once, include_chain, state, function_variants)?,
+        },
+        StmtKind::PropertyRefAssign {
+            object,
+            property,
+            source,
+        } => StmtKind::PropertyRefAssign {
+            object: Box::new(resolve_expr(
+                *object,
+                base_dir,
+                declared_once,
+                include_chain,
+                state,
+                function_variants,
+            )?),
+            property,
+            source: resolve_expr(source, base_dir, declared_once, include_chain, state, function_variants)?,
         },
         StmtKind::PropertyArrayPush {
             object,
@@ -242,6 +262,48 @@ pub(super) fn resolve_stmt_exprs(
             receiver,
             property,
             index: resolve_expr(index, base_dir, declared_once, include_chain, state, function_variants)?,
+            value: resolve_expr(value, base_dir, declared_once, include_chain, state, function_variants)?,
+        },
+        StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            property,
+            index,
+            source,
+        } => StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            property,
+            index: resolve_expr(index, base_dir, declared_once, include_chain, state, function_variants)?,
+            source: resolve_expr(source, base_dir, declared_once, include_chain, state, function_variants)?,
+        },
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property,
+            index,
+            append,
+            value,
+        } => StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property: Box::new(resolve_expr(
+                *property,
+                base_dir,
+                declared_once,
+                include_chain,
+                state,
+                function_variants,
+            )?),
+            index: index
+                .map(|index| {
+                    resolve_expr(
+                        index,
+                        base_dir,
+                        declared_once,
+                        include_chain,
+                        state,
+                        function_variants,
+                    )
+                })
+                .transpose()?,
+            append,
             value: resolve_expr(value, base_dir, declared_once, include_chain, state, function_variants)?,
         },
         StmtKind::If {
@@ -401,6 +463,7 @@ pub(super) fn resolve_stmt_exprs(
         StmtKind::ClassDecl {
             generics,
             name,
+            doc_comment,
             extends,
             implements,
             is_abstract,
@@ -413,6 +476,7 @@ pub(super) fn resolve_stmt_exprs(
         } => StmtKind::ClassDecl {
             generics,
             name,
+            doc_comment,
             extends,
             implements,
             is_abstract,
@@ -560,6 +624,7 @@ pub(super) fn resolve_stmt_exprs(
         | StmtKind::PackedClassDecl { .. }
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
+        | StmtKind::ClassLikeActivate { .. }
         | StmtKind::ExternGlobalDecl { .. }) => other,
     };
     Ok(Stmt::with_attributes(kind, span, attributes))

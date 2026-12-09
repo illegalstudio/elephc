@@ -34,7 +34,7 @@ function collectFlipped(bool $reindex): void {
             i.immediate == Some(crate::ir::Immediate::RuntimeCall(
                 crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::ArrayFlip)))
         }).expect("fixture must call array_flip");
-        assert!(matches!(flip.result_php_type, PhpType::AssocArray { .. }), "{target_name}");
+        assert!(matches!(*flip.result_php_type, PhpType::AssocArray { .. }), "{target_name}");
         let current = function.instructions.iter().find(|i| i.op == Op::IterCurrentValue).unwrap();
         assert_eq!(current.result_php_type, PhpType::Mixed, "{target_name}");
         crate::codegen::generate_user_asm_from_ir(&module, false, false)

@@ -145,6 +145,8 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
     emitter.instruction("cmp x5, #10");                                         // is this entry's value a callable descriptor?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // runtime descriptors need retains; static descriptors are ignored by incref
+    emitter.instruction("cmp x5, #11");                                         // is this entry a member of a PHP reference set?
+    emitter.instruction("b.eq __rt_hash_slice_value_reference_cell");           // the window owns its own share of the cell, as a php copy does
     emitter.instruction("ldr x3, [sp, #24]");                                   // x3 = scalar/float value_lo copied as-is
     emitter.instruction("ldr x4, [sp, #32]");                                   // x4 = scalar/float value_hi copied as-is
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = scalar/float/null value_tag copied as-is
@@ -165,6 +167,14 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #24]");                                   // reload the retained child pointer after the helper call
     emitter.instruction("mov x4, xzr");                                         // refcounted hash values store only value_lo
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = refcounted value_tag copied as-is
+    emitter.instruction("b __rt_hash_slice_insert");                            // insert the retained child
+
+    emitter.label("__rt_hash_slice_value_reference_cell");
+    emitter.instruction("ldr x0, [sp, #24]");                                   // pass the source managed cell to reference-aware cloning
+    emitter.instruction("bl __rt_reference_cell_clone");                        // copy a singleton cell or retain an externally aliased reference set
+    emitter.instruction("mov x3, x0");                                          // pass the owned cloned or retained cell to hash insertion
+    emitter.instruction("mov x4, xzr");                                         // managed reference cells store only value_lo
+    emitter.instruction("ldr x5, [sp, #40]");                                   // preserve runtime tag 11 on the sliced entry
 
     // -- insert the fully owned entry into the destination table --
     emitter.label("__rt_hash_slice_insert");
@@ -297,6 +307,8 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
     emitter.instruction("cmp r10, 10");                                         // is this entry's value a callable descriptor?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // runtime descriptors need retains; static descriptors are ignored by incref
+    emitter.instruction("cmp r10, 11");                                         // is this entry a member of a PHP reference set?
+    emitter.instruction("je __rt_hash_slice_value_reference_cell");             // the window owns its own share of the cell, as a php copy does
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // rcx = scalar/float value_lo copied as-is
     emitter.instruction("mov r8, QWORD PTR [rbp - 48]");                        // r8 = scalar/float value_hi copied as-is
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = scalar/float/null value_tag copied as-is
@@ -319,6 +331,14 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // rcx = retained child pointer
     emitter.instruction("xor r8d, r8d");                                        // refcounted hash values store only value_lo
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = refcounted value_tag copied as-is
+    emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the retained child
+
+    emitter.label("__rt_hash_slice_value_reference_cell");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // pass the source managed cell to reference-aware cloning
+    emitter.instruction("call __rt_reference_cell_clone");                      // copy a singleton cell or retain an externally aliased reference set
+    emitter.instruction("mov rcx, rax");                                        // pass the owned cloned or retained cell to hash insertion
+    emitter.instruction("xor r8d, r8d");                                        // managed reference cells store only value_lo
+    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // preserve runtime tag 11 on the sliced entry
 
     // -- insert the fully owned entry into the destination table --
     emitter.label("__rt_hash_slice_insert");

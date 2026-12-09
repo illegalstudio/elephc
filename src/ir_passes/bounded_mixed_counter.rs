@@ -15,7 +15,7 @@
 //!   an update, and a comparison against a checked `+`/`-` bound (`$i < $end - 1`) stays a PHP
 //!   comparison whose one-sided overflow IntegerRange reasons about.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use super::driver::IrPass;
 use super::rewrite::{defining_instruction, neutralize_to_nop, replace_all_uses, resolve_chains};
@@ -35,12 +35,20 @@ pub(crate) use storage::prove_integer_slots;
 #[derive(Default)]
 pub struct BoundedMixedCounter {
     mixed_parameters: HashMap<String, Vec<bool>>,
+    /// Set for the lowering's discarded storage trials: a proven counter is re-lowered from the
+    /// AST there, so a boxed-key read of it is replaced by the typed one rather than rewritten.
+    lowering_trial: bool,
 }
 
 impl BoundedMixedCounter {
+    /// The pass as the lowering's storage trials use it (see `lowering_trial`).
+    pub(super) fn lowering_trial() -> Self {
+        Self { lowering_trial: true, ..Self::default() }
+    }
+
     /// Captures physical Mixed by-value argument positions before function passes run.
     pub(super) fn new(module: &Module) -> Self {
-        let mut mixed_parameters = HashMap::new();
+        let mut mixed_parameters = HashMap::default();
         // Match FunctionContext::function_by_name: PHP canonical names, free functions
         // before closures, and the first match even when that target is ineligible.
         // Other function tables and variant-dispatch fallbacks stay outside this proof.
@@ -63,7 +71,7 @@ impl BoundedMixedCounter {
                     .collect()
             });
         }
-        Self { mixed_parameters }
+        Self { mixed_parameters, lowering_trial: false }
     }
 
     /// Requires the exact called parameter to retain its ordinary boxed Mixed ABI.
@@ -136,10 +144,12 @@ impl IrPass for BoundedMixedCounter {
             || super::cfg::has_exception_handlers(function)
             || super::local_scope::has_dynamic_eval(function)
             || function.locals.iter().any(|local| {
+                // A reference-bound local is another variable's storage: it can neither alias the
+                // counter (a candidate is a plain PhpLocal) nor change it behind the proof. The
+                // eligible stores into it are accepted per use in `CounterProof`.
                 matches!(
                     local.kind,
-                    LocalKind::RefCell
-                        | LocalKind::ReturnRefCell
+                    LocalKind::ReturnRefCell
                         | LocalKind::EvalContext
                         | LocalKind::EvalScope
                         | LocalKind::EvalGlobalScope
@@ -224,7 +234,7 @@ impl CounterProof {
         data: &DataPool,
         readonly_calls: Option<&HashMap<InstId, HashSet<usize>>>,
     ) -> Option<Self> {
-        Self::for_slots(function, &HashSet::from([slot]), pass, data, readonly_calls)
+        Self::for_slots(function, &HashSet::from_iter([slot]), pass, data, readonly_calls)
     }
 
     /// Checks mutually observed counters together; every seed and update must remain integer.
@@ -236,15 +246,15 @@ impl CounterProof {
         readonly_calls: Option<&HashMap<InstId, HashSet<usize>>>,
     ) -> Option<Self> {
         let mut proof = Self {
-            scalar_values: HashSet::new(),
-            updates: HashSet::new(),
-            comparisons: HashSet::new(),
-            seeds: HashSet::new(),
-            seeded_slots: HashSet::new(),
-            releases: HashSet::new(),
+            scalar_values: HashSet::default(),
+            updates: HashSet::default(),
+            comparisons: HashSet::default(),
+            seeds: HashSet::default(),
+            seeded_slots: HashSet::default(),
+            releases: HashSet::default(),
             copy_readonly_calls: readonly_calls.is_some(),
         };
-        let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::new();
+        let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::default();
         let mut stores = Vec::new();
         let mut pending = Vec::new();
         let compound_updates = compound_counter_updates(function, slots);
@@ -350,6 +360,31 @@ impl CounterProof {
                     // the typed index path is strictly cheaper than a boxed-key lookup.
                     Op::ArrayGet | Op::ArrayGetSilent
                         if inst.operands.get(1) == Some(&value) => {}
+                    // The lowering trial reads the counter as boxed Mixed, so `$data[$i]` is a
+                    // boxed-key read there. Once the range proof holds, the replay lowers the
+                    // key as the integer it is and emits the typed read (the IR rewrite has no
+                    // such conversion, so only the trial accepts it).
+                    Op::ArrayGetMixedKey | Op::ArrayGetMixedKeySilent
+                        if pass.lowering_trial && inst.operands.get(1) == Some(&value)
+                            && inst.operands.first() != Some(&value) => {}
+                    // `$y = $i` copies the counter into another local. Once the range proof holds the
+                    // replay lowers that store of a proven integer into the other local's own
+                    // storage (boxing it for a Mixed slot), so only the trial may accept it: the
+                    // IR rewrite has no such conversion.
+                    // The same holds for a copy into a reference-bound local (`$r = $i` after
+                    // `$r =& $x`): the alias cell's own storage receives the proven integer.
+                    Op::StoreLocal | Op::StoreRefCell
+                        if pass.lowering_trial
+                            && matches!(inst.immediate, Some(Immediate::LocalSlot(_)))
+                            && inst.operands.first() == Some(&value) => {}
+                    // A boxed counter passed to a declared `int` parameter in weak mode is guarded
+                    // before the call: a null test, the conversion, and (on the refusal path) a
+                    // binding-error thunk that receives a copy. All three only inspect the box. Once
+                    // the range proof holds the replay lowers the proven integer straight into the
+                    // call, without a guard, so only the trial accepts them.
+                    Op::IsNull | Op::ArgumentMixedToInt
+                        if pass.lowering_trial && inst.operands.first() == Some(&value) => {}
+                    Op::Call if pass.lowering_trial && is_binding_error_thunk_call(inst, data) => {}
                     // Numeric helpers borrow their inputs. The unchanged opcode accepts
                     // a raw integer after the recurrence's complete range proof succeeds.
                     Op::MixedNumericBinop if matches!(inst.immediate,
@@ -361,6 +396,14 @@ impl CounterProof {
                     // the same fast path the explicit-cast form already produces. Keeping the
                     // counter scalar avoids boxing every loop iteration just to unbox it again.
                     Op::RuntimeCall if runtime_call_accepts_integer_counter(inst, value) => {}
+                    // `$i % 97` over a boxed counter checks both operands first, so the lowering
+                    // trial holds a `mixed_arith_operands` call that only inspects them. The replay
+                    // lowers the proven integer operand without it (no boxed operand is left to
+                    // check); the IR rewrite has no such lowering, so only the trial accepts it.
+                    Op::RuntimeCall
+                        if pass.lowering_trial
+                            && is_mixed_arith_operands_check(inst)
+                            && inst.operands.iter().skip(2).all(|operand| *operand != value) => {}
                     _ if readonly_calls.is_some_and(|calls| {
                         calls.get(&id).is_some_and(|positions| {
                             inst.operands.iter().enumerate()
@@ -391,7 +434,7 @@ impl CounterProof {
                 return None;
             }
         }
-        let mut bound_comparisons = HashSet::new();
+        let mut bound_comparisons = HashSet::default();
         for &id in &proof.comparisons {
             let operands = &function.instruction(id)?.operands;
             if operands
@@ -466,7 +509,7 @@ impl CounterProof {
         slots: &HashSet<LocalSlotId>,
     ) -> bool {
         let mut wrappers = Vec::new();
-        let mut wrapper_insts = HashSet::new();
+        let mut wrapper_insts = HashSet::default();
         let mut value = stored;
         let (producer_id, producer) = loop {
             let Some(id) = defining_id(function, value) else {
@@ -549,7 +592,7 @@ impl CounterProof {
 
     /// Rewrites the private trial while keeping original instruction identifiers stable.
     fn scalarize(&self, function: &mut Function, slot: LocalSlotId) {
-        self.scalarize_slots(function, &HashSet::from([slot]));
+        self.scalarize_slots(function, &HashSet::from_iter([slot]));
     }
 
     /// Rewrites a jointly proved trial once, preserving each original update identifier.
@@ -566,7 +609,7 @@ impl CounterProof {
             if let ValueDef::Instruction { inst, .. } = metadata.def {
                 let inst = &mut function.instructions[inst.as_raw() as usize];
                 inst.result_type = IrType::I64;
-                inst.result_php_type = PhpType::Int;
+                inst.result_php_type = (PhpType::Int).into();
                 inst.result_ownership = Ownership::NonHeap;
                 if matches!(inst.op, Op::Acquire | Op::Borrow | Op::MixedClone) {
                     inst.op = Op::Move;
@@ -584,7 +627,7 @@ impl CounterProof {
             inst.op = op;
             inst.immediate = None;
             inst.result_type = IrType::I64;
-            inst.result_php_type = PhpType::Int;
+            inst.result_php_type = (PhpType::Int).into();
             inst.result_ownership = Ownership::NonHeap;
             inst.effects = op.default_effects();
             if let Some(result) = inst.result {
@@ -605,7 +648,7 @@ impl CounterProof {
         // Transparent owners now hold scalar bits. Redirect their uses through the
         // shared rewrite helpers, without running unrelated folds or mutating the data pool
         // of a rejected trial function.
-        let mut copies = HashMap::new();
+        let mut copies = HashMap::default();
         let mut folded = Vec::new();
         for (index, inst) in function.instructions.iter().enumerate() {
             let id = InstId::from_raw(index as u32);
@@ -758,7 +801,7 @@ pub(super) fn main_frame_is_private(function: &Function, data: &DataPool) -> boo
 
 /// Collects compound `slot += constant` / `slot -= constant` update instructions.
 fn compound_counter_updates(function: &Function, slots: &HashSet<LocalSlotId>) -> HashSet<InstId> {
-    let mut updates = HashSet::new();
+    let mut updates = HashSet::default();
     for inst in &function.instructions {
         if inst.op != Op::StoreLocal {
             continue;
@@ -923,6 +966,28 @@ fn runtime_call_accepts_integer_counter(inst: &Instruction, value: ValueId) -> b
     })
 }
 
+/// Returns whether a call is the binding-error thunk a refused argument binding runs.
+fn is_binding_error_thunk_call(inst: &Instruction, data: &DataPool) -> bool {
+    let Some(Immediate::Data(name)) = inst.immediate else {
+        return false;
+    };
+    data.function_names
+        .get(name.as_raw() as usize)
+        .is_some_and(|name| name.starts_with(crate::ir_lower::BIND_ERROR_THUNK_PREFIX))
+}
+
+/// Returns whether an instruction is the operand check `%`, `<<` and `>>` run beside a boxed operand.
+fn is_mixed_arith_operands_check(inst: &Instruction) -> bool {
+    use crate::ir::RuntimeCallTarget;
+    matches!(
+        &inst.immediate,
+        Some(Immediate::RuntimeCall(
+            RuntimeCallTarget::Function(crate::ir::RuntimeFnId::MixedArithOperands)
+                | RuntimeCallTarget::ProfiledFunction { target: crate::ir::RuntimeFnId::MixedArithOperands, .. }
+        ))
+    )
+}
+
 /// Maps a counter seed producer to the checked integer opcode its trial must prove unchecked.
 fn seed_op(inst: &Instruction) -> Option<Op> {
     match (inst.op, &inst.immediate) {
@@ -961,7 +1026,7 @@ fn checked_bound(function: &Function, value: ValueId) -> bool {
 fn observational_cast(inst: &Instruction) -> bool {
     inst.op == Op::Cast
         && matches!(
-            (&inst.immediate, &inst.result_php_type),
+            (&inst.immediate, &*inst.result_php_type),
             (Some(Immediate::CastTarget(IrType::I64)), PhpType::Int)
                 | (Some(Immediate::CastTarget(IrType::F64)), PhpType::Float)
                 | (Some(Immediate::CastTarget(IrType::Str)), PhpType::Str)

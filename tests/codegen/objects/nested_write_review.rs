@@ -397,7 +397,11 @@ set_error_handler(function(int $level, string $message): bool {
 ++$items[0][1];
 echo json_encode($items);
 restore_error_handler(); unset($items);
-"#, "[[null,\"ba\"]]");
+"#, concat!(
+        "2:Decrement on type null has no effect, this will change in the next major version of PHP|",
+        "8192:Increment on non-numeric string is deprecated, use str_increment() instead|",
+        "[[null,\"ba\"]]",
+    ));
 }
 
 /// Local nested incdec semantics remain correct without EIR optimization.

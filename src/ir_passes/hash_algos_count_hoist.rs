@@ -12,7 +12,7 @@
 //!   function because moving the allocation changes observable memory timing.
 //! - Only a count consumer is accepted; a whole-array observation keeps the call in the loop.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::ir::{
     BlockId, DataPool, Function, Immediate, InstId, LocalSlotId, Op, PassOrigin,
@@ -49,6 +49,10 @@ impl IrPass for HashAlgosCountHoist {
             || super::local_scope::has_dynamic_eval(function)
             || !function_is_isolated(function)
         {
+            return false;
+        }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
             return false;
         }
         let dominance = compute_dominance(function);

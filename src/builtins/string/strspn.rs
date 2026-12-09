@@ -1,15 +1,11 @@
 //! Purpose:
-//! Home of the PHP `strspn` builtin: its declaration and semantic metadata.
+//! Home of the PHP `strspn` builtin and its backend-neutral runtime target.
 //!
 //! Called from:
-//! - Checker, EIR, optimizer, ownership, and callable consumers through
-//!   `crate::builtins::registry`.
+//! - Checker, EIR, optimizer, ownership, and callable consumers through the builtin registry.
 //!
 //! Key details:
-//! - No `check` hook is needed: the contract's `int` return is authoritative and the call
-//!   has no failure mode. It returns the length of the leading segment made only of the listed bytes.
-//! - `strspn` and `strcspn` share the `__rt_strspn` runtime helper; the backend passes the
-//!   mode that tells them apart.
+//! - Implements php-src byte-span behavior over a saturating offset and nullable length window.
 
 builtin! {
     contract: "strspn",

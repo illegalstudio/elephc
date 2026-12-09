@@ -75,3 +75,51 @@ unset($objects, $values);
     assert_eq!(out.stdout, "10:9|ColumnOwner|released", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A declared `array` whose rows are objects reads their public properties like php: protected
+/// and private ones are not visible, a missing key skips the row, a present null is kept
+/// (php -n printed the five lines below).
+#[test]
+fn test_declared_array_column_reads_object_rows() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class P { public $name; protected $hidden = 'h'; private $secret = 's'; public ?string $maybe = null;
+  public function __construct($n) { $this->name = $n; } }
+function rows(): array { return [new P('a'), ['name' => 'arr'], new P('b'), 5, (object)['other' => 1], (object)['name' => 'std']]; }
+echo json_encode(array_column(rows(), 'name')), "\n";
+echo json_encode(array_column(rows(), 'hidden')), "\n";
+echo json_encode(array_column(rows(), 'secret')), "\n";
+echo json_encode(array_column(rows(), 'maybe')), "\n";
+function g(array $rows) { return array_column($rows, 'name'); }
+echo json_encode(g([new P('x'), new P('y')])), "\n";
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "[\"a\",\"arr\",\"b\",\"std\"]\n[]\n[]\n[null,null]\n[\"x\",\"y\"]\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Object and list rows returned by an undeclared-return method reach the helper the checker
+/// chose, whatever the boxed operand's element estimate says (Doctrine's `Mysqli\Result` reads
+/// `array_column($result->fetch_fields(), 'name')`); php -n printed `x,y`, `a,b` and `1,2`.
+#[test]
+fn test_array_column_over_boxed_object_and_list_rows() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class R {
+    function fields() { return [(object)['name' => 'x', 'v' => 1], (object)['name' => 'y', 'v' => 2]]; }
+    function lists() { return [[1, 'a'], [2, 'b']]; }
+    function names() { return array_column($this->fields(), 'name'); }
+    function second() { return array_column($this->lists(), 1); }
+}
+$r = new R;
+echo implode(",", $r->names()), "\n";
+echo implode(",", $r->second()), "\n";
+echo implode(",", array_column($r->fields(), 'v')), "\n";
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "x,y\na,b\n1,2\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

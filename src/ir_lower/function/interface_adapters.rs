@@ -79,7 +79,11 @@ pub(super) fn lower_interface_adapter(
         let ExprKind::MethodCall { args, .. } = &call.kind else { unreachable!() };
         let regular = crate::types::call_args::regular_param_count(caller);
         let mut branches = Vec::new();
-        for supplied in 0..=regular {
+        // A count below the required parameters cannot reach the adapter: php refuses such a
+        // call at the caller. Lowering `m()` against a required parameter would hand the backend
+        // a call with fewer operands than the callee's ABI, so those counts take the full-forward
+        // `else` arm like any other unreachable count.
+        for supplied in crate::types::call_args::required_param_count(caller)..=regular {
             let condition = Expr::new(ExprKind::BinaryOp {
                 left: Box::new(count.clone()), op: crate::parser::ast::BinOp::Eq,
                 right: Box::new(Expr::new(ExprKind::IntLiteral(supplied as i64), span)),
@@ -101,8 +105,9 @@ pub(super) fn lower_interface_adapter(
     function.flags.is_internal = true;
     function.flags.by_ref_return = signature.by_ref_return;
     let closures = lower_body_into_function(
+        module.shared_source_catalog(), module.runtime_bound_functions.clone(),
         &mut function, None, &mut module.data, &body,
-        env_from_signature(&signature, module.web), TypeEnv::new(),
+        env_from_signature(&signature, module.web), TypeEnv::default(),
         &Default::default(), &Default::default(), &module.extern_globals,
         &module.callable_param_sigs, &Default::default(), &Default::default(),
         &module.class_infos, &module.enum_infos, &module.interface_infos,
@@ -115,15 +120,21 @@ pub(super) fn lower_interface_adapter(
         &Default::default(), // synthesized bodies record no scalar guard argument sites
         &Default::default(), // array_push property plans
         &Default::default(), // checked member receiver types
+        &Default::default(), // flow-typed property accesses
         &Default::default(), // checked declared-array append elements
         &Default::default(), // checked element value views
         &Default::default(), // checked integer read sites
         &Default::default(), // boxed reference promotions
         &Default::default(), // first-class builtin call types
         &Default::default(), // synthesized calls have no written generic arguments
+        &Default::default(), // synthesized calls have no PHPDoc-narrowed results
+        &Default::default(), // synthesized calls have no PHPDoc-inlined results
         &Default::default(), // loop storage types
         &Default::default(), // string increment/decrement locals
         &Default::default(), // typed scalar local stores
+        &Default::default(), // pointer-word locals
+        &Default::default(), // by-reference local storage types
+        &Default::default(), // dynamic reference local types
         &Default::default(), // killed binding sites
         &Default::default(), // detached reference sites
         &Default::default(), // retyped binding sites

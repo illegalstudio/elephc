@@ -19,8 +19,10 @@ pub(super) fn lower_dynamic(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, name: LoweredValue,
     value: LoweredValue, span: Span,
 ) {
+    // `ReflectionProperty::setRawValue()` stores into the backing slot: php runs no set hook.
+    let raw_store = ctx.owner_name().eq_ignore_ascii_case("ReflectionProperty::setRawValue");
     let mut properties = std::collections::BTreeSet::new();
-    for info in ctx.classes.values() {
+    for info in ctx.classes.values().filter(|_| !raw_store) {
         for property in info.property_hooks.keys() {
             if !ctx.in_own_property_accessor(property)
                 && info.methods.contains_key(&php_symbol_key(&property_hook_set_method(property))) {

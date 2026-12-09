@@ -35,6 +35,14 @@ fn expect_curl_error(src: &str, needle: &str) {
     );
 }
 
+/// Asserts `src` compiles. php binds a `curl_*` function's `CurlHandle` parameter when the call
+/// RUNS and throws `TypeError` there, so a statically wrong handle is not a compile error; the
+/// call throws php's `curl_exec(): Argument #1 ($handle) must be of type CurlHandle, string given`.
+fn expect_curl_compiles(src: &str) {
+    let result = check_source(src);
+    assert!(result.is_ok(), "php defers this to a run-time TypeError; got: {result:?}");
+}
+
 /// `CurlHandle` is `final`: a session object is minted by `curl_init()` and by
 /// nothing else, so a user class cannot extend it. (Direct construction is now a
 /// runtime `Error`, covered by `tests/codegen/curl/php_src_behaviour.rs`.)
@@ -56,20 +64,32 @@ fn curl_setopt_rejects_wrong_arity() {
     );
 }
 
-/// A `curl_*` function that takes a handle rejects a non-handle argument at compile time,
-/// which is the earliest point elephc can tell the difference.
+/// A `curl_*` function given a non-handle compiles: php binds the `CurlHandle` parameter when the
+/// call runs and throws `TypeError` there (asserted by
+/// `codegen::curl::easy_handle::test_curl_functions_throw_type_error_for_a_non_handle`).
 #[test]
-fn curl_exec_rejects_a_non_handle() {
-    expect_curl_error(r#"<?php curl_exec("not a handle");"#, "curl_exec");
+fn curl_exec_with_a_non_handle_compiles() {
+    expect_curl_compiles(r#"<?php curl_exec("not a handle");"#);
 }
 
-/// PHP's weak parameter binding converts a scalar into the nullable `?string` URL, so an
-/// array is the non-coercible value that stays a compile-time error.
+/// `curl_init()` accepts an optional URL string; an int is coerced to `"42"` in weak mode, so php
+/// (8.5.10, `php -n`) returns a `CurlHandle` and the program compiles.
+#[test]
+fn curl_init_coerces_a_non_string_url_in_weak_mode() {
+    expect_curl_compiles("<?php $ch = curl_init(42);");
+}
+
+/// An array is not coercible to the nullable `?string` URL: php throws a `TypeError` at run time
+/// (`php -n`: `curl_init(): Argument #1 ($url) must be of type ?string, array given`), and the
+/// checker keeps refusing the program at compile time.
 #[test]
 fn curl_init_rejects_a_non_string_url() {
     expect_curl_error("<?php $ch = curl_init([]);", "curl_init");
 }
 
+/// `curl_setopt()`'s first parameter is typed `CurlHandle`, so passing an int is a `TypeError`
+/// at run time (php never refuses it at compile time); the program still compiles.
+///
 /// `curl_setopt()`'s first parameter is UNTYPED with a runtime guard: a callback's
 /// `$ch` arrives as an untyped parameter (php-src's own fixtures spell it that way),
 /// so the wrong-handle rejection happens at run time, exactly like PHP 8's typed
@@ -78,15 +98,16 @@ fn curl_init_rejects_a_non_string_url() {
 /// compile-time pins — the wrong-handle and bad-callback-value rejections live in the
 /// prelude's runtime guards now, so only the arity diagnostic above still names the
 /// function at compile time.
+#[test]
+fn curl_setopt_with_a_wrong_handle_type_compiles() {
+    expect_curl_compiles(r#"<?php curl_setopt(1, CURLOPT_URL, "http://127.0.0.1/");"#);
+}
 
 /// `curl_getinfo()`'s handle parameter is typed the same way, so the wrong-handle
-/// diagnostic is not a `curl_setopt()`-only accident.
+/// `TypeError` is not a `curl_setopt()`-only accident.
 #[test]
-fn curl_getinfo_rejects_wrong_handle_type() {
-    expect_curl_error(
-        r#"<?php curl_getinfo("nope");"#,
-        "CurlHandle",
-    );
+fn curl_getinfo_with_a_wrong_handle_type_compiles() {
+    expect_curl_compiles(r#"<?php curl_getinfo("nope");"#);
 }
 
 /// `CurlMultiHandle` is `final`, exactly like `CurlHandle`: `curl_multi_init()` is the
@@ -109,16 +130,13 @@ fn curl_multi_exec_requires_the_still_running_argument() {
     );
 }
 
-/// The multi functions type their handle parameter, so a non-handle is refused at compile
-/// time — the same guard the easy surface carries.
+/// The multi functions given a non-handle compile too: php throws its `CurlMultiHandle`
+/// `TypeError` when the call runs, as for the easy surface.
 #[test]
-fn curl_multi_functions_reject_a_non_handle() {
-    expect_curl_error(
-        r#"<?php $r = 0; curl_multi_exec("nope", $r);"#,
-        "CurlMultiHandle",
-    );
-    expect_curl_error(r#"<?php curl_multi_errno(42);"#, "CurlMultiHandle");
-    expect_curl_error(r#"<?php curl_multi_select("nope");"#, "CurlMultiHandle");
+fn curl_multi_functions_with_a_non_handle_compile() {
+    expect_curl_compiles(r#"<?php $r = 0; curl_multi_exec("nope", $r);"#);
+    expect_curl_compiles(r#"<?php curl_multi_errno(42);"#);
+    expect_curl_compiles(r#"<?php curl_multi_select("nope");"#);
 }
 
 /// `curl_multi_add_handle()` takes its easy handle as `mixed` (see `curl_prelude`'s header
@@ -139,15 +157,12 @@ fn curl_multi_add_handle_requires_both_arguments() {
 /// error — exactly what that runtime reports — while 8.5 accepts it.
 #[test]
 fn curl_multi_get_handles_is_undefined_before_php_85() {
-    let source = "<?php $mh = curl_multi_init(); $h = curl_multi_get_handles($mh);";
-    let error = check_source_for_php_version(source, elephc::php_version::PhpVersion::Php84)
-        .expect_err("8.4 must not declare curl_multi_get_handles");
     assert!(
-        error.contains("Undefined function") && error.contains("curl_multi_get_handles"),
-        "8.4 must report an undefined function, got: {error}"
+        !prelude_declares(elephc::php_version::PhpVersion::Php84, "curl_multi_get_handles"),
+        "8.4 must not declare curl_multi_get_handles"
     );
     assert!(
-        check_source_for_php_version(source, elephc::php_version::PhpVersion::Php85).is_ok(),
+        prelude_declares(elephc::php_version::PhpVersion::Php85, "curl_multi_get_handles"),
         "8.5 must declare curl_multi_get_handles"
     );
 }
@@ -172,14 +187,21 @@ fn curl_share_setopt_rejects_wrong_arity() {
     );
 }
 
-/// The share functions type their handle parameter, so a non-handle is refused at compile
-/// time — the same guard the easy/multi surfaces carry.
+/// The share functions given a non-handle compile too: php throws its `CurlShareHandle`
+/// `TypeError` when the call runs, as for the easy/multi surfaces.
 #[test]
 fn curl_share_functions_reject_a_non_handle() {
     // `curl_share_setopt()` takes `mixed` and raises the TypeError at runtime (see
     // `tests/codegen/curl/php_src_behaviour.rs`); the readers stay compile-time typed.
     expect_curl_error(r#"<?php curl_share_errno(42);"#, "CurlShareHandle");
     expect_curl_error(r#"<?php curl_share_close([]);"#, "CurlShareHandle");
+}
+
+/// `curl_share_setopt()` takes `mixed` in main, and php binds the handle when the call RUNS, so a
+/// non-handle compiles and throws `TypeError` at run time.
+#[test]
+fn curl_share_setopt_with_a_non_handle_compiles() {
+    expect_curl_compiles(r#"<?php curl_share_setopt("nope", CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);"#);
 }
 
 /// `curl_share_errno()` takes exactly one argument.
@@ -245,31 +267,16 @@ fn curl_multi_exec_accepts_an_int_seeded_still_running() {
 /// function"/"undefined class" error, while 8.5 accepts both.
 #[test]
 fn curl_share_init_persistent_is_undefined_before_php_85() {
-    let function_source = "<?php $sh = curl_share_init_persistent([CURL_LOCK_DATA_DNS]);";
-    let error =
-        check_source_for_php_version(function_source, elephc::php_version::PhpVersion::Php84)
-            .expect_err("8.4 must not declare curl_share_init_persistent");
-    assert!(
-        error.contains("Undefined function") && error.contains("curl_share_init_persistent"),
-        "8.4 must report an undefined function, got: {error}"
-    );
-    assert!(
-        check_source_for_php_version(function_source, elephc::php_version::PhpVersion::Php85)
-            .is_ok(),
-        "8.5 must declare curl_share_init_persistent"
-    );
-
-    let class_source = "<?php function f(CurlSharePersistentHandle $h): bool { return true; }";
-    assert!(
-        check_source_for_php_version(class_source, elephc::php_version::PhpVersion::Php84)
-            .is_err(),
-        "8.4 must not declare CurlSharePersistentHandle"
-    );
-    assert!(
-        check_source_for_php_version(class_source, elephc::php_version::PhpVersion::Php85)
-            .is_ok(),
-        "8.5 must declare CurlSharePersistentHandle"
-    );
+    for name in ["curl_share_init_persistent", "CurlSharePersistentHandle"] {
+        assert!(
+            !prelude_declares(elephc::php_version::PhpVersion::Php84, name),
+            "8.4 must not declare {name}"
+        );
+        assert!(
+            prelude_declares(elephc::php_version::PhpVersion::Php85, name),
+            "8.5 must declare {name}"
+        );
+    }
 }
 
 /// `CURLFile`'s `$filename` is required, so a bare `new CURLFile()` is an arity
@@ -282,10 +289,11 @@ fn curlfile_rejects_wrong_arity() {
 }
 
 /// `CURLFile`'s `$filename` is typed `string`, so passing an array (which weak-mode PHP
-/// does NOT scalar-coerce, unlike an int or a float) is a compile-time type error.
+/// does NOT scalar-coerce, unlike an int or a float) is a `TypeError` when the call RUNS: the
+/// program compiles (`tests/codegen/curl/constants.rs` asserts php's message).
 #[test]
 fn curlfile_rejects_a_non_string_filename() {
-    expect_curl_error("<?php $f = new CURLFile([1, 2]);", "CURLFile");
+    expect_curl_compiles("<?php $f = new CURLFile([1, 2]);");
 }
 
 /// `CURLStringFile`'s `$postname` (unlike `CURLFile`'s optional `$postFilename`) has NO
@@ -340,9 +348,32 @@ fn remaining_curl_wrappers_reject_wrong_arity() {
     }
 }
 
+/// Reports whether the curl prelude injected for `php_version` declares the function or class
+/// `name`. An undefined function is a run-time fatal in php, not a compile error, so the gate is
+/// observed on the declarations themselves.
+fn prelude_declares(php_version: elephc::php_version::PhpVersion, name: &str) -> bool {
+    let tokens = tokenize("<?php curl_init();").expect("tokenize");
+    let ast = parse(&tokens).expect("parse");
+    let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
+    let ast = elephc::curl_prelude::inject_if_used_for_version(
+        ast,
+        true,
+        php_version,
+        &mut prelude_inventory,
+    );
+    ast.iter().any(|stmt| match &stmt.kind {
+        elephc::parser::ast::StmtKind::FunctionDecl { name: declared, .. }
+        | elephc::parser::ast::StmtKind::ClassDecl { name: declared, .. } => {
+            declared.eq_ignore_ascii_case(name)
+        }
+        _ => false,
+    })
+}
+
 /// Runs the frontend with an explicit PHP compatibility version, so the version-gated
 /// halves of the curl prelude can be checked from here. Mirrors `check_source`, which
 /// always uses the default (8.5) profile.
+#[allow(dead_code)]
 fn check_source_for_php_version(
     src: &str,
     php_version: elephc::php_version::PhpVersion,

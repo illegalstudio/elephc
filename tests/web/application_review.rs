@@ -496,6 +496,7 @@ Elephc\Web\Worker::register(new Application());
 /// A regex error recorded by one request does not leak into the next request's `preg_last_error()`.
 #[test]
 fn web_application_review_request_begin_clears_preg_last_error() {
+    let _eval = crate::with_eval();
     let fixture = Fixture(make_test_dir("web_application_review_preg_error"));
     let binary = compile_web_with_regex(&fixture.0, r#"<?php
 class Application implements Elephc\Web\WorkerApplication {
@@ -519,6 +520,7 @@ Elephc\Web\Worker::register(new Application());
 /// eval `preg_last_error()` on the reused worker thread.
 #[test]
 fn web_application_review_request_begin_clears_eval_preg_last_error() {
+    let _eval = crate::with_eval();
     let fixture = Fixture(make_test_dir("web_application_review_eval_preg_error"));
     let binary = compile_web_with_regex(&fixture.0, r#"<?php
 class Application implements Elephc\Web\WorkerApplication {

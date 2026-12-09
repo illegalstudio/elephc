@@ -9,7 +9,7 @@
 //! - Every string return uses status plus caller-owned output parameters.
 //! - Export ordering and include-guard normalization are deterministic.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 use std::fmt::Write as _;
 
 use crate::types::PhpType;
@@ -307,7 +307,7 @@ mod tests {
     /// Builds a resolved export fixture for deterministic header tests.
     fn export(name: &str, params: Vec<(&str, PhpType)>, return_type: PhpType) -> ExportedFunction {
         let len = params.len();
-        let source_sig = FunctionSig {
+        let source_sig = FunctionSig { decl_line: 0,
             params: params.into_iter().map(|(name, ty)| (name.to_string(), ty)).collect(),
             param_type_exprs: vec![None; len],
             param_attributes: vec![Vec::new(); len],

@@ -71,7 +71,7 @@ fn compile_raw(
     cmd.current_dir(dir);
     cmd.args(extra_args);
     cmd.arg(&php);
-    cmd.output().expect("failed to spawn elephc")
+    crate::output_with_requested_eval(&mut cmd).expect("failed to spawn elephc")
 }
 
 /// Keeps only elephc's own diagnostics from a compile's stderr.
@@ -628,6 +628,7 @@ bool(false)
 /// bridge: digests, return values and error messages are PHP's.
 #[test]
 fn eval_matches_php() {
+    let _eval = crate::with_eval();
     let prefix = "hash_ext_eval";
     let dir = make_test_dir(prefix);
     let output = compile_raw(&dir, r####"<?php
@@ -938,6 +939,7 @@ Error: xxh3: Only one of seed or secret is to be passed for initialization
 /// two- and three-argument `hash_file()`, which reads like the other file functions.
 #[test]
 fn eval_unreadable_paths_and_argument_order_match_php() {
+    let _eval = crate::with_eval();
     let prefix = "hash_ext_eval_unreadable";
     let dir = make_test_dir(prefix);
     let output = compile_raw(&dir, r####"<?php
@@ -1128,6 +1130,7 @@ echo $grown < 102400 ? "bounded" : "grew by " . $grown . " kB", "\n";
 #[cfg(unix)]
 #[test]
 fn unreadable_directories_fail_to_open_like_php() {
+    let _eval = crate::with_eval();
     use std::os::unix::fs::PermissionsExt;
     let prefix = "hash_ext_locked";
     let dir = make_test_dir(prefix);
@@ -1198,6 +1201,7 @@ d41d8cd98f00b204e9800998ecf8427e
 /// in compiled code and inside `eval()`.
 #[test]
 fn notices_of_a_throwing_call_skip_the_user_error_handler() {
+    let _eval = crate::with_eval();
     let prefix = "hash_ext_throwing";
     let dir = make_test_dir(prefix);
     let output = compile_raw(&dir, r####"<?php
@@ -1300,6 +1304,7 @@ d41d8cd98f00b204e9800998ecf8427e
 /// half and the `eval()` half print the same lines, which are PHP's.
 #[test]
 fn hash_update_stream_reads_userspace_wrappers_and_directories() {
+    let _eval = crate::with_eval();
     let prefix = "hash_ext_stream_wrapper";
     let dir = make_test_dir(prefix);
     let output = compile_raw(&dir, r####"<?php
@@ -1406,6 +1411,7 @@ TypeError: hash_update_stream(): Argument #2 ($stream) must be an open stream re
 /// even though it is ignored. Output identical to the PHP 8.6 CLI.
 #[test]
 fn spread_calls_and_argument_counts_match_php() {
+    let _eval = crate::with_eval();
     let prefix = "hash_ext_spread";
     let dir = make_test_dir(prefix);
     let output = compile_raw(&dir, r####"<?php
@@ -1615,46 +1621,32 @@ aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d
     );
 }
 
-/// `$options` through a callable is refused at compile time, with a diagnostic that
-/// names the public function (PHP accepts the call; docs/php/strings.md states the
-/// limit). The native routine takes three arguments and only a direct call is sent to
-/// the options helper.
+/// `$options` through a callable is accepted, as PHP accepts it: `call_user_func()`,
+/// `call_user_func_array()`, a first-class callable and a string held in a variable all reach
+/// the options helper the direct call uses (the native routine takes three arguments, so the
+/// callable is routed to the prelude helper instead of being refused). The expected output is
+/// the PHP 8.5 CLI's (`php -n`) for the same program.
 #[test]
-fn options_through_a_callable_are_refused_at_compile_time() {
-    let cases = [
-        (
-            r#"<?php var_dump(call_user_func("hash", "xxh32", "hello", false, ["seed" => 42]));"#,
-            "hash() takes 2 to 4 arguments (2 or 3 when called through a callable)",
-        ),
-        (
-            r#"<?php var_dump(call_user_func_array("hash", ["xxh32", "hello", false, ["seed" => 42]]));"#,
-            "hash() takes 2 to 4 arguments (2 or 3 when called through a callable)",
-        ),
-        (
-            r#"<?php $g = hash(...); var_dump($g("xxh32", "hello", false, ["seed" => 42]));"#,
-            "callable $g expects 2 to 3 arguments, got 4",
-        ),
-        (
-            r#"<?php var_dump(call_user_func("hash_file", "md5", "data.txt", false, []));"#,
-            "hash_file() takes 2 to 4 arguments (2 or 3 when called through a callable)",
-        ),
-        (
-            r#"<?php $g = hash_file(...); var_dump($g("md5", "data.txt", false, []));"#,
-            "callable $g expects 2 to 3 arguments, got 4",
-        ),
-    ];
-    for (index, (source, expected)) in cases.iter().enumerate() {
-        let prefix = format!("hash_ext_callable_options_{index}");
-        let dir = make_test_dir(&prefix);
-        let output = compile_raw(&dir, source, &prefix, &[]);
-        let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
-        assert!(!output.status.success(), "{source} compiled");
-        assert!(
-            diagnostics.contains(expected),
-            "{source}: expected `{expected}`, got:\n{diagnostics}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
+fn options_through_a_callable_match_php() {
+    assert_program_output(
+        "hash_ext_callable_options",
+        r####"<?php
+file_put_contents("data.txt", "hello");
+var_dump(call_user_func("hash", "xxh32", "hello", false, ["seed" => 42]));
+var_dump(call_user_func_array("hash", ["xxh32", "hello", false, ["seed" => 42]]));
+$g = hash(...); var_dump($g("xxh32", "hello", false, ["seed" => 42]));
+var_dump(call_user_func("hash_file", "md5", "data.txt", false, []));
+$g = hash_file(...); var_dump($g("md5", "data.txt", false, []));
+$h = 'hash'; var_dump($h("xxh32", "hello", false, ["seed" => 42]));
+"####,
+        r####"string(8) "4d02c966"
+string(8) "4d02c966"
+string(8) "4d02c966"
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(32) "5d41402abc4b2a76b9719d911017c592"
+string(8) "4d02c966"
+"####,
+    );
 }
 
 /// Two call shapes that never mention `$options` in a way the call-site test sees.
@@ -1725,6 +1717,7 @@ bbc
 #[cfg(unix)]
 #[test]
 fn an_empty_file_url_is_the_filesystem_root() {
+    let _eval = crate::with_eval();
     use std::os::unix::fs::PermissionsExt;
     let prefix = "hash_ext_file_root";
     let dir = make_test_dir(prefix);

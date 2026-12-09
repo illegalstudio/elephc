@@ -186,6 +186,9 @@ pub(crate) struct SharedTcp {
     /// Set once the master closes the listening descriptor during shutdown.
     #[cfg(target_vendor = "apple")]
     listener_closed: AtomicBool,
+    /// False while an application master has only bound the socket (see `install_shared_with`).
+    #[cfg(target_vendor = "apple")]
+    listening: AtomicBool,
     #[cfg(target_vendor = "apple")]
     master_ends: Vec<RawFd>,
     #[cfg(target_vendor = "apple")]
@@ -209,9 +212,29 @@ pub(crate) struct SharedTcp {
 /// worker. Returns `None` on targets that keep per-worker `SO_REUSEPORT`
 /// sockets.
 #[cfg(target_vendor = "apple")]
+#[cfg(test)]
 pub(crate) fn install_shared(
     addr: SocketAddr,
     workers: usize,
+) -> io::Result<Option<Arc<SharedTcp>>> {
+    install_shared_with(addr, workers, true)
+}
+
+/// Id a worker sends over its descriptor channel once it is ready to serve; no accepted
+/// descriptor ever gets it (ids count up from zero).
+#[cfg(target_vendor = "apple")]
+const READY_ID: u64 = u64::MAX;
+
+/// [`install_shared`] with a choice for when the master starts listening. An application
+/// lifecycle passes `listen_now = false`: the socket is only bound, so a client that connects
+/// before any worker finished its bootstrap is refused instead of waiting in a backlog nobody
+/// serves (a failed bootstrap used to "accept" its clients); the first worker that is ready
+/// sends [`READY_ID`] and the acceptor then starts listening.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn install_shared_with(
+    addr: SocketAddr,
+    workers: usize,
+    listen_now: bool,
 ) -> io::Result<Option<Arc<SharedTcp>>> {
     let domain = if addr.is_ipv6() {
         Domain::IPV6
@@ -222,7 +245,9 @@ pub(crate) fn install_shared(
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&addr.into())?;
-    socket.listen(LISTEN_BACKLOG)?;
+    if listen_now {
+        socket.listen(LISTEN_BACKLOG)?;
+    }
     set_close_on_exec(socket.as_raw_fd())?;
     let listener: std::net::TcpListener = socket.into();
 
@@ -259,6 +284,7 @@ pub(crate) fn install_shared(
     Ok(Some(Arc::new(SharedTcp {
         listener,
         listener_closed: AtomicBool::new(false),
+        listening: AtomicBool::new(listen_now),
         master_ends,
         worker_ends,
         next_worker: AtomicUsize::new(0),
@@ -272,9 +298,20 @@ pub(crate) fn install_shared(
 
 /// Leaves the per-worker `SO_REUSEPORT` strategy in place on non-Apple targets.
 #[cfg(not(target_vendor = "apple"))]
+#[cfg(test)]
 pub(crate) fn install_shared(
     _addr: SocketAddr,
     _workers: usize,
+) -> io::Result<Option<Arc<SharedTcp>>> {
+    Ok(None)
+}
+
+/// Same on non-Apple targets: workers bind their own sockets once they serve.
+#[cfg(not(target_vendor = "apple"))]
+pub(crate) fn install_shared_with(
+    _addr: SocketAddr,
+    _workers: usize,
+    _listen_now: bool,
 ) -> io::Result<Option<Arc<SharedTcp>>> {
     Ok(None)
 }
@@ -305,6 +342,20 @@ impl SharedTcp {
             .name("elephc-tcp-accept".to_string())
             .spawn(move || accept_loop(shared))
             .expect("failed to spawn the TCP accept thread")
+    }
+
+    /// Starts listening on the bound socket: the first ready worker of an application lifecycle.
+    #[cfg(target_vendor = "apple")]
+    fn start_listening(&self) {
+        if self.listening.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if !self.listener_closed.load(Ordering::SeqCst)
+            && unsafe { libc::listen(self.listener, LISTEN_BACKLOG as libc::c_int) } != 0
+        {
+            eprintln!("elephc-web: listen failed: {}", io::Error::last_os_error());
+            unsafe { libc::kill(self.master_pid, libc::SIGTERM) };
+        }
     }
 
     /// Requests acceptor shutdown. The thread exits after its poll timeout.
@@ -383,6 +434,11 @@ fn accept_loop(shared: Arc<SharedTcp>) {
         }
         if expire {
             last_expiry = Instant::now();
+        }
+        // An application master that has only bound the socket waits for its first ready worker.
+        if !shared.listening.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
         }
         // Only accept when a connection is pending AND at least one worker can
         // receive a descriptor. Connections that cannot be handed off stay in
@@ -523,7 +579,12 @@ impl SharedTcp {
                     libc::recv(entry.fd, id.as_mut_ptr().cast(), id.len(), 0)
                 };
                 if read == 8 {
-                    pending.remove(&u64::from_ne_bytes(id));
+                    let id = u64::from_ne_bytes(id);
+                    if id == READY_ID {
+                        self.start_listening();
+                    } else {
+                        pending.remove(&id);
+                    }
                     continue;
                 }
                 if read > 0 {
@@ -1096,6 +1157,15 @@ pub(crate) enum ListenSource {
 }
 
 impl ListenSource {
+    /// Tells the master this worker finished its application bootstrap and is ready to serve,
+    /// which is when an application master starts listening (see `install_shared_with`).
+    pub(crate) fn announce_ready(&self) {
+        #[cfg(target_vendor = "apple")]
+        if let Self::TcpPassed(socket, _, _) = self {
+            let _ = send_ack(socket, READY_ID);
+        }
+    }
+
     /// Builds the worker-side source from parsed args and the optional master listener.
     pub(crate) fn for_worker(
         addr: &ListenAddr,

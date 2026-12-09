@@ -20,21 +20,21 @@ pub(super) fn payload_types_before_inst(
     stable: &HashMap<LocalSlotId, PhpType>,
 ) -> HashMap<(InstId, LocalSlotId), PhpType> {
     let needed = ever_ref.iter().filter(|slot| !stable.contains_key(*slot)).copied().collect::<HashSet<_>>();
-    if needed.is_empty() || function.blocks.is_empty() { return HashMap::new(); }
+    if needed.is_empty() || function.blocks.is_empty() { return HashMap::default(); }
     let initial = function.params.iter().enumerate().filter(|(_, param)| param.by_ref)
         .map(|(index, param)| (LocalSlotId::from_raw(index as u32), param.php_type.codegen_repr()))
         .collect::<HashMap<_, _>>();
     let mut inputs = vec![None::<HashMap<LocalSlotId, PhpType>>; function.blocks.len()];
     let mut outputs = inputs.clone();
     let entry = function.entry.as_raw() as usize;
-    if entry >= inputs.len() { return HashMap::new(); }
+    if entry >= inputs.len() { return HashMap::default(); }
     inputs[entry] = Some(initial);
     let mut pending = VecDeque::from([function.entry]);
     // An implicit exception edge can observe any earlier binding. Start with no additional
     // proof there, leaving the established conservative payload fallback in charge.
     for handler in exception_handler_blocks(function) {
         let Some(input) = inputs.get_mut(handler.as_raw() as usize) else { continue; };
-        *input = Some(HashMap::new());
+        *input = Some(HashMap::default());
         if handler != function.entry { pending.push_back(handler); }
     }
     while let Some(id) = pending.pop_front() {
@@ -56,7 +56,7 @@ pub(super) fn payload_types_before_inst(
             if changed { pending.push_back(successor); }
         }
     }
-    let mut result = HashMap::new();
+    let mut result = HashMap::default();
     for block in &function.blocks {
         let Some(mut state) = inputs[block.id.as_raw() as usize].clone() else { continue; };
         for inst in &block.instructions {
@@ -103,8 +103,8 @@ pub(super) fn stable_payload_types(
     function: &Function,
     definite_ref_cell_slots_before_inst: &HashSet<(InstId, LocalSlotId)>,
 ) -> HashMap<LocalSlotId, PhpType> {
-    let mut candidates = HashMap::new();
-    let mut conflicts = HashSet::new();
+    let mut candidates = HashMap::default();
+    let mut conflicts = HashSet::default();
     for (index, param) in function.params.iter().enumerate().filter(|(_, param)| param.by_ref) {
         let slot = LocalSlotId::from_raw(index as u32);
         if function.locals.get(index).is_some() {
@@ -134,11 +134,11 @@ pub(super) fn stable_payload_types(
                     candidates
                         .get(second)
                         .cloned()
-                        .or_else(|| Some(inst.result_php_type.clone()))
+                        .or_else(|| Some(inst.result_php_type.to_php()))
                 }
             }
             (Op::BindRefCellPtr | Op::AdoptRefCellPtr, _) => {
-                Some(inst.result_php_type.clone())
+                Some(inst.result_php_type.to_php())
             }
             // Capturing an existing cell adds an owner without changing its payload ABI. Iterator
             // bindings expose external element storage, but their void instruction metadata does

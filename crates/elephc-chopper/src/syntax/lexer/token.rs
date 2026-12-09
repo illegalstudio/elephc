@@ -75,6 +75,8 @@ pub enum Token {
     StringLiteral(String),
     IntLiteral(i64),
     FloatLiteral(f64),
+    /// Verbatim PHP `/** ... */` declaration metadata.
+    DocComment(String),
 
     // Identifiers
     Variable(String),
@@ -189,6 +191,7 @@ pub enum Token {
     Dot,            // .
     Comma,          // ,
     Backslash,      // \
+    Dollar,         // bare `$` before `{`/`$`, resolved contextually by the parser
     LBracket,       // [
     RBracket,       // ]
     Question,       // ?
@@ -433,6 +436,8 @@ impl Token {
             Token::QuestionQuestionAssign => "QuestionQuestionAssign",
             Token::PipeArrow => "PipeArrow",
             Token::Ellipsis => "Ellipsis",
+            Token::DocComment(..) => "DocComment",
+            Token::Dollar => "Dollar",
             Token::Eof => "Eof",
         }
     }

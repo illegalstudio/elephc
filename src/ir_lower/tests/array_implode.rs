@@ -96,12 +96,20 @@ echo joinOneBoxed(["a", "b"]), joinTwoBoxed(["c", "d"]);
         );
         let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        // 82a0c95471: the fallback raises php's own texts, "must be of type ?array, T given" and
+        // "If argument #1 ($separator) is of type string, argument #2 ($array) must be of type
+        // array, null given" (php -n, joinTwoBoxed(5) and joinOneBoxed(5)).
         assert!(
-            assembly.contains("join(): Argument #2 ($array) must be of type array\""),
+            assembly.contains("join(): Argument #2 ($array) must be of type ?array, "),
             "{name}: missing join() fallback diagnostic"
         );
         assert!(
-            !assembly.contains("implode(): Argument #2 ($array) must be of type array\""),
+            assembly.contains("join(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, "),
+            "{name}: missing join() single-operand fallback diagnostic"
+        );
+        assert!(
+            !assembly.contains("implode(): Argument #2 ($array) must be of type ?array, ")
+                && !assembly.contains("implode(): If argument #1 ($separator) is of type string"),
             "{name}: join() fallback reported as implode()"
         );
     }

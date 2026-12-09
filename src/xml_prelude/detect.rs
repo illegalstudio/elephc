@@ -51,7 +51,9 @@ fn xml_functions() -> &'static [&'static str] {
         elephc_builtin_contract::contracts()
             .iter()
             .filter(|contract| {
+                // The `libxml_*` functions belong to the DOM prelude (`Part::Libxml`), not to this bridge.
                 contract.area == elephc_builtin_contract::Area::Xml && !contract.internal
+                    && !contract.name.starts_with("libxml_")
             })
             .map(|contract| contract.name)
             .collect()
@@ -80,7 +82,8 @@ fn xml_classes() -> &'static [&'static str] {
 /// be injected ahead of user code. Resolution errors are left for the pipeline's normal
 /// name-resolution phase; an invalid program does not need speculative bridge injection.
 pub(super) fn program_uses_xml(program: &[Stmt]) -> bool {
-    let dom_available = crate::dom_html_prelude::program_uses_dom_html(program);
+    let dom_available = crate::dom_html_prelude::program_uses_dom_html(program)
+        || crate::dom_modern_prelude::program_uses_dom_html(program);
     let mut classes = xml_classes().to_vec();
     classes.push("DOMDocument");
     classes.push("DOMNode");
@@ -91,6 +94,16 @@ pub(super) fn program_uses_xml(program: &[Stmt]) -> bool {
         let detector = Detector { dom: super::dom_receiver::DomReceiver::new(&resolved, dom_available), frames: Vec::new(), finalizers: Vec::new() };
         resolved.iter().any(|stmt| detector.stmt_refs_xml(stmt))
     })
+}
+
+/// DOMDocument methods that read or write the native libxml2 tree through the SimpleXML bridge:
+/// the loaders and the serializers (`saveHTML*` included: an eager HTML tree is imported into the
+/// native serializer). A DOM-only program calling one of them pulls the bridge in by itself, with
+/// no `simplexml_*` call to name it.
+pub(super) fn is_xml_bridge_method(method: &str) -> bool {
+    ["loadXML", "load", "saveXML", "save", "saveHTML", "saveHTMLFile", "C14N", "C14NFile"]
+        .iter()
+        .any(|candidate| method.eq_ignore_ascii_case(candidate))
 }
 
 /// Returns whether an XML function name is written as a literal where a user `callable`
@@ -235,9 +248,9 @@ impl Detector {
         match target {
             CallableTarget::Function(name) => name_is_xml_function(name),
             CallableTarget::StaticMethod { receiver, method } =>
-                ((method.eq_ignore_ascii_case("loadXML") || method.eq_ignore_ascii_case("load")) && self.dom.may_load_static(receiver)) || receiver_refs_xml(receiver),
+                (is_xml_bridge_method(method) && self.dom.may_load_static(receiver)) || receiver_refs_xml(receiver),
             CallableTarget::Method { object, method } => {
-                ((method.eq_ignore_ascii_case("loadXML") || method.eq_ignore_ascii_case("load")) && self.dom.may_load_xml(object)) || self.expr_refs_xml(object)
+                ((is_xml_bridge_method(method) && self.dom.may_load_xml(object)) || (method.eq_ignore_ascii_case("appendXML") && self.dom.dom_available())) || self.expr_refs_xml(object)
             },
         }
     }
@@ -421,12 +434,12 @@ impl Detector {
             }
             ExprKind::StaticPropertyAccess { receiver, .. } => receiver_refs_xml(receiver),
             ExprKind::MethodCall { object, method, args, .. } => {
-                ((method.eq_ignore_ascii_case("loadXML") || method.eq_ignore_ascii_case("load")) && self.dom.may_load_xml(object))
+                ((is_xml_bridge_method(method) && self.dom.may_load_xml(object)) || (method.eq_ignore_ascii_case("appendXML") && self.dom.dom_available()))
                     || self.reflection_lookup_refs_xml(object, method, args)
                     || self.expr_refs_xml(object) || args.iter().any(|value| self.expr_refs_xml(value))
             }
             ExprKind::NullsafeMethodCall { object, method, args, .. } => {
-                ((method.eq_ignore_ascii_case("loadXML") || method.eq_ignore_ascii_case("load")) && self.dom.may_load_xml(object))
+                ((is_xml_bridge_method(method) && self.dom.may_load_xml(object)) || (method.eq_ignore_ascii_case("appendXML") && self.dom.dom_available()))
                     || self.reflection_lookup_refs_xml(object, method, args)
                     || self.expr_refs_xml(object) || self.optional_args_refs_xml(args)
             }
@@ -442,7 +455,7 @@ impl Detector {
                 result
             },
             ExprKind::StaticMethodCall { receiver, method, args } => {
-                ((method.eq_ignore_ascii_case("loadXML") || method.eq_ignore_ascii_case("load")) && self.dom.may_load_static(receiver))
+                (is_xml_bridge_method(method) && self.dom.may_load_static(receiver))
                     || receiver_refs_xml(receiver) || args.iter().any(|value| self.expr_refs_xml(value))
             }
             ExprKind::FirstClassCallable(target) => self.callable_target_refs_xml(target),
@@ -463,6 +476,11 @@ impl Detector {
             // xml detection runs, so it should never reach here. Recurse into the path
             // expression defensively to keep detection exhaustive and correct.
             ExprKind::IncludeValue { path, .. } => self.expr_refs_xml(path),
+            ExprKind::ArrayReference(inner) => self.expr_refs_xml(inner),
+            ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+                receiver_refs_xml(receiver) || self.expr_refs_xml(property)
+            }
+            ExprKind::DynamicScopedConstantAccess { receiver, .. } => self.expr_refs_xml(receiver),
         };
         self.dom.apply_mutations(&mutations);
         self.dom.observe_expression(expr);
@@ -479,6 +497,7 @@ impl Detector {
             StmtKind::Break(levels) => self.record_exit(*levels, false),
             StmtKind::Continue(levels) => self.record_exit(*levels, true),
             StmtKind::RefAssign { .. }
+            | StmtKind::ClassLikeActivate { .. }
             | StmtKind::Goto(_)
             | StmtKind::GotoLabel(_)
             | StmtKind::IncludeOnceMark { .. }
@@ -664,6 +683,27 @@ impl Detector {
                 value,
                 ..
             } => self.expr_refs_xml(object) || self.expr_refs_xml(index) || self.expr_refs_xml(value),
+            StmtKind::PropertyRefAssign { object, source, .. } => {
+                self.expr_refs_xml(object) || self.expr_refs_xml(source)
+            }
+            StmtKind::StaticPropertyElementRefAssign {
+                receiver,
+                index,
+                source,
+                ..
+            } => receiver_refs_xml(receiver) || self.expr_refs_xml(index) || self.expr_refs_xml(source),
+            StmtKind::DynamicStaticPropertyWrite {
+                receiver,
+                property,
+                index,
+                value,
+                ..
+            } => {
+                receiver_refs_xml(receiver)
+                    || self.expr_refs_xml(property)
+                    || index.as_ref().is_some_and(|index| self.expr_refs_xml(index))
+                    || self.expr_refs_xml(value)
+            }
         };
         self.dom.observe_statement(stmt);
         result

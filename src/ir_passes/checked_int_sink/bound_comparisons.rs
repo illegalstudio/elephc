@@ -15,7 +15,7 @@
 //!   strict `<` (or `>` with the bound on the left) is rewritten: `<=` would disagree for an `L`
 //!   within 512 of PHP_INT_MIN, where `(double)L` is also -2^63.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::ir::{
     CmpPredicate, Function, Immediate, InstId, Instruction, IrType, Op, Ownership, ValueDef,
@@ -125,7 +125,7 @@ fn apply(function: &mut Function, producer: InstId, bound: ValueId, plan: Plan) 
         // Cast mode: an overflow yields PHP's `(int)` of the promoted double, PHP_INT_MIN here.
         inst.immediate = Some(Immediate::Bool(true));
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = Op::ICheckedSubToInt.default_effects();
     }

@@ -96,38 +96,54 @@ pub(super) fn emit(emitter: &mut Emitter) {
     let scratch = abi::secondary_scratch_reg(emitter);
     let none = "__rt_reference_cell_canonical_none";
     let done = "__rt_reference_cell_canonical_done";
+    // The retained entry serves a caller that already holds an authenticated, retained owner of
+    // this exact cell (a by-reference parameter's hidden owner slot): the cell identity needs no
+    // allocator lookup. The payload word is still validated like any other: a cell can hold null,
+    // the null sentinel or a retired box.
+    let shape_prefix = |emitter: &mut Emitter| {
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction("ldr x9, [x0, #-8]");                       // inspect only an authenticated managed cell header
+                emitter.instruction("ubfx x9, x9, #8, #7");                     // isolate the physical payload descriptor
+                emitter.instruction("cmp x9, #7");                              // a canonical cell owns a boxed Mixed payload
+                emitter.instruction(&format!("b.ne {none}"));                   // raw scalar and string words cannot be wrapper pointers
+            }
+            Arch::X86_64 => {
+                emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // inspect only an authenticated managed cell header
+                emitter.instruction("shr r10, 8");                              // position the physical payload descriptor
+                emitter.instruction("and r10d, 0x7f");                          // discard collector flags and the heap marker
+                emitter.instruction("cmp r10, 7");                              // a canonical cell owns a boxed Mixed payload
+                emitter.instruction(&format!("jne {none}"));                    // raw scalar and string words cannot be wrapper pointers
+            }
+        }
+        abi::emit_load_from_address(emitter, result, result, 0);
+        abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("cmp {result}, {scratch}"));       // unset cells retain the low-word initialization sentinel
+                emitter.instruction(&format!("b.eq {none}"));                   // never inspect a sentinel as a heap payload
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("cmp {result}, {scratch}"));       // unset cells retain the low-word initialization sentinel
+                emitter.instruction(&format!("je {none}"));                     // never inspect a sentinel as a heap payload
+            }
+        }
+    };
+    emitter.blank();
+    emitter.label_global("__rt_reference_cell_canonical_retained");
+    abi::emit_frame_prologue(emitter, 16);
+    abi::emit_branch_if_int_result_zero(emitter, none);
+    shape_prefix(emitter);
+    // Only the cell's own identity is skipped; the payload word still goes through the allocator
+    // lookup below, because nothing proves it is never a stale or foreign pointer.
+    abi::emit_jump(emitter, "__rt_reference_cell_canonical_payload");
     emitter.blank();
     emitter.label_global("__rt_reference_cell_canonical");
     abi::emit_frame_prologue(emitter, 16);
     abi::emit_call_label(emitter, "__rt_reference_cell_owner");
     abi::emit_branch_if_int_result_zero(emitter, done);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("ldr x9, [x0, #-8]");                           // inspect only an authenticated managed cell header
-            emitter.instruction("ubfx x9, x9, #8, #7");                         // isolate the physical payload descriptor
-            emitter.instruction("cmp x9, #7");                                  // a canonical cell owns a boxed Mixed payload
-            emitter.instruction(&format!("b.ne {none}"));                       // raw scalar and string words cannot be wrapper pointers
-        }
-        Arch::X86_64 => {
-            emitter.instruction("mov r10, QWORD PTR [rax - 8]");                // inspect only an authenticated managed cell header
-            emitter.instruction("shr r10, 8");                                  // position the physical payload descriptor
-            emitter.instruction("and r10d, 0x7f");                              // discard collector flags and the heap marker
-            emitter.instruction("cmp r10, 7");                                  // a canonical cell owns a boxed Mixed payload
-            emitter.instruction(&format!("jne {none}"));                        // raw scalar and string words cannot be wrapper pointers
-        }
-    }
-    abi::emit_load_from_address(emitter, result, result, 0);
-    abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {result}, {scratch}"));           // unset cells retain the low-word initialization sentinel
-            emitter.instruction(&format!("b.eq {none}"));                       // never inspect a sentinel as a heap payload
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {result}, {scratch}"));           // unset cells retain the low-word initialization sentinel
-            emitter.instruction(&format!("je {none}"));                         // never inspect a sentinel as a heap payload
-        }
-    }
+    shape_prefix(emitter);
+    emitter.label("__rt_reference_cell_canonical_payload");
     abi::emit_call_label(emitter, "__rt_gc_candidate_live");
     abi::emit_branch_if_int_result_zero(emitter, done);
     match emitter.target.arch {

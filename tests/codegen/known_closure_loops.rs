@@ -399,3 +399,11 @@ fn test_known_closure_loop_transport_preserves_numeric_promotions() {
     source.push_str("function transportFloat(int $n):void{$f=function($x){return$x+1;};$value=10;$result=0;for($i=0;$i<$n;$i++){$result=$f($value);$value=1.5;}echo$result;}transportMax($argc+1);transportMin($argc+1);transportFloat($argc+1);");
     check_closure_loop(&source, "double:double|double:double|2.5");
 }
+
+/// A foreach value retyped by a later statement lives in a mixed slot; passing it to a `mixed`
+/// parameter boxes a retained copy, so the string read must stay borrowed (no leak per call).
+#[test]
+fn test_foreach_value_widened_to_mixed_passed_to_mixed_parameter_does_not_leak() {
+    let source = "<?php function f(mixed $c) { echo $c, '|'; } foreach (['A', 'BB', 'CCC'] as $class) { f($class); $class = 5; echo $class, '|'; }";
+    check_closure_loop(source, "A|5|BB|5|CCC|5|");
+}

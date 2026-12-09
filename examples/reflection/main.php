@@ -2,7 +2,7 @@
 
 // Reflecting over declarations and array-valued constants at compile time.
 //
-// elephc resolves reflection in a closed world: ReflectionFunction,
+// elephc resolves reflection in a build without the interpreter: ReflectionFunction,
 // ReflectionParameter, and ReflectionClass read metadata baked from
 // declarations, so signatures and constant values are available without
 // runtime interpretation.

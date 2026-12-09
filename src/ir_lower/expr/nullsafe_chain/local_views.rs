@@ -20,7 +20,7 @@ pub(super) struct LocalViews {
 impl LocalViews {
     /// Captures existing PHP bindings after evaluating the chain's base expression.
     pub(super) fn new(ctx: &LoweringContext<'_, '_>) -> Self {
-        Self { types: ctx.local_types_snapshot().into_iter().filter(|(name, _)|
+        Self { types: ctx.local_types_snapshot().iter().map(|(name, ty)| (name.clone(), ty.clone())).filter(|(name, _)|
             !crate::names::is_generated_local_name(name)).collect() }
     }
 

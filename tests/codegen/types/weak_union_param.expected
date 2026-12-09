@@ -1,0 +1,95 @@
+fb 0: bool(true)
+fb 1: bool(false)
+fb 2: TE: fb(): Argument #1 ($x) must be of type bool, null given
+fb 3: bool(false)
+fb 4: bool(true)
+fb 5: bool(true)
+fb 6: bool(true)
+fb 7: bool(true)
+fb 8: bool(false)
+fb 9: bool(true)
+fb 10: bool(true)
+fb 11: bool(true)
+fb 12: bool(true)
+fb 13: bool(true)
+fb 14: bool(true)
+fb 15: TE: fb(): Argument #1 ($x) must be of type bool, array given
+fb 16: TE: fb(): Argument #1 ($x) must be of type bool, array given
+fb 17: TE: fb(): Argument #1 ($x) must be of type bool, O given
+fb 18: TE: fb(): Argument #1 ($x) must be of type bool, stdClass given
+fis 0: int(1)
+fis 1: int(0)
+fis 2: TE: fis(): Argument #1 ($x) must be of type string|int, null given
+fis 3: int(0)
+fis 4: int(5)
+fis 5: int(-3)
+fis 6: [Implicit conversion from float 1.5 to int loses precision]int(1)
+fis 7: int(2)
+fis 8: string(0) ""
+fis 9: string(3) "abc"
+fis 10: string(2) "12"
+fis 11: string(3) "1.5"
+fis 12: string(2) " 7"
+fis 13: string(2) "7 "
+fis 14: string(3) "1e2"
+fis 15: TE: fis(): Argument #1 ($x) must be of type string|int, array given
+fis 16: TE: fis(): Argument #1 ($x) must be of type string|int, array given
+fis 17: string(1) "o"
+fis 18: TE: fis(): Argument #1 ($x) must be of type string|int, stdClass given
+ffs 0: float(1)
+ffs 1: float(0)
+ffs 2: TE: ffs(): Argument #1 ($x) must be of type string|float, null given
+ffs 3: float(0)
+ffs 4: float(5)
+ffs 5: float(-3)
+ffs 6: float(1.5)
+ffs 7: float(2)
+ffs 8: string(0) ""
+ffs 9: string(3) "abc"
+ffs 10: string(2) "12"
+ffs 11: string(3) "1.5"
+ffs 12: string(2) " 7"
+ffs 13: string(2) "7 "
+ffs 14: string(3) "1e2"
+ffs 15: TE: ffs(): Argument #1 ($x) must be of type string|float, array given
+ffs 16: TE: ffs(): Argument #1 ($x) must be of type string|float, array given
+ffs 17: string(1) "o"
+ffs 18: TE: ffs(): Argument #1 ($x) must be of type string|float, stdClass given
+fif 0: int(1)
+fif 1: int(0)
+fif 2: TE: fif(): Argument #1 ($x) must be of type int|float, null given
+fif 3: int(0)
+fif 4: int(5)
+fif 5: int(-3)
+fif 6: float(1.5)
+fif 7: float(2)
+fif 8: TE: fif(): Argument #1 ($x) must be of type int|float, string given
+fif 9: TE: fif(): Argument #1 ($x) must be of type int|float, string given
+fif 10: int(12)
+fif 11: float(1.5)
+fif 12: int(7)
+fif 13: int(7)
+fif 14: float(100)
+fif 15: TE: fif(): Argument #1 ($x) must be of type int|float, array given
+fif 16: TE: fif(): Argument #1 ($x) must be of type int|float, array given
+fif 17: TE: fif(): Argument #1 ($x) must be of type int|float, O given
+fif 18: TE: fif(): Argument #1 ($x) must be of type int|float, stdClass given
+fib 0: bool(true)
+fib 1: bool(false)
+fib 2: TE: fib(): Argument #1 ($x) must be of type int|bool, null given
+fib 3: int(0)
+fib 4: int(5)
+fib 5: int(-3)
+fib 6: [Implicit conversion from float 1.5 to int loses precision]int(1)
+fib 7: int(2)
+fib 8: bool(false)
+fib 9: bool(true)
+fib 10: int(12)
+fib 11: [Implicit conversion from float-string "1.5" to int loses precision]int(1)
+fib 12: int(7)
+fib 13: int(7)
+fib 14: int(100)
+fib 15: TE: fib(): Argument #1 ($x) must be of type int|bool, array given
+fib 16: TE: fib(): Argument #1 ($x) must be of type int|bool, array given
+fib 17: TE: fib(): Argument #1 ($x) must be of type int|bool, O given
+fib 18: TE: fib(): Argument #1 ($x) must be of type int|bool, stdClass given

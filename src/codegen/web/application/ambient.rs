@@ -15,7 +15,7 @@ use crate::codegen_support::{abi, emit::Emitter, runtime::CleanupScope};
 pub(super) fn emit(emitter: &mut Emitter) {
     // Empty options can retain indexed-array storage, so release by runtime kind.
     store(emitter, "options", "_stream_context_options", "__rt_decref_any", true);
-    store(emitter, "notification", "_stream_notification_callback", "__rt_callable_descriptor_release", false);
+    store(emitter, "notification", "_stream_notification_callback", "__rt_decref_any", false);
     let scope = CleanupScope { arm: 0, x86: 40 };
     let result = abi::int_result_reg(emitter);
     emitter.label_global("__rt_web_ambient_reset");
@@ -24,7 +24,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.label("__rt_web_ambient_reset_again");
     for (symbol, helper) in [
         ("_stream_context_options", "__rt_decref_any"),
-        ("_stream_notification_callback", "__rt_callable_descriptor_release"),
+        ("_stream_notification_callback", "__rt_decref_any"),
     ] {
         abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);

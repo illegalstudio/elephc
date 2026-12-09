@@ -160,6 +160,7 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     for position in 0..len {
         let source_key = values.array_iter_key(array, position)?;
         entries.push(values.array_get(array, source_key)?);
+        values.release(source_key)?;
     }
 
     for index in (1..entries.len()).rev() {
@@ -171,6 +172,9 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     for (index, value) in entries.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, value)?;
+        // `array_set` retained the value; this loop's own key and value reads are released.
+        values.release(key)?;
+        values.release(value)?;
     }
     Ok(result)
 }
@@ -184,6 +188,10 @@ pub(in crate::interpreter) fn eval_array_reindex_sort_result(
     for (index, entry) in entries.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, entry.value)?;
+        // `array_set` retained the value; the entry's own reads are released.
+        values.release(key)?;
+        values.release(entry.source_key)?;
+        values.release(entry.value)?;
     }
     Ok(result)
 }
@@ -196,6 +204,8 @@ pub(in crate::interpreter) fn eval_array_preserve_key_sort_result(
     let mut result = values.assoc_new(entries.len())?;
     for entry in entries {
         result = values.array_set(result, entry.source_key, entry.value)?;
+        values.release(entry.source_key)?;
+        values.release(entry.value)?;
     }
     Ok(result)
 }
@@ -393,7 +403,9 @@ pub(in crate::interpreter) fn eval_array_sort_key_cmp(
             left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
         }
         (EvalArraySortKey::Natural(left), EvalArraySortKey::Natural(right)) => {
-            eval_natural_bytes_cmp(left, right)
+            // The php-src port `ksort(..., SORT_NATURAL)` and `strnatcmp()` already use: a
+            // digit run compares by value, leading zeros are skipped and never break a tie.
+            super::key_sort_flags::eval_strnatcmp(left, right, false)
         }
         (EvalArraySortKey::String(left), EvalArraySortKey::String(right)) => left.cmp(right),
         (EvalArraySortKey::Object, EvalArraySortKey::Object) => std::cmp::Ordering::Equal,
@@ -411,72 +423,95 @@ pub(in crate::interpreter) fn eval_array_sort_key_rank(key: &EvalArraySortKey) -
     }
 }
 
-/// Compares byte strings with a small PHP-style natural ordering.
-pub(in crate::interpreter) fn eval_natural_bytes_cmp(
-    left: &[u8],
-    right: &[u8],
-) -> std::cmp::Ordering {
-    let mut left_index = 0;
-    let mut right_index = 0;
-    while left_index < left.len() && right_index < right.len() {
-        if left[left_index].is_ascii_digit() && right[right_index].is_ascii_digit() {
-            let order = eval_natural_digit_run_cmp(left, &mut left_index, right, &mut right_index);
-            if order != std::cmp::Ordering::Equal {
-                return order;
+/// php's `SORT_*` flag values.
+const EVAL_SORT_REGULAR: i64 = 0;
+const EVAL_SORT_NUMERIC: i64 = 1;
+const EVAL_SORT_STRING: i64 = 2;
+const EVAL_SORT_LOCALE_STRING: i64 = 5;
+const EVAL_SORT_NATURAL: i64 = 6;
+const EVAL_SORT_FLAG_CASE: i64 = 8;
+
+/// Returns whether one ordering builtin takes php's optional `$flags` argument.
+fn eval_array_sort_takes_flags(name: &str) -> bool {
+    matches!(name, "arsort" | "asort" | "krsort" | "ksort" | "rsort" | "sort")
+}
+
+/// Builds the sorted replacement array for an ordering builtin called with `$flags`.
+///
+/// `SORT_REGULAR` keeps [`eval_array_sort_replacement`]'s comparison. The other flags compare every
+/// element in ONE domain, which is what php does: `SORT_NUMERIC` as floats, `SORT_STRING` (and
+/// `SORT_LOCALE_STRING`) as byte strings, `SORT_NATURAL` in natural order, the last two folded to
+/// lower case under `SORT_FLAG_CASE`. Laravel's `LoadConfiguration` sorts the config file map with
+/// `ksort($files, SORT_NATURAL)`, which eval refused outright.
+pub(in crate::interpreter) fn eval_array_sort_replacement_with_flags(
+    name: &str,
+    array: RuntimeCellHandle,
+    flags: i64,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let domain = flags & !EVAL_SORT_FLAG_CASE;
+    // php compares in one domain only for SORT_NUMERIC, SORT_STRING, SORT_LOCALE_STRING and
+    // SORT_NATURAL; every other flag value (SORT_DESC, SORT_ASC, garbage) is a regular sort.
+    let known_domain = matches!(
+        domain,
+        EVAL_SORT_NUMERIC | EVAL_SORT_STRING | EVAL_SORT_LOCALE_STRING | EVAL_SORT_NATURAL
+    );
+    if !known_domain || !eval_array_sort_takes_flags(name) {
+        return eval_array_sort_replacement(name, array, flags, values);
+    }
+    let by_key = matches!(name, "krsort" | "ksort");
+    let case_fold = flags & EVAL_SORT_FLAG_CASE != 0;
+    let len = values.array_len(array)?;
+    let mut entries = Vec::with_capacity(len);
+    for position in 0..len {
+        let source_key = values.array_iter_key(array, position)?;
+        let value = values.array_get(array, source_key)?;
+        let operand = if by_key { source_key } else { value };
+        let sort_key = match domain {
+            EVAL_SORT_NUMERIC => EvalArraySortKey::Numeric(eval_float_value(operand, values)?),
+            EVAL_SORT_NATURAL => {
+                EvalArraySortKey::Natural(eval_array_sort_flag_bytes(operand, case_fold, values)?)
             }
-            continue;
-        }
-
-        let order = left[left_index].cmp(&right[right_index]);
-        if order != std::cmp::Ordering::Equal {
-            return order;
-        }
-        left_index += 1;
-        right_index += 1;
-    }
-    left.len().cmp(&right.len())
-}
-
-/// Compares two natural-sort digit runs and advances both byte indexes past them.
-pub(in crate::interpreter) fn eval_natural_digit_run_cmp(
-    left: &[u8],
-    left_index: &mut usize,
-    right: &[u8],
-    right_index: &mut usize,
-) -> std::cmp::Ordering {
-    let left_start = *left_index;
-    let right_start = *right_index;
-    while *left_index < left.len() && left[*left_index].is_ascii_digit() {
-        *left_index += 1;
-    }
-    while *right_index < right.len() && right[*right_index].is_ascii_digit() {
-        *right_index += 1;
-    }
-
-    let left_digits = &left[left_start..*left_index];
-    let right_digits = &right[right_start..*right_index];
-    let left_trimmed = eval_trim_leading_zeroes(left_digits);
-    let right_trimmed = eval_trim_leading_zeroes(right_digits);
-    left_trimmed
-        .len()
-        .cmp(&right_trimmed.len())
-        .then_with(|| left_trimmed.cmp(right_trimmed))
-        .then_with(|| left_digits.len().cmp(&right_digits.len()))
-}
-
-/// Drops leading zero bytes while keeping one zero for an all-zero digit run.
-pub(in crate::interpreter) fn eval_trim_leading_zeroes(digits: &[u8]) -> &[u8] {
-    let trimmed = digits
-        .iter()
-        .position(|digit| *digit != b'0')
-        .map_or(&digits[digits.len().saturating_sub(1)..], |index| {
-            &digits[index..]
+            _ => EvalArraySortKey::String(eval_array_sort_flag_bytes(operand, case_fold, values)?),
+        };
+        entries.push(EvalArraySortEntry {
+            sort_key,
+            source_key,
+            value,
         });
-    if trimmed.is_empty() {
-        digits
-    } else {
-        trimmed
     }
+    let descending = matches!(name, "arsort" | "krsort" | "rsort");
+    // A stable sort: php's ordering keeps equal elements in their original order.
+    entries.sort_by(|left, right| {
+        let order = eval_array_sort_key_cmp(&left.sort_key, &right.sort_key);
+        if descending {
+            order.reverse()
+        } else {
+            order
+        }
+    });
+    if matches!(name, "rsort" | "sort") {
+        eval_array_reindex_sort_result(entries, values)
+    } else {
+        eval_array_preserve_key_sort_result(entries, values)
+    }
+}
+
+/// Returns one element's string form for a string-domain sort, case-folded when asked.
+fn eval_array_sort_flag_bytes(
+    value: RuntimeCellHandle,
+    case_fold: bool,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<u8>, EvalStatus> {
+    let string = values.cast_string(value)?;
+    let bytes = values.string_bytes(string);
+    // The cast box is this helper's own; only its bytes outlive it.
+    values.release(string)?;
+    let mut bytes = bytes?;
+    if case_fold {
+        bytes.make_ascii_lowercase();
+    }
+    Ok(bytes)
 }
 
 /// Evaluates direct by-reference array ordering calls and writes back the array.
@@ -490,7 +525,13 @@ pub(in crate::interpreter) fn eval_array_sort_declared_call(
     let (array, target, flags) =
         eval_array_sort_direct_args(name, args, context, scope, values)?;
 
-    let replacement = eval_array_sort_replacement(name, array, flags, values)?;
+    // `ksort`/`krsort` take their `$flags` through the key-sort modes; the value sorts take them as
+    // a single comparison domain (`SORT_NUMERIC`, `SORT_STRING`, `SORT_NATURAL`, ...).
+    let replacement = if flags != 0 && !matches!(name, "ksort" | "krsort") {
+        eval_array_sort_replacement_with_flags(name, array, flags, values)?
+    } else {
+        eval_array_sort_replacement(name, array, flags, values)?
+    };
     let result = values.bool_value(true)?;
     eval_write_direct_ref_target(&target, replacement, context, values, None)?;
     Ok(result)
@@ -520,9 +561,10 @@ fn eval_array_sort_direct_args(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, EvalReferenceTarget, i64), EvalStatus> {
-    if !matches!(name, "ksort" | "krsort") {
+    if !eval_array_sort_takes_flags(name) {
+        // `natsort`, `natcasesort` and `shuffle` take the array alone.
         let (array, target) = eval_array_sort_direct_arg(args, context, scope, values)?;
-        return Ok((array, target, 0));
+        return Ok((array, target, EVAL_SORT_REGULAR));
     }
 
     let mut receiver = None;

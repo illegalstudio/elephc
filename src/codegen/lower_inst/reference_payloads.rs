@@ -55,27 +55,68 @@ pub(super) fn lower_mutation_layout(
 pub(super) fn load_as(
     ctx: &mut FunctionContext<'_>, pointer: &str, payload_ty: &PhpType, result_ty: &PhpType,
 ) -> Result<()> {
-    load_value(ctx, pointer, payload_ty, result_ty, false)
+    load_value(ctx, pointer, payload_ty, result_ty, false, None)
 }
 
+/// `load_as` for a cell whose hidden owner slot (at frame offset `owner`) may already hold an
+/// authenticated, retained owner of this exact cell.
+pub(super) fn load_as_with_owner(
+    ctx: &mut FunctionContext<'_>, pointer: &str, payload_ty: &PhpType, result_ty: &PhpType,
+    owner: Option<usize>,
+) -> Result<()> {
+    load_value(ctx, pointer, payload_ty, result_ty, false, owner)
+}
+
+/// `load_owned_mixed` with the same retained-owner shortcut as `load_as_with_owner`.
+pub(super) fn load_owned_mixed_with_owner(
+    ctx: &mut FunctionContext<'_>, pointer: &str, payload_ty: &PhpType, owner: Option<usize>,
+) -> Result<()> {
+    load_value(ctx, pointer, payload_ty, &PhpType::Mixed, true, owner)
+}
+
+#[cfg(test)]
 /// Takes one independent value copy while keeping the source cell and its aliases unchanged.
 pub(super) fn load_owned_mixed(
     ctx: &mut FunctionContext<'_>, pointer: &str, payload_ty: &PhpType,
 ) -> Result<()> {
-    load_value(ctx, pointer, payload_ty, &PhpType::Mixed, true)
+    load_value(ctx, pointer, payload_ty, &PhpType::Mixed, true, None)
 }
 
 /// Selects canonical or legacy storage before applying the requested value ownership.
 fn load_value(
     ctx: &mut FunctionContext<'_>, pointer: &str, payload_ty: &PhpType,
-    result_ty: &PhpType, owned: bool,
+    result_ty: &PhpType, owned: bool, owner: Option<usize>,
 ) -> Result<()> {
     let raw = ctx.next_label("reference_raw_payload");
     let done = ctx.next_label("reference_payload_done");
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, pointer);
     abi::emit_reg_move(ctx.emitter, result, pointer);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_canonical");
+    if let Some(owner) = owner {
+        // The hidden owner slot holds this exact cell only while the activation retains an
+        // authenticated owner of it, so its identity needs no allocator lookup on each read.
+        let general = ctx.next_label("reference_canonical_general");
+        let canonical_done = ctx.next_label("reference_canonical_done");
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        abi::load_at_offset(ctx.emitter, scratch, owner);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cmp {scratch}, {result}"));   // does the owner slot hold this exact cell?
+                ctx.emitter.instruction(&format!("b.ne {general}"));            // a rebound or unretained cell takes the full lookup
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("cmp {scratch}, {result}"));   // does the owner slot hold this exact cell?
+                ctx.emitter.instruction(&format!("jne {general}"));             // a rebound or unretained cell takes the full lookup
+            }
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_canonical_retained");
+        abi::emit_jump(ctx.emitter, &canonical_done);
+        ctx.emitter.label(&general);
+        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_canonical");
+        ctx.emitter.label(&canonical_done);
+    } else {
+        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_canonical");
+    }
     abi::emit_branch_if_int_result_zero(ctx.emitter, &raw);
     // A parameter declaration validates entry, but callbacks can replace its canonical child.
     // Read that child's actual tag rather than projecting bits through the declaration's ABI.
@@ -140,6 +181,28 @@ function nativeDetachedMutationLayout(string &$text, mixed $replacement): void {
                     function.name == "nativeDetachedMutationLayout").unwrap().clone();
                 function.locals[0].php_type = storage.clone();
                 function.locals[0].ir_type = if storage == PhpType::Str { IrType::Str } else { IrType::Heap(crate::ir::IrHeapKind::Mixed) };
+                // The source assigns a mixed value to a `string &$text`, which the checker now
+                // widens to a boxed cell (`ref_param_widening`), so lowering no longer asks for
+                // the layout probe here. The backend entry stays reachable for headerless cells,
+                // so the query is added by hand on the entry block, after the function's own
+                // instructions, over the parameter's slot.
+                assert!(function.instructions.iter().all(|inst| inst.immediate !=
+                    Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ReferenceCellMutationLayout))),
+                    "{name}: lowering emits no probe here, so the hand-built query is the only one");
+                let entry = function.blocks[0].id;
+                let terminator = function.blocks[0].terminator.take().unwrap();
+                {
+                    let mut builder = crate::ir::Builder::new(&mut function);
+                    builder.position_at_end(entry);
+                    let value = builder.emit(crate::ir::Op::LoadLocal, Vec::new(),
+                        Some(Immediate::LocalSlot(crate::ir::LocalSlotId::from_raw(0))),
+                        IrType::Heap(crate::ir::IrHeapKind::Mixed), PhpType::Mixed,
+                        crate::ir::Ownership::Borrowed).unwrap();
+                    builder.emit(crate::ir::Op::RuntimeCall, vec![value],
+                        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ReferenceCellMutationLayout)),
+                        IrType::I64, PhpType::Int, crate::ir::Ownership::NonHeap);
+                    builder.terminate(terminator);
+                }
                 let (query_index, query) = function.instructions.iter().enumerate().find(|(_, inst)| inst.immediate ==
                     Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ReferenceCellMutationLayout)))
                     .unwrap();
@@ -207,7 +270,7 @@ function nativeDetachedMutationLayout(string &$text, mixed $replacement): void {
     fn canonical_reference_mixed_views_keep_actual_tags_on_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
-            let module = Module::new(target);
+            let module = crate::ir::Module::new(target);
             let mut function = helper_function("canonical_mixed_view", PhpType::Void);
             function.params.clear();
             function.params.push(FunctionParam {
@@ -247,7 +310,7 @@ function nativeDetachedMutationLayout(string &$text, mixed $replacement): void {
     fn owned_reference_value_views_balance_both_layouts_on_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
-            let module = Module::new(target);
+            let module = crate::ir::Module::new(target);
             let function = helper_function("owned_reference_view", PhpType::Void);
             let layout = frame::layout_for_function(&function, target, false, false, false);
             let mut emitter = Emitter::new(target);

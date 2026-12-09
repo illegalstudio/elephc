@@ -15,10 +15,7 @@ use crate::errors::EvalParseError;
 use crate::eval_ir::EvalMagicConst;
 
 /// Converts a scanned numeric literal, rejecting a following identifier or digit.
-pub(super) fn decode_number(text: &str, after: &str) -> Option<TokenKind> {
-    if after.chars().next().is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
-        return None;
-    }
+pub(super) fn decode_number(text: &str) -> Option<TokenKind> {
     let digits = text.replace('_', "");
     let radix = match digits.as_bytes() {
         [b'0', b'x' | b'X', ..] => Some(16),
@@ -57,7 +54,7 @@ pub(super) struct LiteralCursor<'a> {
 
 impl<'a> LiteralCursor<'a> {
     /// Creates a cursor at the start of the literal.
-    fn new(source: &'a str) -> Self {
+    pub(super) fn new(source: &'a str) -> Self {
         Self {
             source,
             pos: 0,
@@ -75,6 +72,11 @@ impl<'a> LiteralCursor<'a> {
             self.bump_char();
         }
         ident
+    }
+
+    /// Returns how many bytes the cursor has consumed.
+    pub(super) fn position(&self) -> usize {
+        self.pos
     }
 
     /// Returns the source tail at the current character boundary.
@@ -160,8 +162,10 @@ pub(super) fn eval_operator(source: &[u8]) -> Option<(TokenKind, usize)> {
 }
 
 /// Returns true for the first character of a PHP variable/function identifier.
+///
+/// PHP labels admit every byte from 0x80 up, so a non-ASCII letter and a binary marker both start one.
 pub(super) fn is_ident_start(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphabetic()
+    ch == '_' || ch.is_ascii_alphabetic() || !ch.is_ascii()
 }
 
 /// Returns true for subsequent characters in a PHP variable/function identifier.

@@ -16,9 +16,9 @@ use crate::codegen_support::platform::Arch;
 ///
 /// Dispatches on the unboxed runtime tag to apply PHP scalar truthiness rules:
 /// integers (zero/nonzero), strings (empty/"0"/non-empty), floats (zero/nonzero),
-/// bools (direct), indexed/associative arrays (empty/non-empty), and objects,
-/// resources, and closure descriptors (always true). Null/unsupported tags are falsy.
-/// Calls `__rt_mixed_unbox` to unbox the input pointer without changing ownership.
+/// bools (direct), indexed/associative arrays (empty/non-empty), objects, resources and callable
+/// descriptors (always true -- a closure is an object), and null/unsupported (falsy). Calls
+/// `__rt_mixed_unbox` to unbox the input pointer without changing ownership.
 ///
 /// ABI: ARM64, input boxed mixed pointer in `x0`, result boolean in `x0`.
 /// ABI: x86_64, input boxed mixed pointer in `rax`, result boolean in `rax`. The input
@@ -37,7 +37,7 @@ pub fn emit_mixed_cast_bool(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #32");                                     // allocate a small stack frame for nested helper calls
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the helper stack frame
-    emitter.instruction("bl __rt_mixed_unbox");                                 // x0=tag, x1=value_lo, x2=value_hi for the boxed payload
+    emitter.instruction("bl __rt_mixed_unbox_lenient");                         // x0=tag, x1=value_lo, x2=value_hi; a boxed buffer reports tag 15
     emitter.instruction("cmp x0, #0");                                          // does the mixed payload hold an int?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_int");                  // ints use zero/nonzero truthiness
     emitter.instruction("cmp x0, #1");                                          // does the mixed payload hold a string?
@@ -54,8 +54,12 @@ pub fn emit_mixed_cast_bool(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // objects are always truthy in PHP (reuse the always-true path)
     emitter.instruction("cmp x0, #9");                                          // does the mixed payload hold a resource?
     emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // resources are always truthy
-    emitter.instruction("cmp x0, #10");                                         // does the mixed payload hold a closure descriptor?
-    emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // closures are always truthy PHP objects
+    emitter.instruction("cmp x0, #10");                                         // does the mixed payload hold a callable descriptor?
+    emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // a closure is an object, always truthy
+    emitter.instruction("cmp x0, #15");                                         // a boxed buffer handle is truthy, like a typed buffer
+    emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // explicit, not an unsupported-tag fall
+    emitter.instruction("cmp x0, #16");                                         // so is a reference to a packed record
+    emitter.instruction("b.eq __rt_mixed_cast_bool_from_resource");             // explicit, not an unsupported-tag fall
     emitter.instruction("mov x0, #0");                                          // null and unsupported payloads are falsy for now
     emitter.instruction("b __rt_mixed_cast_bool_done");                         // return the normalized boolean result
 
@@ -122,7 +126,7 @@ fn emit_mixed_cast_bool_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // save the caller frame pointer before this helper allocates its own frame
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame pointer for the helper body
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned temporary slot so nested helper calls keep the SysV stack aligned
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");                          // return the mixed runtime tag in rax and payload words in rdi/rdx for the boxed value
+    abi::emit_call_label(emitter, "__rt_mixed_unbox_lenient");                  // return the mixed runtime tag in rax and payload words in rdi/rdx; a boxed buffer reports tag 15
     emitter.instruction("cmp rax, 0");                                          // does the mixed payload hold an int?
     emitter.instruction("je __rt_mixed_cast_bool_from_int_linux_x86_64");       // ints use zero/nonzero truthiness
     emitter.instruction("cmp rax, 1");                                          // does the mixed payload hold a string?
@@ -139,8 +143,12 @@ fn emit_mixed_cast_bool_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // objects are always truthy in PHP (reuse the always-true path)
     emitter.instruction("cmp rax, 9");                                          // does the mixed payload hold a resource?
     emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // resources are always truthy
-    emitter.instruction("cmp rax, 10");                                         // does the mixed payload hold a closure descriptor?
-    emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // closures are always truthy PHP objects
+    emitter.instruction("cmp rax, 10");                                         // does the mixed payload hold a callable descriptor?
+    emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // a closure is an object, always truthy
+    emitter.instruction("cmp rax, 15");                                         // a boxed buffer handle is truthy, like a typed buffer
+    emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // explicit, not an unsupported-tag fall
+    emitter.instruction("cmp rax, 16");                                         // so is a reference to a packed record
+    emitter.instruction("je __rt_mixed_cast_bool_from_resource_linux_x86_64");  // explicit, not an unsupported-tag fall
     emitter.instruction("mov rax, 0");                                          // null and unsupported payloads are falsy for now
     emitter.instruction("jmp __rt_mixed_cast_bool_done_linux_x86_64");          // return the normalized boolean result
 

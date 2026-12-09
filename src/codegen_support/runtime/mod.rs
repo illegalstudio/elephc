@@ -11,19 +11,20 @@
 
 mod arrays;
 pub(crate) use arrays::emit_native_frame_owners;
+pub(crate) use arrays::{emit_numeric_site_entry, numeric_site_table_seed};
 /// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
 pub(crate) use arrays::{
     SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
     SET_VALUES_IGNORED,
 };
 mod buffers;
-mod callables;
+pub(crate) mod callables;
 /// PHP loose-equality (`==`) walkers for boxed Mixed values, arrays, and objects.
 mod compare;
 /// `ext/curl` easy-handle runtime helpers (`__rt_curl_*`) over the `elephc_curl` bridge.
 mod curl;
 pub(crate) mod data;
-mod diagnostics;
+pub(crate) mod diagnostics;
 mod filter_regex;
 mod error_handlers;
 mod handler_state;
@@ -39,6 +40,7 @@ mod fibers;
 /// Runtime helpers for generator state management (yield, resume, stack frames).
 pub(crate) mod generators;
 mod io;
+pub(crate) use io::emit_realpath_cache_invalidate;
 /// The shared PHP `float`→`int` conversion (`__rt_php_float_to_int`).
 mod numeric;
 mod objects;
@@ -51,6 +53,7 @@ mod resource_ids;
 mod resource_inventory;
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
+mod typed_static_coerce;
 pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
@@ -61,6 +64,8 @@ pub(crate) mod spl;
 /// emitted runtime and fails when a `call` would hand its callee a misaligned stack.
 #[cfg(test)]
 mod sysv_call_alignment;
+#[cfg(test)]
+mod rax_convention_tests;
 mod strings;
 pub(crate) use strings::concat_scratch::scratch_capacity as concat_scratch_capacity;
 /// The separator `http_build_query()` uses when the call passes none.
@@ -73,10 +78,15 @@ mod system;
 pub(crate) use system::GETOPT_REST_INDEX;
 #[cfg(test)]
 mod hosted_fatals;
+pub(crate) use system::PCNTL_PENDING_FLAG_SLOT;
 /// zval pack/unpack bridge helpers (elephc values ↔ PHP zval structs).
 mod zval;
 
-pub(crate) use data::emit_runtime_data_fixed;
+pub(crate) use data::{
+    emit_class_methods_registry_data, emit_class_registry_data, emit_interface_registry_data,
+    emit_class_relation_registry_data, emit_const_registry_data,
+    emit_member_exists_registry_data, emit_runtime_data_fixed,
+};
 
 /// Returns the `(C entry point, runtime slot)` pairs the `elephc_curl` bridge is reached
 /// through, so the publisher in `crate::codegen_support::curl` and the `__rt_curl_*`
@@ -91,6 +101,7 @@ pub(crate) use exceptions::UNCAUGHT_EXIT_STATUS;
 pub(crate) use exceptions::emit_creation_line_load;
 /// Invokes unary cleanup while accumulating destructor exceptions in the caller's frame slot.
 pub(crate) use exceptions::emit_guarded_cleanup_call;
+pub(crate) use exceptions::RELEASE_SLOT_KINDS;
 /// The PHP object-handle pool: binding a handle at allocation and reading one back.
 /// Every object-allocation site in codegen calls `emit_acquire_object_handle`.
 pub(crate) use objects::{
@@ -108,13 +119,18 @@ pub(crate) use data::{
 };
 /// Emit fixed runtime data section (symbols, constants, type metadata).
 pub(crate) use data::emit_runtime_data_user;
-pub(crate) use data::{is_user_filter_contract_method, is_user_wrapper_contract_method};
+pub(crate) use data::{
+    is_user_filter_contract_method, is_user_wrapper_contract_method, user_wrapper_contract_param_type,
+};
 /// Emit user-program-specific runtime data section.
 pub(crate) use emitters::emit_runtime;
 /// The PHP 8.5 NAN-to-bool coercion probe, reached from `src/codegen/lower_inst` float
 /// truthiness lowering as well as from the boxed-Mixed runtime helpers.
 pub(crate) use arrays::{
-    emit_nan_bool_coercion_probe, emit_nan_string_coercion_probe, nan_bool_coercion_warning_enabled,
+    emit_nan_bool_coercion_probe_call,
+    emit_nan_bool_coercion_probe_guard, emit_nan_string_coercion_probe,
+    emit_nan_string_coercion_probe_call, emit_nan_string_coercion_probe_guard,
+    nan_bool_coercion_warning_enabled,
 };
 /// The `__rt_hash_map` callback result-kind selector, chosen by the `array_map()` lowering.
 pub(crate) use arrays::HashMapResultKind;
@@ -136,11 +152,11 @@ pub(crate) use system::emit_startup_locale_call;
 pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
 /// Emit full runtime helpers (orchestrates all runtime sections).
 pub(crate) use fibers::{
-    FIBER_CALLABLE_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
+    FIBER_CALLABLE_OFFSET, FIBER_OBJECT_SIZE, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
     FIBER_STACK_SIZE_OFFSET, FIBER_START_ARGS_MAX, FIBER_START_ARGS_OFFSET,
     FIBER_START_ARG_COUNT_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_RUNNING,
     FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED, FIBER_TRANSFER_VALUE_OFFSET,
-    FIBER_USER_ARG_MAX_OFFSET,
+    FIBER_USER_ARG_MAX_OFFSET, GENERATOR_START_ARGS_MAX, generator_start_arg_offset,
 };
 
 pub(crate) use exceptions::guards as exception_guards;

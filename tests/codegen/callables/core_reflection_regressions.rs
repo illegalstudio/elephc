@@ -31,6 +31,7 @@ echo TernaryReflectedA::$value, ':', TernaryReflectedB::$value;
 /// Invalid class-introspection arguments remain catchable through opaque eval, CUF, CUFA, and FCC.
 #[test]
 fn test_core_eval_class_introspection_type_errors_are_catchable() {
+    let _eval = with_eval();
     let methods_error = "get_class_methods(): Argument #1 ($object_or_class) must be an object or a valid class name, string given";
     let vars_error = "get_class_vars(): Argument #1 ($class) must be a valid class name, MissingReviewClass given";
     let mut body = "$methods = get_class_methods(...); $vars = get_class_vars(...);".to_string();
@@ -87,6 +88,7 @@ echo implode(",", $third), "|", implode(",", $first), "|",
 /// Both reflection setters retain fresh values beyond source-argument cleanup and same-cell writes.
 #[test]
 fn test_core_eval_reflection_static_setters_keep_assigned_values_alive() {
+    let _eval = with_eval();
     let source = r#"<?php
 $source = 'class RetainedReflectionStatic { public static $value = null; }
 $class = new ReflectionClass("RetainedReflectionStatic");
@@ -108,6 +110,7 @@ eval($source);
 /// Standalone traits emit instance defaults before static defaults on direct and callable paths.
 #[test]
 fn test_core_class_vars_trait_static_first_order_matches_eval() {
+    let _eval = with_eval();
     let body = r#"
 trait StaticFirstTrait {
     public static int $s = 1;
@@ -133,6 +136,7 @@ echo call_user_func("get_class_vars", StaticFirstTrait::class) === $direct ? "C"
 /// Eval subclasses retain native defaults, child overrides, visibility, and instance/static order.
 #[test]
 fn test_core_class_vars_eval_subclass_includes_native_parent_defaults() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeVarsAncestor {
     public int $base = 1;
@@ -167,6 +171,7 @@ eval($source);
 /// Pure eval inheritance uses the same declaration order as AOT without sorting away differences.
 #[test]
 fn test_core_class_vars_eval_defaults_preserve_inheritance_order() {
+    let _eval = with_eval();
     let body = r#"
 class OrderedVarsParent { public static int $s = 9; public int $first = 1; public int $shared = 2; }
 class OrderedVarsChild extends OrderedVarsParent { public int $shared = 3; public int $last = 4; }

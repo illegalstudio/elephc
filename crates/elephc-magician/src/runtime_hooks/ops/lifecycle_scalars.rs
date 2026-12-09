@@ -82,6 +82,12 @@ macro_rules! impl_lifecycle_scalar_ops {
         Ok(())
     }
 
+    /// Copies one boxed Mixed PHP value through the generated runtime wrapper.
+    fn copy_value(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
+        let out = Self::handle(unsafe { __elephc_eval_value_copy(value.as_ptr()) });
+        out
+    }
+
     /// Reads the generated-runtime automatic collection flag.
     fn gc_enabled(&mut self) -> Result<bool, EvalStatus> {
         Ok(unsafe { __elephc_eval_gc_enabled() } != 0)
@@ -108,6 +114,14 @@ macro_rules! impl_lifecycle_scalar_ops {
         Ok(RuntimeCellHandle::from_raw(unsafe {
             __elephc_eval_value_retain(value.as_ptr())
         }))
+    }
+
+    /// Binds the class-scope-sensitive hooks to a foreign closure's owner context for its call.
+    fn rebind_context(
+        &mut self,
+        context: *const crate::abi::ElephcEvalContext,
+    ) -> *const crate::abi::ElephcEvalContext {
+        std::mem::replace(&mut self.context, context)
     }
 
     /// Attaches retained receiver cells to the native object's GC graph and final-release callback.
@@ -143,17 +157,12 @@ macro_rules! impl_lifecycle_scalar_ops {
         if previous.is_null() { self.null() } else { Self::handle(previous) }
     }
 
-    /// Detaches a reference before returning an ordinary PHP value copy.
-    fn copy_value(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_copy(value.as_ptr()) })
-    }
 
     /// Emits one PHP warning through the generated runtime diagnostic helper.
     fn warning(&mut self, message: &str) -> Result<(), EvalStatus> {
-        // Magician submits complete diagnostics, unlike native fragment producers. php's
-        // display copy carries the level prefix, and the native producers add it themselves;
-        // submitting a message without one gets it here so every eval warning renders exactly
-        // like its native counterpart.
+        // The dispatcher classifies a diagnostic by its severity word and strips it for a
+        // handler's `$message`. Most interpreter sites pass the bare text ("Undefined variable
+        // $x"), which matched no category and printed without the `Warning: ` php shows.
         let message = if [
             "Warning: ",
             "Notice: ",
@@ -161,18 +170,21 @@ macro_rules! impl_lifecycle_scalar_ops {
             "Strict Standards: ",
             "Fatal error: ",
         ]
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
+            .iter()
+            .any(|prefix| message.starts_with(prefix))
         {
-            message.to_string()
+            std::borrow::Cow::Borrowed(message)
         } else {
-            format!("Warning: {message}")
+            std::borrow::Cow::Owned(format!("Warning: {message}"))
         };
-        let terminated;
-        let message = if message.ends_with('\n') { message.as_str() } else {
-            terminated = format!("{message}\n");
-            &terminated
+        // Magician submits complete diagnostics, unlike native fragment producers.
+        let message = if message.ends_with('\n') { message } else {
+            std::borrow::Cow::Owned(format!("{message}\n"))
         };
+        // Name the eval'd code's own location, not the compiled caller's last published one.
+        if let Some(context) = unsafe { self.context.as_ref() } {
+            crate::runtime_hooks::publish_diagnostic_site(context);
+        }
         unsafe {
             __elephc_eval_warning(message.as_ptr(), message.len() as u64);
         }
@@ -214,6 +226,11 @@ macro_rules! impl_lifecycle_scalar_ops {
         Self::handle(unsafe { __elephc_eval_value_null() })
     }
 
+    /// Boxes the running `Fiber` (or null) through the generated runtime wrapper.
+    fn fiber_current(&mut self) -> Result<RuntimeCellHandle, EvalStatus> {
+        Self::handle(unsafe { __elephc_eval_value_fiber_current() })
+    }
+
     /// Creates a boxed bool Mixed cell through the generated runtime wrapper.
     fn bool_value(&mut self, value: bool) -> Result<RuntimeCellHandle, EvalStatus> {
         Self::handle(unsafe { __elephc_eval_value_bool(u64::from(value)) })
@@ -226,17 +243,23 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Creates a boxed resource Mixed cell through the generated runtime wrapper.
     fn resource(&mut self, value: i64) -> Result<RuntimeCellHandle, EvalStatus> {
-        let resource = Self::handle(unsafe { __elephc_eval_value_resource(value) })?;
-        if let Some(context) = unsafe { self.context.as_ref() } {
-            let subtype = match context.stream_resources().resource_type(value) {
-                Some("stream-context") => Some(10),
-                Some("stream filter") => Some(9),
-                Some("Unknown") => Some(-1),
-                _ => None,
-            };
-            if let Some(subtype) = subtype {
-                unsafe { __elephc_eval_resource_state(resource.as_ptr(), subtype); }
-            }
+        let kind = if value == crate::stream_resources::EVAL_DEFAULT_CONTEXT_PAYLOAD {
+            Some("stream-context")
+        } else {
+            unsafe { self.context.as_ref() }
+                .and_then(|context| context.stream_resources().resource_type(value))
+        };
+        let binds_default_context = i64::from(kind != Some("stream-context"));
+        let resource =
+            Self::handle(unsafe { __elephc_eval_value_resource(value, binds_default_context) })?;
+        let subtype = match kind {
+            Some("stream-context") => Some(10),
+            Some("stream filter") => Some(9),
+            Some("Unknown") => Some(-1),
+            _ => None,
+        };
+        if let Some(subtype) = subtype {
+            unsafe { __elephc_eval_resource_state(resource.as_ptr(), subtype); }
         }
         Ok(resource)
     }
@@ -288,6 +311,16 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Casts a boxed Mixed cell to a boxed string Mixed cell through the generated runtime wrapper.
     fn cast_string(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
+        // A float is the one value whose string conversion can warn (`NAN`): the warning names
+        // the eval'd code's own location, as the interpreter's other diagnostics do. The tag
+        // read is one bridge call; the site is published only for a float.
+        if unsafe { __elephc_eval_value_type_tag(value.as_ptr()) }
+            == crate::interpreter::EVAL_TAG_FLOAT
+        {
+            if let Some(context) = unsafe { self.context.as_ref() } {
+                crate::runtime_hooks::publish_diagnostic_site(context);
+            }
+        }
         Self::handle(unsafe { __elephc_eval_value_cast_string(value.as_ptr()) })
     }
 

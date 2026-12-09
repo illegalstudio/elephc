@@ -13,7 +13,10 @@
 use super::keywords::{
     cast_id, is_label, is_label_start, is_whitespace, keyword_id,
 };
-use super::lexeme::{compiler_trivia_len, php_trivia, runtime_trivia, Trivia};
+use super::lexeme::{
+    compiler_inline_trivia_len, compiler_trivia_len, opens_doc_comment, php_trivia, runtime_trivia,
+    Trivia,
+};
 use super::numbers::{numeric_prefix, scan_number, Number, NumberKind, NumberProfile};
 use super::strings::{
     braced_interpolation, heredoc_closing, heredoc_opening, quoted_len, BracedInterpolation,
@@ -130,6 +133,12 @@ pub(crate) enum CompilerLexeme {
     Heredoc,
     Operator(Operator),
     Byte(u8),
+    /// The `<?=` short echo tag.
+    EchoTag,
+    /// A `<?php` tag that re-enters PHP mode after inline HTML.
+    ReopenTag,
+    /// A `/** ... */` doc comment the compiler keeps as declaration metadata.
+    DocComment,
 }
 
 /// Receives lexemes on the compiler path without allocating a second token stream.
@@ -483,6 +492,10 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
 
     /// Scans inline HTML up to the next open tag, emitting one coalesced T_INLINE_HTML.
     fn scan_inline_html(&mut self) {
+        if C::ACTIVE {
+            self.scan_inline_html_compiler();
+            return;
+        }
         let start = self.i;
         let mut probe = self.i;
         let mut tag = None;
@@ -552,6 +565,35 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
         self.mode = Mode::Php;
     }
 
+    /// Streams the literal text up to the next opening tag to the compiler, then the tag itself.
+    ///
+    /// The projection turns the text into an `echo`, so the parser, the checker and every backend
+    /// keep seeing ordinary PHP. `<?=` re-enters through a short echo tag.
+    fn scan_inline_html_compiler(&mut self) {
+        let rest = &self.source[self.i..];
+        let php = find(rest, b"<?php");
+        let echo = find(rest, b"<?=");
+        let tag = match (php, echo) {
+            (Some(php), Some(echo)) => Some((php.min(echo), echo < php)),
+            (Some(php), None) => Some((php, false)),
+            (None, Some(echo)) => Some((echo, true)),
+            (None, None) => None,
+        };
+        let Some((offset, is_echo)) = tag else {
+            self.emit_compiler(CompilerLexeme::InlineHtml, self.source.len());
+            return;
+        };
+        if offset > 0 {
+            self.emit_compiler(CompilerLexeme::InlineHtml, self.i + offset);
+        }
+        if is_echo {
+            self.emit_compiler(CompilerLexeme::EchoTag, self.i + 3);
+        } else {
+            self.emit_compiler(CompilerLexeme::ReopenTag, self.i + 5);
+        }
+        self.mode = Mode::Php;
+    }
+
     /// Emits trivia for the public tokenizer or runtime without clearing member-name context.
     fn scan_php_trivia(&mut self) -> bool {
         let trivia_at = if self.runtime { runtime_trivia } else { php_trivia };
@@ -587,7 +629,11 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
     fn scan_php(&mut self) {
         if C::ACTIVE {
             let tail = &self.source[self.i..];
-            let trivia = compiler_trivia_len(tail);
+            // TOKEN_PARSE validation sees the source as PHP's tokenizer does; a compile keeps doc
+            // comments, ends line comments at `?>` and turns inline HTML into output. An .lfc source has
+            // no tags, so its comments keep `?>` as text.
+            let inline_aware = self.number_profile != NumberProfile::Validation && !self.forbid_tags;
+            let trivia = if inline_aware { compiler_inline_trivia_len(tail) } else { compiler_trivia_len(tail) };
             if trivia != 0 {
                 self.i += trivia;
                 return;
@@ -595,6 +641,26 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             if self.forbid_tags && (tail.starts_with(b"<?php") || tail.starts_with(b"?>")) {
                 self.emit_compiler(CompilerLexeme::ForbiddenTag, self.i);
                 return;
+            }
+            if inline_aware {
+                if opens_doc_comment(tail) {
+                    // An unterminated docblock runs to the end of the file.
+                    let end = find(&tail[3..], b"*/").map_or(self.source.len(), |at| self.i + 3 + at + 2);
+                    self.emit_compiler(CompilerLexeme::DocComment, end);
+                    return;
+                }
+                if tail.starts_with(b"?>") {
+                    // PHP eats exactly one newline directly after the closing tag.
+                    let mut end = self.i + 2;
+                    if self.source.get(end) == Some(&b'\r') && self.source.get(end + 1) == Some(&b'\n') {
+                        end += 2;
+                    } else if self.source.get(end).is_some_and(|byte| matches!(byte, b'\n' | b'\r')) {
+                        end += 1;
+                    }
+                    self.emit_compiler(CompilerLexeme::CloseTag, end);
+                    self.mode = Mode::InlineHtml;
+                    return;
+                }
             }
         } else if self.scan_php_trivia() {
             return;
@@ -686,7 +752,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             }
             return;
         }
-        if !C::ACTIVE && !self.runtime && matches!(c, b'b' | b'B')
+        if !C::ACTIVE && matches!(c, b'b' | b'B')
             && self
                 .source
                 .get(self.i + 1)
@@ -709,11 +775,11 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             return;
         }
 
-        if !C::ACTIVE && !self.runtime && matches!(c, b'b' | b'B') && self.source.get(self.i + 1..self.i + 4) == Some(b"<<<") {
+        if !C::ACTIVE && matches!(c, b'b' | b'B') && self.source.get(self.i + 1..self.i + 4) == Some(b"<<<") {
             self.scan_heredoc_open_at(self.i, self.i + 1);
             return;
         }
-        if !self.runtime && c == b'<' && self.source.get(self.i + 1..self.i + 3) == Some(b"<<") {
+        if c == b'<' && self.source.get(self.i + 1..self.i + 3) == Some(b"<<") {
             if C::ACTIVE {
                 self.emit_compiler(CompilerLexeme::Heredoc, self.i + 3);
             } else {
@@ -783,14 +849,24 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
 
     /// Identifies the first byte of a name in the active source profile.
     fn name_start(&self, byte: u8) -> bool {
-        is_label_start(byte) && (!self.runtime || byte.is_ascii())
+        is_label_start(byte)
     }
 
     /// Returns the length of a name segment in the active source profile.
     fn name_len(&self, start: usize) -> usize {
         let source = &self.source[start..];
         if self.runtime {
-            source.iter().take_while(|&&byte| byte == b'_' || byte.is_ascii_alphanumeric()).count()
+            // The runtime reads a no-break space (C2 A0) as the whitespace the eval grammar
+            // always treated it as, so a name ends before it.
+            let mut len = 0;
+            while let Some(&byte) = source.get(len) {
+                let name_byte = byte == b'_' || byte.is_ascii_alphanumeric() || byte >= 0x80;
+                if !name_byte || source[len..].starts_with(&[0xC2, 0xA0]) {
+                    break;
+                }
+                len += 1;
+            }
+            len
         } else {
             identifier_len(source)
         }
@@ -1500,8 +1576,24 @@ pub(crate) fn scan_compiler<C: CompilerOutput>(
     let number_profile = if validation { NumberProfile::Validation } else { NumberProfile::Compiler };
     let mut lexer = Lexer { mode: Mode::Php, forbid_tags, number_profile, ..Lexer::new(source, compiler) };
     if requires_open_tag {
-        lexer.i = compiler_trivia_len(source);
+        let inline_aware = !validation;
+        lexer.i = if inline_aware { compiler_inline_trivia_len(source) } else { compiler_trivia_len(source) };
         if !source[lexer.i..].starts_with(b"<?php") {
+            if inline_aware && source[lexer.i..].starts_with(b"<?=") {
+                lexer.emit_compiler(CompilerLexeme::OpenTag, lexer.i);
+                lexer.emit_compiler(CompilerLexeme::EchoTag, lexer.i + 3);
+                lexer.run();
+                return lexer.compiler;
+            }
+            if inline_aware && (find(source, b"<?php").is_some() || find(source, b"<?=").is_some()) {
+                // Text before the first opening tag is output, exactly like the text after a
+                // closing tag: the scan restarts from byte 0 so it is echoed verbatim.
+                lexer.i = 0;
+                lexer.emit_compiler(CompilerLexeme::OpenTag, 0);
+                lexer.mode = Mode::InlineHtml;
+                lexer.run();
+                return lexer.compiler;
+            }
             lexer.emit_compiler(CompilerLexeme::MissingOpenTag, lexer.i);
             return lexer.compiler;
         }

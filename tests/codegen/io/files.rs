@@ -39,7 +39,7 @@ echo "after";
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "after");
     assert!(
-        out.stderr.contains("Warning: file_get_contents()"),
+        out.stderr.contains("Warning: file_get_contents(missing.txt): Failed to open stream: No such file or directory"),
         "expected runtime warning, got stderr={}",
         out.stderr
     );
@@ -498,57 +498,19 @@ string(3) "EFG"
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies a literal local path still refuses a non-null `$context` instead of silently
-/// dropping its options; only a literal `zip://` user-wrapper path accepts one.
+/// A stream context on a plain file changes nothing: php opens the file and returns its bytes.
 #[test]
-fn test_file_get_contents_rejects_local_stream_context() {
-    let error = compile_source_expect_backend_error(
-        r#"<?php
-file_put_contents("x.txt", "ABC");
-$context = stream_context_create([]);
-echo file_get_contents("x.txt", false, $context);
-"#,
-    );
-    assert!(
-        error.contains("file_get_contents() $context argument"),
-        "expected a diagnostic naming $context, got: {error}"
-    );
-}
-
-/// Verifies built-in remote readers still refuse a non-null context rather than silently
-/// dropping its options; user-space wrapper reads take the dedicated context path instead.
-#[test]
-fn test_file_get_contents_rejects_builtin_remote_stream_context() {
-    let error = compile_source_expect_backend_error(
+fn test_file_get_contents_reads_a_plain_file_through_a_stream_context() {
+    let out = compile_and_run(
         r#"<?php
 $context = stream_context_create([]);
-echo file_get_contents("http://example.com", false, $context);
-"#,
-    );
-    assert!(
-        error.contains("file_get_contents() $context argument"),
-        "expected a diagnostic naming $context, got: {error}"
-    );
-}
-
-/// Verifies a dynamic path still refuses a non-null `$context`.
-///
-/// Only a literal `zip://` prefix proves the read goes through the user-space wrapper that
-/// consumes the announced context. A dynamic path may resolve to a built-in HTTP reader that
-/// ignores it, so accepting the context would silently drop the caller's options.
-#[test]
-fn test_file_get_contents_rejects_dynamic_path_stream_context() {
-    let error = compile_source_expect_backend_error(
-        r#"<?php
-$path = "http://example.com";
-$context = stream_context_create([]);
+$path = tempnam(sys_get_temp_dir(), "elephc_ctx");
+file_put_contents($path, "ABC");
 echo file_get_contents($path, false, $context);
+unlink($path);
 "#,
     );
-    assert!(
-        error.contains("file_get_contents() $context argument"),
-        "expected a diagnostic naming $context, got: {error}"
-    );
+    assert_eq!(out, "ABC");
 }
 
 /// Verifies the 1-argument form is unchanged: a literal `null` context and an omitted one both
@@ -564,4 +526,44 @@ echo "after";
     );
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "bool(false)\nbool(false)\nafter");
+}
+
+/// Verifies `file_put_contents()` honours `FILE_APPEND` and `LOCK_EX` (a literal and a runtime
+/// flags value), writes an array's values concatenated, and answers `false` — not a byte count or
+/// a sentinel — when the file cannot be opened.
+#[test]
+fn test_file_put_contents_flags_array_data_and_failure() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(file_put_contents("flags.txt", "ab", LOCK_EX));
+var_dump(file_put_contents("flags.txt", "cd", FILE_APPEND | LOCK_EX));
+$append = $argc > 5 ? 0 : FILE_APPEND;
+var_dump(file_put_contents("flags.txt", ["x", "y", 3], $append));
+echo file_get_contents("flags.txt"), "\n";
+var_dump(file_put_contents("flags.txt", "new"));
+echo file_get_contents("flags.txt"), "\n";
+var_dump(@file_put_contents("missing-dir/x.txt", "zz", LOCK_EX));
+var_dump(false === @file_put_contents("missing-dir/x.txt", "zz"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(2)\nint(2)\nint(3)\nabcdxy3\nint(3)\nnew\nbool(false)\nbool(true)\n"
+    );
+}
+
+/// Verifies interpreted `file_put_contents()` accepts `$flags` and `$context` (Symfony's
+/// `SodiumVault` writes with `LOCK_EX`), appends, and joins array data.
+#[test]
+fn test_eval_file_put_contents_flags_and_context() {
+    let out = compile_and_run(
+        r#"<?php
+eval('var_dump(file_put_contents("eval-flags.txt", "ef", LOCK_EX));
+var_dump(file_put_contents("eval-flags.txt", "gh", FILE_APPEND | LOCK_EX, null));
+var_dump(file_put_contents("eval-flags.txt", ["x", "y", 3], FILE_APPEND));
+var_dump(@file_put_contents("missing-dir/x.txt", "zz"));
+echo file_get_contents("eval-flags.txt");');
+"#,
+    );
+    assert_eq!(out, "int(2)\nint(2)\nint(3)\nbool(false)\nefghxy3");
 }

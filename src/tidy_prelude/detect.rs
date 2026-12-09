@@ -567,6 +567,11 @@ fn expr_refs_tidy(expr: &Expr) -> bool {
         // tidy detection runs, so it should never reach here. Recurse into the path
         // expression defensively to keep detection exhaustive and correct.
         ExprKind::IncludeValue { path, .. } => expr_refs_tidy(path),
+        ExprKind::ArrayReference(inner) => expr_refs_tidy(inner),
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            receiver_refs_tidy(receiver) || expr_refs_tidy(property)
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => expr_refs_tidy(receiver),
     }
 }
 
@@ -583,6 +588,7 @@ fn stmt_refs_tidy(stmt: &Stmt) -> bool {
         | StmtKind::Continue(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
+        | StmtKind::ClassLikeActivate { .. }
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }
         | StmtKind::FunctionVariantMark { .. }
@@ -600,6 +606,27 @@ fn stmt_refs_tidy(stmt: &Stmt) -> bool {
             .iter()
             .any(|item| name_is_tidy_class(&item.name) || name_is_tidy_function(&item.name)),
 
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            expr_refs_tidy(object) || expr_refs_tidy(source)
+        }
+        StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            index,
+            source,
+            ..
+        } => receiver_refs_tidy(receiver) || expr_refs_tidy(index) || expr_refs_tidy(source),
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property,
+            index,
+            value,
+            ..
+        } => {
+            receiver_refs_tidy(receiver)
+                || expr_refs_tidy(property)
+                || index.as_ref().is_some_and(expr_refs_tidy)
+                || expr_refs_tidy(value)
+        }
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             expr_refs_tidy(expr)
         }

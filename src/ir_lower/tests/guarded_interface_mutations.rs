@@ -129,7 +129,9 @@ try { locked_static(); } catch (Error $error) { echo "locked"; }
             ("clear_static_holder", Op::LoadStaticProperty),
         ] {
             let function = module.functions.iter().find(|function| function.name == name).unwrap();
-            let unset = function.instructions.iter().find(|inst| inst.op == Op::PropUnset).unwrap();
+            let unset = function.instructions.iter().find(|inst| inst.op == Op::PropUnset)
+                .unwrap_or_else(|| panic!("{target}: {name}: no PropUnset in {:?}",
+                    function.instructions.iter().map(|inst| inst.op).collect::<Vec<_>>()));
             let receiver = function.value(unset.operands[0]).unwrap();
             assert_eq!(receiver.php_type, PhpType::Object("Label".into()), "{target}: {name}");
             let view = function.instructions.iter().find(|inst| inst.result == Some(unset.operands[0])).unwrap();
@@ -148,12 +150,45 @@ try { locked_static(); } catch (Error $error) { echo "locked"; }
             ("write_static_dynamic", Op::DynamicPropSet),
         ] {
             let function = module.functions.iter().find(|function| function.name == name).unwrap();
-            let write = function.instructions.iter().find(|inst| inst.op == op).unwrap();
-            let receiver = function.value(write.operands[0]).unwrap();
-            assert_eq!(receiver.php_type, PhpType::Mixed, "{target}: {name}");
-            let boxed = function.instructions.iter().find(|inst| inst.result == Some(write.operands[0])).unwrap();
+            // A runtime-name write stays the instruction at the site, on the boxed `Root` view.
+            if let Some(write) = function.instructions.iter().find(|inst| inst.op == op) {
+                let receiver = function.value(write.operands[0]).unwrap();
+                assert_eq!(receiver.php_type, PhpType::Mixed, "{target}: {name}");
+                let boxed = function.instructions.iter()
+                    .find(|inst| inst.result == Some(write.operands[0])).unwrap();
+                assert_eq!(boxed.op, Op::MixedBox, "{target}: {name}: delayed runtime view");
+                assert_eq!(function.value(boxed.operands[0]).unwrap().php_type, PhpType::Object("Root".into()));
+                continue;
+            }
+            // A named write goes through the shared erased-write helper
+            // (`__eir_erased_write@<form>...@<property>`): the site boxes the `Root` view and calls
+            // the helper with it as the first operand, and the helper's body holds the one write
+            // instruction on a `Mixed` receiver parameter. The site writes no property itself,
+            // which would be a receiver retyped to `Label`.
+            let call = function.instructions.iter().find(|inst| super::is_erased_write_call(&module, inst))
+                .unwrap_or_else(|| panic!("{target}: {name}: no erased-write helper call"));
+            let mut receiver_value = call.operands[0];
+            if let Some(borrow) = function.instructions.iter()
+                .find(|inst| inst.result == Some(receiver_value) && inst.op == Op::Borrow)
+            {
+                receiver_value = borrow.operands[0];
+            }
+            let boxed = function.instructions.iter().find(|inst| inst.result == Some(receiver_value)).unwrap();
             assert_eq!(boxed.op, Op::MixedBox, "{target}: {name}: delayed runtime view");
             assert_eq!(function.value(boxed.operands[0]).unwrap().php_type, PhpType::Object("Root".into()));
+            let helper_name = match call.immediate {
+                Some(crate::ir::Immediate::Data(id)) => module.data.function_names[id.as_raw() as usize].as_str(),
+                _ => panic!("{target}: {name}: the helper call names no function"),
+            };
+            let helper = module.functions.iter().find(|candidate| candidate.name == helper_name).unwrap();
+            assert_eq!(helper.params[0].php_type, PhpType::Mixed, "{target}: {name}: helper receiver parameter");
+            // The helper writes through the runtime-name ladder (`dynamic_prop_set v0 "value" v1`, on its
+            // boxed receiver parameter) whichever form the site spelled, behind a null check that
+            // throws php's Error: measured in the helper's EIR.
+            let write = helper.instructions.iter().find(|inst| inst.op == Op::DynamicPropSet)
+                .unwrap_or_else(|| panic!("{target}: {name}: {helper_name} holds no DynamicPropSet"));
+            assert_eq!(helper.value(write.operands[0]).unwrap().php_type, PhpType::Mixed,
+                "{target}: {name}: the helper writes through the Mixed receiver view");
         }
         for optimized in [false, true] {
             if optimized { crate::ir_passes::optimize_module(&mut module); }

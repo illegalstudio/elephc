@@ -8,7 +8,7 @@
 //! - Physical contracts include all writes; read views include only continuing paths.
 //! - Speculative expression inference restores source-ordered guard and capture facts.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 use crate::parser::ast::{Expr, ExprKind, Stmt};
 use crate::types::{PhpType, TypeEnv};
 use super::super::Checker;
@@ -19,12 +19,16 @@ use super::super::Checker;
 /// cascading promotions, non-literal RHSs, and raw-to-raw element changes converge before any
 /// header/body read is checked. EIR lowering later consumes the recorded contract for the same
 /// loop span rather than repeating expression inference.
+///
+/// `ref_value_binding` is `Some((source, value))` only for a by-REFERENCE `foreach` whose source is
+/// a plain local -- the one shape whose body writes reach the iterated array without naming it.
 pub(super) fn stabilize_loop_storage(
     checker: &mut Checker,
     loop_span: crate::span::Span,
     body: &[Stmt],
     update: Option<&Stmt>,
     condition: Option<&Expr>,
+    ref_value_binding: Option<(&str, &str)>,
     env: &mut TypeEnv,
     packed_counter: Option<&str>,
 ) {
@@ -51,8 +55,8 @@ pub(super) fn stabilize_loop_storage(
             && (physical != ty || incremented.contains(name.as_str())))
             .then(|| name.clone())
     }).collect();
-    let mut call_types: std::collections::HashMap<crate::span::Span, PhpType> =
-        std::collections::HashMap::new();
+    let mut call_types: crate::fast_hash::FastMap<crate::span::Span, PhpType> =
+        crate::fast_hash::FastMap::default();
     // Taken before `infer` borrows the checker: the candidates a promotable write keeps typed.
     let mut promotable_candidates = checker.promotable_array_candidates.clone();
     promotable_candidates.disqualify(checker.ref_aliased_locals.iter());
@@ -123,6 +127,10 @@ pub(super) fn stabilize_loop_storage(
         Some(inferred)
     };
     let object_is_a = |class: &str, ancestor: &str| shared.borrow().object_is_a(class, ancestor);
+    let reaches_backedge = |name: &str, value: &super::super::loop_storage::AssignedValue<'_>| {
+        backedges.values.iter().any(|(written, carried)| *written == name
+            && super::super::loop_storage::same_assigned_value(value, carried))
+    };
     let object_common = |left: &str, right: &str| {
         match shared.borrow().common_object_type(left, right) {
             Some(PhpType::Object(common)) => Some(common),
@@ -133,8 +141,8 @@ pub(super) fn stabilize_loop_storage(
         is_a: &object_is_a, common: &object_common,
     };
     let analysis = super::super::loop_storage::analyze_loop_storage(body, update, condition,
-        &snapshot, packed_counter, &tagged_integer_locals, &promotable_candidates,
-        &element_storage, &mut infer, objects);
+        &snapshot, packed_counter, ref_value_binding, &tagged_integer_locals,
+        &promotable_candidates, &reaches_backedge, &element_storage, &mut infer, objects);
     let mut incoming = Vec::new();
     for name in &backedges.references {
         if !narrowed.contains(*name) { continue; }

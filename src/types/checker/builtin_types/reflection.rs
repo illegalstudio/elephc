@@ -10,7 +10,7 @@
 //! - Property and method bodies are dummies, private-slot accessors, or small
 //!   fallbacks; runtime population is handled by codegen-only reflection constructors.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -37,8 +37,11 @@ mod injection;
 mod ast_literals;
 mod basic_methods;
 mod function_parameter_classes;
+mod reference_class;
 mod type_classes;
 mod class_model;
+mod class_table_ctor;
+mod member_table_ctor;
 mod class_scalar_methods;
 mod class_relations;
 mod class_collections;
@@ -61,6 +64,8 @@ use ast_literals::*;
 use basic_methods::*;
 #[allow(unused_imports)]
 use function_parameter_classes::*;
+#[allow(unused_imports)]
+use reference_class::*;
 #[allow(unused_imports)]
 use type_classes::*;
 #[allow(unused_imports)]

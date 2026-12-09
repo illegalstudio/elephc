@@ -72,6 +72,7 @@ runRetiredForeachObject([7]);
 /// Native and eval callbacks keep their context and retire one descriptor through both bridges.
 #[test]
 fn test_eval_callable_argument_shared_bridge_contexts_bundle() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeSharedCastTarget {
     public function __invoke(int $value): int { return $value + 1; }
@@ -115,6 +116,7 @@ unset($nativeCallback, $code);
 /// The callback is declared in the eval activation that adapts it; PHP's shared declaration is guarded.
 #[test]
 fn test_eval_callable_argument_owners_retire_abandoned_bridge_frames_bundle() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeSharedPausedCast {
     public function __construct(callable $callback, bool $pause) { echo 'ctor|'; if ($pause) { $callback(); } }
@@ -156,6 +158,7 @@ echo 'done';
 /// A saved bridge descriptor contributes a Fiber edge rather than an artificial external root.
 #[test]
 fn test_eval_callable_argument_owner_fiber_cycle_is_collected() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeCycleCastCallback {
     public mixed $fiber = null;
@@ -235,6 +238,7 @@ echo 'done';
 /// A result held while an internal default's destructor suspends is an edge of that Fiber.
 #[test]
 fn test_eval_native_result_owner_survives_suspending_argument_cleanup_cycle() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeCleanupPauseArgument {
     public function __destruct() { Fiber::suspend(9); }
@@ -265,6 +269,7 @@ echo 'done';
 /// An instance result stays owned while its default argument's destructor suspends cleanup.
 #[test]
 fn test_eval_native_instance_result_owner_survives_suspending_argument_cleanup_cycle() {
+    let _eval = with_eval();
     let source = r#"<?php
 class NativeInstanceCleanupPauseArgument {
     public function __destruct() { Fiber::suspend(9); }
@@ -296,6 +301,7 @@ echo 'done';
 /// Opaque eval can suspend and consume the independently owned value supplied on resume.
 #[test]
 fn test_eval_static_fiber_suspend_preserves_resume_value_owners() {
+    let _eval = with_eval();
     let source = r#"<?php
 $source = $argc > 0 ? 'echo Fiber::suspend(7), "|";' : '';
 $fiber = new Fiber(static function () use ($source): void { eval($source); });

@@ -347,14 +347,6 @@ pub(super) fn decl_class_mysqli(php_version: PhpVersion) -> Stmt {
                     s_if(
                         e_binop(e_binop(e_binop(e_binop(e_var("flags"), BinOp::BitAnd, e_int(2048)), BinOp::NotEq, e_int(0)), BinOp::Or, e_binop(e_binop(e_var("flags"), BinOp::BitAnd, e_int(1073741824)), BinOp::NotEq, e_int(0))), BinOp::Or, e_this_prop("sslRequested")),
                         vec![
-                            s_if(
-                                e_binop(e_call("strpos", vec![e_binop(e_binop(e_this_prop("sslKey"), BinOp::Concat, e_this_prop("sslCert")), BinOp::Concat, e_this_prop("sslCa")), e_str(";")]), BinOp::StrictNotEq, e_bool(false)),
-                                vec![
-                                    s_return(e_method_call(e_this(), "connectFailure", vec![e_int(2026), e_str("elephc mysqli: ssl_set() paths must not contain ';'"), e_str("HY000")])),
-                                ],
-                                vec![],
-                                None,
-                            ),
                             s_assign("_verify", e_ternary(e_var("_sslFiles"), e_int(1), e_int(0))),
                             s_if(
                                 e_binop(e_this_prop("optSslVerify"), BinOp::GtEq, e_int(0)),
@@ -383,7 +375,7 @@ pub(super) fn decl_class_mysqli(php_version: PhpVersion) -> Stmt {
                             s_if(
                                 e_binop(e_this_prop("sslCa"), BinOp::StrictNotEq, e_str("")),
                                 vec![
-                                    s_assign("_sslConfig", e_binop(e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("ca=")), BinOp::Concat, e_this_prop("sslCa")), BinOp::Concat, e_str(";"))),
+                                    s_assign("_sslConfig", e_binop(e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("ca=")), BinOp::Concat, e_method_call(e_this(), "encodeDriverOption", vec![e_this_prop("sslCa")])), BinOp::Concat, e_str(";"))),
                                 ],
                                 vec![],
                                 None,
@@ -391,7 +383,7 @@ pub(super) fn decl_class_mysqli(php_version: PhpVersion) -> Stmt {
                             s_if(
                                 e_binop(e_this_prop("sslCert"), BinOp::StrictNotEq, e_str("")),
                                 vec![
-                                    s_assign("_sslConfig", e_binop(e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("cert=")), BinOp::Concat, e_this_prop("sslCert")), BinOp::Concat, e_str(";"))),
+                                    s_assign("_sslConfig", e_binop(e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("cert=")), BinOp::Concat, e_method_call(e_this(), "encodeDriverOption", vec![e_this_prop("sslCert")])), BinOp::Concat, e_str(";"))),
                                 ],
                                 vec![],
                                 None,
@@ -399,7 +391,7 @@ pub(super) fn decl_class_mysqli(php_version: PhpVersion) -> Stmt {
                             s_if(
                                 e_binop(e_this_prop("sslKey"), BinOp::StrictNotEq, e_str("")),
                                 vec![
-                                    s_assign("_sslConfig", e_binop(e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("key=")), BinOp::Concat, e_this_prop("sslKey")), BinOp::Concat, e_str(";"))),
+                                    s_assign("_sslConfig", e_binop(e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("key=")), BinOp::Concat, e_method_call(e_this(), "encodeDriverOption", vec![e_this_prop("sslKey")])), BinOp::Concat, e_str(";"))),
                                 ],
                                 vec![],
                                 None,
@@ -488,7 +480,7 @@ pub(super) fn decl_class_mysqli(php_version: PhpVersion) -> Stmt {
                         vec![],
                         None,
                     ),
-                    s_assign("_conn", e_call("elephc_pdo_open_persistent", vec![e_var("_dsn"), e_var("_persistent"), e_int(0), e_var("_initCommand"), e_var("_sslConfig"), e_var("_foundRows"), e_str(""), e_var("_driverConfig")])),
+                    s_assign("_conn", e_call("elephc_pdo_open_persistent", vec![e_var("_dsn"), e_var("_persistent"), e_int(0), e_var("_initCommand"), e_var("_sslConfig"), e_var("_foundRows"), e_binop(e_binop(e_var("_sslConfig"), BinOp::Concat, e_str("|")), BinOp::Concat, e_var("_driverConfig")), e_var("_driverConfig")])),
                     s_if(
                         e_binop(e_var("_conn"), BinOp::Lt, e_int(0)),
                         vec![

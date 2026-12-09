@@ -20,8 +20,9 @@ mod narrowing;
 pub(super) use narrowing::type_is_definitely_non_null;
 
 pub(super) use assignments::expr_is_string_offset_target;
+pub(super) use control_flow::widen_property_for_element_reference;
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{ExprKind, Stmt, StmtKind};
@@ -62,9 +63,15 @@ impl Checker {
             | StmtKind::StaticPropertyArrayAssign { .. })).then(|| self.snapshot_flow_exit(env));
         let outer_strict_types = self.strict_types;
         self.strict_types = stmt.strict_types;
+        let is_loop = matches!(
+            stmt.kind,
+            StmtKind::While { .. } | StmtKind::DoWhile { .. } | StmtKind::For { .. } | StmtKind::Foreach { .. }
+        );
+        self.loop_stmt_depth += usize::from(is_loop);
         let result = crate::strict_php::with_source_mode(stmt.source_mode, || {
             self.check_stmt_in_current_source_mode(stmt, env)
         });
+        self.loop_stmt_depth -= usize::from(is_loop);
         // Global bindings record retirement separately before each source-order alias change.
         if result.is_ok() && !matches!(stmt.kind, StmtKind::Foreach { .. } | StmtKind::Global { .. }) {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);
@@ -147,9 +154,12 @@ impl Checker {
             | StmtKind::Global { .. }
             | StmtKind::StaticVar { .. }
             | StmtKind::PropertyAssign { .. }
+            | StmtKind::PropertyRefAssign { .. }
             | StmtKind::StaticPropertyAssign { .. }
             | StmtKind::StaticPropertyArrayPush { .. }
             | StmtKind::StaticPropertyArrayAssign { .. }
+            | StmtKind::StaticPropertyElementRefAssign { .. }
+            | StmtKind::DynamicStaticPropertyWrite { .. }
             | StmtKind::PropertyArrayPush { .. }
             | StmtKind::PropertyArrayAssign { .. } => self.check_assignment_like_stmt(stmt, env),
             StmtKind::Foreach { .. }
@@ -164,8 +174,9 @@ impl Checker {
                     checker.check_control_flow_stmt(stmt, env)
                 })
             }
-            StmtKind::Include { .. } => {
-                Err(CompileError::new(stmt.span, "Unresolved include statement"))
+            StmtKind::Include { path, .. } => {
+                self.infer_type(path, env)?;
+                Ok(())
             }
             StmtKind::PackedClassDecl { .. } => Ok(()),
             // An included file's `return`, rewritten into a `break` to the include's wrapper,
@@ -183,6 +194,11 @@ impl Checker {
                 self.record_loop_control_exit(*levels, false, env);
                 Ok(())
             }
+            // A `continue` goes back to the loop's condition, which can end the loop: what the
+            // skipped iteration left in its locals reaches the code after the loop exactly as
+            // a `break`'s does (`record_loop_control_exit` files it as a back edge the loop flow
+            // publishes). Dropping it typed Doctrine's `InsertBatch::batchByEntityType()`
+            // result as an empty array -- its only push sits in a branch that `continue`s.
             StmtKind::Continue(levels) => {
                 self.check_loop_exit(stmt.span, "continue", *levels)?;
                 self.record_loop_control_exit(*levels, true, env);
@@ -212,6 +228,16 @@ impl Checker {
                 self.statement_position_expr = saved_statement_position;
                 result?;
                 super::core_attributes::check_discarded(self, expr, env);
+                // elephc's `assert()` always runs and throws `AssertionError` on a false
+                // assertion, so the statements after it see the asserted class, exactly as after
+                // `if (!$x instanceof C) { throw ...; }`. Doctrine's `Parser::getAST()` reads
+                // `$AST->selectClause` after `assert($AST instanceof AST\SelectStatement)`, on a
+                // union with `DeleteStatement`. Lowering applies the same narrowing.
+                if let Some(condition) = crate::types::asserted_instanceof_condition(expr) {
+                    if let Some(narrowing) = self.guard_narrowing(condition, env)? {
+                        env.insert(narrowing.var, narrowing.then_ty);
+                    }
+                }
                 Ok(())
             }
             StmtKind::FunctionDecl { .. } => Ok(()),
@@ -236,13 +262,23 @@ impl Checker {
                     // only holds further down the body to this return. See
                     // `Checker::flow_typed_returns`.
                     self.flow_typed_returns.insert(
-                        stmt as *const Stmt as usize,
+                        (
+                            self.current_loop_storage_scope.clone(),
+                            stmt as *const Stmt as usize,
+                        ),
                         (stmt.span, returned),
                     );
                     // `function &f() { return $obj->prop; }` returns a reference to the
                     // property, so promote it to a reference property program-wide.
+                    // So does `return $obj->prop[$k]` (doctrine/orm's `UnitOfWork::&getEntityChangeSet()`
+                    // returns `$this->entityChangeSets[$oid]`): the element is promoted in place
+                    // inside the property's array, which needs the property itself as a cell.
+                    let mut returned_place = e;
+                    while let ExprKind::ArrayAccess { array, .. } = &returned_place.kind {
+                        returned_place = array;
+                    }
                     if self.current_by_ref_return {
-                        if let ExprKind::PropertyAccess { object, property } = &e.kind {
+                        if let ExprKind::PropertyAccess { object, property } = &returned_place.kind {
                             let object_ty = self.infer_type(object, env)?;
                             // A CLOSURE's `$this` is never settled by the scope it was written
                             // in: `Closure::bind`/`bindTo` can hand it any receiver, and the
@@ -252,7 +288,14 @@ impl Checker {
                             // then could not match at all.
                             let rebindable_this =
                                 self.closure_depth > 0 && matches!(object.kind, ExprKind::This);
-                            let declared_class = if rebindable_this {
+                            // `Closure::bind($closure, $object)` with an object of one known class
+                            // settles the receiver of a literal closure for good.
+                            let bound_class = rebindable_this
+                                .then(|| self.closure_bound_this_class.clone())
+                                .flatten();
+                            let declared_class = if bound_class.is_some() {
+                                bound_class
+                            } else if rebindable_this {
                                 None
                             } else {
                                 crate::types::checker::single_object_class_name(&object_ty)
@@ -290,6 +333,7 @@ impl Checker {
             | StmtKind::TraitDecl { .. } => Ok(()),
             StmtKind::ExternFunctionDecl { .. }
             | StmtKind::ExternClassDecl { .. }
+            | StmtKind::ClassLikeActivate { .. }
             | StmtKind::ExternGlobalDecl { .. } => Ok(()),
         }
     }
@@ -314,7 +358,7 @@ impl Checker {
         F: FnOnce(&mut Self, &mut TypeEnv) -> Result<(), CompileError>,
     {
         let mut boxed_ref_aliased = self.boxed_ref_aliased_locals.clone();
-        self.conditional_boxed_ref_invalidations.push(HashSet::new());
+        self.conditional_boxed_ref_invalidations.push(HashSet::default());
         self.local_conditional_depth += 1;
         let result = f(self, env);
         self.local_conditional_depth -= 1;

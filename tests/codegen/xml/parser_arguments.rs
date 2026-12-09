@@ -95,3 +95,17 @@ echo "done";
     assert_eq!(out.stdout, expected, "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An array handed to `xml_parse()` is `TypeError` at run time with php's exact message.
+#[test]
+fn test_xml_parse_array_data_throws_type_error() {
+    let out = compile_and_run(r#"<?php
+$p = xml_parser_create();
+try { xml_parse($p, ['<a/>'], true); echo "no error\n"; }
+catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#);
+    assert_eq!(
+        out,
+        "TypeError: xml_parse(): Argument #2 ($data) must be of type string, array given\n"
+    );
+}

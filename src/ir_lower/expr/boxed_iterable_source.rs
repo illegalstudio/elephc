@@ -32,7 +32,7 @@ pub(super) fn unbox_boxed_iterator_source(
     let reads_raw_source = match function {
         // The iterable helper boxes every element it copies, which is the layout the checker
         // promised only when it typed the source as `iterable` or as an object.
-        IteratorToArray => ctx.builtin_call_types.get(&span).is_some_and(result_has_mixed_payload),
+        IteratorToArray => ctx.builtin_call_type_at(span).is_some_and(result_has_mixed_payload),
         IteratorCount | IteratorApply => true,
         _ => false,
     };
@@ -41,8 +41,14 @@ pub(super) fn unbox_boxed_iterator_source(
     let ir_type = ctx.builder.value_type(source);
     if ir_type != IrType::Heap(IrHeapKind::Mixed) { return; }
     let source = LoweredValue { value: source, ir_type };
+    // php names the builtin and its parameter around the runtime type (`prefix\0suffix`).
+    let expected = if canonical == "iterator_apply" { "Traversable" } else { "Traversable|array" };
+    let diagnostic = format!(
+        "{canonical}(): Argument #1 ($iterator) must be of type {expected}, \0 given"
+    );
+    let diagnostic = Some(crate::ir::Immediate::Data(ctx.intern_string(&diagnostic)));
     let unboxed = ctx.emit_owned_value(
-        Op::MixedUnbox, vec![source.value], None, PhpType::Iterable,
+        Op::MixedUnbox, vec![source.value], diagnostic, PhpType::Iterable,
         Op::mixed_unbox_effects(&PhpType::Iterable), Some(span),
     );
     release_coerced_source_if_owned(ctx, source, Some(span));

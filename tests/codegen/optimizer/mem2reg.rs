@@ -165,6 +165,7 @@ fn test_mem2reg_preserves_by_reference_local() {
 /// Dynamic eval sees a later scalar that would otherwise qualify for SSA promotion.
 #[test]
 fn test_mem2reg_keeps_dynamic_eval_visible_local_in_memory() {
+    let _eval = with_eval();
     let expected = "m=8\nn=7\nm=8\nn=7\nm=8\n";
     assert_eq!(run_variant(DYNAMIC_EVAL_SCALAR_SOURCE, false), expected);
     assert_eq!(run_variant(DYNAMIC_EVAL_SCALAR_SOURCE, true), expected);
@@ -173,6 +174,7 @@ fn test_mem2reg_keeps_dynamic_eval_visible_local_in_memory() {
 /// Both optimizer modes retain two stores and a real AOT load for the eval-visible scalar.
 #[test]
 fn test_mem2reg_keeps_dynamic_eval_slot_traffic() {
+    let _eval = with_eval();
     let plain = function_ir(DYNAMIC_EVAL_SCALAR_SOURCE, false, "repeat_eval");
     let optimized = function_ir(DYNAMIC_EVAL_SCALAR_SOURCE, true, "repeat_eval");
     let value = plain.lines()
@@ -210,12 +212,14 @@ repeat_eval('echo "n=$n\\n";');
 /// The unoptimized build keeps the single later eval-visible store.
 #[test]
 fn test_mem2reg_keeps_single_store_visible_to_dynamic_eval() {
+    let _eval = with_eval();
     assert_single_store_visible_to_dynamic_eval(false);
 }
 
 /// The optimized build keeps the single later eval-visible store.
 #[test]
 fn test_mem2reg_keeps_single_store_visible_to_dynamic_eval_optimized() {
+    let _eval = with_eval();
     assert_single_store_visible_to_dynamic_eval(true);
 }
 

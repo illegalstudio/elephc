@@ -362,7 +362,20 @@ fn unsupported_reason_name(reason: UnsupportedReason) -> &'static str {
     match reason {
         UnsupportedReason::InternalCompilerSurface => "internal-compiler-surface",
         UnsupportedReason::EvalImplementationPending => "eval-implementation-pending",
+        UnsupportedReason::AotImplementationPending => "aot-implementation-pending",
     }
+}
+
+#[test]
+fn unsupported_reason_names_cover_both_backend_directions() {
+    assert_eq!(
+        unsupported_reason_name(UnsupportedReason::AotImplementationPending),
+        "aot-implementation-pending",
+    );
+    assert_eq!(
+        unsupported_reason_name(UnsupportedReason::EvalImplementationPending),
+        "eval-implementation-pending",
+    );
 }
 
 /// Returns the stable documentation spelling for an AOT signature override.
@@ -409,7 +422,7 @@ fn print_symbol_catalogs() {
     let constants: Vec<Value> = constants()
         .iter()
         .map(|constant| {
-            json!({
+            let mut entry = json!({
                 "name": constant.name,
                 "module": constant.module.php_name(),
                 "bundled": constant.module.is_bundled(),
@@ -424,7 +437,11 @@ fn print_symbol_catalogs() {
                 "eval": route_json(eval_constant_support(constant)),
                 "extension": constant.extension,
                 "internal": constant.internal,
-            })
+            });
+            if let Some(targets) = constant.target_support {
+                entry["target_support"] = json!(targets);
+            }
+            entry
         })
         .collect();
     let value = json!({ "classes": classes, "constants": constants });

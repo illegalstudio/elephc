@@ -127,6 +127,37 @@ a_b(1); aéb(1); a_b(-1); aéb(-1);
     assert_eq!(out, "pPnN");
 }
 
+
+/// `class_alias()` with a literal `false` third argument is still statically resolvable.
+///
+/// That argument is PHP's `$autoload` -- whether to autoload the ORIGINAL class before aliasing.
+/// It says nothing about whether the two names are known at compile time, but refusing it made
+/// the whole call "requires statically resolvable class names", which is what kept Symfony's
+/// generated container out of the compiled world: it emits
+/// `\class_alias(\ContainerXXXX\App_KernelProdContainer::class, App_KernelProdContainer::class, false)`,
+/// both names `::class` constants.
+///
+/// Oracle: `php -n` prints the asserted line.
+#[test]
+fn test_class_alias_accepts_a_literal_false_autoload_flag() {
+    let out = compile_and_run(
+        r#"<?php
+namespace Inner {
+    class Original { public function hello(): string { return 'hi'; } }
+}
+namespace {
+    if (!\class_exists(\Aliased::class, false)) {
+        \class_alias(\Inner\Original::class, \Aliased::class, false);
+    }
+    $a = new \Aliased();
+    echo $a->hello(), '|', var_export($a instanceof \Inner\Original, true),
+         '|', var_export(\class_exists(\Aliased::class, false), true);
+}
+"#,
+    );
+    assert_eq!(out, "hi|true|true");
+}
+
 /// Verifies a user `function main()` runs beside the script's top-level code (#2537). The script
 /// body was lowered under the same name, so the entry-point lookup took the user function for the
 /// program entry: only its body ran and every top-level statement was dropped.
@@ -364,4 +395,24 @@ echo "after\n";
 "#,
     );
     assert_eq!(out, "before\n42\nafter\n");
+}
+
+/// A function declared unconditionally and again behind `if (!function_exists(...))` is ONE php
+/// function: the guard is false, so the guarded body never runs and the declaration keeps its
+/// first body. Emitting both spelled one entry symbol twice and the assembler rejected the
+/// listing (`symbol '_fn_…' is already defined`) — the shape every polyfill uses when the native
+/// extension it backfills is also compiled in.
+#[test]
+fn test_guarded_redeclaration_of_a_declared_function_keeps_one_body() {
+    let out = compile_and_run(
+        r#"<?php
+function guarded_redeclare(): int { return 1; }
+if (!function_exists('guarded_redeclare')) {
+    function guarded_redeclare(): int { return 2; }
+}
+echo guarded_redeclare(), "\n";
+"#,
+    );
+    // `php -n` 8.5.10 prints exactly this.
+    assert_eq!(out, "1\n");
 }

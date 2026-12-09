@@ -406,7 +406,7 @@ fn call_through_forwarding_descriptor(
     if array_form {
         lower_call_user_func_array_from_lowered_callback(ctx, callback, &rest[0], Some(signature), expr)
     } else {
-        lower_call_user_func_from_lowered_callback(ctx, callback, rest, Some(signature), expr)
+        lower_call_user_func_from_lowered_callback(ctx, callback, rest, Some(signature), expr, true)
     }
 }
 

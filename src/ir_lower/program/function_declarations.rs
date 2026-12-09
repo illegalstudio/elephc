@@ -13,7 +13,7 @@ use super::*;
 pub(crate) fn collect_function_global_names(
     statements: &[Stmt],
 ) -> HashMap<String, Option<HashSet<String>>> {
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     collect_function_global_names_into(statements, &mut names);
     names
 }
@@ -216,11 +216,11 @@ pub(super) fn lower_function_declarations(
     statements: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
 ) {
     lower_function_declarations_inner(statements, module, check_result, constants,
-        fiber_return_sigs, &mut HashSet::new());
+        fiber_return_sigs, &mut HashSet::default(), &mut HashSet::default());
 }
 
 /// Lowers every function declaration reachable in the statement tree.
@@ -228,9 +228,10 @@ fn lower_function_declarations_inner(
     statements: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
     seen: &mut HashSet<DeclarationOrigin>,
+    lowered_names: &mut HashSet<String>,
 ) {
     for stmt in statements {
         match &stmt.kind {
@@ -246,6 +247,14 @@ fn lower_function_declarations_inner(
                 ..
             } => {
                 if declaration_origin(stmt, name, module).is_some_and(|origin| !seen.insert(origin)) {
+                    continue;
+                }
+                // One php function, one body. An unconditional declaration plus a polyfill's
+                // guarded `if (!function_exists('f')) { function f() {} }` spell two bodies for
+                // one entry symbol: the guard is false when the declaration exists, so the
+                // guarded body never runs and the first one is kept. Emitting both failed the
+                // assembler with `symbol '_fn_f' is already defined`.
+                if !lowered_names.insert(php_symbol_key(name.trim_start_matches('\\'))) {
                     continue;
                 }
                 function::lower_user_function(
@@ -271,6 +280,7 @@ fn lower_function_declarations_inner(
                     constants,
                     fiber_return_sigs,
                     seen,
+                    lowered_names,
                 );
             }
             StmtKind::If {
@@ -286,6 +296,7 @@ fn lower_function_declarations_inner(
                     constants,
                     fiber_return_sigs,
                     seen,
+                    lowered_names,
                 );
                 for (_, body) in elseif_clauses {
                     lower_function_declarations_inner(
@@ -295,6 +306,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
                 if let Some(body) = else_body {
@@ -305,6 +317,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
             }
@@ -320,6 +333,7 @@ fn lower_function_declarations_inner(
                     constants,
                     fiber_return_sigs,
                     seen,
+                    lowered_names,
                 );
                 if let Some(body) = else_body {
                     lower_function_declarations_inner(
@@ -329,6 +343,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
             }
@@ -343,6 +358,7 @@ fn lower_function_declarations_inner(
                     constants,
                     fiber_return_sigs,
                     seen,
+                    lowered_names,
                 );
             }
             StmtKind::Switch { cases, default, .. } => {
@@ -354,6 +370,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
                 if let Some(body) = default {
@@ -364,6 +381,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
             }
@@ -379,6 +397,7 @@ fn lower_function_declarations_inner(
                     constants,
                     fiber_return_sigs,
                     seen,
+                    lowered_names,
                 );
                 for catch in catches {
                     lower_function_declarations_inner(
@@ -388,6 +407,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
                 if let Some(body) = finally_body {
@@ -398,6 +418,7 @@ fn lower_function_declarations_inner(
                         constants,
                         fiber_return_sigs,
                         seen,
+                        lowered_names,
                     );
                 }
             }
@@ -433,7 +454,7 @@ mod tests {
             module.source_paths.insert(17, "/fixture/library.php".into());
             let wrapped = Stmt::new(StmtKind::Synthetic(vec![second]), first.span);
             lower_function_declarations(&[first, wrapped], &mut module, &checked,
-                &HashMap::new(), &HashMap::new());
+                &HashMap::default(), &HashMap::default());
             assert_eq!(module.functions.len(), 1, "{name}: one physical body");
             crate::ir::validate_function(&module.functions[0]).unwrap();
         }
@@ -452,7 +473,7 @@ mod tests {
             module.source_paths.insert(first.span.source_id(), "/fixture/first.php".into());
             module.source_paths.insert(17, if same_file { "/fixture/first.php" } else { "/fixture/second.php" }.into());
             lower_function_declarations(&[first, second], &mut module, &checked,
-                &HashMap::new(), &HashMap::new());
+                &HashMap::default(), &HashMap::default());
             assert_eq!(module.functions.len(), 2, "distinct origins must not be silently discarded");
         }
     }
@@ -469,7 +490,7 @@ mod tests {
                 module.source_paths.insert(0, "/fixture/synthetic.php".into());
             }
             lower_function_declarations(&[first.clone(), first], &mut module, &checked,
-                &HashMap::new(), &HashMap::new());
+                &HashMap::default(), &HashMap::default());
             assert_eq!(module.functions.len(), 2);
         }
     }

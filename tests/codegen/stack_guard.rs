@@ -22,7 +22,7 @@ use crate::support::*;
 /// PHP 8.3+ reports runaway recursion as `Maximum call stack size ... reached. Infinite
 /// recursion?`; elephc reports the same condition with the same wording minus the byte
 /// count and source location, which the fatal path cannot produce.
-const OVERFLOW_MESSAGE: &str = "Maximum call stack size reached. Infinite recursion?";
+const OVERFLOW_MESSAGE: &str = "Fatal error: Uncaught Error: Maximum call stack size of ";
 
 /// Verifies that direct unbounded recursion reports the controlled call-stack fatal on
 /// stderr instead of dying from SIGSEGV with no diagnostic.

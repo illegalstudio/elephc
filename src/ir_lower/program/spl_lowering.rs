@@ -15,14 +15,20 @@ pub(super) fn lower_builtin_spl_method(
     method_key: &str,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
 ) {
     // PHAR-backed method bodies reference the optional phar bridge. Dynamic `instanceof`
     // metadata can request them even when the source never uses Phar; emitting them without
     // the bridge leaves an undefined `elephc_phar_*` symbol at link time.
     if !module.required_runtime_features.phar_archive
         && crate::codegen_support::is_phar_bridge_backed_class_name(class_name)
+    {
+        return;
+    }
+    // Likewise the regex iterators call the optional regex runtime: without it they stay unlowered.
+    if !module.required_runtime_features.regex
+        && crate::codegen_support::is_regex_iterator_name(class_name)
     {
         return;
     }
@@ -63,13 +69,7 @@ pub(in crate::ir_lower) fn class_method_already_lowered(
     method_key: &str,
     is_static: bool,
 ) -> bool {
-    module.class_methods.iter().any(|function| {
-        function.flags.is_static == is_static
-            && function
-                .name
-                .rsplit_once("::")
-                .is_some_and(|(candidate_class, candidate_method)| {
-                    candidate_class == class_name && php_method_key(candidate_method) == method_key
-                })
-    })
+    // The module's incremental index: a scan of every body lowered so far, per question, was
+    // the SPL discovery fixpoint's inner loop.
+    module.class_method(class_name, method_key, is_static).is_some()
 }

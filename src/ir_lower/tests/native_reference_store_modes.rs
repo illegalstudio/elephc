@@ -21,8 +21,13 @@ fn verify_native_reference_store_modes(target: &str) {
             crate::codegen::platform::Target::parse(target).unwrap(),
         );
         let function = module.functions.iter().find(|function| function.name == "nativeModeStore").unwrap();
-        let store = function.instructions.iter().find(|inst| inst.op == Op::StoreRefCell).unwrap();
-        assert_eq!(store.operands.len(), 2, "{target}: original RHS and source mode");
+        // 8b8d93fdd6 added an int guard around the body: its exit republish stores an already
+        // narrowed int. The assignment's own store is the one that keeps the boxed RHS.
+        let store = function.instructions.iter().find(|inst| inst.op == Op::StoreRefCell
+            && function.value(inst.operands[0]).unwrap().php_type == crate::types::PhpType::Mixed).unwrap();
+        // A fresh boxed RHS (the clone of `$original`) also carries its unwind-visible parking
+        // slot as a third, borrowed operand (`verify_native_reference_store_source_owner`).
+        assert!(matches!(store.operands.len(), 2 | 3), "{target}: original RHS, source mode, optional source lease");
         assert_eq!(function.value(store.operands[0]).unwrap().php_type, crate::types::PhpType::Mixed,
             "{target}: preserve the original RHS before raw integer coercion");
         let ValueDef::Instruction { inst, .. } = function.value(store.operands[1]).unwrap().def else {

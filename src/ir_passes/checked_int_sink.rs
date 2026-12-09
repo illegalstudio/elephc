@@ -24,7 +24,7 @@
 //!   `L < (X - c)` comparisons with an integer `L` and `1 <= c <= 1024`, where the cast-mode
 //!   overflow result PHP_INT_MIN compares exactly like PHP's promoted -2^63.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, DataId, DataPool, Function, Immediate, InstId, Instruction, IntBoundary, IrHeapKind,
@@ -92,7 +92,7 @@ fn sink_proven_producers(function: &mut Function, data: &mut DataPool) -> bool {
             result,
             &uses,
             &terminator_uses,
-            &mut HashSet::new(),
+            &mut HashSet::default(),
             &mut rewrite,
         ) || !rewrite.saw_integer_sink
         {
@@ -170,7 +170,7 @@ pub(super) fn unmarked_message(data: &mut DataPool, id: DataId) -> DataId {
 
 /// Builds the instruction-use adjacency list for every SSA value.
 fn instruction_uses(function: &Function) -> HashMap<ValueId, Vec<InstId>> {
-    let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::new();
+    let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::default();
     for (raw, inst) in function.instructions.iter().enumerate() {
         let inst_id = InstId::from_raw(raw as u32);
         for operand in &inst.operands {
@@ -260,6 +260,11 @@ fn analyze_sink_graph(
         let Some(user) = function.instruction(*use_id) else {
             return false;
         };
+        // The one list of int-only observations (`int_only_observation`), shared with the
+        // by-reference parameter rule so a local and a reference cell cannot drift apart.
+        if !crate::int_only_observation::Observation::of_ir_use(user.op).is_int_only() {
+            return false;
+        }
         match user.op {
             Op::Cast if user.result_php_type == PhpType::Int
                 && matches!(user.immediate, Some(Immediate::CastTarget(IrType::I64))) =>
@@ -432,7 +437,7 @@ fn specialize_checked_producer(
         // `SinkRewrite::saw_boundary_sink`.
         inst.immediate = throw_message.or(Some(Immediate::Bool(cast_justified)));
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = replacement_op.default_effects();
         if matches!(inst.immediate, Some(Immediate::IntBoundary(_))) {
@@ -594,7 +599,7 @@ fn retirement_ends_binding(function: &Function, retirement: InstId, slot: LocalS
         .as_ref()
         .map(super::cfg::successors)
         .unwrap_or_default();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(next) = pending.pop() {
         if !seen.insert(next) {
             continue;

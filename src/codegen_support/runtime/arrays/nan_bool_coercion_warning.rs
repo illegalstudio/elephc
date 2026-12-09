@@ -247,11 +247,39 @@ pub fn emit_nan_bool_coercion_probe_leaf(emitter: &mut Emitter, skip_label: &str
     emit_probe(emitter, skip_label, true, NAN_TO_BOOL);
 }
 
-/// Shared body of the two probe entry points; `leaf` requests the link-register/alignment save.
+/// The first half of `emit_nan_string_coercion_probe` for a lowering site that publishes its own
+/// source location before the warning: the NAN self-compare and the branch to `skip_label` for
+/// every ordered value. Pair it with `emit_nan_string_coercion_probe_call`.
+pub fn emit_nan_string_coercion_probe_guard(emitter: &mut Emitter, skip_label: &str) {
+    emit_probe_guard(emitter, skip_label, false);
+}
+
+/// The second half: the helper call and `skip_label` itself.
+pub fn emit_nan_string_coercion_probe_call(emitter: &mut Emitter, skip_label: &str) {
+    emit_probe_call(emitter, skip_label, false, NAN_TO_STRING);
+}
+
+/// `emit_nan_string_coercion_probe_guard` for the NAN-to-bool warning.
+pub fn emit_nan_bool_coercion_probe_guard(emitter: &mut Emitter, skip_label: &str) {
+    emit_probe_guard(emitter, skip_label, false);
+}
+
+/// `emit_nan_string_coercion_probe_call` for the NAN-to-bool warning.
+pub fn emit_nan_bool_coercion_probe_call(emitter: &mut Emitter, skip_label: &str) {
+    emit_probe_call(emitter, skip_label, false, NAN_TO_BOOL);
+}
+
+/// Shared body of the probe entry points; `leaf` requests the link-register/alignment save.
 fn emit_probe(emitter: &mut Emitter, skip_label: &str, leaf: bool, coercion: NanCoercion) {
     if !nan_bool_coercion_warning_enabled() {
         return;
     }
+    emit_probe_guard(emitter, skip_label, leaf);
+    emit_probe_call(emitter, skip_label, leaf, coercion);
+}
+
+/// The self-compare half of a probe: ordered values branch to `skip_label`.
+fn emit_probe_guard(emitter: &mut Emitter, skip_label: &str, leaf: bool) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("fcmp d0, d0");                                 // a NAN is the only value unordered with itself
@@ -268,6 +296,10 @@ fn emit_probe(emitter: &mut Emitter, skip_label: &str, leaf: bool, coercion: Nan
             }
         }
     }
+}
+
+/// The helper-call half of a probe, ending with `skip_label`.
+fn emit_probe_call(emitter: &mut Emitter, skip_label: &str, leaf: bool, coercion: NanCoercion) {
     abi::emit_call_label(emitter, coercion.helper);                             // report PHP 8.5's NAN coercion warning
     if leaf {
         match emitter.target.arch {

@@ -11,6 +11,8 @@
 pub(crate) mod itoa;
 mod offset_warning;
 mod concat;
+mod bitwise;
+mod set_offset;
 mod str_append;
 pub(crate) mod concat_scratch;
 mod strbuf;
@@ -29,8 +31,10 @@ mod atoi;
 mod grapheme_strrev;
 mod strcopy;
 mod str_inc_dec;
+mod mixed_add_int;
 mod str_new_owned;
 mod str_persist;
+mod str_persist_owned;
 mod strtolower;
 mod ascii_case;
 mod strtoupper;
@@ -40,7 +44,6 @@ mod rtrim;
 mod strpos;
 mod strrchr;
 mod strrpos;
-mod strspn;
 mod html_translation_data;
 mod html_translation_table;
 mod http_build_query;
@@ -66,6 +69,7 @@ mod strstr_len;
 mod strpbrk;
 mod stripos;
 mod strripos;
+mod span;
 mod str_repeat;
 mod strrev;
 mod str_rot13;
@@ -78,6 +82,7 @@ mod strncasecmp;
 mod str_starts_with;
 mod str_ends_with;
 mod str_replace;
+mod str_replace_array;
 mod explode;
 mod implode;
 mod implode_cast;
@@ -103,6 +108,7 @@ mod chunk_split_len;
 mod count_chars;
 mod count_chars_distinct;
 mod strtr;
+mod preg_quote;
 mod quotemeta;
 mod quoted_printable_encode;
 mod wordwrap;
@@ -142,6 +148,7 @@ mod hash_equals;
 mod hash_hmac;
 mod openssl_methods;
 mod openssl;
+mod sodium;
 mod digest_to_string;
 mod sscanf;
 mod rtrim_mask;
@@ -149,6 +156,7 @@ mod ltrim_mask;
 pub(crate) mod trim_warnings;
 mod trim_mask;
 mod resource_to_string;
+mod resource_debug_type_name;
 mod resource_type_name;
 mod resource_write_stdout;
 mod parse_url;
@@ -159,6 +167,10 @@ pub use offset_warning::emit_string_offset_warning;
 pub use concat::emit_concat;
 pub use str_append::emit_str_append;
 /// Emit string concatenation helper.
+pub use bitwise::emit_str_bitwise;
+/// Emit byte-string bitwise operators.
+pub use set_offset::emit_str_set_offset;
+/// Emit copy-on-write byte-string offset assignment.
 pub use ftoa::{emit_ftoa, emit_ftoa_repr};
 pub use php_num_scan::emit_php_num_scan;
 /// Emit float-to-string conversion helper.
@@ -191,8 +203,10 @@ pub use strbuf::emit_strbuf;
 /// Emit the growable output buffer used by `json_encode()` and `serialize()`.
 pub(crate) use strbuf::{STRBUF_SIZE, STRBUF_WRITE};
 pub use str_persist::{emit_str_persist, emit_str_zero};
+pub use str_persist_owned::emit_str_persist_owned;
 /// Emit string persistence helper.
-pub use str_inc_dec::{emit_mixed_inc_dec, emit_str_inc_dec};
+pub use mixed_add_int::emit_mixed_add_int;
+pub use str_inc_dec::{emit_mixed_inc_dec, emit_str_inc_dec, DEC_BOOL, DEC_EMPTY, DEC_NON_NUMERIC, DEC_NULL, INC_BOOL, INC_NON_NUMERIC};
 /// Emit PHP's `++`/`--` on a string value and its boxed dispatch entry point.
 pub use strtolower::emit_strtolower;
 /// Emit lowercase string conversion.
@@ -210,8 +224,6 @@ pub use strpbrk::emit_strpbrk;
 /// Emit the last-byte position lookup behind `strrchr()`.
 pub use strrchr::emit_strrchr_pos;
 pub use strrpos::emit_strrpos;
-/// Emit the shared `strspn()`/`strcspn()` segment scan.
-pub use strspn::emit_strspn;
 /// Emit the `get_html_translation_table()` builder and name the tables it reads.
 pub use html_translation_table::{emit_get_html_translation_table, html_translation_tables};
 /// Emit the `http_build_query()` walker and name the texts it writes.
@@ -261,6 +273,8 @@ pub use stripos::emit_stripos;
 /// Emit case-insensitive string position lookup (first occurrence).
 pub use strripos::emit_strripos;
 /// Emit case-insensitive string position lookup (last occurrence).
+pub use span::{emit_strcspn, emit_strspn};
+/// Emit byte-oriented initial segment scanners.
 pub use str_repeat::emit_str_repeat;
 /// Emit string repeat helper.
 pub use strrev::emit_strrev;
@@ -272,7 +286,7 @@ pub use chr::emit_chr;
 /// Emit character code to string helper.
 pub use strcmp::emit_strcmp;
 /// Emit case-sensitive string comparison.
-pub use strcasecmp::emit_strcasecmp;
+pub use strcasecmp::{emit_name_list_entry, emit_name_list_find_ci, emit_strcasecmp};
 /// Emit PHP natural-order string comparison.
 pub use strnatcmp::emit_strnatcmp;
 /// Emit length-limited case-sensitive string comparison.
@@ -286,6 +300,8 @@ pub use str_ends_with::emit_str_ends_with;
 /// Emit check for string suffix match.
 pub use str_replace::emit_str_replace;
 /// Emit string replace helper.
+pub use str_replace_array::emit_str_replace_array;
+/// Emit array-search and array-subject string replace helpers.
 pub use explode::emit_explode;
 /// Emit explode (split by delimiter) helper.
 pub use implode::emit_implode;
@@ -298,8 +314,9 @@ pub use implode_float::emit_implode_float;
 /// Emit float-element implode helper (each element in PHP's `precision = 14` text).
 pub use ucwords::emit_ucwords;
 /// Emit uppercase-words helper.
-pub use str_ireplace::emit_str_ireplace;
 /// Emit case-insensitive string replace.
+pub use str_ireplace::emit_str_ireplace;
+/// Emit the non-overlapping substring occurrence counter.
 pub use substr_count::emit_substr_count;
 /// Emit the non-overlapping substring occurrence counter.
 pub use substr_replace::emit_substr_replace;
@@ -333,6 +350,8 @@ pub use count_chars::emit_count_chars;
 pub use count_chars_distinct::emit_count_chars_distinct;
 /// Emit the strtr pairwise and replacement-pair translators.
 pub use strtr::emit_strtr;
+/// Emit the preg_quote PCRE metacharacter and delimiter escaper.
+pub use preg_quote::emit_preg_quote;
 /// Emit the quotemeta regular-expression metacharacter escaper.
 pub use quotemeta::emit_quotemeta;
 /// Emit the quoted_printable_encode MIME transfer encoder.
@@ -399,6 +418,7 @@ pub use hash::emit_hash;
 pub use hash_hmac::emit_hash_hmac;
 pub use openssl_methods::emit_openssl_methods;
 pub use openssl::emit_openssl_cipher;
+pub use sodium::emit_sodium_box;
 /// Emit keyed-hash HMAC helper.
 pub use hash_algos::emit_hash_algos_list;
 pub use hash_context::emit_hash_context;
@@ -420,8 +440,8 @@ pub use resource_to_string::emit_resource_to_string;
 /// Emit resource-to-string conversion.
 pub use resource_type_name::{emit_resource_type_name, PROCESS_RESOURCE_KIND};
 /// Emit the resource type-name resolver (`stream` when open, `Unknown` once closed).
+pub use resource_debug_type_name::emit_resource_debug_type_name;
+/// Emit the `get_debug_type()` resource-name resolver (`resource (stream)` / `resource (closed)`).
 pub use resource_write_stdout::emit_resource_write_stdout;
 /// Emit the PHP-compatible URL component scanner.
 pub use parse_url::emit_parse_url;
-
-pub(crate) use html_entity_decode::DOCTYPE_UNSUPPORTED_MSG;

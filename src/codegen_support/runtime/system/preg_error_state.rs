@@ -157,3 +157,14 @@ pub(crate) fn emit_exec_call(emitter: &mut Emitter) {
         Arch::X86_64 => emitter.instruction("call __rt_preg_exec"),             // execute through the error-recording wrapper
     }
 }
+
+/// Loads the saved subject byte length from its frame slot into the result register.
+///
+/// The subject end of a preg helper is the length PHP passed in, never the position of the
+/// first NUL: a `strlen()` of the C copy would cut a binary subject short.
+pub(crate) fn emit_load_saved_subject_len(emitter: &mut Emitter, subject_len_off: usize) {
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("ldr x0, [sp, #{}]", subject_len_off)), // reload the subject byte length
+        Arch::X86_64 => emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_len_off)), // reload the subject byte length
+    }
+}

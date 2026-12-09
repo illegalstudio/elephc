@@ -48,13 +48,35 @@ fn parse_fragment_preserves_php_string_escape_semantics() {
         ])))]
     );
 }
+
+/// Verifies a nowdoc lowers to the same literal EvalIR form as a single-quoted string.
+#[test]
+fn parse_fragment_accepts_flexible_nowdoc_source() {
+    let program = parse_fragment(b"return <<<'EOT'\n    literal $value\\n\n    EOT;").expect("fragment should parse");
+    assert_eq!(
+        program.statements(),
+        &[EvalStmt::Return(Some(EvalExpr::Const(EvalConst::String(
+            "literal $value\\n".to_string()
+        ))))]
+    );
+}
+
+/// Verifies non-UTF-8 bytes inside PHP string literals remain byte-exact EvalIR constants.
+#[test]
+fn parse_fragment_preserves_binary_string_literal_bytes() {
+    let program = parse_fragment(b"return '\xa9';").expect("binary string should parse");
+    assert_eq!(
+        program.statements(),
+        &[EvalStmt::Return(Some(EvalExpr::Const(EvalConst::Bytes(vec![0xa9]))))]
+    );
+}
 /// Rejects bare numeric postfixes before evaluation while allowing grouped numeric callees.
 #[test]
 fn parse_fragment_rejects_bare_numeric_postfixes() {
     for expr in ["1()", "1.5()", "-1()", "1(...)", "1[0]"] {
         let source = format!("echo 'ran'; {expr};");
         assert!(
-            matches!(parse_fragment(source.as_bytes()), Err(EvalParseError::UnexpectedToken)),
+            matches!(parse_fragment_error(source.as_bytes()), Err(EvalParseError::UnexpectedToken)),
             "{source}",
         );
     }

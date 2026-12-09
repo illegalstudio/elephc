@@ -128,10 +128,9 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
     // -- a reused cached block still has to fit the live memory_limit budget --
     emitter.instruction("add x13, x11, #16");                                   // footprint of the cached block including its header
     crate::codegen_support::abi::emit_symbol_address(emitter, "x14", "_gc_live");
+    emitter.instruction("ldr x15, [x14, #8]");                                  // configured runtime memory ceiling (`_heap_limit` follows `_gc_live`)
     emitter.instruction("ldr x14, [x14]");                                      // current live bytes before this reuse
     emitter.instruction("add x13, x13, x14");                                   // live bytes after reusing the cached block
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x15", "_heap_limit");
-    emitter.instruction("ldr x15, [x15]");                                      // configured runtime memory ceiling
     emitter.instruction("cmp x13, x15");                                        // does the reused block fit the live budget?
     emitter.instruction("b.hi __rt_heap_exhausted");                            // no — a freed block cannot bypass memory_limit
     emitter.instruction("ldr x11, [x10, #16]");                                 // x11 = cached_small_block->next within this size class
@@ -206,10 +205,9 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
     // -- a split allocation only keeps the requested payload live, but still owes its header --
     emitter.instruction("add x13, x0, #16");                                    // footprint of the requested block including its header
     crate::codegen_support::abi::emit_symbol_address(emitter, "x14", "_gc_live");
+    emitter.instruction("ldr x15, [x14, #8]");                                  // configured runtime memory ceiling (`_heap_limit` follows `_gc_live`)
     emitter.instruction("ldr x14, [x14]");                                      // current live bytes before this reuse
     emitter.instruction("add x13, x13, x14");                                   // live bytes after splitting the free block
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x15", "_heap_limit");
-    emitter.instruction("ldr x15, [x15]");                                      // configured runtime memory ceiling
     emitter.instruction("cmp x13, x15");                                        // does the split allocation fit the live budget?
     emitter.instruction("b.hi __rt_heap_exhausted");                            // no — free blocks cannot bypass memory_limit
     emitter.instruction("add x13, x10, x0");                                    // x13 = current header + requested payload
@@ -244,10 +242,9 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
     // -- consuming the whole block makes its full payload live, so charge that size --
     emitter.instruction("add x13, x11, #16");                                   // footprint of the whole reused block including its header
     crate::codegen_support::abi::emit_symbol_address(emitter, "x14", "_gc_live");
+    emitter.instruction("ldr x15, [x14, #8]");                                  // configured runtime memory ceiling (`_heap_limit` follows `_gc_live`)
     emitter.instruction("ldr x14, [x14]");                                      // current live bytes before this reuse
     emitter.instruction("add x13, x13, x14");                                   // live bytes after taking the whole block
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x15", "_heap_limit");
-    emitter.instruction("ldr x15, [x15]");                                      // configured runtime memory ceiling
     emitter.instruction("cmp x13, x15");                                        // does the whole-block allocation fit the live budget?
     emitter.instruction("b.hi __rt_heap_exhausted");                            // no — free blocks cannot bypass memory_limit
     emitter.instruction("ldr x12, [x10, #16]");                                 // x12 = current->next (rest of list)
@@ -295,11 +292,10 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
 
     // -- the live budget is independent of the historical bump position --
     crate::codegen_support::abi::emit_symbol_address(emitter, "x13", "_gc_live");
+    emitter.instruction("ldr x14, [x13, #8]");                                  // load the runtime memory ceiling (`_heap_limit` follows `_gc_live`)
     emitter.instruction("ldr x13, [x13]");                                      // load current live bytes before the bump allocation
     emitter.instruction("add x13, x13, x0");                                    // add the requested payload
     emitter.instruction("add x13, x13, #16");                                   // include the block header
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x14", "_heap_limit");
-    emitter.instruction("ldr x14, [x14]");                                      // load the runtime memory ceiling
     emitter.instruction("cmp x13, x14");                                        // does the live footprint fit the runtime ceiling?
     emitter.instruction("b.hi __rt_heap_exhausted");                            // no — the bump position cannot bypass memory_limit
 
@@ -547,10 +543,8 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
     // -- a reused cached block still has to fit the live memory_limit budget --
     emitter.instruction("lea r8, [r11 + 16]");                                  // footprint of the cached block including its header
     crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_gc_live");
-    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // current live bytes before this reuse
-    emitter.instruction("add r8, rdi");                                         // live bytes after reusing the cached block
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_heap_limit");
-    emitter.instruction("cmp r8, QWORD PTR [rdi]");                             // does the reused block fit the live budget?
+    emitter.instruction("add r8, QWORD PTR [rdi]");                             // live bytes after reusing the cached block
+    emitter.instruction("cmp r8, QWORD PTR [rdi + 8]");                         // does the reused block fit the live budget (`_heap_limit` follows `_gc_live`)?
     emitter.instruction("ja __rt_heap_exhausted");                              // no — a freed block cannot bypass memory_limit
     emitter.instruction("mov r11, QWORD PTR [r10 + 16]");                       // load the cached block's next pointer within this size class
     emitter.instruction("mov QWORD PTR [rcx], r11");                            // unlink the cached block from its segregated small-bin chain
@@ -624,10 +618,8 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
     // -- a split allocation only keeps the requested payload live, but still owes its header --
     emitter.instruction("lea r8, [rax + 16]");                                  // footprint of the requested block including its header
     crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_gc_live");
-    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // current live bytes before this reuse
-    emitter.instruction("add r8, rdi");                                         // live bytes after splitting the free block
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_heap_limit");
-    emitter.instruction("cmp r8, QWORD PTR [rdi]");                             // does the split allocation fit the live budget?
+    emitter.instruction("add r8, QWORD PTR [rdi]");                             // live bytes after splitting the free block
+    emitter.instruction("cmp r8, QWORD PTR [rdi + 8]");                         // does the split allocation fit the live budget (`_heap_limit` follows `_gc_live`)?
     emitter.instruction("ja __rt_heap_exhausted");                              // no — free blocks cannot bypass memory_limit
     emitter.instruction("lea r8, [r10 + rax + 16]");                            // compute the header address for the split remainder block
     emitter.instruction("sub rcx, 16");                                         // remove the new header size so rcx becomes the remainder payload size
@@ -659,10 +651,8 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
     // -- consuming the whole block makes its full payload live, so charge that size --
     emitter.instruction("lea r8, [r11 + 16]");                                  // footprint of the whole reused block including its header
     crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_gc_live");
-    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // current live bytes before this reuse
-    emitter.instruction("add r8, rdi");                                         // live bytes after taking the whole block
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_heap_limit");
-    emitter.instruction("cmp r8, QWORD PTR [rdi]");                             // does the whole-block allocation fit the live budget?
+    emitter.instruction("add r8, QWORD PTR [rdi]");                             // live bytes after taking the whole block
+    emitter.instruction("cmp r8, QWORD PTR [rdi + 8]");                         // does the whole-block allocation fit the live budget (`_heap_limit` follows `_gc_live`)?
     emitter.instruction("ja __rt_heap_exhausted");                              // no — free blocks cannot bypass memory_limit
     emitter.instruction("mov rcx, QWORD PTR [r10 + 16]");                       // load the matched free block successor before unlinking it
     emitter.instruction("mov QWORD PTR [r9], rcx");                             // unlink the matched free block from the ordered free list
@@ -702,12 +692,11 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, r8");                                         // does the position stay inside the reserved arena?
     emitter.instruction("ja __rt_heap_alloc_larger_bin");                       // no — reuse a larger binned block, else coalesce, before giving up
     // -- the live budget is independent of the historical bump position --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rdi", "_gc_live");
-    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // load current live bytes before the bump allocation
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_gc_live");
+    emitter.instruction("mov rdi, QWORD PTR [r8]");                             // load current live bytes before the bump allocation
     emitter.instruction("add rdi, rax");                                        // add the requested payload
     emitter.instruction("add rdi, 16");                                         // include the block header
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_heap_limit");
-    emitter.instruction("cmp rdi, QWORD PTR [r8]");                             // does the live footprint fit the runtime ceiling?
+    emitter.instruction("cmp rdi, QWORD PTR [r8 + 8]");                         // does the live footprint fit the runtime ceiling (`_heap_limit` follows `_gc_live`)?
     emitter.instruction("ja __rt_heap_exhausted");                              // no — the bump position cannot bypass memory_limit
     crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_heap_buf");
     emitter.instruction("lea r10, [r11 + r10]");                                // compute the new block header address inside the heap buffer
@@ -948,8 +937,22 @@ mod tests {
             let section = &asm[bump..];
             assert!(section.contains("_heap_max"), "{name}: position check");
             assert!(section.contains("_gc_live"), "{name}: live-byte check");
-            assert!(section.contains("_heap_limit"), "{name}: runtime ceiling check");
+            // The runtime ceiling is the word right after `_gc_live`, read through the same address.
+            assert!(
+                section.contains("[x13, #8]") || section.contains("[r8 + 8]"),
+                "{name}: runtime ceiling check"
+            );
         }
+        let data = crate::codegen_support::runtime::emit_runtime_data_fixed(
+            65_536,
+            Target::parse("macos-aarch64").unwrap(),
+            crate::php_version::PhpVersion::Php85,
+            crate::codegen_support::RuntimeFeatures::none(),
+        );
+        assert!(
+            data.contains(".globl _gc_live\n_gc_live:\n    .quad 0\n.globl _heap_limit\n_heap_limit:\n"),
+            "_heap_limit must directly follow _gc_live"
+        );
     }
 
     /// Verifies PIC allocators recover through the cdylib boundary instead of exiting.

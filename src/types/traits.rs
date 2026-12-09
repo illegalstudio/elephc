@@ -8,7 +8,7 @@
 //! Key details:
 //! - Trait composition must preserve PHP conflict, aliasing, visibility, and abstract-method requirements.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -111,7 +111,7 @@ pub fn flatten_classes(
     Vec<CompileError>,
     Vec<FinalAbstractImport>,
 ) {
-    let mut trait_map = HashMap::new();
+    let mut trait_map = HashMap::default();
     let mut errors = Vec::new();
     let mut final_abstract_imports = Vec::new();
 
@@ -142,15 +142,16 @@ pub fn flatten_classes(
         }
     }
 
-    let mut cache = HashMap::new();
+    let mut cache = HashMap::default();
     let mut stack = Vec::new();
     let mut flattened = Vec::new();
-    let mut flattened_enums = HashMap::new();
+    let mut flattened_enums = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::ClassDecl {
                 generics: _,
                 name,
+                doc_comment: _,
                 extends,
                 implements,
                 is_abstract,
@@ -161,10 +162,12 @@ pub fn flatten_classes(
                 methods,
                 constants,
             } => {
+                // Every error below names the class it was raised for, so `pipeline` can map it
+                // back to the file that declared it (see `CompileError::declaration`).
                 if let Err(error) =
                     validation::validate_direct_members(properties, methods, stmt.span, name)
                 {
-                    errors.extend(error.flatten());
+                    errors.extend(error.within_declaration(name.as_str()).flatten());
                     continue;
                 }
                 // A redeclaration never binds its traits: PHP compiles its body (a duplicate member
@@ -190,6 +193,7 @@ pub fn flatten_classes(
                 let (imported_props, imported_methods, imported_constants, bound_methods) =
                     match expand::resolve_trait_uses(
                         trait_uses,
+                        methods,
                         &trait_map,
                         &mut cache,
                         &mut stack,
@@ -198,20 +202,19 @@ pub fn flatten_classes(
                     ) {
                         Ok(result) => result,
                         Err(error) => {
-                            errors.extend(error.flatten());
+                            errors.extend(error.within_declaration(name.as_str()).flatten());
                             continue;
                         }
                     };
-                let merged_props = match merge::merge_properties(
+                let merged_props = match merge::merge_class_properties(
                     &imported_props,
                     properties,
                     stmt.span,
                     &format!("class {}", name),
-                    true,
                 ) {
                     Ok(props) => props,
                     Err(error) => {
-                        errors.extend(error.flatten());
+                        errors.extend(error.within_declaration(name.as_str()).flatten());
                         continue;
                     }
                 };
@@ -228,7 +231,7 @@ pub fn flatten_classes(
                         bound: bound_methods,
                     });
                 }
-                let merged_methods = match merge::merge_methods(
+                let merged_methods = match merge::merge_class_methods(
                     imported_methods,
                     methods,
                     name,
@@ -237,7 +240,7 @@ pub fn flatten_classes(
                 ) {
                     Ok(methods) => methods.into_iter().map(|method| method.decl).collect(),
                     Err(error) => {
-                        errors.extend(error.flatten());
+                        errors.extend(error.within_declaration(name.as_str()).flatten());
                         continue;
                     }
                 };
@@ -249,19 +252,24 @@ pub fn flatten_classes(
                     constants,
                     stmt.span,
                     &format!("class {}", name),
+                    true,
                 ) {
                     Ok(constants) => constants,
                     Err(error) => {
-                        errors.extend(error.flatten());
+                        errors.extend(error.within_declaration(name.as_str()).flatten());
                         continue;
                     }
                 };
-                let (merged_props, merged_methods) =
+                let (merged_props, mut merged_methods, merged_constants) =
                     crate::magic_constants::bind_trait_class_constants(
                         merged_props,
                         merged_methods,
+                        merged_constants,
                         name,
                     );
+                if extends.is_none() {
+                    drop_branches_guarded_by_absent_self_static(&mut merged_methods, &merged_props);
+                }
                 flattened.push(FlattenedClass {
                     name: name.clone(),
                     span: stmt.span,
@@ -299,6 +307,7 @@ pub fn flatten_classes(
                 let (imported_props, imported_methods, imported_constants, bound_methods) =
                     match expand::resolve_trait_uses(
                         trait_uses,
+                        methods,
                         &trait_map,
                         &mut cache,
                         &mut stack,
@@ -325,7 +334,7 @@ pub fn flatten_classes(
                     ));
                     continue;
                 }
-                let merged_methods = match merge::merge_methods(
+                let merged_methods = match merge::merge_class_methods(
                     imported_methods,
                     methods,
                     name,
@@ -346,6 +355,7 @@ pub fn flatten_classes(
                     constants,
                     stmt.span,
                     &format!("enum {}", name),
+                    true,
                 ) {
                     Ok(constants) => constants,
                     Err(error) => {
@@ -353,10 +363,11 @@ pub fn flatten_classes(
                         continue;
                     }
                 };
-                let (_merged_props, merged_methods) =
+                let (_merged_props, merged_methods, merged_constants) =
                     crate::magic_constants::bind_trait_class_constants(
                         Vec::new(),
                         merged_methods,
+                        merged_constants,
                         name,
                     );
                 // A redeclared enum keeps the first declaration, which the checker registers; the
@@ -593,7 +604,7 @@ pub(crate) fn final_abstract_import_overrides(
         .values()
         .map(|class| (php_symbol_key(&class.name), class))
         .collect();
-    let mut failures = FinalAbstractBindingFailures::new();
+    let mut failures = FinalAbstractBindingFailures::default();
     // The class, its first failure, and the abstract imports bound before and after it.
     #[allow(clippy::type_complexity)]
     let mut dropped: Vec<(
@@ -659,7 +670,7 @@ fn nearest_ancestor_method<'a>(
     class: &str,
     method: &str,
 ) -> Option<&'a ClassMethod> {
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut parent = classes
         .get(&php_symbol_key(class))
         .and_then(|class| class.extends.as_deref());
@@ -682,6 +693,45 @@ fn nearest_ancestor_method<'a>(
 }
 
 /// Returns the direct trait names from a group of trait-use declarations.
+/// Empties `if (isset(self::$p)) { ... }` bodies in a parentless class that declares no static
+/// `$p`, once its trait methods are copied in.
+///
+/// `self::` in a trait method is the using class, so in that copy the condition is php's
+/// constant `false` and the body never runs. Symfony's `HttpClientTrait` guards
+/// `foreach (self::$emptyDefaults ...)` this way and `CachingHttpClient` declares no such
+/// static; checking the dead body refused the whole file. A class with a parent is left alone,
+/// since an ancestor may declare the static.
+fn drop_branches_guarded_by_absent_self_static(
+    methods: &mut [ClassMethod],
+    properties: &[crate::parser::ast::ClassProperty],
+) {
+    use crate::parser::ast::visit::{walk_nodes_mut, NodeMut};
+    use crate::parser::ast::{ExprKind, StaticReceiver};
+    let declares = |property: &str| {
+        properties
+            .iter()
+            .any(|declared| declared.is_static && declared.name == property)
+    };
+    for method in methods.iter_mut() {
+        walk_nodes_mut(&mut method.body, &mut |node| {
+            let NodeMut::Stmt(stmt) = node else { return };
+            let StmtKind::If { condition, then_body, .. } = &mut stmt.kind else { return };
+            let ExprKind::FunctionCall { name, args } = &condition.kind else { return };
+            if !name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("isset") || args.len() != 1 {
+                return;
+            }
+            if let ExprKind::StaticPropertyAccess { receiver: StaticReceiver::Self_, property } =
+                &args[0].kind
+            {
+                if !declares(property) {
+                    then_body.clear();
+                    condition.kind = ExprKind::BoolLiteral(false);
+                }
+            }
+        });
+    }
+}
+
 fn used_trait_names(trait_uses: &[TraitUse]) -> Vec<String> {
     trait_uses
         .iter()
@@ -728,13 +778,12 @@ fn trait_alias_source_trait(
     method: &str,
     trait_map: &HashMap<String, TraitDeclInfo>,
 ) -> Option<String> {
-    let method_key = php_symbol_key(method);
     trait_use.trait_names.iter().find_map(|trait_name| {
         let trait_info = trait_map.get(trait_name.as_str())?;
         trait_info
             .methods
             .iter()
-            .any(|candidate| php_symbol_key(&candidate.name) == method_key)
+            .any(|candidate| candidate.name.eq_ignore_ascii_case(method))
             .then(|| trait_name.as_str().to_string())
     })
 }

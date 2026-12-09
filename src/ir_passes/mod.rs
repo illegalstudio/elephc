@@ -60,6 +60,7 @@ mod raw_promotable_loop;
 mod lazy_boxed_accumulator;
 mod branch_simplify;
 mod borrowed_receiver_roots;
+mod borrowed_mixed_params;
 mod receiver_local_roots;
 mod buffer_access;
 mod buffer_property_reuse;
@@ -69,7 +70,7 @@ mod guarded_buffer_prefix;
 mod guard_facts;
 mod by_ref_alias;
 mod checked_int_sink;
-mod checked_numeric_chain;
+pub(crate) mod checked_numeric_chain;
 mod cfg;
 mod clobber;
 mod concat_reset;
@@ -78,6 +79,9 @@ mod count_hoist;
 mod cse;
 mod dead_inst;
 mod dead_store;
+#[cfg(test)]
+pub(crate) mod dominance;
+#[cfg(not(test))]
 mod dominance;
 mod driver;
 mod fresh_mixed_transfer;
@@ -97,10 +101,13 @@ mod loops;
 mod mem2reg;
 pub(crate) mod numeric_domain;
 mod peephole;
+#[cfg(test)]
+pub(crate) use peephole::OWNER_TRANSFERS;
 mod pure_mbstring_calls;
 mod regalloc;
 pub(crate) mod rematerialize;
 mod rewrite;
+pub(crate) mod temp_slot_coalesce;
 mod tail_call;
 
 #[cfg(test)]
@@ -111,11 +118,12 @@ pub(crate) use cfg::has_back_edge;
 pub use dominance::{compute_dominance, DominanceInfo};
 pub use driver::optimize_module;
 pub use intervals::{build_intervals, LiveInterval};
+pub(crate) use intervals::HiddenReads;
 pub use liveness::{compute_liveness, LivenessInfo};
 pub(crate) use cfg::successors;
 pub(crate) use bounded_mixed_counter::prove_integer_slots;
 pub(crate) use by_ref_alias::address_escaping_slots;
 pub(crate) use liveness::terminator_uses;
 pub use loops::{compute_loops, LoopInfo, NaturalLoop};
-pub use regalloc::allocate_registers;
+pub use regalloc::{allocate_registers, live_intervals_are_sound};
 pub use rematerialize::ScalarConstant;

@@ -411,3 +411,49 @@ fn boxed_static_store_keeps_its_representation() {
     }
     assert_specialized_op(&mut function, sum, Op::ICheckedAdd);
 }
+
+/// A chain of `if (x > k) return` guards: every later block holds every earlier guard's fact,
+/// so the analysis work must grow with the number of guards, not with its square.
+fn guard_chain_work(sites: usize) -> u64 {
+    let mut function = Function::new("guard_chain".to_string(), IrType::I64, PhpType::Int);
+    {
+        let mut builder = Builder::new(&mut function);
+        let entry = builder.create_named_block("entry", vec![]);
+        builder.set_entry(entry);
+        let mut current = entry;
+        for site in 0..sites {
+            builder.position_at_end(current);
+            let input = emit_unknown_int(&mut builder, "input");
+            let limit = builder.emit_const_i64(site as i64);
+            let condition = emit_icmp(&mut builder, input, limit, CmpPredicate::Sgt);
+            let fail = builder.create_named_block("fail", vec![]);
+            let next = builder.create_named_block("next", vec![]);
+            builder.terminate(Terminator::CondBr {
+                cond: condition,
+                then_target: fail,
+                then_args: vec![],
+                else_target: next,
+                else_args: vec![],
+            });
+            builder.position_at_end(fail);
+            builder.terminate(Terminator::Return { value: Some(input) });
+            current = next;
+        }
+        builder.position_at_end(current);
+        let zero = builder.emit_const_i64(0);
+        builder.terminate(Terminator::Return { value: Some(zero) });
+    }
+    super::super::integer_range::range_state_work_reset();
+    specialize(&mut function);
+    super::super::integer_range::range_state_work()
+}
+
+/// Doubling the guard count at most about doubles the fact-map work (a flat per-edge copy would
+/// quadruple it).
+#[test]
+fn fact_map_work_is_linear_in_the_number_of_guards() {
+    let half = guard_chain_work(2500);
+    let full = guard_chain_work(5000);
+    assert!(half > 0, "the counter never moved");
+    assert!(full * 10 <= half * 25, "work grew from {half} to {full} words for twice the guards");
+}

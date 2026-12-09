@@ -12,7 +12,7 @@
 //! - Unassigned scalar constants have bit-exact recipes instead of stack slots.
 //!   Other unassigned values retain their frame slots.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::ir::ValueId;
 use super::rematerialize::ScalarConstant;
@@ -55,8 +55,14 @@ impl Allocation {
         Self {
             registers,
             callee_saved,
-            constants: HashMap::new(),
+            constants: HashMap::default(),
         }
+    }
+
+    /// Builds an allocation from a bare value-to-register map for unit tests of the frame layout.
+    #[cfg(test)]
+    pub fn from_assignments_for_tests(registers: HashMap<ValueId, &'static str>) -> Self {
+        Self::from_assignments(registers, Vec::new())
     }
 
     /// Returns the value's physical register, scalar recipe status, or backing stack home.

@@ -112,7 +112,7 @@ pub(super) fn materialize_method_call_args_with_receiver_reg_and_refs(
     ref_params: &[bool],
     lifetime: RefArgCellLifetime,
 ) -> Result<CallArgMaterialization> {
-    materialize_method_call_args_with_receiver_reg_and_refs_options(
+    materialize_method_call_args_with_receiver_reg_refs_defaults_and_tail(
         ctx,
         receiver_reg,
         receiver_ty,
@@ -120,13 +120,77 @@ pub(super) fn materialize_method_call_args_with_receiver_reg_and_refs(
         param_types,
         ref_params,
         lifetime,
-        false,
+        &[],
+        None,
+        None,
     )
 }
 
+/// Whether a call supplies every parameter but a trailing hidden `func_get_args()` collector.
+///
+/// An internal dispatcher (`__toString` for a string conversion, `offsetGet` for `$o[$k]`) calls
+/// with the source arity. The callee's physical signature may also carry the collector: the
+/// `func_args` pass adds it to every frame when backtraces need argument snapshots, and
+/// `func_args::method_families` spreads it over a whole interface family when one member reads
+/// its surplus arguments. The collector is then staged empty, exactly what a source call with
+/// no surplus arguments passes.
+pub(super) fn omits_only_hidden_collector(operand_count: usize, param_types: &[PhpType]) -> bool {
+    operand_count >= 1
+        && operand_count + 1 == param_types.len()
+        && param_types.last().map(PhpType::codegen_repr) == Some(PhpType::Array(Box::new(PhpType::Mixed)))
+}
 
-/// Loads receiver-register method arguments with optional guarded conversion cleanup.
-fn materialize_method_call_args_with_receiver_reg_and_refs_options(
+/// Whether an omitted argument's declared default can be staged without evaluating PHP code.
+///
+/// A runtime-dispatched call (a `Mixed` or interface receiver) picks its method only once the
+/// class is known, so it cannot run the checker's default planning. A literal default is the
+/// value itself, and is all this path needs: `RecursiveIteratorIterator` calls
+/// `$it->hasChildren()` with no argument, and Symfony Finder's override declares
+/// `hasChildren(bool $allowLinks = false)`. Refusing that candidate left the iterator with
+/// no implementation to call.
+pub(super) fn omitted_default_is_materializable(
+    default: Option<&crate::parser::ast::Expr>,
+    param_ty: &PhpType,
+) -> bool {
+    use crate::parser::ast::ExprKind;
+    let Some(default) = default else {
+        return false;
+    };
+    match (&default.kind, param_ty.codegen_repr()) {
+        // Only the two null spellings the materializer below can stage: a boxed null and the
+        // tagged scalar null. A `?array` slot is a raw container pointer and has neither.
+        (ExprKind::Null, PhpType::Mixed | PhpType::TaggedScalar) => true,
+        (ExprKind::BoolLiteral(_), PhpType::Bool) => true,
+        (ExprKind::IntLiteral(_), PhpType::Int) => true,
+        (ExprKind::StringLiteral(_), PhpType::Str) => true,
+        // A parameter widened to `mixed` by its call sites (`basePath($path = '')` called with a
+        // string and with an int elsewhere) still has the literal as its default; the call stages
+        // it boxed. Without these arms the candidate was dropped, a call with the argument
+        // omitted found no implementation, and php's `$this->basePath()` died as "Call to a
+        // member function basePath() on null".
+        (
+            ExprKind::BoolLiteral(_) | ExprKind::IntLiteral(_) | ExprKind::StringLiteral(_),
+            PhpType::Mixed,
+        ) => true,
+        // `withCommands(array $commands = [])` with its parameter widened to `mixed` by its call
+        // sites: the empty array is staged boxed. Without this arm the candidate was dropped and
+        // Laravel's `Application::configure()` died on "Call to a member function withCommands()
+        // on null" -- every artisan command did.
+        (ExprKind::ArrayLiteral(items), PhpType::Array(_) | PhpType::Mixed) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// [`materialize_method_call_args_with_receiver_reg_and_refs`], staging each omitted
+/// argument from `defaults` (one entry per parameter after the receiver) when it is a literal.
+///
+/// `variadic_tail`, when present, says the LAST parameter is a variadic tail: the call passes a
+/// fresh array holding those operands (boxed), empty when there are none, and releases it after.
+/// `tail_count_prefix` opens that array with the actual argument count, which a hidden
+/// `func_get_args()` collector behind optional parameters reads as its element 0.
+/// An omitted by-reference parameter gets a managed cell seeded with null; its write is discarded.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn materialize_method_call_args_with_receiver_reg_refs_defaults_and_tail(
     ctx: &mut FunctionContext<'_>,
     receiver_reg: &str,
     receiver_ty: &PhpType,
@@ -134,9 +198,35 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
     param_types: &[PhpType],
     ref_params: &[bool],
     lifetime: RefArgCellLifetime,
-    _guard_conversion_temporaries: bool,
+    defaults: &[Option<crate::parser::ast::Expr>],
+    variadic_tail: Option<&[ValueId]>,
+    tail_count_prefix: Option<usize>,
 ) -> Result<CallArgMaterialization> {
-    if operands.len() != param_types.len() {
+    // The collector itself declares no default; earlier parameters may.
+    let omitted_collector = variadic_tail.is_none()
+        && omits_only_hidden_collector(operands.len(), param_types)
+        && defaults
+            .get(param_types.len().wrapping_sub(2))
+            .and_then(Option::as_ref)
+            .is_none();
+    let tail_index = (variadic_tail.is_some() || omitted_collector)
+        .then(|| param_types.len().saturating_sub(1));
+    // `function f(array $items = [])` called without `$items`: the omitted default is a fresh
+    // empty array, staged and released exactly as an empty variadic tail is.
+    let empty_array_default = |param_index: usize| {
+        Some(param_index) != tail_index
+            && matches!(
+                param_types[param_index].codegen_repr(),
+                PhpType::Array(_) | PhpType::Mixed
+            )
+            && defaults
+                .get(param_index.wrapping_sub(1))
+                .and_then(Option::as_ref)
+                .is_some_and(|default| {
+                    matches!(&default.kind, crate::parser::ast::ExprKind::ArrayLiteral(items) if items.is_empty())
+                })
+    };
+    if operands.len() > param_types.len() {
         return Err(CodegenIrError::invalid_module(format!(
             "method call materialization received {} operands for {} params",
             operands.len(),
@@ -156,6 +246,19 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
     // Only classes with borrowed reference properties keep the persistent fallback.
     let mut ref_temp_cells =
         plan_ref_arg_temp_cells(ctx, operands, param_types, ref_params, &ref_writebacks, lifetime)?;
+    if lifetime == RefArgCellLifetime::CallOnly {
+        for param_index in operands.len().max(1)..param_types.len() {
+            if ref_params[param_index] {
+                ref_temp_cells.push(RefArgTempCell {
+                    param_index,
+                    source_value: None,
+                    cell_ty: param_types[param_index].codegen_repr(),
+                    cell_offset: 0,
+                    retain_existing: false,
+                });
+            }
+        }
+    }
     // THE RECEIVER IS ALREADY IN A REGISTER, AND THE CELL BLOCK IS ALLOWED TO DESTROY
     // CALLER-SAVED ONES: materializing a cell's value runs `load_value_to_result` and may
     // call runtime helpers, so anything the caller left in a caller-saved register, or in
@@ -176,12 +279,24 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
              {receiver_reg} (needs the callee-saved nested-call register)"
         )));
     }
-    emit_ref_arg_cell_block(
-        ctx,
-        &mut ref_writebacks,
-        &mut ref_temp_cells,
-    )?;
-    let cleanup_slots = plan_call_arg_temp_cleanups(ctx, operands, param_types, ref_params, &[])?;
+    emit_ref_arg_cell_block(ctx, &mut ref_writebacks, &mut ref_temp_cells)?;
+    let mut cleanup_slots = plan_call_arg_temp_cleanups(ctx, operands, param_types, ref_params, &[])?;
+    // An omitted array parameter with no literal default is a variadic tail (see
+    // `mixed_method_candidates`): the call passes a fresh array and releases it afterwards. An
+    // omitted `mixed` parameter is staged as a fresh box the caller owns, released the same way.
+    for param_index in operands.len().max(1)..param_types.len() {
+        if !ref_params[param_index]
+            && (Some(param_index) == tail_index
+                || empty_array_default(param_index)
+                || param_types[param_index].codegen_repr() == PhpType::Mixed)
+        {
+            cleanup_slots.push(CallArgTempCleanup {
+                param_index,
+                offset: cleanup_slots.len() * CALL_ARG_TEMP_CLEANUP_BYTES,
+                ty: param_types[param_index].codegen_repr(),
+            });
+        }
+    }
     let cleanup_bytes = cleanup_slots.len() * CALL_ARG_TEMP_CLEANUP_BYTES;
     abi::emit_reserve_temporary_stack(ctx.emitter, cleanup_bytes);
     let abi_param_types = abi_param_types_for_refs(param_types, ref_params);
@@ -216,6 +331,145 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
         }
         arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
     }
+    for param_index in operands.len()..param_types.len() {
+        if param_index == 0 {
+            return Err(CodegenIrError::unsupported(
+                "receiver-register method call with no receiver operand",
+            ));
+        }
+        if ref_params[param_index] {
+            materialize_omitted_ref_arg_address(
+                ctx,
+                param_index,
+                &param_types[param_index],
+                arg_temp_bytes,
+                &ref_temp_cells,
+                cleanup_bytes,
+            )?;
+            abi::emit_push_result_value(ctx.emitter, &PhpType::Int);
+            arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
+            continue;
+        }
+        let param_ty = param_types[param_index].codegen_repr();
+        let literal_default = defaults
+            .get(param_index - 1)
+            .and_then(|default| default.as_ref())
+            .map(|default| &default.kind);
+        match (literal_default, &param_ty) {
+            (Some(crate::parser::ast::ExprKind::BoolLiteral(value)), PhpType::Bool) => {
+                abi::emit_load_int_immediate(
+                    ctx.emitter,
+                    abi::int_result_reg(ctx.emitter),
+                    i64::from(*value),
+                );
+                abi::emit_push_result_value(ctx.emitter, &PhpType::Bool);
+                arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
+                continue;
+            }
+            (Some(crate::parser::ast::ExprKind::IntLiteral(value)), PhpType::Int) => {
+                abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), *value);
+                abi::emit_push_result_value(ctx.emitter, &PhpType::Int);
+                arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
+                continue;
+            }
+            (Some(crate::parser::ast::ExprKind::StringLiteral(value)), PhpType::Str) => {
+                let (label, len) = ctx.data.add_string(value.as_bytes());
+                let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+                abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+                abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
+                abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
+                arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
+                continue;
+            }
+            _ => {}
+        }
+        let is_empty_default = empty_array_default(param_index);
+        if Some(param_index) == tail_index || is_empty_default {
+            let tail = if is_empty_default { &[][..] } else { variadic_tail.unwrap_or(&[]) };
+            let capacity = tail.len().max(4) as i64;
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), capacity);
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 8);
+            abi::emit_call_label(ctx.emitter, "__rt_array_new");
+            let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+            let element_ty = match &param_ty {
+                PhpType::Array(element) if is_empty_default => element.codegen_repr(),
+                _ => PhpType::Mixed,
+            };
+            crate::codegen::emit_array_value_type_stamp(ctx.emitter, &result_reg, &element_ty);
+            if let Some(count) = tail_count_prefix.filter(|_| !is_empty_default) {
+                emit_push_int_onto_array(ctx, count as i64, &result_reg);
+            }
+            for value in tail {
+                emit_push_boxed_onto_array(ctx, *value, &result_reg)?;
+            }
+            if is_empty_default && param_ty == PhpType::Mixed {
+                // The box takes the fresh array's reference; the cleanup slot releases the box.
+                crate::codegen::emit_box_current_owned_value_as_mixed(
+                    ctx.emitter,
+                    &PhpType::Array(Box::new(PhpType::Mixed)),
+                );
+            }
+            if let Some(cleanup) = cleanup_slots
+                .iter()
+                .find(|cleanup| cleanup.param_index == param_index)
+            {
+                save_call_arg_temp_cleanup(ctx, cleanup, arg_temp_bytes);
+            }
+            abi::emit_push_result_value(ctx.emitter, &param_ty);
+            arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
+            continue;
+        }
+        match param_ty {
+            PhpType::Mixed => {
+                // A literal default is staged as itself, boxed; only an omitted parameter with
+                // no literal default (or `null`) is the boxed null.
+                match literal_default {
+                    Some(crate::parser::ast::ExprKind::BoolLiteral(value)) => {
+                        abi::emit_load_int_immediate(
+                            ctx.emitter,
+                            abi::int_result_reg(ctx.emitter),
+                            i64::from(*value),
+                        );
+                        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+                    }
+                    Some(crate::parser::ast::ExprKind::IntLiteral(value)) => {
+                        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), *value);
+                        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
+                    }
+                    Some(crate::parser::ast::ExprKind::StringLiteral(value)) => {
+                        let (label, len) = ctx.data.add_string(value.as_bytes());
+                        let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+                        abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+                        abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
+                        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+                    }
+                    _ => objects::emit_boxed_null(ctx),
+                }
+                // The staged box is the caller's: a cleanup slot releases it after the call.
+                if let Some(cleanup) = cleanup_slots
+                    .iter()
+                    .find(|cleanup| cleanup.param_index == param_index)
+                {
+                    save_call_arg_temp_cleanup(ctx, cleanup, arg_temp_bytes);
+                }
+                abi::emit_push_result_value(ctx.emitter, &PhpType::Mixed);
+            }
+            PhpType::TaggedScalar => {
+                crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
+                abi::emit_push_result_value(ctx.emitter, &PhpType::TaggedScalar);
+            }
+            _ => {
+                return Err(CodegenIrError::unsupported(format!(
+                    "receiver-register method call missing default for ABI type {:?} (parameter {} of {} in {})",
+                    param_ty,
+                    param_index,
+                    param_types.len(),
+                    ctx.function.name,
+                )));
+            }
+        }
+        arg_temp_bytes += call_arg_temp_slot_size(&abi_param_types[param_index]);
+    }
     Ok(CallArgMaterialization {
         overflow_bytes: abi::materialize_outgoing_args(ctx.emitter, &assignments),
         ref_writebacks,
@@ -226,6 +480,63 @@ fn materialize_method_call_args_with_receiver_reg_and_refs_options(
         cleanup_guard_bytes: 0,
         borrowed_stack_arg_bytes: 0,
     })
+}
+
+/// Appends `value`, boxed as Mixed, to the array in `array_reg` (which the append may move).
+///
+/// The array pointer is parked on the stack while the value is loaded and boxed. A value that is
+/// already a Mixed cell is borrowed, and `__rt_array_push_refcounted` takes its own reference; a
+/// cell boxed here is released once the array holds it.
+fn emit_push_boxed_onto_array(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    array_reg: &str,
+) -> Result<()> {
+    abi::emit_push_reg(ctx.emitter, array_reg);
+    let ty = ctx.load_value_to_result(value)?.codegen_repr();
+    emit_push_current_value_onto_array(ctx, &ty, array_reg);
+    Ok(())
+}
+
+/// Appends a boxed integer literal to the array in `array_reg`.
+fn emit_push_int_onto_array(ctx: &mut FunctionContext<'_>, value: i64, array_reg: &str) {
+    abi::emit_push_reg(ctx.emitter, array_reg);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), value);
+    emit_push_current_value_onto_array(ctx, &PhpType::Int, array_reg);
+}
+
+/// Appends the value in the result registers, of type `ty`, to the array saved on the stack by
+/// the caller (`array_reg` pushed), leaving the possibly grown array in `array_reg`.
+pub(super) fn emit_push_current_value_onto_array(
+    ctx: &mut FunctionContext<'_>,
+    ty: &PhpType,
+    array_reg: &str,
+) {
+    let fresh_box = !matches!(ty, PhpType::Mixed | PhpType::Union(_));
+    if fresh_box {
+        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, ty);
+    }
+    let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+    let value_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    let array_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_reg_move(ctx.emitter, value_arg, &result_reg);
+    abi::emit_pop_reg(ctx.emitter, array_arg);
+    if fresh_box {
+        abi::emit_push_reg(ctx.emitter, value_arg);
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_array_push_refcounted");
+    if fresh_box {
+        // The array retained the fresh box; drop the reference this helper made.
+        abi::emit_reg_move(ctx.emitter, array_arg, &result_reg);
+        abi::emit_pop_reg(ctx.emitter, value_arg);
+        abi::emit_push_reg(ctx.emitter, array_arg);
+        abi::emit_reg_move(ctx.emitter, &result_reg, value_arg);
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        abi::emit_pop_reg(ctx.emitter, &result_reg);
+    }
+    if result_reg != array_reg {
+        abi::emit_reg_move(ctx.emitter, array_reg, &result_reg);
+    }
 }
 
 /// Converts declared parameter types to the ABI-visible shape for by-reference args.
@@ -286,10 +597,17 @@ pub(super) fn plan_ref_arg_writebacks(
         if matches!(source_ty, PhpType::Mixed | PhpType::Union(_)) {
             continue;
         }
-        if local_ref_arg_source(ctx, *value).ok()
-            .and_then(|source| ctx.local_php_type(source.slot).ok())
-            .is_some_and(|storage| storage.codegen_repr() == PhpType::Mixed)
-        {
+        // A local whose cell stores boxed Mixed payloads already is the caller's writable cell:
+        // the callee gets it directly. A by-reference object parameter keeps its declared class
+        // as the logical local type while its incoming cell holds a boxed object, so the
+        // payload type, not the logical one, decides. A writeback would store a raw object
+        // pointer into that cell and the caller would read it back as a box.
+        if local_ref_arg_source(ctx, *value).ok().is_some_and(|source| {
+            ctx.local_php_type(source.slot).is_ok_and(|storage| storage.codegen_repr() == PhpType::Mixed)
+                || (ctx.local_stores_ref_cell_pointer(source.slot)
+                    && ctx.ref_cell_payload_type(source.slot)
+                        .is_ok_and(|payload| payload.codegen_repr() == PhpType::Mixed))
+        }) {
             continue;
         }
         if array_element_address_source(ctx, *value)?.is_none()
@@ -376,7 +694,7 @@ pub(super) fn plan_ref_arg_temp_cells(
         if value_is_managed_array_element_ref_cell(ctx, *value)? {
             cells.push(RefArgTempCell {
                 param_index,
-                source_value: *value,
+                source_value: Some(*value),
                 cell_ty: param_types[param_index].codegen_repr(),
                 cell_offset: 0,
                 retain_existing: true,
@@ -388,7 +706,7 @@ pub(super) fn plan_ref_arg_temp_cells(
         }
         cells.push(RefArgTempCell {
             param_index,
-            source_value: *value,
+            source_value: Some(*value),
             cell_ty: param_types[param_index].codegen_repr(),
             cell_offset: 0,
             retain_existing: false,
@@ -398,8 +716,9 @@ pub(super) fn plan_ref_arg_temp_cells(
 }
 
 /// Returns whether EIR already acquired the managed array-element cell used by this operand.
-/// `Borrow` marks ledger cleanup and `Move` is a neutral forward, but both still name the same
-/// acquired writable cell and must bypass scalar writeback and backend fallback-cell planning.
+/// `Borrow` marks ledger cleanup, `Move` is a neutral forward and `RefCellMixedPayload` steps into
+/// the cell's box, but all three still name the same acquired writable cell and must bypass scalar
+/// writeback and backend fallback-cell planning.
 fn value_is_acquired_array_element_ref_cell(
     ctx: &FunctionContext<'_>,
     mut value: ValueId,
@@ -417,7 +736,9 @@ fn value_is_acquired_array_element_ref_cell(
             .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
         match inst_ref.op {
             Op::AcquireRefCell => return Ok(true),
-            Op::Borrow | Op::Move => value = expect_operand(inst_ref, 0)?,
+            Op::Borrow | Op::Move | Op::RefCellMixedPayload => {
+                value = expect_operand(inst_ref, 0)?
+            }
             _ => return Ok(false),
         }
     }
@@ -481,7 +802,7 @@ fn preleased_ref_cell_owner(
     if inst_ref.op == Op::Borrow {
         return Ok(None);
     }
-    if inst_ref.op == Op::Move {
+    if matches!(inst_ref.op, Op::Move | Op::RefCellMixedPayload) {
         return preleased_ref_cell_owner(ctx, expect_operand(inst_ref, 0)?);
     }
     if inst_ref.op != Op::AcquireRefCell {
@@ -502,7 +823,7 @@ pub(super) fn constructor_ref_cell_lifetime(
     class_name: &str,
 ) -> RefArgCellLifetime {
     let mut current = Some(class_name);
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     while let Some(name) = current {
         if !seen.insert(name) { return RefArgCellLifetime::MayOutliveCall; }
         let Some(info) = ctx.module.class_infos.get(name) else {
@@ -574,7 +895,10 @@ pub(super) fn emit_ref_arg_cell_block(
     for (index, cell) in temp_cells.iter_mut().enumerate() {
         cell.cell_offset = writeback_bytes + index * CALL_ARG_TEMP_CLEANUP_BYTES;
         if cell.retain_existing {
-            ctx.load_value_to_reg(cell.source_value, abi::int_result_reg(ctx.emitter))?;
+            let source = cell.source_value.ok_or_else(|| {
+                CodegenIrError::invalid_module("retained reference cell without an operand")
+            })?;
+            ctx.load_value_to_reg(source, abi::int_result_reg(ctx.emitter))?;
             abi::emit_call_label(ctx.emitter, "__rt_incref");
             let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
             abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -590,8 +914,14 @@ pub(super) fn emit_ref_arg_cell_block(
             );
             continue;
         }
-        let source_ty = ctx.load_value_to_result(cell.source_value)?;
-        coerce_ref_cell_store_value(ctx, &source_ty, &cell.cell_ty)?;
+        let Some(source) = cell.source_value else {
+            // An OMITTED optional by-reference argument: no operand, a null of the cell's type.
+            emit_omitted_ref_cell_seed(ctx, &cell.cell_ty)?;
+            emit_new_ref_cell_from_pushed_seed(ctx, cell)?;
+            continue;
+        };
+        let source_ty = ctx.load_value_to_result(source)?;
+        coerce_ref_cell_store_value(ctx, Some(source), &source_ty, &cell.cell_ty)?;
         // A container stored under another container shape is still the source itself: the
         // hash that named arguments build for an `array<mixed>` by-reference variadic went into
         // the cell unretained, so releasing the cell and then the operand freed it twice.
@@ -688,7 +1018,7 @@ pub(super) fn materialize_temporary_ref_arg_cell(
 ) -> Result<()> {
     let source_ty = ctx.load_value_to_result(value)?;
     let target_ty = param_ty.codegen_repr();
-    coerce_ref_cell_store_value(ctx, &source_ty, &target_ty)?;
+    coerce_ref_cell_store_value(ctx, Some(value), &source_ty, &target_ty)?;
     abi::emit_push_result_value(ctx.emitter, &target_ty);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
     abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
@@ -856,18 +1186,6 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
         // `float`/`string` reference becomes `1.0`/`"1"` instead of a fatal.
         abi::emit_load_from_address(ctx.emitter, cell, cell, 0);
         match writeback.source_ty.codegen_repr() {
-            PhpType::Str => {
-                // Every writeback needs its own branch labels: one call can coerce several
-                // boxed results to strings, and fixed names collide in the same assembly unit.
-                let string_payload = ctx.next_label("ref_arg_writeback_string_payload");
-                let string_persist = ctx.next_label("ref_arg_writeback_string_persist");
-                crate::codegen_support::abi::emit_owned_mixed_string(
-                    ctx.emitter,
-                    &string_payload,
-                    &string_persist,
-                );
-                store_current_scalar_result_to_ref_source(ctx, writeback)?;
-            }
             PhpType::Float => {
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
                 store_current_scalar_result_to_ref_source(ctx, writeback)?;
@@ -880,6 +1198,7 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 emit_heap_ref_writeback(ctx, writeback)?;
             }
+            PhpType::Str => emit_string_ref_writeback(ctx, writeback)?,
             _ => {
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
@@ -1071,6 +1390,38 @@ pub(super) fn emit_owned_typed_array_from_borrowed(ctx: &mut FunctionContext<'_>
 /// Mixed-to-typed runtime conversion already applies.
 fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWriteback) -> Result<()> {
     let source_ty = writeback.source_ty.codegen_repr();
+    // A hash of mixed values handed to a `mixed &` parameter may come back as a packed list (the
+    // gradual `sort()` assigns `array_values()` order): `__rt_mixed_to_owned_hash` turns either
+    // array shape into an owned hash, so the caller's hash slot never receives an indexed array.
+    let hash_of_mixed = matches!(
+        &source_ty,
+        PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Mixed
+    );
+    let converted = ctx.next_label("ref_writeback_hash_converted");
+    if hash_of_mixed {
+        let direct = ctx.next_label("ref_writeback_hash_direct");
+        let hash_tag = crate::codegen_support::runtime_value_tag(&source_ty);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cmp x0, #{}", hash_tag));     // did the callee leave a hash?
+                ctx.emitter.instruction(&format!("b.eq {}", direct));           // yes: the ordinary typed writeback applies
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("cmp rax, {}", hash_tag));     // did the callee leave a hash?
+                ctx.emitter.instruction(&format!("je {}", direct));             // yes: the ordinary typed writeback applies
+            }
+        }
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
+        abi::emit_load_from_address(ctx.emitter, result_reg, result_reg, 0);
+        if arg_reg != result_reg {
+            abi::emit_reg_move(ctx.emitter, arg_reg, result_reg);
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_to_owned_hash");
+        abi::emit_jump(ctx.emitter, &converted);
+        ctx.emitter.label(&direct);
+    }
     emit_ref_writeback_tag_guard(ctx, crate::codegen_support::runtime_value_tag(&source_ty));
     move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
     match &source_ty {
@@ -1087,6 +1438,7 @@ fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWrit
         }
         _ => abi::emit_incref_if_refcounted(ctx.emitter, &source_ty),
     }
+    ctx.emitter.label(&converted);
     // The result register holds an owned reference to the new value, and the caller pushed
     // the cell. Release the cell lease first (nothing of the old value runs yet), publish the
     // new value in the local, and only then release the old one: its destructor may throw,
@@ -1104,6 +1456,43 @@ fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWrit
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     abi::emit_decref_if_refcounted(ctx.emitter, &source_ty);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    Ok(())
+}
+
+/// Writes the string a callee left in a boxed writeback cell back into the caller's string local.
+///
+/// The unboxed string still belongs to the cell's box, so it is persisted into an owned copy
+/// first. The cell lease is released before the local is touched (nothing of the old value runs
+/// yet), the copy is published in the local, and only then is the previous string freed through
+/// `__rt_heap_free_safe`, which accepts literals and concat scratch. The local may be a raw slot,
+/// a ref-cell pointer (`$r = &$t`, a property or element reference) or a dynamic slot;
+/// `load_local_to_result` and `store_current_result_to_local` pick the live representation.
+/// On entry the unboxed tag/payload registers are live and the caller's cell slot is the top of
+/// the temporary stack; on exit that slot is zeroed and still the top, as for heap writebacks.
+fn emit_string_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWriteback) -> Result<()> {
+    emit_ref_writeback_tag_guard(ctx, crate::codegen_support::runtime_value_tag(&PhpType::Str));
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        abi::emit_reg_move(ctx.emitter, ptr_reg, mixed_unbox_low_payload_reg(ctx));
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
+    let zero = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, zero, 0);
+    abi::emit_store_to_sp(ctx.emitter, zero, 16);
+    ctx.load_local_to_result(writeback.source_slot)?;
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, 16);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, len_reg, 24);
+    store_current_scalar_result_to_ref_source(ctx, writeback)?;
+    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    if ptr_reg != abi::int_result_reg(ctx.emitter) {
+        abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), ptr_reg);
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(())
 }
 
@@ -1519,13 +1908,83 @@ pub(super) fn lower_mixed_unbox(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     load_value_to_first_int_arg(ctx, value)?;
     let result_ty = inst.result_php_type.codegen_repr();
+    // A borrowed result keeps the enclosing box's lifetime: no extra, untracked reference.
     let borrowed = inst.result.is_some_and(|result|
         ctx.function.value(result).is_some_and(|value| value.ownership == Ownership::Borrowed));
+    // The immediate asks for a runtime type guard on the way out of the box: `clone` of a gradual
+    // value (Bool), a nominal class or interface (Data), a callable (I64 10), a spread source
+    // (I64 4), or any `iterable` result. Without it a wrong runtime value was handed on unboxed
+    // instead of raising php's TypeError.
+    match (&result_ty, &inst.immediate) {
+        (PhpType::Object(_), Some(Immediate::Bool(true))) => {
+            emit_mixed_tag_unbox_guard(ctx, 6, &|given| {
+                format!(
+                    "clone(): Argument #1 ($object) must be of type object, {} given",
+                    given
+                )
+            });
+        }
+        (PhpType::Object(_), Some(Immediate::Data(_))) => {
+            emit_mixed_nominal_object_unbox_guard(ctx, inst)?;
+        }
+        // A guarded callable unbox in an eval program must still accept a Closure the interpreter
+        // created (an object, converted to a bridge descriptor below), so it checks for the two
+        // closure representations rather than for the descriptor tag alone.
+        (PhpType::Callable, Some(Immediate::I64(10)))
+            if ctx.module.required_runtime_features.eval_bridge =>
+        {
+            emit_mixed_closure_unbox_guard(ctx);
+            return store_if_result(ctx, inst);
+        }
+        (PhpType::Callable, Some(Immediate::I64(10))) => {
+            emit_mixed_tag_unbox_guard(ctx, 10, &|given| {
+                format!("Value must be of type callable, {} given", given)
+            });
+        }
+        (PhpType::Array(_), Some(Immediate::I64(4))) => {
+            return lower_mixed_spread_source_unbox(ctx, inst, &result_ty);
+        }
+        (PhpType::Iterable, _) => match iterable_param_diagnostic(ctx, inst) {
+            Some((prefix, suffix)) => {
+                let (prefix, suffix) = (prefix.to_string(), suffix.to_string());
+                emit_mixed_iterable_unbox_guard_with(ctx, &|given| {
+                    format!("{prefix}{given}{suffix}")
+                });
+            }
+            None => emit_mixed_iterable_unbox_guard(ctx),
+        },
+        // A `callable` parameter fed from a `mixed` slot (`function keep($cb) { return new
+        // CallbackFilterIterator($it, $cb); }`) may hold a Closure the interpreter created: an
+        // object, not a descriptor, which the callee jumped through (Twig's `|filter` arrow
+        // functions). The local-load conversion builds a bridge descriptor for it; so does this.
+        (PhpType::Callable, None) if ctx.module.required_runtime_features.eval_bridge => {
+            super::local_loads::emit_mixed_local_to_owned_callable_descriptor(ctx);
+            return store_if_result(ctx, inst);
+        }
+        _ => {
+            if borrowed {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+                move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
+            } else {
+                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
+            }
+            return store_if_result(ctx, inst);
+        }
+    }
+    move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
     if borrowed {
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-        move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
+        // The payload stays owned by the box this value was unboxed from.
+    } else if matches!(
+        &result_ty,
+        PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+    ) {
+        let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+        callable_invoker_args::emit_clone_indexed_array_for_invoker_with_runtime_tag(
+            &result_reg,
+            ctx.emitter,
+        );
     } else {
-        emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
+        abi::emit_incref_if_refcounted(ctx.emitter, &result_ty);
     }
     store_if_result(ctx, inst)
 }
@@ -1561,7 +2020,10 @@ fn array_element_address_source(ctx: &FunctionContext<'_>, value: ValueId) -> Re
         .function
         .instruction(inst)
         .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
-    if matches!(inst_ref.op, Op::AcquireRefCell | Op::Borrow | Op::Move) {
+    if matches!(
+        inst_ref.op,
+        Op::AcquireRefCell | Op::Borrow | Op::Move | Op::RefCellMixedPayload
+    ) {
         return array_element_address_source(ctx, expect_operand(inst_ref, 0)?);
     }
     if !matches!(inst_ref.op, Op::ArrayElemAddr | Op::LoadArrayElemRefCell) {
@@ -1663,4 +2125,476 @@ pub(super) fn move_reg_to_int_result(ctx: &mut FunctionContext<'_>, source_reg: 
                 .instruction(&format!("mov {}, {}", result_reg, source_reg)); // move the unboxed receiver pointer into the normal argument staging register
         }
     }
+}
+
+/// Seeds a discarded cell that stands in for an OMITTED by-reference argument.
+///
+/// PHP's default for such a parameter is `null` in every case elephc can reach here: a
+/// by-reference parameter may not carry a non-null constant default and still be omitted by a
+/// caller that means to read the write back. The refusal is kept for representations with no
+/// null this runtime can spell, rather than pushing a zero that
+/// [`emit_ref_arg_writebacks`] would then hand to a refcount helper.
+fn emit_omitted_ref_cell_seed(ctx: &mut FunctionContext<'_>, cell_ty: &PhpType) -> Result<()> {
+    match cell_ty.codegen_repr() {
+        PhpType::Mixed => {
+            objects::emit_boxed_null(ctx);
+            Ok(())
+        }
+        PhpType::TaggedScalar => {
+            crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
+            Ok(())
+        }
+        PhpType::Int | PhpType::Bool | PhpType::False => {
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+            Ok(())
+        }
+        other => Err(CodegenIrError::unsupported(format!(
+            "omitted by-reference parameter cell for ABI type {other:?}"
+        ))),
+    }
+}
+
+/// Wraps the null seed already in the result registers into a managed reference cell.
+///
+/// The same allocation and unwind-owner linkage as a cell built from an operand; a null seed
+/// carries no reference, so there is nothing to retain first.
+fn emit_new_ref_cell_from_pushed_seed(ctx: &mut FunctionContext<'_>, cell: &RefArgTempCell) -> Result<()> {
+    abi::emit_push_result_value(ctx.emitter, &cell.cell_ty);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 0),
+        crate::codegen_support::runtime::reference_cells::payload_tag(&cell.cell_ty),
+    );
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
+    let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    abi::emit_pop_reg(ctx.emitter, cell_reg);
+    store_pushed_value_to_ref_cell(ctx, cell_reg, &cell.cell_ty);
+    abi::emit_store_to_sp(ctx.emitter, cell_reg, cell.cell_offset);
+    let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
+    abi::emit_temporary_stack_address(ctx.emitter, owner_address, cell.cell_offset);
+    abi::emit_link_call_operand_owner_at_stack(
+        ctx.emitter, owner_address, false, cell.cell_offset + 16,
+    );
+    Ok(())
+}
+
+/// Loads the cell standing in for an OMITTED by-reference argument.
+///
+/// `plan_ref_arg_temp_cells` plans no cells for `MayOutliveCall`, where the callee may keep the
+/// reference (a promoted constructor property), so that position gets the persistent fallback
+/// cell seeded the way the managed one would have been.
+fn materialize_omitted_ref_arg_address(
+    ctx: &mut FunctionContext<'_>,
+    param_index: usize,
+    param_ty: &PhpType,
+    arg_temp_bytes: usize,
+    temp_cells: &[RefArgTempCell],
+    ref_cell_base_offset: usize,
+) -> Result<()> {
+    let Some(cell) = temp_cells
+        .iter()
+        .find(|cell| cell.param_index == param_index)
+    else {
+        let target_ty = param_ty.codegen_repr();
+        emit_omitted_ref_cell_seed(ctx, &target_ty)?;
+        abi::emit_push_result_value(ctx.emitter, &target_ty);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
+        abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+        let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        abi::emit_pop_reg(ctx.emitter, cell_reg);
+        store_pushed_value_to_ref_cell(ctx, cell_reg, &target_ty);
+        move_reg_to_int_result(ctx, cell_reg);
+        return Ok(());
+    };
+    abi::emit_load_temporary_stack_slot(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        arg_temp_bytes + ref_cell_base_offset + cell.cell_offset,
+    );
+    Ok(())
+}
+
+/// Resolves the PHP value type stored behind an indexed-array element address.
+pub(super) fn array_element_address_value_type(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> Result<Option<PhpType>> {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return Err(CodegenIrError::missing_entry("value", value.as_raw()));
+    };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Ok(None);
+    };
+    let inst_ref = ctx
+        .function
+        .instruction(inst)
+        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    if inst_ref.op != Op::ArrayElemAddr {
+        return Ok(None);
+    }
+    let array = inst_ref
+        .operands
+        .first()
+        .copied()
+        .ok_or_else(|| CodegenIrError::invalid_module("array_elem_addr missing array operand"))?;
+    let PhpType::Array(element) = ctx.value_php_type(array)?.codegen_repr() else {
+        return Err(CodegenIrError::invalid_module(
+            "array_elem_addr source does not use indexed-array storage",
+        ));
+    };
+    Ok(Some(element.codegen_repr()))
+}
+
+/// Unboxes the gradual source of a `...$spread` into array storage.
+///
+/// A list (tag 4) is cloned into Mixed slots for the invoker, as every gradual unbox to
+/// `array<mixed>` is. A keyed array (tag 5) is unpackable too -- its string keys name parameters --
+/// and it used to meet the list-only guard, which threw "Only arrays and Traversables can be
+/// unpacked, array given". Hash storage already tags each entry and every element read of an
+/// `array<mixed>` value dispatches on the heap kind, so it is retained as it is.
+fn lower_mixed_spread_source_unbox(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    result_ty: &PhpType,
+) -> Result<()> {
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let list_label = ctx.next_label("mixed_spread_list");
+    let hash_label = ctx.next_label("mixed_spread_hash");
+    let wrong_label = ctx.next_label("mixed_spread_wrong_tag");
+    let done_label = ctx.next_label("mixed_spread_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #4");                              // runtime tag 4 is a list source
+            ctx.emitter.instruction(&format!("b.eq {}", list_label));
+            ctx.emitter.instruction("cmp x0, #5");                              // runtime tag 5 is a keyed source
+            ctx.emitter.instruction(&format!("b.eq {}", hash_label));
+            ctx.emitter.instruction(&format!("b {}", wrong_label));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 4");                              // runtime tag 4 is a list source
+            ctx.emitter.instruction(&format!("je {}", list_label));
+            ctx.emitter.instruction("cmp rax, 5");                              // runtime tag 5 is a keyed source
+            ctx.emitter.instruction(&format!("je {}", hash_label));
+            ctx.emitter.instruction(&format!("jmp {}", wrong_label));
+        }
+    }
+    builtins::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+        ctx,
+        &wrong_label,
+        &|given| format!("Only arrays and Traversables can be unpacked, {} given", given),
+    );
+
+    ctx.emitter.label(&hash_label);
+    move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
+    abi::emit_incref_if_refcounted(
+        ctx.emitter,
+        &PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
+    );
+    abi::emit_jump(ctx.emitter, &done_label);
+
+    ctx.emitter.label(&list_label);
+    move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
+    if matches!(
+        result_ty,
+        PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed
+    ) {
+        let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+        callable_invoker_args::emit_clone_indexed_array_for_invoker_with_runtime_tag(
+            &result_reg,
+            ctx.emitter,
+        );
+    } else {
+        abi::emit_incref_if_refcounted(ctx.emitter, result_ty);
+    }
+
+    ctx.emitter.label(&done_label);
+    store_if_result(ctx, inst)
+}
+
+/// Unboxes a gradual iterable after validating arrays or Traversable object payloads.
+pub(super) fn emit_mixed_iterable_unbox_guard(ctx: &mut FunctionContext<'_>) {
+    emit_mixed_iterable_unbox_guard_with(ctx, &|given| {
+        format!("Value must be of type iterable, {} given", given)
+    });
+}
+
+/// Splits the `prefix\0suffix` diagnostic a declared `iterable` parameter's unbox carries.
+///
+/// Call lowering interns php's whole message around the runtime type word
+/// (`f(): Argument #1 ($v) must be of type Traversable|array, ` + `int` + ` given, called in
+/// ...`); a NUL cannot occur in a function, parameter or file name, so it separates the halves.
+fn iterable_param_diagnostic<'a>(ctx: &'a FunctionContext<'_>, inst: &Instruction) -> Option<(&'a str, &'a str)> {
+    let Some(Immediate::Data(data)) = inst.immediate.as_ref() else {
+        return None;
+    };
+    ctx.module
+        .data
+        .strings
+        .get(data.as_raw() as usize)
+        .and_then(|template| template.split_once('\0'))
+}
+
+/// [`emit_mixed_iterable_unbox_guard`] with the `TypeError` message built by `message_for`
+/// from the runtime type word.
+fn emit_mixed_iterable_unbox_guard_with(
+    ctx: &mut FunctionContext<'_>,
+    message_for: &impl Fn(&str) -> String,
+) {
+    // A program that links the eval bridge may be handed an object of a class the interpreter
+    // declared: it has no compiled class id, so the native Traversable matchers say no for it
+    // whatever it implements. The boxed cell is kept on the stack for the bridge probe, and every
+    // exit below drops it again.
+    let bridge = ctx.module.required_runtime_features.eval_bridge;
+    if bridge {
+        let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+        abi::emit_push_reg(ctx.emitter, &result_reg);
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let accepted_label = ctx.next_label("mixed_iterable_accepted");
+    let array_accepted_label = ctx.next_label("mixed_iterable_array_accepted");
+    let object_label = ctx.next_label("mixed_iterable_object");
+    let object_accepted_label = ctx.next_label("mixed_iterable_object_accepted");
+    let wrong_pre_label = ctx.next_label("mixed_iterable_wrong_pre");
+    let wrong_label = ctx.next_label("mixed_iterable_wrong_type");
+    let array_target = if bridge { &array_accepted_label } else { &accepted_label };
+    let wrong_target = if bridge { &wrong_pre_label } else { &wrong_label };
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #4");                              // runtime tag 4 identifies an indexed array iterable
+            ctx.emitter.instruction(&format!("b.eq {}", array_target));         // accept indexed array payloads without object checks
+            ctx.emitter.instruction("cmp x0, #5");                              // runtime tag 5 identifies an associative array iterable
+            ctx.emitter.instruction(&format!("b.eq {}", array_target));         // accept associative array payloads without object checks
+            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 identifies an object candidate
+            ctx.emitter.instruction(&format!("b.eq {}", object_label));         // validate object candidates against Traversable contracts
+            ctx.emitter.instruction(&format!("b {}", wrong_target));            // reject scalar and resource payloads at the boundary
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 4");                              // runtime tag 4 identifies an indexed array iterable
+            ctx.emitter.instruction(&format!("je {}", array_target));           // accept indexed array payloads without object checks
+            ctx.emitter.instruction("cmp rax, 5");                              // runtime tag 5 identifies an associative array iterable
+            ctx.emitter.instruction(&format!("je {}", array_target));           // accept associative array payloads without object checks
+            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 identifies an object candidate
+            ctx.emitter.instruction(&format!("je {}", object_label));           // validate object candidates against Traversable contracts
+            ctx.emitter.instruction(&format!("jmp {}", wrong_target));          // reject scalar and resource payloads at the boundary
+        }
+    }
+
+    ctx.emitter.label(&object_label);
+    let interface_ids = builtins::type_predicates::traversable_interface_ids(ctx);
+    if interface_ids.is_empty() {
+        abi::emit_jump(ctx.emitter, wrong_target);
+    } else {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => abi::emit_push_reg(ctx.emitter, "x1"),
+            Arch::X86_64 => abi::emit_push_reg(ctx.emitter, "rdi"),
+        }
+        for interface_id in interface_ids {
+            builtins::type_predicates::emit_saved_object_interface_check(
+                ctx,
+                interface_id,
+                &object_accepted_label,
+            );
+        }
+        let object_rejected_label = ctx.next_label("mixed_iterable_object_rejected");
+        if bridge {
+            // The saved object pointer sits on top of the boxed cell the bridge probe wants.
+            let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+            abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, 16);
+            let _ = builtins::emit_eval_object_is_a_named_fallback_from_result(
+                ctx,
+                "Traversable",
+                &object_accepted_label,
+                &object_rejected_label,
+                &object_rejected_label,
+            );
+            ctx.emitter.label(&object_rejected_label);
+        }
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                abi::emit_pop_reg(ctx.emitter, "x1");
+                abi::emit_load_int_immediate(ctx.emitter, "x0", 6);
+            }
+            Arch::X86_64 => {
+                abi::emit_pop_reg(ctx.emitter, "rdi");
+                abi::emit_load_int_immediate(ctx.emitter, "rax", 6);
+            }
+        }
+        abi::emit_jump(ctx.emitter, wrong_target);
+        ctx.emitter.label(&object_accepted_label);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => abi::emit_pop_reg(ctx.emitter, "x1"),
+            Arch::X86_64 => abi::emit_pop_reg(ctx.emitter, "rdi"),
+        }
+        if bridge {
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+        }
+        abi::emit_jump(ctx.emitter, &accepted_label);
+    }
+
+    if bridge {
+        ctx.emitter.label(&wrong_pre_label);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        abi::emit_jump(ctx.emitter, &wrong_label);
+    }
+    builtins::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+        ctx,
+        &wrong_label,
+        message_for,
+    );
+    if bridge {
+        ctx.emitter.label(&array_accepted_label);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+    }
+    ctx.emitter.label(&accepted_label);
+}
+
+/// Unboxes a dynamic value and raises a catchable type error unless its tag matches.
+fn emit_mixed_tag_unbox_guard(
+    ctx: &mut FunctionContext<'_>,
+    expected_tag: i64,
+    message_for: &impl Fn(&str) -> String,
+) {
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let accepted_label = ctx.next_label("mixed_unbox_tag_accepted");
+    let wrong_label = ctx.next_label("mixed_unbox_wrong_tag");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp x0, #{}", expected_tag));     // compare the boxed value's runtime tag with the boundary contract
+            ctx.emitter.instruction(&format!("b.eq {}", accepted_label));       // continue only when the runtime representation matches
+            ctx.emitter.instruction(&format!("b {}", wrong_label));             // report the dynamic value's concrete runtime type
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp rax, {}", expected_tag));     // compare the boxed value's runtime tag with the boundary contract
+            ctx.emitter.instruction(&format!("je {}", accepted_label));         // continue only when the runtime representation matches
+            ctx.emitter.instruction(&format!("jmp {}", wrong_label));           // report the dynamic value's concrete runtime type
+        }
+    }
+    builtins::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+        ctx,
+        &wrong_label,
+        message_for,
+    );
+    ctx.emitter.label(&accepted_label);
+}
+
+/// Converts a boxed Closure to an owned descriptor, raising a TypeError for any other value.
+///
+/// Tag 10 is a compiled descriptor and tag 6 an object (an interpreter Closure); both go through
+/// the same conversion an unguarded `Mixed` callable load uses. The box stays in the result
+/// register for that conversion, so it is saved across the tag probe.
+fn emit_mixed_closure_unbox_guard(ctx: &mut FunctionContext<'_>) {
+    let accepted_label = ctx.next_label("mixed_closure_unbox_accepted");
+    let wrong_label = ctx.next_label("mixed_closure_unbox_wrong");
+    let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+    abi::emit_push_reg(ctx.emitter, &result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #10");                             // a compiled callable descriptor is a Closure
+            ctx.emitter.instruction(&format!("b.eq {}", accepted_label));       // accept it
+            ctx.emitter.instruction("cmp x0, #6");                              // an interpreter Closure arrives as an object
+            ctx.emitter.instruction(&format!("b.eq {}", accepted_label));       // accept it for bridge conversion
+            ctx.emitter.instruction(&format!("b {}", wrong_label));             // every other value is a TypeError
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 10");                             // a compiled callable descriptor is a Closure
+            ctx.emitter.instruction(&format!("je {}", accepted_label));         // accept it
+            ctx.emitter.instruction("cmp rax, 6");                              // an interpreter Closure arrives as an object
+            ctx.emitter.instruction(&format!("je {}", accepted_label));         // accept it for bridge conversion
+            ctx.emitter.instruction(&format!("jmp {}", wrong_label));           // every other value is a TypeError
+        }
+    }
+    builtins::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+        ctx,
+        &wrong_label,
+        &|given| format!("Value must be of type Closure, {} given", given),
+    );
+    ctx.emitter.label(&accepted_label);
+    abi::emit_pop_reg(ctx.emitter, &result_reg);
+    super::local_loads::emit_mixed_local_to_owned_callable_descriptor(ctx);
+}
+
+/// Validates a boxed object against a named class or interface before unboxing it.
+fn emit_mixed_nominal_object_unbox_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let expected = objects::class_name_immediate(ctx, inst)?.to_string();
+    if expected.is_empty() || php_symbol_key(&expected) == "object" {
+        emit_mixed_tag_unbox_guard(ctx, 6, &|given| {
+            format!("Value must be of type object, {} given", given)
+        });
+        return Ok(());
+    }
+    let Some((target_id, target_kind)) = objects::classify_named_target(ctx, &expected) else {
+        // A class-like the compiled program does not declare (its file is left to the runtime
+        // autoloader, or it is never loaded at all) has no class id to match against, and no
+        // compiled object can be an instance of it. Refusing the whole function sent every class
+        // naming one to the interpreter -- `SymfonyRuntime::resolveType()` names
+        // `Console\Application`, which a web build never compiles. The boundary still requires an
+        // object; the nominal half is left to the object's own class, which only the runtime has.
+        emit_mixed_tag_unbox_guard(ctx, 6, &|given| {
+            format!("Value must be of type {}, {} given", expected, given)
+        });
+        return Ok(());
+    };
+    let source_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    let unbox_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, source_reg);
+    objects::emit_match_call(ctx, target_id, target_kind, "__rt_mixed_instanceof");
+    let accepted_label = ctx.next_label("mixed_unbox_nominal_accepted");
+    let wrong_label = ctx.next_label("mixed_unbox_nominal_wrong");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbnz x0, {}", accepted_label));   // a true matcher result satisfies the named boundary
+            ctx.emitter.instruction(&format!("b {}", wrong_label));             // reject a scalar or unrelated object payload
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // did the boxed object satisfy the named boundary?
+            ctx.emitter.instruction(&format!("jne {}", accepted_label));        // continue when class or interface matching succeeded
+            ctx.emitter.instruction(&format!("jmp {}", wrong_label));           // reject a scalar or unrelated object payload
+        }
+    }
+    ctx.emitter.label(&wrong_label);
+    // An object of a class the INTERPRETER declared has no compiled class id, so the matcher above
+    // says no for it whatever it implements. Ask the bridge before raising, as the gradual and
+    // generic boundaries already do: symfony/http-client's interpreted `NativeHttpClient` handed to
+    // a compiled `?HttpClientInterface $client` parameter was "Value must be of type
+    // HttpClientInterface, object given", and every importmap command died on it. The boxed cell is
+    // still on the stack, which is what the accepted path pops.
+    if ctx.module.required_runtime_features.eval_bridge {
+        let native_fallback_label = ctx.next_label("mixed_unbox_nominal_eval_native");
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction(&format!("ldr {}, [sp]", result_reg)), // reload the boxed source cell for the bridge probe
+            Arch::X86_64 => ctx.emitter.instruction(&format!("mov {}, QWORD PTR [rsp]", result_reg)), // reload the boxed source cell for the bridge probe
+        }
+        builtins::emit_eval_object_is_a_named_fallback_from_result(
+            ctx,
+            &expected,
+            &accepted_label,
+            &native_fallback_label,
+            &native_fallback_label,
+        )?;
+        ctx.emitter.label(&native_fallback_label);
+    }
+    // The matcher consumes the C argument register; unboxing consumes the result register.
+    // On x86_64 those are rdi and rax, so the original cell must replace the boolean verdict.
+    abi::emit_pop_reg(ctx.emitter, unbox_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let type_error_label = ctx.next_label("mixed_unbox_nominal_type_error");
+    builtins::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+        ctx,
+        &type_error_label,
+        &|given| format!("Value must be of type {}, {} given", expected, given),
+    );
+    ctx.emitter.label(&accepted_label);
+    abi::emit_pop_reg(ctx.emitter, unbox_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    Ok(())
 }

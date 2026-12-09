@@ -48,6 +48,7 @@ const RUST_CALLED_RUNTIME_ENTRIES: [(&str, &[&str]); 8] = [
 fn export(name: &str, params: &[PhpType], return_type: PhpType) -> ExportedFunction {
     let count = params.len();
     let source_sig = FunctionSig {
+        decl_line: 0,
         params: params
             .iter()
             .enumerate()

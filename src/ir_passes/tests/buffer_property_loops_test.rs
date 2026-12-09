@@ -7,7 +7,7 @@
 //! Key details:
 //! - Hand-built methods retain throwing property reads and raw buffer acquire/release pairs.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::codegen::platform::{Arch, Platform, Target};
 use crate::ir::{
@@ -193,10 +193,11 @@ fn buffer_object_loop_foreign_receiver_keeps_entry_access() {
                 .find(|id| function.instructions[id.as_raw() as usize].op == Op::BufferSet).unwrap();
             let initial = function.instructions[access.as_raw() as usize].operands[1];
             let param = ValueId::from_raw(function.values.len() as u32);
-            function.values.push(Value {
+            let param_value = Value {
                 def: ValueDef::BlockParam { block: body, index: 0 },
                 ..function.values[initial.as_raw() as usize].clone()
-            });
+            };
+            function.values.push(param_value);
             function.blocks[body.as_raw() as usize].params.push(param);
             function.instructions[access.as_raw() as usize].operands[1] = param;
             if let Some(Terminator::CondBr { then_args, .. }) = &mut function.blocks[header.as_raw() as usize].terminator {
@@ -242,7 +243,7 @@ fn buffer_property_loop_guard_remaps_nonempty_edge_arguments() {
             def: ValueDef::BlockParam { block: header, index: 0 },
         });
         function.blocks[header.as_raw() as usize].params.push(index);
-        replace_all_uses(&mut function, &HashMap::from([(old_index, index)]));
+        replace_all_uses(&mut function, &HashMap::from_iter([(old_index, index)]));
         let result = ValueId::from_raw(function.values.len() as u32);
         function.values.push(Value {
             ir_type: IrType::I64, php_type: PhpType::Int, ownership: Ownership::NonHeap,

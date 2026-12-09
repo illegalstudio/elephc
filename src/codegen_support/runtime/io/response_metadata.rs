@@ -93,6 +93,9 @@ fn aarch64(emitter: &mut Emitter, web: bool) {
         emitter.instruction("ldp x0, x1, [sp, #40]");                           // borrow the bridge-owned wire header and exact byte length
         emitter.instruction("ldp x2, x3, [sp, #72]");                           // restore original replacement and response-code options
         emitter.bl_c("elephc_web_header");
+        emitter.instruction("cbz x0, __rt_mbstring_header_release");            // zero means the bridge accepted or ignored the line
+        emitter.instruction("mov x0, #0");                                      // select the header wording of php's late-head warning
+        emitter.instruction("bl __rt_head_refused");                            // output froze the head: raise the warning (status reloads from the frame)
     }
     emitter.label("__rt_mbstring_header_release");
     emitter.instruction("add x0, sp, #24");                                     // release the result through its original Rust allocator
@@ -131,6 +134,10 @@ fn x86_64(emitter: &mut Emitter, web: bool) {
         emitter.instruction("mov rdx, QWORD PTR [rsp + 72]");                   // restore the caller's replacement mode
         emitter.instruction("mov rcx, QWORD PTR [rsp + 80]");                   // restore its explicit response code
         emitter.bl_c("elephc_web_header");
+        emitter.instruction("test rax, rax");                                   // zero means the bridge accepted or ignored the line
+        emitter.instruction("jz __rt_mbstring_header_release");                 // nothing to report
+        emitter.instruction("xor edi, edi");                                    // select the header wording of php's late-head warning
+        emitter.instruction("call __rt_head_refused");                          // output froze the head: raise the warning (status reloads from the frame)
     }
     emitter.label("__rt_mbstring_header_release");
     emitter.instruction("lea rdi, [rsp + 24]");                                 // retire every result through the original bridge allocator

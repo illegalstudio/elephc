@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Only the exact native decref dispatcher and a live managed Mixed cell qualify.
-//! - Int, float, bool and null own no child that can execute PHP cleanup hooks.
+//! - Int, string, float, bool and null own no child that can execute PHP cleanup hooks: a string
+//!   payload is plain bytes, so freeing it cannot reach PHP code.
 //! - The original dispatcher still enforces refcounts and GC sweep suppression.
 //! - The validated callback pointer is invoked unchanged, including in PIC modules.
 //! - Pending exceptions and the caller's pending-owner slot remain untouched.
@@ -71,7 +72,7 @@ fn emit_aarch64_gate(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, #5");                                         // only a Mixed cell has the runtime tag inspected below
     emitter.instruction(&format!("b.ne {PROTECTED}"));                          // containers, objects, strings and reference cells stay protected
     emitter.instruction("ldr x10, [x1]");                                       // borrow the canonical runtime value tag
-    for ty in [PhpType::Int, PhpType::Float, PhpType::Bool, PhpType::Void] {
+    for ty in [PhpType::Int, PhpType::Str, PhpType::Float, PhpType::Bool, PhpType::Void] {
         emitter.instruction(&format!("cmp x10, #{}", runtime_value_tag(&ty)));  // admit only PHP scalar tags with no child ownership
         emitter.instruction(&format!("b.eq {DIRECT}"));                         // the original decref dispatcher can release this cell without PHP callbacks
     }
@@ -107,9 +108,9 @@ fn emit_x86_gate(emitter: &mut Emitter) {
     emitter.instruction("cmp r10d, 5");                                         // only Mixed storage begins with this value-tag layout
     emitter.instruction(&format!("jne {PROTECTED}"));                           // all other heap kinds remain protected
     emitter.instruction("mov r10, QWORD PTR [rsi]");                            // borrow the current runtime tag before releasing the cell
-    for ty in [PhpType::Int, PhpType::Float, PhpType::Bool, PhpType::Void] {
+    for ty in [PhpType::Int, PhpType::Str, PhpType::Float, PhpType::Bool, PhpType::Void] {
         emitter.instruction(&format!("cmp r10, {}", runtime_value_tag(&ty)));   // admit only scalars that cannot own a throwing child
         emitter.instruction(&format!("je {DIRECT}"));                           // use the same decref semantics without a fresh jump buffer
     }
-    emitter.instruction(&format!("jmp {PROTECTED}"));                           // strings, resources, containers and unknown tags stay protected
+    emitter.instruction(&format!("jmp {PROTECTED}"));                           // resources, containers and unknown tags stay protected
 }

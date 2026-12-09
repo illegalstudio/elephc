@@ -126,6 +126,7 @@ pub(crate) fn lower_elephc_callable_ptr(
                 value,
                 "__elephc_callable_ptr",
                 false,
+                crate::strict_php::is_enabled(),
             )?;
         }
         PhpType::Str => {
@@ -218,6 +219,56 @@ pub(crate) fn lower_elephc_normalize_callable(
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Callable);
         }
         PhpType::Mixed | PhpType::Union(_) => {
+            // A boxed null keeps being null. An untyped parameter the checker specialized to
+            // `callable` from another call site still receives null from this one (Laravel's
+            // `Arr::sort($array, $callback = null)` forwards it to `Collection::sortBy()`), and
+            // PHP hands it over untouched; normalizing it fataled "mixed value is not callable".
+            let null_label = ctx.next_label("normalize_callable_null");
+            let done_label = ctx.next_label("normalize_callable_done");
+            let wrong_label = ctx.next_label("normalize_callable_wrong_type");
+            // A declared `callable` parameter carries php's whole TypeError text around the
+            // runtime type word (`prefix\0suffix`): null and every scalar is refused with it, and
+            // an unresolvable string or array throws it too. An inferred one (no diagnostic)
+            // keeps the null pass-through above.
+            let diagnostic = normalize_callable_diagnostic(ctx, inst);
+            ctx.load_value_to_result(value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            if diagnostic.is_some() {
+                // string (1), indexed (4) and associative (5) arrays, objects (6) and compiled
+                // descriptors (10) may name a callable; every other tag never can. One bit test
+                // over the tag: 1 | 4 | 5 | 6 | 10 = 0x472.
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction("cmp x0, #10");                 // tags above 10 never name a callable
+                        ctx.emitter.instruction(&format!("b.hi {}", wrong_label)); // null and scalars are php's TypeError
+                        ctx.emitter.instruction("mov x2, #0x472");              // bit set of the tags that may name a callable
+                        ctx.emitter.instruction("lsr x2, x2, x0");              // move this tag's bit to bit zero
+                        ctx.emitter.instruction("and x2, x2, #1");              // isolate it
+                        ctx.emitter.instruction(&format!("cbz x2, {}", wrong_label)); // not a candidate tag: TypeError
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction("cmp rax, 10");                 // tags above 10 never name a callable
+                        ctx.emitter.instruction(&format!("ja {}", wrong_label)); // null and scalars are php's TypeError
+                        ctx.emitter.instruction("mov rcx, 0x472");              // bit set of the tags that may name a callable
+                        ctx.emitter.instruction("bt rcx, rax");                 // is this tag's bit set?
+                        ctx.emitter.instruction(&format!("jnc {}", wrong_label)); // not a candidate tag: TypeError
+                    }
+                }
+            } else {
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction("cmp x0, #8");                  // is the boxed value php null?
+                        abi::emit_branch_if_equal_wide(ctx.emitter, &null_label); // null stays the callable null sentinel
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction("cmp rax, 8");                  // is the boxed value php null?
+                        ctx.emitter.instruction(&format!("je {}", null_label)); // null stays the callable null sentinel
+                    }
+                }
+            }
+            // The resolver stays the SHARED one (its refusal text cannot carry a per-site
+            // message without giving up the sharing): a string or array no callable answers
+            // still ends in its fatal, while null and every scalar already threw above.
             // A declared `callable` resolves a runtime name among user functions, static
             // methods and the literal names bound to declared callables, so its conversion
             // does not emit a wrapper for every builtin.
@@ -231,6 +282,21 @@ pub(crate) fn lower_elephc_normalize_callable(
             );
             ctx.declared_callable_candidates = None;
             lowered?;
+            abi::emit_jump(ctx.emitter, &done_label);
+            if let Some((prefix, suffix)) = &diagnostic {
+                super::arrays::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(
+                    ctx,
+                    &wrong_label,
+                    &|given| format!("{prefix}{given}{suffix}"),
+                );
+            }
+            ctx.emitter.label(&null_label);
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                crate::codegen_support::sentinels::NULL_SENTINEL,
+            );
+            ctx.emitter.label(&done_label);
         }
         PhpType::Str => {
             let result_reg = abi::int_result_reg(ctx.emitter).to_string();
@@ -267,6 +333,23 @@ pub(crate) fn lower_elephc_normalize_callable(
         }
     }
     store_if_result(ctx, inst)
+}
+
+/// Splits the `prefix\0suffix` TypeError text a declared `callable` parameter's normalization
+/// carries around the runtime type word, or `None` when the callable is only inferred.
+fn normalize_callable_diagnostic(
+    ctx: &FunctionContext<'_>,
+    inst: &Instruction,
+) -> Option<(String, String)> {
+    let Some(Immediate::Data(data)) = inst.immediate.as_ref() else {
+        return None;
+    };
+    ctx.module
+        .data
+        .strings
+        .get(data.as_raw() as usize)
+        .and_then(|template| template.split_once('\0'))
+        .map(|(prefix, suffix)| (prefix.to_string(), suffix.to_string()))
 }
 
 /// Lowers `__elephc_pdo_adapter_addr($kind)` — materializes the GOT address of the
@@ -476,7 +559,9 @@ pub(crate) fn lower_ptr_read_string(ctx: &mut FunctionContext<'_>, inst: &Instru
     let length = expect_operand(inst, 1)?;
     load_checked_pointer(ctx, pointer, "ptr_read_string")?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    require_int_value(ctx.load_value_to_result(length)?, "ptr_read_string length")?;
+    // A length bound only on one branch of the top level (`if (..) { $n = f(); ptr_read_string($p, $n); }`)
+    // lives in a slot typed `int|null` or Mixed: convert it the way php converts an int argument.
+    super::strings::load_as_int(ctx, length, "ptr_read_string length")?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // pass the requested byte length to the runtime string-copy helper
@@ -979,16 +1064,4 @@ pub(crate) fn lower_zval_free(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     load_pointer_payload(ctx, pointer, "zval_free")?;
     abi::emit_call_label(ctx.emitter, "__rt_zval_free");
     store_if_result(ctx, inst)
-}
-
-/// Verifies a pointer string-copy length operand is a concrete PHP integer.
-fn require_int_value(ty: PhpType, name: &str) -> Result<()> {
-    match ty.codegen_repr() {
-        PhpType::Int => Ok(()),
-        other => Err(CodegenIrError::unsupported(format!(
-            "{} PHP type {:?}",
-            name,
-            other
-        ))),
-    }
 }

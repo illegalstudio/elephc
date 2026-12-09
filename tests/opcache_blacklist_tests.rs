@@ -65,6 +65,7 @@ fn elephc_bin() -> String {
 fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
     cmd.arg("build");
+    cmd.arg("--with-eval");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);

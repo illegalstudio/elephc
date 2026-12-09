@@ -16,7 +16,7 @@
 //!   the narrowing's `IntBoundary`: a strict one throws at the first overflow, a coercive one
 //!   finishes in float semantics and binds the result like an `int` parameter.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, CheckedNumericChainImmediate, DataPool, Function, Immediate, InstId, IrType,
@@ -139,7 +139,7 @@ fn collect_chain(
             ChainRewrite {
                 operands: vec![lhs, rhs],
                 operations: vec![checked_operation(definition.op)?],
-                neutralize: HashSet::new(),
+                neutralize: HashSet::default(),
             }
         }
         Op::MixedNumericBinop => {
@@ -148,7 +148,10 @@ fn collect_chain(
             let Some(Immediate::MixedNumericOp(operation)) = definition.immediate else {
                 return None;
             };
-            if matches!(operation, MixedNumericOp::Pow) {
+            // Only the three OVERFLOWING arithmetic operations belong in a checked chain. `pow`
+            // has no integer mnemonic, and `&`/`|`/`^` cannot overflow at all — admitting either
+            // would hand the backend a step it has no instruction for.
+            if !is_checked_chain_operation(operation) {
                 return None;
             }
             let (chain, scalar) = if value_is_i64(function, rhs) {
@@ -203,6 +206,19 @@ fn removable_uses(
     saw_expected.then_some(releases)
 }
 
+/// Reports whether one mixed-numeric operation may appear in a fused checked chain.
+///
+/// The chain's whole point is the signed-overflow branch into float semantics, so it admits
+/// exactly the operations that can overflow and that the backend has a flag-setting integer
+/// mnemonic for. `pow` is lowered by a runtime helper, and the bitwise operations cannot
+/// overflow; both must fall back to the ordinary `MixedNumericBinop` path.
+pub(crate) fn is_checked_chain_operation(operation: MixedNumericOp) -> bool {
+    matches!(
+        operation,
+        MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul
+    )
+}
+
 /// Maps a boxed checked integer opcode to the chain's backend-neutral operation.
 fn checked_operation(op: Op) -> Option<MixedNumericOp> {
     match op {
@@ -244,7 +260,7 @@ fn value_is_i64(function: &Function, value: ValueId) -> bool {
 
 /// Builds an instruction-use adjacency list for all SSA operands.
 fn instruction_uses(function: &Function) -> HashMap<ValueId, Vec<InstId>> {
-    let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::new();
+    let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::default();
     for (raw, instruction) in function.instructions.iter().enumerate() {
         let inst = InstId::from_raw(raw as u32);
         for operand in &instruction.operands {
@@ -288,10 +304,10 @@ fn apply_rewrite(function: &mut Function, sink: InstId, rewrite: ChainRewrite, d
             None => CheckedNumericChainImmediate::new(rewrite.operations),
         };
         inst.op = Op::ICheckedNumericChainToInt;
-        inst.operands = rewrite.operands;
+        inst.operands = rewrite.operands.into();
         inst.immediate = Some(Immediate::CheckedNumericChain(Box::new(chain)));
         inst.result_type = IrType::I64;
-        inst.result_php_type = PhpType::Int;
+        inst.result_php_type = (PhpType::Int).into();
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = Op::ICheckedNumericChainToInt.default_effects();
         if boundary.is_some() {

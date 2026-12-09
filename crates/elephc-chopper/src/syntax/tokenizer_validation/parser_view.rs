@@ -1297,7 +1297,7 @@ pub(crate) fn append_backtick_body<T: SourceToken>(
                         || next_id == tok::T_DOLLAR_OPEN_CURLY_BRACES
                 })
             {
-                // `{$$name}` is a variable variable inside interpolation. The closed-world parser
+                // `{$$name}` is a variable variable inside interpolation. The no-interpreter parser
                 // has no variable-name table, so blank the marker like the main view does.
                 append_blank(view, map, b"$", token.pos());
             } else {

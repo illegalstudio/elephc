@@ -342,6 +342,7 @@ fn test_core_trigger_error_aot_unhandled_user_error_is_fatal() {
 /// Verifies an unhandled eval `E_USER_ERROR` uses the same fatal path as AOT code.
 #[test]
 fn test_core_trigger_error_eval_unhandled_user_error_is_fatal() {
+    let _eval = with_eval();
     let out = compile_and_run_capture(
         r#"<?php
         $source = 'trigger_error("boom", E_USER_ERROR); $runtime = ' . $argc . ';';
@@ -396,6 +397,7 @@ fn test_core_exception_handler_aot_receives_uncaught_throwable() {
 /// Verifies a handler registered by dynamic eval remains live for terminal AOT dispatch.
 #[test]
 fn test_core_exception_handler_eval_registration_reaches_aot_terminal_dispatch() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         function install_eval_exception_handler(int $runtime): void {
@@ -416,6 +418,7 @@ fn test_core_exception_handler_eval_registration_reaches_aot_terminal_dispatch()
 /// Verifies an outer AOT catch wins before an eval-installed terminal handler and can restore it.
 #[test]
 fn test_core_exception_handler_eval_registration_preserves_outer_aot_catch() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         function must_not_run(Throwable $exception): void { echo "handler"; }
@@ -436,6 +439,7 @@ fn test_core_exception_handler_eval_registration_preserves_outer_aot_catch() {
 /// Verifies AOT and dynamic eval observe and replace one process-wide reporting mask.
 #[test]
 fn test_core_error_reporting_crosses_aot_eval_boundary() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         echo error_reporting(0), ":";
@@ -452,6 +456,7 @@ fn test_core_error_reporting_crosses_aot_eval_boundary() {
 /// Verifies native and eval error handlers share dispatch, callback results, and restoration.
 #[test]
 fn test_core_error_handler_crosses_aot_eval_boundary() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         function aot_core_error_handler(int $level, string $message): bool {
@@ -589,6 +594,7 @@ fn test_core_get_exception_handler_aot_registrations_and_call_forms() {
 /// Verifies AOT and dynamic eval read one process-wide handler state in both directions.
 #[test]
 fn test_core_get_handlers_cross_aot_eval_boundary() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         function aot_boundary_error_handler(int $level, string $message): bool { return true; }
@@ -628,6 +634,7 @@ fn test_core_get_handlers_cross_aot_eval_boundary() {
 /// Verifies both handler getters answer dynamic, first-class, and CUF forms inside eval.
 #[test]
 fn test_core_handler_getters_eval_callable_forms() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         function eval_form_error_handler(int $level, string $message): bool { return true; }

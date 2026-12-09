@@ -70,7 +70,7 @@ pub fn emit_http(emitter: &mut Emitter) {
     // -- connect the TCP socket (x0/x1 hold the address — possibly overridden by proxy above) --
     emitter.instruction("bl __rt_stream_socket_client");                        // connect to the HTTP server, x0 = fd
     emitter.instruction("cmp x0, #0");                                          // did the connection fail?
-    emitter.instruction("b.lt __rt_http_open_fail");                            // propagate the failure
+    emitter.instruction("b.lt __rt_http_open_connect_fail");                            // propagate the failure
     emitter.instruction("str x0, [sp, #0]");                                    // save the connected socket descriptor
 
     // -- fire STREAM_NOTIFY_CONNECT (code 2) for the context notification --
@@ -421,6 +421,14 @@ pub fn emit_http(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the http:// stream descriptor
 
+    // -- a refused connection fires no notification: php reports STREAM_NOTIFY_FAILURE only for a
+    //    failure after the connection (an HTTP error status), never for a connect error --
+    emitter.label("__rt_http_open_connect_fail");
+    emitter.instruction("mov x0, #-1");                                         // -1 signals a failed http:// open
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the helper frame
+    emitter.instruction("ret");                                                 // return the failure result
+
     emitter.label("__rt_http_open_fail");
     // -- retain the connection's cause across reentrant notification callbacks --
     abi::emit_load_symbol_to_reg(emitter, "x9", "_stream_error_code", 0);
@@ -483,7 +491,7 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     // -- connect the TCP socket (rdi/rsi hold the address — possibly proxy-overridden) --
     emitter.instruction("call __rt_stream_socket_client");                      // connect to the HTTP server, rax = fd
     emitter.instruction("cmp rax, 0");                                          // did the connection fail?
-    emitter.instruction("jl __rt_http_open_fail_x86");                          // propagate the failure
+    emitter.instruction("jl __rt_http_open_connect_fail_x86");                          // propagate the failure
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the connected socket descriptor
 
     // -- fire STREAM_NOTIFY_CONNECT (code 2) for the context notification --
@@ -809,6 +817,13 @@ fn emit_http_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 80");                                         // release the helper frame (matches the prologue's sub rsp, 80)
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the http:// stream descriptor
+
+    // -- a refused connection fires no notification (php reports FAILURE only after connecting) --
+    emitter.label("__rt_http_open_connect_fail_x86");
+    emitter.instruction("mov rax, -1");                                         // -1 signals a failed http:// open
+    emitter.instruction("add rsp, 80");                                         // release the helper frame (matches the prologue's sub rsp, 80)
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return the failure result
 
     emitter.label("__rt_http_open_fail_x86");
     // -- preserve the outer failure across callbacks that perform their own I/O --

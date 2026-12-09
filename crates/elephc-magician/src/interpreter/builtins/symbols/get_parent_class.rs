@@ -62,7 +62,7 @@ pub(in crate::interpreter) fn eval_get_parent_class_no_arg_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some(class_name) = context.current_class_scope() else {
-        return values.string("");
+        return values.bool_value(false);
     };
     let class_name = values.string(class_name.trim_start_matches('\\'))?;
     eval_get_parent_class_result(class_name, context, values)
@@ -79,7 +79,7 @@ pub(in crate::interpreter) fn eval_get_parent_class_result(
             if let Some(parent) = context.class_parent_names(&class_name).into_iter().next() {
                 return values.string(&parent);
             }
-            return values.string("");
+            return values.bool_value(false);
         }
     }
     if values.type_tag(object_or_class)? == EVAL_TAG_STRING {
@@ -89,8 +89,14 @@ pub(in crate::interpreter) fn eval_get_parent_class_result(
             if let Some(parent) = context.class_parent_names(&name).into_iter().next() {
                 return values.string(&parent);
             }
-            return values.string("");
+            return values.bool_value(false);
         }
     }
-    values.parent_class_name(object_or_class)
+    let parent = values.parent_class_name(object_or_class)?;
+    // The generated lookup answers an empty name for a class with no parent; php answers false.
+    if values.type_tag(parent)? == EVAL_TAG_STRING && values.string_bytes(parent)?.is_empty() {
+        values.release(parent)?;
+        return values.bool_value(false);
+    }
+    Ok(parent)
 }

@@ -28,7 +28,17 @@ pub(super) fn lower_function(
     body: Vec<Stmt>,
     span: Span,
 ) -> Option<EvalStmt> {
-    let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, false)?;
+    let qualified = scope.qualify(&name);
+    let signature = lower_signature(
+        scope,
+        super::implicit_nullable::SignatureOwner::Function(&qualified),
+        params,
+        variadic,
+        variadic_by_ref,
+        variadic_type,
+        return_type,
+        false,
+    )?;
     let body = lower_branch(scope, body)?;
     super::validate_body_jumps(scope, &body)?;
     Some(EvalStmt::FunctionDecl {
@@ -60,6 +70,7 @@ pub(super) struct LoweredSignature {
 /// Converts parameters and their defaults using the interpreter's type metadata.
 pub(super) fn lower_signature(
     scope: &Scope<'_>,
+    owner: super::implicit_nullable::SignatureOwner<'_>,
     params: Vec<(String, Option<TypeExpr>, Option<Expr>, bool)>,
     variadic: Option<String>,
     variadic_by_ref: bool,
@@ -74,6 +85,7 @@ pub(super) fn lower_signature(
     let mut defaults = Vec::with_capacity(count);
     let mut by_ref = Vec::with_capacity(count);
     for (name, ty, default, parameter_by_ref) in params {
+        let ty = super::implicit_nullable::widen(&owner, &name, ty, default.as_ref());
         names.push(name);
         types.push(lower_type_in_scope(scope, ty, param_scope)?);
         defaults.push(lower_parameter_default(scope, default)?);
@@ -133,6 +145,22 @@ pub(super) fn lower_type_in_scope(
             let variants = lower_type_variant(scope, *atom, relative)?.into_iter().collect();
             EvalParameterType::new(variants, true)
         }
+        // `(A&B)|null` and `null|(A&B)`: every atom of the group matches, or the value is null.
+        TypeExpr::Union(members)
+            if members.len() == 2
+                && members.iter().any(|member| matches!(member, TypeExpr::Intersection(_)))
+                && members.iter().any(|member| matches!(member,
+                    TypeExpr::Named(name) if name.kind == NameKind::Unqualified && name.as_str().eq_ignore_ascii_case("null"))) =>
+        {
+            let group = members.into_iter().find_map(|member| match member {
+                TypeExpr::Intersection(group) => Some(group),
+                _ => None,
+            })?;
+            let variants = group.into_iter()
+                .map(|member| lower_type_variant(scope, member, relative).flatten())
+                .collect::<Option<_>>()?;
+            EvalParameterType::intersection_allowing_null(variants, true)
+        }
         TypeExpr::Union(members) => {
             let mut nullable = false;
             let mut variants = Vec::with_capacity(members.len());
@@ -181,7 +209,10 @@ fn lower_type_variant(
                 "object" => EvalParameterTypeVariant::Object,
                 "mixed" => EvalParameterTypeVariant::Mixed,
                 "null" => return Some(None),
-                "true" => EvalParameterTypeVariant::Class(scope.class_name(&name)),
+                // The mirror of `TypeExpr::False` above: the standalone `true` type is the generic
+                // atom, so the shared value check accepts only the boolean `true`, not a class
+                // named "true".
+                "true" => EvalParameterTypeVariant::Generic(elephc_generics::Type::atom("true")),
                 name @ ("self" | "parent") if relative != RelativeTypes::None => {
                     EvalParameterTypeVariant::Class(name.to_owned())
                 }

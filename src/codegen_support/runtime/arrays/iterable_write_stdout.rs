@@ -16,8 +16,8 @@ use crate::codegen_support::platform::Arch;
 /// Emits the `__rt_iterable_write_stdout` runtime helper.
 ///
 /// Dispatches to the x86_64 Linux variant on that target; on ARM64 emits directly.
-/// Writes the literal `"Array"` to stdout for indexed-array (kind 2) and hash-table
-/// (kind 3) iterable payloads. Object payloads (kind 4) and all other heap kinds are
+/// Warns `Array to string conversion` and writes the literal `"Array"` to stdout for
+/// indexed-array (kind 2) and hash-table (kind 3) iterable payloads. Object payloads (kind 4) and all other heap kinds are
 /// silently skipped, matching PHP's `echo $array;` behavior. The write is routed
 /// through `__rt_stdout_write` so the `--web` capture indirection sees the bytes.
 ///
@@ -46,6 +46,7 @@ pub fn emit_iterable_write_stdout(emitter: &mut Emitter) {
     emitter.instruction("b __rt_iterable_write_stdout_done");                   // every other heap kind is a silent no-op
 
     emitter.label("__rt_iterable_write_stdout_array");
+    emitter.instruction("bl __rt_sprintf_warn_array_to_string");                // php warns "Array to string conversion" before it prints "Array"
     abi::emit_symbol_address(emitter, "x1", "_iterable_array_str");             // load the page that contains the literal "Array" bytes
     emitter.instruction("mov x2, #5");                                          // 5-byte length of the literal "Array"
     emitter.instruction("mov x0, x1");                                          // capture-aware write: "Array" pointer → x0
@@ -82,6 +83,7 @@ fn emit_iterable_write_stdout_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_iterable_write_stdout_done");                 // every other heap kind is a silent no-op
 
     emitter.label("__rt_iterable_write_stdout_array");
+    emitter.instruction("call __rt_sprintf_warn_array_to_string_x64");          // php warns "Array to string conversion" before it prints "Array"
     abi::emit_symbol_address(emitter, "rsi", "_iterable_array_str");            // point at the literal "Array" bytes
     emitter.instruction("mov edx, 5");                                          // 5-byte length of the literal "Array"
     emitter.instruction("mov rdi, rsi");                                        // capture-aware write: "Array" pointer → first arg register

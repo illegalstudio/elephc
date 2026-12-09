@@ -80,12 +80,18 @@ pub(super) fn emit_reflection_member_object(
             member_class_name,
             &method_string,
         )?;
-        emit_reflection_parameter_array_property_by_name(
+        emit_reflection_owner_string_property_by_name(
             ctx,
             member_class_name,
-            "__parameters",
-            &member.parameters,
+            "__class",
+            member.declaring_class_name.as_deref().unwrap_or(""),
         )?;
+        let identity = format!(
+            "{}::{}",
+            member.declaring_class_name.as_deref().unwrap_or(""),
+            member.name
+        );
+        emit_reflection_lazy_parameters(ctx, member_class_name, &identity, &member.parameters)?;
         emit_reflection_owner_int_property(
             ctx,
             member_class_name,
@@ -138,6 +144,13 @@ pub(super) fn emit_reflection_member_object(
         emit_reflection_method_prototype_property(ctx, member.prototype_member.as_deref())?;
     }
     if member_class_name == "ReflectionProperty" {
+        // `$property->class` reads this slot; a listed property reflector left it empty.
+        emit_reflection_owner_string_property_by_name(
+            ctx,
+            member_class_name,
+            "__class",
+            member.declaring_class_name.as_deref().unwrap_or(""),
+        )?;
         emit_reflection_owner_int_property(
             ctx,
             member_class_name,
@@ -187,6 +200,17 @@ pub(super) fn emit_reflection_member_object(
             member_class_name,
             "__string",
             &property_string,
+        )?;
+    }
+    if matches!(
+        member_class_name,
+        "ReflectionClassConstant" | "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase"
+    ) {
+        emit_reflection_owner_string_property_by_name(
+            ctx,
+            member_class_name,
+            "__class",
+            member.declaring_class_name.as_deref().unwrap_or(""),
         )?;
     }
     if member_class_name == "ReflectionClassConstant" {
@@ -268,4 +292,3 @@ pub(super) fn emit_reflection_parameter_object(
     )?;
     emit_reflection_parameter_properties(ctx, parameter)
 }
-

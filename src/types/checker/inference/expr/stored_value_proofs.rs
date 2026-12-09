@@ -81,7 +81,7 @@ impl Checker {
                     .is_some_and(|info| info.declared_static_properties.contains(property)
                         && info.static_properties.iter().any(|(name, ty)| name == property && !type_admits_null(ty)))
             }
-            ExprKind::FunctionCall { name, .. } if self.builtin_call_types.contains_key(&value.span) => {
+            ExprKind::FunctionCall { name, .. } if self.builtin_call_types.contains_key(&(self.current_loop_storage_scope.clone(), value.span)) => {
                 crate::builtins::registry::lookup(name.as_str()).is_some_and(|def|
                     !type_admits_null(&def.return_type) || matches!(def.spec.semantics.lowering,
                         crate::builtins::semantics::BuiltinLowering::Runtime(
@@ -131,7 +131,7 @@ impl Checker {
                 Some(index) => info.property_slot_is_declared(index, property)
                     && info.properties.get(index).is_some_and(|(_, ty)| !type_admits_null(ty)),
                 None => info.visible_property_is_declared(property)
-                    && self.infer_property_on_class_type(owner, property, expr).is_ok_and(|ty| !type_admits_null(&ty)),
+                    && self.infer_property_on_class_type(owner, property, object, expr).is_ok_and(|ty| !type_admits_null(&ty)),
             })
         })
     }

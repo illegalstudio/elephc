@@ -329,6 +329,14 @@ fn inject_if_used_on_compiler_stack(
                 // inside a namespace never collides with it, and `\name()` or the unqualified
                 // fallback from another namespace still needs the global one.
                 && !crate::opcache_prelude::detect::program_declares_global(&program, name)
+                // `constant()` is injected as the helper `__elephc_dynamic_constant`, so the
+                // guard must look for that declaration: a program that already carries it (an
+                // earlier injection) must not receive a second copy.
+                && !(*name == "constant"
+                    && crate::opcache_prelude::detect::program_declares_global(
+                        &program,
+                        "__elephc_dynamic_constant",
+                    ))
         })
         .collect();
     if selected.is_empty() {
@@ -501,6 +509,24 @@ mod tests {
             })
             .count();
         assert_eq!(count, 1, "the user declaration must be the only one");
+    }
+
+    /// Injecting twice must not declare `__elephc_dynamic_constant` twice: the `constant()`
+    /// guard looks for the helper, not for a user function named `constant`.
+    #[test]
+    fn constant_helper_is_injected_once_across_two_injections() {
+        let once = inject_for_test(parse("<?php echo constant('PHP_EOL');"), PhpVersion::Php85);
+        let twice = inject_for_test(once, PhpVersion::Php85);
+        let count = twice
+            .iter()
+            .filter(|stmt| {
+                matches!(
+                    &stmt.kind,
+                    StmtKind::FunctionDecl { name, .. } if name == "__elephc_dynamic_constant"
+                )
+            })
+            .count();
+        assert_eq!(count, 1, "a second injection must reuse the first helper");
     }
 
     /// The baked Zend version follows the compile-target profile.

@@ -11,7 +11,7 @@
 //!   pass after this one handles it without knowing generics exist.
 //! - Concrete declarations precede executable statements so top-level exits cannot prune them.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::generics::{instantiated_name, Bindings};
 use crate::parser::ast::{Program, Stmt, StmtKind};
@@ -32,7 +32,7 @@ pub fn splice_instantiations(
     if requested.is_empty() {
         return (program, 0);
     }
-    let mut templates: HashMap<String, Stmt> = HashMap::new();
+    let mut templates: HashMap<String, Stmt> = HashMap::default();
     for stmt in &program {
         if let StmtKind::FunctionDecl {
             name, type_params, ..
@@ -107,11 +107,12 @@ impl crate::magic_constants::walker::Pass for TypeParamSubstitution<'_> {
         ty: crate::parser::ast::TypeExpr,
         _span: crate::span::Span,
     ) -> crate::parser::ast::TypeExpr {
-        let substituted = ty.substitute_type_params(self.bindings);
         if self.erased.is_empty() || !ty.mentions_type_param(self.erased) {
-            substituted
+            ty.substitute_type_params(self.bindings)
         } else {
-            super::erasure::collapse_mixed(substituted)
+            super::erasure::erase_containers_with(&ty, self.bindings, self.erased, |ty, bindings| {
+                ty.substitute_type_params(bindings)
+            })
         }
     }
 
@@ -164,7 +165,7 @@ fn instantiate_declaration(template: &Stmt, target: &str, bindings: &Bindings) -
     else {
         return None;
     };
-    let erased = super::docblock_params_read_as_mixed(type_params, bindings);
+    let erased = super::docblock_params_read_bare(type_params, bindings);
     let erased = erased.as_slice();
     let mut instance = template.clone();
     // Reuse the body the clone already carries instead of cloning it a second time from the
@@ -289,7 +290,7 @@ mod tests {
         assert_eq!(function_names(&program), vec!["identity<int>", "identity"]);
         assert_eq!(param_type(&program, "identity<int>"), Some(TypeExpr::Int));
         let pruned = crate::optimize::prune_constant_control_flow(
-            strip_templates(program), HashSet::new(),
+            strip_templates(program), HashSet::default(),
         );
         assert_eq!(function_names(&pruned), vec!["identity<int>"]);
     }

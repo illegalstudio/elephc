@@ -51,6 +51,10 @@ fn emit_boundary(emitter: &mut Emitter, entry: &str, prefix: &str, take_pin: boo
         abi::emit_call_label(emitter, "__rt_reference_validation_pin_take");
     }
     // The generic release suppresses child decrefs for graph members swept by the collector.
+    // `__rt_decref_any`, not `__rt_decref_mixed`: during a cycle-collector sweep it leaves a doomed
+    // graph node to the collector. An eval object's context-held edges (its property overlay) are
+    // released from inside that sweep, and a box the collector had already reclaimed was
+    // otherwise decremented a second time.
     super::super::exceptions::emit_guarded_cleanup_call(emitter, "__rt_decref_any", result, THROWN);
     abi::store_at_offset(emitter, result, CAUGHT);
     abi::load_at_offset(emitter, result, THROWN);

@@ -38,7 +38,7 @@ pub(in crate::codegen) fn ir_function_sig(function: &Function) -> FunctionSig {
     if let Some(signature) = &function.signature {
         return signature.clone();
     }
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: function
             .params
             .iter()
@@ -72,16 +72,10 @@ pub(in crate::codegen) fn runtime_function_variant_groups(module: &Module) -> Ha
 
 /// Returns true when runtime callable helpers need broad user callable metadata.
 pub(in crate::codegen) fn module_uses_dynamic_callable_lookup(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .chain(module.fiber_wrappers.iter())
-        .chain(module.callback_wrappers.iter())
-        .chain(module.extern_callback_trampolines.iter())
-        .chain(module.runtime_callable_invokers.iter())
-        .any(function_uses_dynamic_callable_lookup)
+    *module.scan_memo("callables::module_uses_dynamic_callable_lookup", || {
+        module.scan_bodies("runtime_metadata/callables.rs#1")
+            .any(function_uses_dynamic_callable_lookup)
+    })
 }
 
 /// Returns true when one function calls `is_callable()` on a runtime-shaped value.

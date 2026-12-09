@@ -365,7 +365,12 @@ pub(super) fn add_reflection_member_flag_methods(
         methods.push(builtin_reflection_property_is_lazy_method());
         methods.push(builtin_reflection_property_skip_lazy_initialization_method());
         methods.push(builtin_reflection_property_get_value_method());
+        methods.push(builtin_reflection_property_get_raw_value_method());
         methods.push(builtin_reflection_property_set_value_method());
+        methods.push(builtin_reflection_property_set_raw_value_method());
+        methods.push(
+            builtin_reflection_property_set_raw_value_without_lazy_initialization_method(),
+        );
         methods.push(builtin_reflection_property_is_initialized_method());
         methods.push(builtin_reflection_property_modifier_mask_method(
             "isProtectedSet",
@@ -461,13 +466,17 @@ pub(super) fn add_reflection_member_flag_methods(
         ));
         methods.push(builtin_reflection_lazy_mixed_method("getValue", "__value"));
     }
-    if class_name == "ReflectionEnumBackedCase" {
+    // The unit case carries the slot too: `new ReflectionEnumUnitCase(BackedEnum::class, 'Case')` is
+    // valid php and reads the backed case's table row, so both classes share one slot layout.
+    if matches!(class_name, "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase") {
         properties.push(builtin_property(
             "__backing_value",
             Visibility::Private,
             Some(mixed_type()),
             Some(Expr::new(ExprKind::Null, crate::span::Span::dummy())),
         ));
+    }
+    if class_name == "ReflectionEnumBackedCase" {
         methods.push(builtin_reflection_lazy_mixed_method(
             "getBackingValue",
             "__backing_value",

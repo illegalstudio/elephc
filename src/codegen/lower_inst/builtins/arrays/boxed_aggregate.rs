@@ -25,8 +25,9 @@ pub(super) fn lower_aggregate(ctx: &mut FunctionContext<'_>, inst: &Instruction,
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     let valid = ctx.next_label("array_aggregate_valid");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &valid);
-    crate::codegen::lower_inst::exceptions::emit_type_error(ctx,
-        &format!("{name}(): Argument #1 ($array) must be of type array"));
+    super::union_type_guard::emit_boxed_array_operand_type_error(
+        ctx, source, &format!("{name}(): Argument #1 ($array)"),
+    )?;
     ctx.emitter.label(&valid);
     store_if_result(ctx, inst)
 }

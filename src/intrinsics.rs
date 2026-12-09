@@ -81,6 +81,38 @@ pub enum IntrinsicCallKind {
     SplRecursiveAssumeIterator,
 }
 
+impl IntrinsicCallKind {
+    /// Returns the operand index (the receiver is operand 0) of the boxed value the runtime helper
+    /// stores without retaining it: the SPL list and fixed-array writers adopt the caller's box.
+    pub fn adopted_value_operand(self) -> Option<usize> {
+        match self {
+            Self::SplDllPush | Self::SplDllUnshift | Self::SplQueueEnqueue => Some(1),
+            Self::SplDllAdd | Self::SplDllOffsetSet | Self::SplFixedOffsetSet => Some(2),
+            _ => None,
+        }
+    }
+
+    /// Returns the operand index of the boxed offset the SPL offset helpers release themselves
+    /// (`__rt_spl_offset_convert` consumes the box it is handed).
+    ///
+    /// An operand that already is a box belongs to the caller, which releases it after the call,
+    /// so the call site takes a reference of its own first; releasing it twice freed the block
+    /// while the caller still held it, and heap debug reported a bad refcount at a later release.
+    pub fn consumed_offset_operand(self) -> Option<usize> {
+        match self {
+            Self::SplDllOffsetExists
+            | Self::SplDllOffsetGet
+            | Self::SplDllOffsetSet
+            | Self::SplDllOffsetUnset
+            | Self::SplFixedOffsetExists
+            | Self::SplFixedOffsetGet
+            | Self::SplFixedOffsetSet
+            | Self::SplFixedOffsetUnset => Some(1),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// Intrinsic call representation.
 pub struct IntrinsicCall {

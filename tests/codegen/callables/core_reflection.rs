@@ -113,6 +113,7 @@ fn test_core_class_vars_mixed_extract_preserves_methods_object_type() {
 /// Boxed objects and strings work through direct, CUF, FCC, and spread class-method calls.
 #[test]
 fn test_core_get_class_methods_accepts_boxed_arguments() {
+    let _eval = with_eval();
     let source = r#"<?php
 class BoxedMethodsTarget { public function method(): void {} }
 $source = 'return new BoxedMethodsTarget();' . ' // ' . $argc;
@@ -138,6 +139,7 @@ echo implode(',', get_class_methods(...[$name])), '|', get_class($object);
 /// Boxed non-object/non-string values throw catchable TypeErrors without scalar coercion.
 #[test]
 fn test_core_get_class_methods_rejects_invalid_boxed_arguments() {
+    let _eval = with_eval();
     let source = r#"<?php
 function inspectBoxedMethods(string $source): void {
     $value = eval($source);

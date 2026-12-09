@@ -9,6 +9,22 @@
 
 use super::*;
 
+/// A run-time class receiver keeps every static-property update form a parse, prefix included
+/// (`++$c::$p` used to fail with "Expected ';'"), and the receiver stays a dynamic one.
+#[test]
+fn test_parse_dynamic_receiver_static_property_updates() {
+    for source in [
+        "<?php ++$c::$p;", "<?php --$c::$p;", "<?php $c::$p++;", "<?php $c::$p--;",
+        "<?php $c::$p = 1;", "<?php $c::$p .= 'x';", "<?php $c::$p ??= 1;",
+        "<?php $c::$arr[] = 1;", "<?php $c::$arr['k'] = 1;", "<?php echo ++$c::$p;",
+    ] {
+        let statements = parse_source(source);
+        let rendered = format!("{statements:?}");
+        assert!(rendered.contains("Dynamic("), "{source}: {rendered}");
+        assert!(!rendered.contains("ReflectionClass"), "{source}: {rendered}");
+    }
+}
+
 /// Nested postfix results reuse the old-value capture inside their single update statement.
 #[test]
 fn test_parse_static_nested_postfix_reuses_update_capture() {

@@ -59,6 +59,13 @@ pub enum UnsupportedReason {
     InternalCompilerSurface,
     /// PHP-visible AOT implementation whose Magician implementation has not landed.
     EvalImplementationPending,
+    /// PHP-visible Magician implementation whose AOT counterpart has not landed.
+    ///
+    /// The mirror of `EvalImplementationPending`. The interpreter can grow a surface the compiler
+    /// has no machinery for at all -- `declare(ticks=N)` needs a per-statement hook the AOT
+    /// backend does not emit -- and the registry gate demands that every `Function` contract have
+    /// an AOT binding, so the absence has to be declared rather than left to panic.
+    AotImplementationPending,
 }
 
 /// Expected support for one contract/backend pair.
@@ -133,6 +140,9 @@ pub fn aot_support(contract: &BuiltinContract) -> BackendSupport {
     if matches!(contract.name, "func_get_arg" | "func_get_args" | "func_num_args") {
         return BackendSupport::Implemented(BackendImplementation::CompilerTransform);
     }
+    if is_aot_implementation_pending(contract.id) {
+        return BackendSupport::Unsupported(UnsupportedReason::AotImplementationPending);
+    }
     let implementation = match contract.kind {
         BuiltinKind::Function => BackendImplementation::Registry,
         BuiltinKind::LanguageConstruct => BackendImplementation::LanguageConstruct,
@@ -205,8 +215,88 @@ const NATIVE_EVAL_PRELUDE_SURFACES: &[&str] = &[
     "sodium_memzero",
 ];
 
-const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] =
-    &["hash_copy", "hash_final", "hash_hkdf", "hash_hmac_algos", "hash_hmac_file", "hash_init", "hash_pbkdf2", "hash_update", "hash_update_file", "hash_update_stream", "md5_file", "mhash", "mhash_count", "mhash_get_block_size", "mhash_get_hash_name", "mhash_keygen_s2k", "sha1_file", "token_get_all", "token_name", "zend_version", "preg_grep", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo", "socket_set_timeout"];
+/// Prelude-provided surfaces outside `ext/curl` that Magician binds with its own eval homes.
+///
+/// Every entry is a prelude surface INTERPRETED CODE CANNOT REACH: a compiler prelude is injected
+/// into the compiled program, and an `eval()` fragment never runs through it. Each therefore has
+/// a real interpreter implementation rather than a forward. The list grew from three surfaces
+/// (`var_export`, which Symfony's interpreted routing dumper calls, `levenshtein` and `file`)
+/// to the families below, each with its interpreter home under `interpreter::builtins`:
+/// `sodium_crypto_box_*` (Symfony's `SodiumVault` calls `elephc_crypto::sodium` directly),
+/// the `array_*` comparator and edge helpers, `password_*`, `proc_*`, `preg_filter`,
+/// `preg_replace_callback_array`, `strtok`, `parse_str`, `version_compare` and the rest, plus the
+/// locale prelude's `setlocale` and `nl_langinfo` (forwarding eval homes).
+/// Leaving one out is not a quiet loss of coverage —
+/// `spec.rs` asserts every binding has an execution route, so the interpreter aborts at startup.
+const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] = &[
+    "addcslashes",
+    "array_change_key_case",
+    "array_diff_uassoc",
+    "array_diff_ukey",
+    "array_find_key",
+    "array_first",
+    "array_intersect_uassoc",
+    "array_intersect_ukey",
+    "array_last",
+    "array_udiff_assoc",
+    "array_udiff_uassoc",
+    "array_uintersect_assoc",
+    "array_uintersect_uassoc",
+    "file",
+    "finfo_buffer",
+    "finfo_close",
+    "finfo_file",
+    "finfo_open",
+    "finfo_set_flags",
+    "hash_copy",
+    "hash_final",
+    "hash_init",
+    "hash_hkdf",
+    "hash_hmac_algos",
+    "hash_hmac_file",
+    "hash_pbkdf2",
+    "hash_update",
+    "hash_update_file",
+    "hash_update_stream",
+    "levenshtein",
+    "md5_file",
+    "mhash",
+    "mhash_count",
+    "mhash_get_block_size",
+    "mhash_get_hash_name",
+    "mhash_keygen_s2k",
+    "sha1_file",
+    "nl_langinfo",
+    "mime_content_type",
+    "parse_ini_file",
+    "parse_ini_string",
+    "parse_str",
+    "password_algos",
+    "password_get_info",
+    "password_hash",
+    "password_needs_rehash",
+    "password_verify",
+    "proc_close",
+    "proc_get_status",
+    "proc_nice",
+    "proc_open",
+    "proc_terminate",
+    "preg_filter",
+    "preg_grep",
+    "preg_replace_callback_array",
+    "setlocale",
+    "sodium_crypto_box_keypair",
+    "sodium_crypto_box_publickey",
+    "sodium_crypto_box_seal",
+    "sodium_crypto_box_seal_open",
+    "strtok",
+    "token_get_all",
+    "token_name",
+    "var_export",
+    "version_compare",
+    "socket_set_timeout",
+    "zend_version",
+];
 
 /// Returns the documented execution route for an eval-supported contract.
 pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
@@ -220,10 +310,22 @@ pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
     }
 
     if let Some(runtime_builtin) = runtime_builtin_id(contract.id) {
+        // `headers_sent` joins them for its two by-reference out-parameters, which the boxed-cell
+        // ABI cannot carry: the no-argument form is the shared helper, the others an adapter.
+        // `serialize` / `unserialize` never take the shared helper from eval: an object of an
+        // eval-declared class (its `__serialize`, `__sleep`, `Serializable`, back-references and
+        // hydration) exists only in the interpreter, which the compiled runtime helper cannot see.
+        if matches!(runtime_builtin, RuntimeBuiltinId::Serialize | RuntimeBuiltinId::Unserialize) {
+            return Some(EvalExecution::Adapter {
+                runtime_builtin: None,
+                reason: EvalAdapterReason::DynamicObjectCoercion,
+            });
+        }
         return Some(if matches!(
             runtime_builtin,
-            RuntimeBuiltinId::Intval | RuntimeBuiltinId::Round
+            RuntimeBuiltinId::Intval | RuntimeBuiltinId::Round | RuntimeBuiltinId::HeadersSent
                 | RuntimeBuiltinId::MemoryGetUsage | RuntimeBuiltinId::MemoryGetPeakUsage
+                | RuntimeBuiltinId::Header | RuntimeBuiltinId::HttpResponseCode
         ) {
             EvalExecution::Adapter {
                 runtime_builtin: Some(runtime_builtin),
@@ -337,6 +439,19 @@ pub fn eval_constant_support(constant: &ConstantContract) -> BackendSupport {
 /// class audit; every name here fails `class_exists()` inside `eval()` today.
 const EVAL_CLASS_IMPLEMENTATION_PENDING: &[&str] = &[];
 
+/// Returns whether a function contract is intentionally available only in Magician.
+fn is_aot_implementation_pending(id: BuiltinId) -> bool {
+    AOT_IMPLEMENTATION_PENDING
+        .iter()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+}
+
+/// PHP-visible Magician contracts with no AOT implementation yet.
+///
+/// Empty after merging main's compiled `declare(ticks=N)` lowering: `register_tick_function`
+/// and `unregister_tick_function` have registry bindings on both backends.
+const AOT_IMPLEMENTATION_PENDING: &[&str] = &[];
+
 /// PHP-visible registry builtins that eval runs on their compiled runtime routine.
 ///
 /// Magician has no implementation of its own for these: the eval host registers each one's
@@ -402,43 +517,27 @@ pub fn eval_runtime_bridge_names() -> &'static [&'static str] {
 }
 
 /// PHP-visible AOT contracts that do not yet have a Magician implementation binding.
+///
+/// EVERY NAME HERE IS A LATENT WORKER-KILLER, not a cosmetic gap. A call that compiles and runs
+/// in AOT code is an UNCATCHABLE `call to undefined function` the moment the same call is reached
+/// through an `eval()` fragment — which under `--web` means the worker dies before it flushes and
+/// the client sees an empty reply, not an error page. That is exactly how `memory_get_usage()`
+/// blanked every route of the Symfony example in its default environment.
+///
+/// Measured against the Symfony example's `vendor/` (call sites intersected with the files a real
+/// request actually loads, via `get_included_files()`), these are reached on the served request
+/// path: `array_is_list` (12 sites), `unpack` (11), `array_key_first` (7), `array_key_last` (5),
+/// `header_remove` (2); and on the dev/debug path: `setlocale` (4), `dechex` (2). `join` was on
+/// that list too and is now bound, because it is php's documented alias of `implode` and the
+/// implementation already existed. `header_remove` is bound too now, through the shared runtime
+/// builtin that edits the same web bridge list the compiled `header()` fills.
 const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
-    "array_all",
-    "array_any",
-    "array_diff_assoc",
-    "array_find",
-    "array_first",
-    "array_intersect_assoc",
-    "array_is_list",
-    "array_key_first",
-    "array_key_last",
-    "array_last",
-    "array_merge_recursive",
     "array_multisort",
-    "array_replace",
-    "array_replace_recursive",
-    "array_udiff",
-    "array_uintersect",
-    "array_walk_recursive",
-    "bindec",
     "debug_zval_dump",
-    "decbin",
-    "dechex",
-    "decoct",
     // getopt() writes `$rest_index` through a by-reference output Magician cannot bind yet.
     "getopt",
-    "hexdec",
-    "octdec",
-    // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
-    "proc_close",
-    "proc_get_status",
-    "proc_nice",
-    "proc_open",
-    "proc_terminate",
+    // `register_shutdown_function` is AOT-only: its compiled lowering owns the shutdown list.
     "register_shutdown_function",
-    "register_tick_function",
-    "substr_count",
-    "unregister_tick_function",
     "zval_free",
     "zval_pack",
     "zval_type",
@@ -474,6 +573,7 @@ mod tests {
         let mut eval_pending = 0;
         let mut aot_registry = 0;
         let mut aot_external = 0;
+        let mut aot_unsupported = 0;
 
         for contract in contracts() {
             match eval_support(contract) {
@@ -499,6 +599,9 @@ mod tests {
                     aot_registry += 1;
                 }
                 BackendSupport::Implemented(_) => aot_external += 1,
+                BackendSupport::Unsupported(UnsupportedReason::AotImplementationPending) => {
+                    aot_unsupported += 1;
+                }
                 other => panic!("unexpected AOT support for {}: {other:?}", contract.name),
             }
         }
@@ -507,7 +610,13 @@ mod tests {
         // panics above. The totals below are cross-checks between independent sources, not
         // snapshots, so a change that adds builtins does not edit them.
         assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
-        assert_eq!(aot_registry + aot_external, contracts().len());
+        assert_eq!(
+            aot_registry + aot_external + aot_unsupported,
+            contracts().len()
+        );
+        // The two tick registrars are implemented on both backends after merging main's
+        // compiled lowering with the branch's eval homes.
+        assert_eq!(aot_unsupported, 0);
         assert_eq!(
             eval_registry + eval_native_prelude + eval_runtime_bridge + eval_internal + eval_pending,
             contracts().len()
@@ -537,7 +646,7 @@ mod tests {
             BackendSupport::Implemented(BackendImplementation::Registry)
         );
         assert_eq!(
-            eval_support(lookup("array_all").expect("array_all contract")),
+            eval_support(lookup("array_multisort").expect("array_multisort contract")),
             BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending)
         );
     }

@@ -25,6 +25,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // Preserve host status handling and shared mbstring MIME metadata for header operations.
     io::emit_http_response_code(emitter, features.web);
     io::emit_header(emitter, features.web, mbstring);
+    io::emit_header_remove(emitter, features.web);
+    io::emit_headers_list(emitter, features.web);
+    io::emit_headers_sent(emitter);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
     io::emit_fopen(emitter, features.user_stream_wrapper);
@@ -51,6 +54,8 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_format_sockaddr_in6(emitter);
     io::emit_format_sockaddr_unix(emitter);
     io::emit_data_stream(emitter);
+    io::emit_data_uri(emitter);
+    io::emit_data_uri_meta(emitter);
     io::emit_apply_stream_filter(emitter);
     io::emit_ftp(emitter);
     io::emit_http(emitter);
@@ -91,6 +96,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_getservbyport(emitter);
     io::emit_stream_copy_to_stream(emitter);
     io::emit_stream_context_set_option_4(emitter);
+    io::emit_stream_context_state(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
     io::emit_get_bool_context_option(emitter);
@@ -194,6 +200,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_ob_gated_ops(emitter);
     io::emit_ob_get_pop_ops(emitter);
     io::emit_ob_flush_all(emitter);
+    // The shared flush-and-exit tail every process-exit site branches to; it calls
+    // __rt_ob_flush_all, so it is emitted right after it.
+    crate::codegen_support::abi::emit_exit_code_helper(emitter);
     io::emit_ob_apply_handler(emitter);
     io::emit_ob_result_to_bytes(emitter);
     io::emit_ob_invoke_descriptor(emitter);
@@ -203,6 +212,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_ob_get_status(emitter);
     io::emit_ob_list_handlers(emitter);
     io::emit_file_get_contents(emitter);
+    io::emit_file_get_contents_stdin(emitter);
     io::emit_file_get_contents_range(emitter);
     io::emit_file_put_contents(emitter);
     io::emit_file(emitter);
@@ -220,6 +230,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_phar_read(emitter);
     io::emit_fopen_php_url(emitter);
     io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
+    io::emit_http_open_url(emitter);
     if features.user_stream_wrapper {
         io::emit_file_get_contents_wrapper(emitter);
     }

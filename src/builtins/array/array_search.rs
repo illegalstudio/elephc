@@ -41,7 +41,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             PhpType::False,
         ]));
     }
-    if !matches!(arr_ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    if !matches!(
+        arr_ty,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_)
+    ) {
         return Err(CompileError::new(
             cx.span,
             "array_search() second argument must be array",
@@ -51,6 +54,11 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         PhpType::AssocArray { key, .. } => {
             Ok(cx.checker.normalize_union_type(vec![*key, PhpType::False]))
         }
+        PhpType::Mixed | PhpType::Union(_) => Ok(cx.checker.normalize_union_type(vec![
+            PhpType::Int,
+            PhpType::Str,
+            PhpType::False,
+        ])),
         _ => Ok(PhpType::Union(vec![PhpType::Int, PhpType::False])),
     }
 }

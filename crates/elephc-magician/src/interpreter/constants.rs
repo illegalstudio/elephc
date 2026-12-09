@@ -28,7 +28,14 @@ pub(super) const EVAL_PHP_URL_QUERY: i64 = 6;
 /// `parse_url()` component selector for the fragment.
 pub(super) const EVAL_PHP_URL_FRAGMENT: i64 = 7;
 
-/// Hash algorithm names supported by eval `hash_algos()`, matching native runtime order.
+/// Hash algorithm names supported by eval `hash_algos()`, in `php -n` 8.5.6's own order.
+///
+/// This is elephc's supported SUBSET of php's 60, kept in php's relative order: php reports
+/// `sha512/224, sha512/256, sha512` and `adler32, crc32, crc32b, crc32c`, both of which used to
+/// be transposed here. The same order is repeated in
+/// `src/codegen_support/runtime/strings/hash_algos.rs` and mirrored by the match arms of
+/// `crates/elephc-crypto/src/algos.rs`, and the three only ever move together -- changing one
+/// alone trades a php divergence for an eval/AOT one.
 pub(super) const EVAL_HASH_ALGOS: &[&str] = &[
     "md2",
     "md4",
@@ -37,9 +44,9 @@ pub(super) const EVAL_HASH_ALGOS: &[&str] = &[
     "sha224",
     "sha256",
     "sha384",
-    "sha512",
     "sha512/224",
     "sha512/256",
+    "sha512",
     "sha3-224",
     "sha3-256",
     "sha3-384",
@@ -49,15 +56,16 @@ pub(super) const EVAL_HASH_ALGOS: &[&str] = &[
     "ripemd256",
     "ripemd320",
     "whirlpool",
+    "adler32",
     "crc32",
     "crc32b",
     "crc32c",
-    "adler32",
     "fnv132",
     "fnv1a32",
     "fnv164",
     "fnv1a64",
     "joaat",
+    "xxh128",
 ];
 
 /// Built-in stream wrappers reported by eval `stream_get_wrappers()`.
@@ -156,26 +164,11 @@ pub(super) const EVAL_WEEKDAY_SHORT_NAMES: &[&str; 7] =
 /// [`crate::eval_php_profile`]: 8.2 through 8.5 all report `8`.
 pub(super) const EVAL_PHP_MAJOR_VERSION: i64 = 8;
 
-/// `PHP_RELEASE_VERSION` — always `0`, and therefore invariant across profiles: elephc
-/// targets a language profile, not an upstream patch release, so there is no engine build
-/// whose patch component could differ. Reference PHP 8.5.6 reports `6`.
-pub(super) const EVAL_PHP_RELEASE_VERSION: i64 = 0;
-
 /// `PHP_EXTRA_VERSION` — the empty string, exactly as reference PHP reports for a release
-/// build (verified on 8.5.6), and invariant across profiles for the same reason
-/// [`EVAL_PHP_RELEASE_VERSION`] is.
+/// build (verified on 8.5.6), and invariant across profiles. `PHP_RELEASE_VERSION` is not a
+/// constant: it is the patch release the compilation pinned, read through
+/// [`crate::eval_php_profile::eval_php_release_version`].
 pub(super) const EVAL_PHP_EXTRA_VERSION: &str = "";
-
-/// `PHP_SAPI` reported from inside `eval()`.
-///
-/// KEEP IN SYNC with `crate::web_prelude::sapi_name()` in the compiler. Unlike the version
-/// surface — which the compiler forwards through
-/// [`crate::eval_php_profile::set_eval_php_version_id`] — nothing forwards `--web`, so this
-/// stays the CLI default, the same choice `opcache_reset` makes with `is_web_sapi = false`.
-/// DOCUMENTED DIVERGENCE: inside a `--web` binary, native `PHP_SAPI` is `cli-server` while
-/// `eval('echo PHP_SAPI;')` reports `cli`. Closing it would take the same one-call bridge the
-/// version surface uses.
-pub(super) const EVAL_PHP_SAPI: &str = "cli";
 
 pub(super) const DEFINE_ALREADY_DEFINED_WARNING: &str =
     "Warning: define(): Constant already defined\n";
@@ -241,3 +234,12 @@ pub(super) const EVAL_JSON_THROW_ON_ERROR: i64 = 4_194_304;
 pub(super) const EVAL_JSON_INF_OR_NAN_MESSAGE: &str = "Inf and NaN cannot be JSON encoded";
 pub(super) const EVAL_JSON_UTF8_MESSAGE: &str =
     "Malformed UTF-8 characters, possibly incorrectly encoded";
+
+/// `GLOB_*` bit values, masked by `builtins::filesystem::glob`. The PHP-visible constants of the
+/// same names live in the shared catalog; these are the implementation's own copy of the bits.
+pub(super) const EVAL_GLOB_MARK: i64 = 8;
+pub(super) const EVAL_GLOB_NOSORT: i64 = 32;
+pub(super) const EVAL_GLOB_NOCHECK: i64 = 16;
+pub(super) const EVAL_GLOB_NOESCAPE: i64 = 4096;
+pub(super) const EVAL_GLOB_BRACE: i64 = 128;
+pub(super) const EVAL_GLOB_ONLYDIR: i64 = 1 << 30;

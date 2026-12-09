@@ -20,7 +20,7 @@
 //!   declaration, when it is a builtin class-like (`elephc_builtin_contract::lookup_class`); an
 //!   unknown parent leaves the class to run time.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -53,8 +53,8 @@ pub(super) fn redeclarations(program: &Program) -> Redeclarations {
     // The keys declared so far, and those with an early-bound declaration so far, in source
     // order: a parent is bound when an earlier declaration of it is, or, with none earlier, when
     // it is a builtin class-like (a later declaration does not hide the builtin).
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut bound: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::default();
+    let mut bound: HashSet<String> = HashSet::default();
     for index in 0..declarations.len() {
         let early_bound = match &declarations[index].stmt.kind {
             StmtKind::TraitDecl { trait_uses, .. } => trait_uses.is_empty(),
@@ -79,14 +79,14 @@ pub(super) fn redeclarations(program: &Program) -> Redeclarations {
             bound.insert(declarations[index].key.clone());
         }
     }
-    let mut winners: HashMap<&str, usize> = HashMap::new();
+    let mut winners: HashMap<&str, usize> = HashMap::default();
     for (index, declaration) in declarations.iter().enumerate() {
         let winner = winners.entry(declaration.key.as_str()).or_insert(index);
         if declaration.early_bound && !declarations[*winner].early_bound {
             *winner = index;
         }
     }
-    let mut rejected = HashSet::new();
+    let mut rejected = HashSet::default();
     let mut errors = Vec::new();
     for (position, declaration) in declarations.iter().enumerate() {
         if winners.get(declaration.key.as_str()) == Some(&position) {

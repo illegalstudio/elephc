@@ -156,7 +156,14 @@ impl ClassContract {
     }
 
     /// Returns true when a declared method is part of the PHP-visible surface.
+    ///
+    /// A `__elephc_*` method is a compiler-generated helper and never part of that surface,
+    /// whether or not the class lists its visible methods: `get_class_methods()`,
+    /// `method_exists()` and reflection all answer through this predicate.
     pub fn method_is_php_visible(&self, method: &str) -> bool {
+        if method.starts_with("__elephc_") {
+            return false;
+        }
         self.php_visible_methods.is_none_or(|methods| {
             methods
                 .iter()

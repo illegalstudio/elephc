@@ -25,6 +25,7 @@ pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
     let StmtKind::ClassDecl {
         name,
         generics: None,
+        doc_comment,
         extends,
         implements,
         is_abstract,
@@ -51,7 +52,14 @@ pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
     }) {
         return None;
     }
-    let (properties, methods) = lower_members(scope, properties, methods)?;
+    let owner_name = if elephc_chopper::syntax::parser::is_anonymous_class_name(&name) {
+        "class@anonymous".to_owned()
+    } else {
+        scope.qualify(&name)
+    };
+    let (properties, methods) = super::implicit_nullable::with_class(owner_name, || {
+        lower_members(scope, properties, methods)
+    })?;
     let constants = constants.into_iter().map(|constant| lower_constant(scope, constant)).collect::<Option<_>>()?;
     let anonymous = elephc_chopper::syntax::parser::is_anonymous_class_name(&name);
     let name = if anonymous { crate::parser::state::next_anonymous_class_name() } else { scope.qualify(&name) };
@@ -70,15 +78,16 @@ pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
         )
         .with_readonly_properties()
         .with_source_location(source_location(stmt.span))
+        .with_doc_comment_option(doc_comment)
         .with_attributes(lower_attributes(scope, stmt.attributes));
     Some(if anonymous { class.with_anonymous() } else { class })
 }
 
 /// Converts an ordinary class constant and preserves visibility and finality.
 pub(super) fn lower_constant(scope: &Scope<'_>, constant: ClassConst) -> Option<EvalClassConstant> {
-    if constant.type_expr.is_some() {
-        return None;
-    }
+    // A PHP 8.3 constant type (`const array MAP = [...]`) is accepted and not enforced: the value
+    // is a constant expression, so a mismatch is a compile-time error php reports before the
+    // class exists, and no later read can observe the declared type.
     Some(EvalClassConstant::with_visibility_and_final(
         constant.name,
         lower_visibility(constant.visibility),
@@ -263,8 +272,11 @@ pub(super) fn lower_method(scope: &Scope<'_>, mut method: ClassMethod) -> Option
 
 /// Lowers a method signature and executable body without constructing its template metadata.
 fn lower_method_body(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalClassMethod> {
+    let class_scope = scope.in_class_body();
+    let scope = &class_scope;
     let signature = lower_signature(
         scope,
+        super::implicit_nullable::SignatureOwner::Method(&method.name),
         method.params,
         method.variadic,
         method.variadic_by_ref,

@@ -180,6 +180,7 @@ echo nullable($builtin, "a"), " ", mapped($builtin), " ", via($builtin, "c"), "\
 /// `strtoupper` through the eval frame.
 #[test]
 fn test_declared_callable_runtime_only_builtin_error_with_eval_fallback() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
 function apply(callable $f, string $s): string {
@@ -626,6 +627,7 @@ try { echo forward([]), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\
 /// conversion, so the eval-only function name was refused as not callable.
 #[test]
 fn test_declared_callable_from_eval_method_descriptor_sees_eval_functions() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
 class Target { public static function run(callable $f): string { return $f(); } }
@@ -676,6 +678,7 @@ echo "done\n";
 /// and variadic forms rejected them because the native `is_callable` cannot see eval functions.
 #[test]
 fn test_declared_callable_unions_and_variadics_from_eval_see_eval_functions() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
 class Target {
@@ -750,6 +753,7 @@ try { v("strlen", "strrev", z: $nope); } catch (TypeError $e) { echo $e->getMess
 /// bridges also replaced the value with a Closure, which `var_dump` then showed.
 #[test]
 fn test_declared_callable_values_from_eval_keep_their_value_and_invoke() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
 class T {
@@ -843,4 +847,19 @@ echo $caught, "\n";
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "6\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies builtin names written as the values of a keyed callable table reach a declared
+/// `callable` through a `mixed` read, like the names of a list literal do (`php -n` prints
+/// `null true` then `closure 'val'`).
+#[test]
+fn test_declared_callable_keyed_table_builtin_names_are_linked() {
+    let out = compile_and_run(
+        r#"<?php
+function run(string $label, callable $cb): void { echo $label, " ", var_export($cb(null), true), "\n"; }
+$table = ['null' => 'is_null', 'closure' => static fn ($v) => 'val'];
+foreach ($table as $label => $cb) { run($label, $cb); }
+"#,
+    );
+    assert_eq!(out, "null true\nclosure 'val'\n");
 }

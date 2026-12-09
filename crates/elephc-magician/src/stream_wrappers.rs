@@ -21,6 +21,24 @@ pub(crate) fn is_php_memory_stream(path: &str) -> bool {
     path == "php://memory" || path == "php://temp" || path.starts_with("php://temp/")
 }
 
+/// Returns the process descriptor a `php://stdin`, `php://stdout` or `php://stderr` path names.
+///
+/// php matches the stream name case-insensitively. `php://output` is not one of these: it writes
+/// through the output layer (and its buffers), not straight to descriptor 1.
+pub(crate) fn php_std_stream_fd(path: &str) -> Option<i32> {
+    let name = path.strip_prefix("php://").or_else(|| {
+        path.get(..6)
+            .filter(|scheme| scheme.eq_ignore_ascii_case("php://"))
+            .map(|_| &path[6..])
+    })?;
+    match name.to_ascii_lowercase().as_str() {
+        "stdin" => Some(0),
+        "stdout" => Some(1),
+        "stderr" => Some(2),
+        _ => None,
+    }
+}
+
 /// Returns true when the path names a `data://` stream.
 pub(crate) fn is_data_stream(path: &str) -> bool {
     path.starts_with("data://")
@@ -43,6 +61,40 @@ pub(crate) fn stream_scheme(path: &str) -> Option<String> {
         return None;
     }
     Some(path[..separator].to_ascii_lowercase())
+}
+
+/// The warnings php prints when `function` cannot open `path`, one `\n`-terminated line each:
+/// `<function>(): Unable to find the wrapper "<scheme>" - did you forget ...` for an unknown
+/// scheme (which then falls back to the plain file named by the whole string), then
+/// `<function>(<path>): Failed to open stream: <reason>`. It is the wording the compiled
+/// openers share, so eval and AOT print the same text.
+pub(crate) fn open_failure_warnings(function: &str, path: &str) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let scheme = stream_scheme(path);
+    let known = scheme.as_deref().map_or(true, elephc_builtin_contract::stream_wrapper_names::is_known_wrapper_scheme);
+    if !known {
+        let separator = path.find("://").unwrap_or(0);
+        warnings.push(elephc_builtin_contract::stream_wrapper_names::unknown_wrapper_warning(
+            function,
+            &path[..separator],
+        ));
+    }
+    let wrapped = known && scheme.as_deref().is_some_and(|scheme| scheme != "file");
+    let reason = if wrapped {
+        "operation failed".to_string()
+    } else {
+        let local = if known { local_filesystem_path(path) } else { None }
+            .unwrap_or_else(|| path.to_string());
+        match std::fs::File::open(&local) {
+            Err(error) => {
+                let text = error.to_string();
+                text.split(" (os error").next().unwrap_or("operation failed").to_string()
+            }
+            Ok(_) => "operation failed".to_string(),
+        }
+    };
+    warnings.push(format!("Warning: {function}({path}): Failed to open stream: {reason}\n"));
+    warnings
 }
 
 /// Maps plain local paths and `file://` URLs onto host filesystem paths.

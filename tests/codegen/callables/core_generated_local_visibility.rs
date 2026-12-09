@@ -64,6 +64,7 @@ echo LsbFrameChild::probe(1);
 /// filtering broke ordinary scope synchronization instead of only excluding the hidden slot.
 #[test]
 fn test_eval_in_static_method_cannot_expose_or_clobber_late_static_binding() {
+    let _eval = with_eval();
     // The fixture greps eval scope names for the `#` marker, so it needs a `r##` raw string:
     // the `"#` inside `str_contains($name, "#")` would close an `r#` one.
     let out = compile_and_run(
@@ -148,6 +149,7 @@ echo keySortTempProbe();
 /// same fix did not disturb ordinary scope synchronization, which needs that handle to work.
 #[test]
 fn test_literal_eval_fragment_defined_vars_excludes_the_scope_handle() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
 function evalScopeFragmentProbe() {

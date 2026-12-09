@@ -266,7 +266,7 @@ fn licm_orders_relocated_dependencies_before_uses() {
     let first = f.blocks[2].instructions[0];
     let later = f.blocks[3].instructions[0];
     let dependency = f.instruction(later).unwrap().result.unwrap();
-    f.instruction_mut(first).unwrap().operands = vec![value, dependency];
+    f.instruction_mut(first).unwrap().operands = vec![value, dependency].into();
     // Move the later-created definition into the dominating header.
     f.blocks[3].instructions.remove(0);
     f.blocks[1].instructions.insert(0, later);
@@ -372,7 +372,7 @@ fn equivalent_counter_tests_fold() {
     let inst = f.instruction_mut(compare).unwrap();
     inst.op = Op::ICmp;
     inst.immediate = Some(Immediate::CmpPredicate(CmpPredicate::Ne));
-    inst.result_php_type = PhpType::Bool;
+    inst.result_php_type = PhpType::Bool.into();
     let result = inst.result.unwrap();
     f.values[result.as_raw() as usize].php_type = PhpType::Bool;
     assert!(run(&LoopOptimize, &mut f));

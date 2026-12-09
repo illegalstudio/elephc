@@ -216,8 +216,42 @@ fn compare_float_to_string(left: f64, right: &str) -> Option<Ordering> {
     match php_numeric_string(right) {
         Some(PhpNumeric::Int(right)) => Some(three_way(left - right as f64, 0.0)),
         Some(PhpNumeric::Float { value, .. }) => Some(three_way(left, value)),
-        None => None,
+        // php compares a non-numeric string with the float's string form, written at the
+        // `precision` ini (14 by default). That form is only certain here when the float's
+        // shortest representation is plain decimal notation of at most 14 significant digits,
+        // which is what `PHP_VERSION < 8.2` (Carbon's version guard) needs.
+        None => plain_float_string(left).map(|left| compare_strings(&left, right)),
     }
+}
+
+/// The string php writes for `value` at the default precision, when Rust's shortest
+/// representation is certain to match it: finite, non-zero, at most 14 significant digits.
+/// Plain decimal notation covers `[1e-4, 1e14)`; outside it php goes exponential (`1.0E+14`,
+/// `1.5E-5`), which is rebuilt from Rust's shortest scientific form. Returns `None` otherwise.
+fn plain_float_string(value: f64) -> Option<String> {
+    let magnitude = value.abs();
+    if !value.is_finite() || magnitude == 0.0 {
+        return None;
+    }
+    let text = format!("{}", value);
+    let digits = text.trim_start_matches('-').replace('.', "");
+    let significant = digits.trim_start_matches('0').trim_end_matches('0');
+    if significant.len() > 14 {
+        return None;
+    }
+    if (1e-4..1e14).contains(&magnitude) {
+        return Some(text);
+    }
+    let scientific = format!("{:e}", value);
+    let (mantissa, exponent) = scientific.split_once('e')?;
+    let mantissa = if mantissa.contains('.') {
+        mantissa.to_string()
+    } else {
+        format!("{mantissa}.0")
+    };
+    let exponent: i32 = exponent.parse().ok()?;
+    let sign = if exponent < 0 { '-' } else { '+' };
+    Some(format!("{mantissa}E{sign}{}", exponent.abs()))
 }
 
 /// PHP 8's `zend_compare()` over two scalar literals.

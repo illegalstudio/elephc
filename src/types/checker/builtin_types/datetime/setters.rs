@@ -12,14 +12,17 @@
 use super::*;
 use crate::synthetic_class::{e_call, e_ternary};
 
-/// `setTimestamp(int $timestamp)` — sets the stored UNIX timestamp.
+/// `setTimestamp(int $timestamp)` — sets the stored UNIX timestamp. Like PHP it also clears the
+/// sub-second component: the constructor stamps the current microseconds on `"now"`, and an
+/// explicit whole-second instant must not inherit them.
 pub(super) fn make_set_timestamp(mutable: bool) -> ClassMethod {
     method(
         "setTimestamp",
         vec![("timestamp".to_string(), Some(TypeExpr::Int), None, false)],
         Some(late_static_return()),
-        result_tail(
+        result_tail_micro(
             Expr::new(ExprKind::Variable("timestamp".to_string()), dummy()),
+            Some(Expr::new(ExprKind::IntLiteral(0), dummy())),
             mutable,
         ),
     )
@@ -363,6 +366,33 @@ pub(super) fn datetime_setter_methods(mutable: bool) -> Vec<ClassMethod> {
 /// Builds the shared instance method set used by both `DateTime` and `DateTimeImmutable`
 /// (construct from `"now"`/string, `format`, `getTimestamp`, `getTimezone`).
 pub(super) fn datetime_shared_methods(class_name: &str) -> Vec<ClassMethod> {
+    datetime_shared_methods_sharing(class_name, false)
+}
+
+/// `datetime_shared_methods`, optionally pointing the two large internal static lookup helpers
+/// (`__elephc_tz_identifier`, `__elephc_abbr_offset`) at `DateTime`'s copy. They hold the
+/// compile-time identifier and abbreviation tables (16k and 2k IR lines) and do not depend on the
+/// receiver class, so `DateTimeImmutable` calls the one body instead of carrying a twin.
+pub(super) fn datetime_shared_methods_sharing(class_name: &str, share_statics: bool) -> Vec<ClassMethod> {
+    let mut methods = datetime_shared_methods_unshared(class_name);
+    if share_statics {
+        for method in &mut methods {
+            if matches!(method.name.as_str(), "__elephc_tz_identifier" | "__elephc_abbr_offset") {
+                let args = method
+                    .params
+                    .iter()
+                    .map(|(name, ..)| crate::synthetic_class::e_var(name))
+                    .collect();
+                method.body = vec![crate::synthetic_class::s_return(
+                    crate::synthetic_class::e_static_call("DateTime", &method.name, args),
+                )];
+            }
+        }
+    }
+    methods
+}
+
+fn datetime_shared_methods_unshared(class_name: &str) -> Vec<ClassMethod> {
     vec![
         datetime_immutable_constructor(),
         datetime_immutable_get_timestamp(),

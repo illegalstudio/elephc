@@ -66,7 +66,7 @@ function concreteReceiver(GuardedMethodReceiver $receiver): void { $receiver->fa
                 let load = function.instructions.iter().find(|inst| inst.result == acquire.operands.first().copied()).unwrap();
                 let Some(Immediate::LocalSlot(slot)) = load.immediate else { panic!("receiver local"); };
                 assert_eq!(function.locals[slot.as_raw() as usize].php_type.codegen_repr(), crate::types::PhpType::Mixed);
-                assert!(matches!(load.result_php_type, crate::types::PhpType::Object(_)));
+                assert!(matches!(*load.result_php_type, crate::types::PhpType::Object(_)));
             }
         }
         let method = module.class_methods.iter()

@@ -5,10 +5,13 @@
 //! - `crate::interpreter::builtins::time` direct and by-value dispatch.
 //!
 //! Key details:
-//! - Only eval-local side effects observable without a web bridge are modeled.
+//! - A compiled program answers through `RuntimeBuiltinId::Header`, the same `__rt_header` its own
+//!   `header()` calls, so an interpreted call edits the response head and is refused after output
+//!   like a compiled one. Only embeddings with no runtime fall back to the eval-local model.
 
 use super::super::super::*;
 use super::super::*;
+use elephc_builtin_contract::RuntimeBuiltinId;
 
 eval_builtin! {
     contract: "header",
@@ -52,6 +55,14 @@ pub(in crate::interpreter) fn eval_header_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    let mut forwarded = vec![line];
+    forwarded.extend(replace);
+    if replace.is_some() {
+        forwarded.extend(response_code);
+    }
+    if let Some(result) = values.runtime_builtin_call(RuntimeBuiltinId::Header, &forwarded)? {
+        return Ok(result);
+    }
     let _ = values.string_bytes(line)?;
     if let Some(replace) = replace {
         let _ = values.truthy(replace)?;

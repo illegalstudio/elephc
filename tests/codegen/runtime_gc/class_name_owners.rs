@@ -87,6 +87,57 @@ unset($name, $parent);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// `::class` on a Mixed foreach element subscription releases its receiver temporary once.
+///
+/// The `get_class` call already retires the owned Mixed box; releasing it again freed the
+/// listener cell still owned by the source array, so a later `instanceof` read it as lost.
+#[test]
+fn test_core_object_class_name_on_foreach_mixed_element_releases_once() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ForeachClassNameOwner { public function m(): void {} }
+$owner = new ForeachClassNameOwner();
+$listeners = [[$owner, 'm'], [$owner, 'm']];
+foreach ($listeners as $listener) {
+    echo $listener[0]::class, "|";
+}
+echo ($listeners[0][0] instanceof ForeachClassNameOwner) ? "alive" : "lost", "|";
+echo ($listeners[1][0] instanceof ForeachClassNameOwner) ? "alive" : "lost", "|";
+"#);
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "ForeachClassNameOwner|ForeachClassNameOwner|alive|alive|",
+        "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `::class` on nested callable descriptor arrays in a keyed registry releases its receiver
+/// temporary once and keeps the shared owner alive for both list and nested-map shapes.
+#[test]
+fn test_core_object_class_name_on_nested_callable_descriptor_registry_releases_once() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NestedRegistryCallableOwner { public function handle(): void {} }
+$owner = new NestedRegistryCallableOwner();
+$registry = [
+    'listeners' => [[$owner, 'handle']],
+    'handlers' => ['nested' => [$owner, 'handle']],
+];
+foreach ($registry as $group) {
+    if (isset($group['nested'])) {
+        echo $group['nested'][0]::class, '|';
+        continue;
+    }
+    foreach ($group as $descriptor) {
+        echo $descriptor[0]::class, '|';
+    }
+}
+echo ($registry['listeners'][0][0] instanceof NestedRegistryCallableOwner) ? 'alive' : 'lost', '|';
+echo ($registry['handlers']['nested'][0] instanceof NestedRegistryCallableOwner) ? 'alive' : 'lost', '|';
+"#);
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "NestedRegistryCallableOwner|NestedRegistryCallableOwner|alive|alive|",
+        "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Temporary object destruction happens before the class-name result is consumed, even on throw.
 #[test]
 fn test_core_class_name_temporary_destructor_throw_remains_catchable() {

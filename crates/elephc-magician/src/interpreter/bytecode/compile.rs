@@ -253,8 +253,10 @@ impl<'a> Compiler<'a> {
     /// Compiles one statement or names the variant the slice does not run.
     fn compile_stmt(&mut self, stmt: &EvalStmt) -> Result<(), CompileGap> {
         match stmt {
-            EvalStmt::Break => self.emit_break(),
-            EvalStmt::Continue => self.emit_continue(),
+            EvalStmt::Break(1) => self.emit_break(),
+            EvalStmt::Continue(1) => self.emit_continue(),
+            // `break N` / `continue N` with N > 1 leave several loops; the slice runs one level.
+            EvalStmt::Break(_) | EvalStmt::Continue(_) => Err(CompileGap::new("LoopLevels")),
             EvalStmt::DoWhile { body, condition } => {
                 let start = self.here();
                 self.loops.push(OpenLoop::default());
@@ -392,6 +394,9 @@ impl<'a> Compiler<'a> {
             EvalStmt::UnsetDynamicStaticPropertyName { .. } => Err(CompileGap::new("UnsetDynamicStaticPropertyName")),
             EvalStmt::UnsetVar { .. } => Err(CompileGap::new("UnsetVar")),
             EvalStmt::GcCollect => Err(CompileGap::new("GcCollect")),
+            // Statements the slice does not run (array writes, destructuring and the other
+            // forms added since the bytecode compiler was written) keep their tree-walking path.
+            _ => Err(CompileGap::new("UnsupportedStatement")),
         }
     }
 
@@ -402,10 +407,12 @@ impl<'a> Compiler<'a> {
             self.compile_call(name, args)?;
             return self.emit(Op::PopDiscardedCall(index));
         }
-        if let EvalExpr::Assign { name, value } = expr {
-            self.compile_expr(value)?;
-            let slot = self.local(name)?;
-            return self.emit(Op::Store(slot));
+        if let EvalExpr::Assign { target, value } = expr {
+            if let EvalExpr::LoadVar(name) = target.as_ref() {
+                self.compile_expr(value)?;
+                let slot = self.local(name)?;
+                return self.emit(Op::Store(slot));
+            }
         }
         self.compile_expr(expr)?;
         self.emit(Op::Pop)
@@ -423,6 +430,7 @@ impl<'a> Compiler<'a> {
                     EvalCastType::Float => self.emit(Op::CastFloat),
                     EvalCastType::String => self.emit(Op::CastString),
                     EvalCastType::Bool => self.emit(Op::CastBool),
+                    EvalCastType::Object => Err(CompileGap::new("CastObject")),
                 }
             }
             EvalExpr::Const(constant) => match constant {
@@ -440,7 +448,10 @@ impl<'a> Compiler<'a> {
                 let slot = self.local(name)?;
                 self.emit(Op::Load(slot))
             }
-            EvalExpr::Assign { name, value } => {
+            EvalExpr::Assign { target, value } => {
+                let EvalExpr::LoadVar(name) = target.as_ref() else {
+                    return Err(CompileGap::new("AssignTarget"));
+                };
                 self.compile_expr(value)?;
                 let slot = self.local(name)?;
                 self.emit(Op::Store(slot))?;
@@ -520,6 +531,9 @@ impl<'a> Compiler<'a> {
             EvalExpr::NullsafePropertyGet { .. } => Err(CompileGap::new("NullsafePropertyGet")),
             EvalExpr::NullsafeDynamicPropertyGet { .. } => Err(CompileGap::new("NullsafeDynamicPropertyGet")),
             EvalExpr::PropertyGet { .. } => Err(CompileGap::new("PropertyGet")),
+            // Forms added after the bytecode compiler (destructuring, dynamic variables, compound
+            // targets) stay on the tree-walking path.
+            _ => Err(CompileGap::new("UnsupportedExpression")),
         }
     }
 
@@ -694,6 +708,9 @@ fn collect(
                 returns_by_ref,
                 body,
             } => {
+                if *returns_by_ref {
+                    return Err(CompileGap::new("ReturnByReference"));
+                }
                 if let Some(what) = admission_gap(
                     attributes,
                     parameter_attributes,
@@ -799,6 +816,10 @@ pub(in crate::interpreter) fn compile_program(program: &EvalProgram) -> Result<A
 
 /// Compiles one function and the simple functions nested inside it.
 fn compile_attached(function: &EvalFunction) -> Result<Arc<CompiledBody>, CompileGap> {
+    // A by-reference return hands the caller a target, which the tree walker's `return` builds.
+    if function.returns_by_ref() {
+        return Err(CompileGap::new("ReturnByReference"));
+    }
     if let Some(what) = admission_gap(
         function.attributes(),
         function.parameter_attributes(),

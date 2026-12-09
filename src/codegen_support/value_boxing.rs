@@ -123,6 +123,12 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
         emit_box_nullable_pointer_word_as_mixed(emitter);
         return;
     }
+    // A nullable-int union (`?int`) is TaggedScalar's two words in registers, not a boxed value:
+    // the `Union` arm below would hand the raw payload on as a box pointer. A `?int` local passed
+    // to an untyped parameter did exactly that (symfony/polyfill-mbstring's `mb_substr()`).
+    if matches!(ty, PhpType::Union(_)) && ty.codegen_repr() == PhpType::TaggedScalar {
+        return emit_box_current_value_as_mixed(emitter, &PhpType::TaggedScalar);
+    }
     match &ty.codegen_repr() {
         PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {}
         PhpType::Iterable => emit_box_dynamic_container_as_mixed(emitter, 4),
@@ -190,7 +196,15 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                 emitter.instruction("call __rt_mixed_from_value");              // box the string payload into a mixed cell
             }
         },
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_) => {
+        PhpType::Array(_) => match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction("bl __rt_mixed_from_array_kind");           // preserve the runtime indexed-or-associative array shape in the boxed Mixed value
+            }
+            Arch::X86_64 => {
+                emitter.instruction("call __rt_mixed_from_array_kind");         // preserve the runtime indexed-or-associative array shape in the boxed Mixed value
+            }
+        },
+        PhpType::AssocArray { .. } | PhpType::Object(_) => {
             match emitter.target.arch {
                 Arch::AArch64 => {
                     emitter.instruction("mov x1, x0");                          // move the current heap pointer into the mixed helper payload register
@@ -220,7 +234,8 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                 emitter.instruction("call __rt_mixed_from_value");              // retain the callable descriptor and box it into a mixed cell
             }
         },
-        PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_) => {
+        PhpType::Buffer(elem) => emit_box_buffer_handle_as_mixed(emitter, elem),
+        PhpType::Pointer(_) | PhpType::Packed(_) => {
             match emitter.target.arch {
                 Arch::AArch64 => {
                     emitter.instruction("mov x1, x0");                          // move the raw pointer into the mixed helper payload register
@@ -235,6 +250,68 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                     emitter.instruction("call __rt_mixed_from_value");          // box the raw pointer bits into a mixed cell
                 }
             }
+        }
+    }
+}
+
+/// Mixed tag of a boxed buffer handle: not a PHP value, so it is never read as an int. The
+/// runtime's `__rt_mixed_buffer_*` helpers and the Mixed array readers compare against it.
+pub(crate) const BUFFER_TAG: i64 = 15;
+
+/// Returns the element-shape code a boxed buffer handle carries in its hi word, or 0 for a shape
+/// the Mixed element paths do not serve (packed records).
+fn buffer_element_kind(elem: &PhpType) -> u64 {
+    use crate::types::ScalarWidth;
+    match elem.codegen_repr() {
+        PhpType::Int | PhpType::Pointer(_) | PhpType::Resource(_) => 1,
+        PhpType::Float => 2,
+        PhpType::Bool => 3,
+        PhpType::Narrow(width) => match width {
+            ScalarWidth::I8 => 4,
+            ScalarWidth::U8 => 5,
+            ScalarWidth::I16 => 6,
+            ScalarWidth::U16 => 7,
+            ScalarWidth::I32 => 8,
+            ScalarWidth::U32 => 9,
+            ScalarWidth::F32 => 10,
+        },
+        _ => 0,
+    }
+}
+
+/// Symbol of the run-time field table of packed class `name`: a boxed `buffer<name>` carries its
+/// address in the hi word, and a record reference (Mixed tag 16) inherits it.
+pub(crate) fn packed_layout_symbol(name: &str) -> String {
+    format!("_packed_layout_{}", crate::names::mangle_fqn(name))
+}
+
+/// Boxes a buffer handle under `BUFFER_TAG` with `elem`'s shape code in the hi word, so
+/// `__rt_mixed_array_get`/`set` can address its elements through the Mixed.
+fn emit_box_buffer_handle_as_mixed(emitter: &mut Emitter, elem: &PhpType) {
+    let kind = buffer_element_kind(elem);
+    let hi = kind;
+    let layout = match elem {
+        PhpType::Packed(name) => Some(packed_layout_symbol(name)),
+        _ => None,
+    };
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x1, x0");                                  // the buffer handle is the int payload
+            match &layout {
+                Some(symbol) => abi::emit_symbol_address(emitter, "x2", symbol), // a packed record carries its field table
+                None => abi::emit_load_int_immediate(emitter, "x2", hi as i64),
+            }
+            abi::emit_load_int_immediate(emitter, "x0", BUFFER_TAG);
+            emitter.instruction("bl __rt_mixed_from_value");                    // box the handle and its element shape
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdi, rax");                                // the buffer handle is the int payload
+            match &layout {
+                Some(symbol) => abi::emit_symbol_address(emitter, "rsi", symbol), // a packed record carries its field table
+                None => abi::emit_load_int_immediate(emitter, "rsi", hi as i64),
+            }
+            abi::emit_load_int_immediate(emitter, "rax", BUFFER_TAG);
+            emitter.instruction("call __rt_mixed_from_value");                  // box the handle and its element shape
         }
     }
 }
@@ -405,8 +482,45 @@ fn emit_box_current_owned_refcounted_as_mixed_for_container(emitter: &mut Emitte
     }
 }
 
+/// The heap-kind ceilings a dynamic container is boxed under: arrays (3), iterables (4).
+const DYNAMIC_CONTAINER_KINDS: [u8; 2] = [3, 4];
+
 /// Boxes a dynamically shaped container, accepting arrays through kind 3 and iterables through kind 4.
+///
+/// One call into `__rt_mixed_box_container_<kind>`: the classification (heap-kind probe, range
+/// check, tag mapping, `__rt_mixed_from_value`) was thirteen AArch64 instructions at each of the
+/// ~27 000 sites that box a `mixed`-element array or an iterable in the compiled Symfony app.
+/// The pointer is in the result register and the owned Mixed cell comes back in it; the clobbers
+/// are those of the `__rt_mixed_from_value` call the sequence ended in.
 fn emit_box_dynamic_container_as_mixed(emitter: &mut Emitter, maximum_kind: u8) {
+    debug_assert!(DYNAMIC_CONTAINER_KINDS.contains(&maximum_kind));
+    abi::emit_call_label(emitter, &format!("__rt_mixed_box_container_{maximum_kind}"));
+}
+
+/// Emits the `__rt_mixed_box_container_<kind>` routines of [`emit_box_dynamic_container_as_mixed`].
+pub(crate) fn emit_box_dynamic_container_runtime(emitter: &mut Emitter) {
+    for maximum_kind in DYNAMIC_CONTAINER_KINDS {
+        emitter.blank();
+        emitter.comment(&format!("--- runtime: mixed_box_container_{maximum_kind} ---"));
+        emitter.label_global(&format!("__rt_mixed_box_container_{maximum_kind}"));
+        match emitter.target.arch {
+            Arch::AArch64 => emitter.instruction("stp x29, x30, [sp, #-16]!"), // preserve frame linkage and the return address across the nested calls
+            Arch::X86_64 => {
+                emitter.instruction("push rbp");                                // preserve the caller frame pointer
+                emitter.instruction("mov rbp, rsp");                            // keep the stack 16-byte aligned for the nested calls
+            }
+        }
+        emit_classify_and_box_dynamic_container(emitter, maximum_kind);
+        match emitter.target.arch {
+            Arch::AArch64 => emitter.instruction("ldp x29, x30, [sp], #16"),    // restore frame linkage and the return address
+            Arch::X86_64 => emitter.instruction("pop rbp"),                     // restore the caller frame pointer
+        }
+        emitter.instruction("ret");                                             // return the owned Mixed cell
+    }
+}
+
+/// The classification and boxing sequence itself, shared by every `__rt_mixed_box_container_<kind>`.
+fn emit_classify_and_box_dynamic_container(emitter: &mut Emitter, maximum_kind: u8) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("str x0, [sp, #-16]!");                         // preserve the iterable heap pointer while probing its concrete heap kind
@@ -463,11 +577,19 @@ mod tests {
                     emit_box_current_value_as_mixed(&mut emitter, &ty);
                 }
                 let asm = emitter.output();
-                assert!(asm.contains("__rt_heap_kind"), "{name}, owned={owned}");
-                let guard = if name == "linux-x86_64" { "cmp rax, 3" } else { "cmp x0, #3" };
-                assert!(asm.contains(guard), "{name}, owned={owned}");
-                assert_eq!(asm.matches("__rt_mixed_from_value").count(), 1, "{name}");
+                assert!(asm.contains("__rt_mixed_box_container_3"), "{name}, owned={owned}");
+                assert!(!asm.contains("__rt_heap_kind"), "{name}: the probe lives in the routine");
             }
+            let mut routines = Emitter::new(Target::parse(name).unwrap());
+            emit_box_dynamic_container_runtime(&mut routines);
+            let routines = routines.output();
+            assert!(routines.contains("__rt_heap_kind"), "{name}");
+            let guard = if name == "linux-x86_64" { "cmp rax, 3" } else { "cmp x0, #3" };
+            assert!(routines.contains(guard), "{name}");
+            let iterable_guard = if name == "linux-x86_64" { "cmp rax, 4" } else { "cmp x0, #4" };
+            assert!(routines.contains(iterable_guard), "{name}");
+            assert_eq!(routines.matches("call __rt_mixed_from_value").count()
+                + routines.matches("bl __rt_mixed_from_value").count(), 2, "{name}");
             let mut scalar_array = Emitter::new(Target::parse(name).unwrap());
             emit_box_current_value_as_mixed(&mut scalar_array, &PhpType::Array(Box::new(PhpType::Int)));
             assert!(!scalar_array.output().contains("__rt_heap_kind"), "{name}");

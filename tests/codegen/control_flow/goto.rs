@@ -723,6 +723,7 @@ fn test_goto_static_variable_in_dispatch_loop() {
 /// Verifies a literal eval fragment is a label scope of its own.
 #[test]
 fn test_goto_literal_eval_fragment() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         $i = 0;
@@ -869,6 +870,7 @@ fn test_goto_goto_as_method_name() {
 /// Verifies a fragment built at run time executes its jumps in the eval interpreter.
 #[test]
 fn test_goto_dynamic_eval_fragment() {
+    let _eval = with_eval();
     let out = compile_and_run(
         r#"<?php
         $code = 'again: $i++; if ($i < ' . ($argc + 3) . ') goto again; echo "i=$i";';

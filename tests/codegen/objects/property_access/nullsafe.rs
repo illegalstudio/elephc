@@ -160,6 +160,51 @@ echo receiver()?->label(side());
     assert_eq!(out, "receiver|arg|method|value");
 }
 
+/// Verifies a gradual interface property preserves its object member through a nullsafe method
+/// call followed by a regular method call on the non-null result.
+#[test]
+fn test_nullsafe_method_call_on_nullable_interface_property() {
+    let out = compile_and_run(
+        r#"<?php
+interface ClockContract {
+    public function now(): Moment;
+}
+class Moment {
+    public function zone(): string { return "UTC"; }
+}
+class FixedClock implements ClockContract {
+    public function now(): Moment { return new Moment(); }
+}
+class Resolver {
+    public function __construct(private ClockContract|false|null $clock = null) {}
+    public function zone(): string {
+        return $this->clock?->now()->zone() ?? "none";
+    }
+}
+echo (new Resolver(new FixedClock()))->zone(), ":", (new Resolver())->zone();
+"#,
+    );
+    assert_eq!(out, "UTC:none");
+}
+
+/// Verifies a nullsafe chain on an unresolved nominal property remains gradual and can
+/// short-circuit on null without inventing an integer method result.
+#[test]
+fn test_nullsafe_method_chain_on_unresolved_nominal_property() {
+    let out = compile_and_run(
+        r#"<?php
+class ResolverWithOptionalDependency {
+    public function __construct(private ?OptionalClockContract $clock = null) {}
+    public function zone(): string {
+        return $this->clock?->now()->zone() ?? "none";
+    }
+}
+echo (new ResolverWithOptionalDependency())->zone();
+"#,
+    );
+    assert_eq!(out, "none");
+}
+
 /// Verifies regular (non-nullsafe) method call also evaluates receiver before
 /// arguments, matching PHP's left-to-right evaluation order. Same fixture as
 /// nullsafe variant but with -> instead of ?-> to confirm consistency.
@@ -366,7 +411,7 @@ read(null);
 /// "Call to a member function label() on null" and skips noisy() evaluation.
 #[test]
 fn test_mixed_nullsafe_member_chain_fatals_before_method_arguments_on_real_null() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture_php_stdout(
         r#"<?php
 function noisy(): string {
     echo "noisy|";
@@ -385,8 +430,19 @@ echo $root?->branch->label(noisy()) ?? "fallback";
 "#,
     );
     assert!(!out.success, "program unexpectedly succeeded");
-    assert_eq!(out.stdout,
-        "\nFatal error: Uncaught Error: Call to a member function label() on null\nStack trace:\n#0 {main}\n");
+    // `php -n` prints the uncaught error with its location, and noisy() is never evaluated:
+    //   Fatal error: Uncaught Error: Call to a member function label() on null in <file>:15
+    //   Stack trace:
+    //   #0 {main}
+    //     thrown in <file> on line 15
+    // The test file lives in a temporary directory, so only the path is left unpinned.
+    assert!(
+        out.stdout.starts_with("\nFatal error: Uncaught Error: Call to a member function label() on null in "),
+        "{}", out.stdout
+    );
+    assert!(out.stdout.contains(".php:15\nStack trace:\n#0 {main}\n  thrown in "), "{}", out.stdout);
+    assert!(out.stdout.ends_with(".php on line 15\n"), "{}", out.stdout);
+    assert!(!out.stdout.contains("noisy|"), "{}", out.stdout);
     assert_eq!(out.stderr, "");
 }
 

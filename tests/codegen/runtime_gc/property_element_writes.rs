@@ -203,6 +203,26 @@ echo "end";
     assert_both_modes(source, "hash:10 list:20 mixed:replaced end");
 }
 
+/// A destructor that runs while the globals are retired at shutdown may `global`-bind any of them.
+///
+/// Each global's shared cell is emptied first and retired after, so the bind finds a live cell (it
+/// used to reach a cell already at refcount zero, "bad refcount", or mint a fresh one nobody freed).
+/// `php -n` prints `end d1 d2 `.
+#[test]
+fn test_shutdown_destructors_can_bind_every_global() {
+    let source = r#"<?php
+final class Probe
+{
+    public function __construct(public int $id) {}
+    public function __destruct() { global $h, $l; echo "d", $this->id, " "; }
+}
+$h = [new Probe(1)];
+$l = [new Probe(2)];
+echo "end ";
+"#;
+    assert_both_modes(source, "end d1 d2 ");
+}
+
 /// Reference-bound, uninitialized, unset and nested properties take the write the same way,
 /// and a throwing right-hand side leaves the property untouched.
 #[test]
@@ -253,6 +273,64 @@ try { $outer->inner->map['q'] = fail(); } catch (Exception $e) { echo "caught ";
 echo count($outer->inner->list), count($outer->inner->map);
 "#;
     assert_both_modes(source, "333|456|112|11|7147|caught caught 14");
+}
+
+/// `++` and `--` on an element of a typed `array<string, int>` property step through a nullable
+/// inline scalar, which narrows into the int hash entry like an int operand (php prints 2|0|2|1).
+#[test]
+fn test_property_hash_element_incdec_stores_into_int_entries() {
+    let source = r#"<?php
+final class Inner { public array<string, int> $map = []; }
+final class Outer { public Inner $inner; public function __construct() { $this->inner = new Inner(); } }
+$i = new Inner();
+$i->map["a"] = 1;
+$i->map["a"]++;
+echo $i->map["a"], "|";
+$o = new Outer();
+$o->inner->map["a"] = 1;
+$o->inner->map["a"]--;
+echo $o->inner->map["a"], "|";
+$o->inner->map["b"] = 0;
+++$o->inner->map["b"];
+echo $o->inner->map["b"], "|";
+echo $i->map["a"]--, count($o->inner->map);
+"#;
+    assert_both_modes(source, "2|0|1|22");
+}
+
+/// A natively typed integer array (`array<string,int>`, not a php type) keeps raw integer words, so
+/// a step or a sum that php would promote to a float throws a `TypeError` and leaves the element.
+///
+/// php has no typed array to compare with; the wording follows its typed-property messages
+/// (`Cannot increment property T::$i of type int past its maximal value`, `Cannot assign float to
+/// property T::$i of type int`). A plain `array` property or a PHPDoc `@var array<string,int>`
+/// still promotes to float as php does.
+#[test]
+fn test_typed_int_array_element_overflow_throws_and_keeps_the_element() {
+    let source = r#"<?php
+final class Inner { public array<string, int> $map = []; }
+$i = new Inner();
+$i->map["a"] = PHP_INT_MAX;
+try { $i->map["a"]++; } catch (TypeError $e) { echo $e->getMessage(), "|"; }
+echo $i->map["a"] === PHP_INT_MAX ? "same" : "changed", "|";
+$i->map["a"] = PHP_INT_MIN;
+try { $i->map["a"]--; } catch (TypeError $e) { echo $e->getMessage(), "|"; }
+try { --$i->map["a"]; } catch (TypeError $e) { echo "pre|"; }
+$i->map["b"] = PHP_INT_MAX;
+try { $i->map["b"] += 1; } catch (TypeError $e) { echo $e->getMessage(), "|"; }
+try { $i->map["b"] -= -1; } catch (TypeError $e) { echo "sub|"; }
+echo $i->map["b"] === PHP_INT_MAX ? "same" : "changed", "|";
+$i->map["c"] = 5;
+$i->map["c"] += 2;
+$i->map["c"]++;
+echo $i->map["c"];
+"#;
+    assert_both_modes(
+        source,
+        "Cannot increment element of property Inner::$map of type array<string,int> past its maximal value|same|\
+Cannot decrement element of property Inner::$map of type array<string,int> past its minimal value|pre|\
+Cannot assign float to element of property Inner::$map of type array<string,int>|sub|same|8",
+    );
 }
 
 /// A warning handler that copies the property during the key conversion keeps its own copy.

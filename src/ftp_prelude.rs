@@ -51,7 +51,7 @@ pub(crate) fn is_connection_factory(class: &str, method: &str, info: &crate::typ
 
 /// Hides implementation names whenever the compiler injected the FTP prelude.
 pub(crate) fn hides_function(
-    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
     name: &str,
 ) -> bool {
     classes.get("FTP\\Connection").is_some_and(|class| class.is_internal)

@@ -30,6 +30,7 @@ echo 'done';
 /// Native fragmented warnings cross the eval callback bridge only when their suffix arrives.
 #[test]
 fn test_core_warning_fragments_newline_key_eval_handler() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 $source = 'function evalByteWarning($level, $message) { echo $message, ":"; return true; }
 set_error_handler("evalByteWarning");' . ' // ' . $argc;
@@ -45,18 +46,19 @@ echo 'done';
 /// Without a handler, framing leaves the full default diagnostic byte sequence intact.
 #[test]
 fn test_core_warning_fragments_newline_key_default_output() {
-    let output = compile_and_run_capture_raw(r#"<?php
+    let output = compile_and_run_capture_php_stdout(r#"<?php
 $array = ['present' => 7];
 $key = 'missing' . $argc . "\n";
 $value = $array[$key];
 echo 'done';
 "#);
     assert!(output.success);
-    // PHP CLI's default display surface is stdout: the separator newline, the message
-    // (including its embedded newline), the location tail, then the program's own `done`.
-    assert!(output
-        .stdout
-        .starts_with("\nWarning: Undefined array key \"missing1\n\" in "));
-    assert!(output.stdout.ends_with(" on line 4\ndone"));
+    // php -n displays on stdout, behind a newline: `\nWarning: ... "missing1\n" in <file> on line 4`.
+    assert!(
+        output.stdout.starts_with("\nWarning: Undefined array key \"missing1\n\" in ")
+            && output.stdout.ends_with(" on line 4\ndone"),
+        "stdout: {:?}",
+        output.stdout
+    );
     assert_eq!(output.stderr, "");
 }

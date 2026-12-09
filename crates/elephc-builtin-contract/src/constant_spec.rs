@@ -101,4 +101,14 @@ pub struct ConstantContract {
     /// constant `#[\Deprecated]`; `None` when it is not deprecated. The deprecation warning is
     /// emitted at run time when the constant is evaluated, exactly like reference PHP.
     pub deprecation: Option<&'static str>,
+    /// Compiler targets whose PHP defines this name, when only some do (`PHP_WINDOWS_VERSION_*`
+    /// exists on Windows builds only). `None` means every target. A restricted name stays typed
+    /// for the checker, so a branch guarded by a platform test still compiles, but it is not
+    /// defined elsewhere: `defined()` answers false and a read throws php's `Undefined constant`.
+    ///
+    /// The answer is read by `crate::types::predefined_constants::constant_defined_on_target`
+    /// (compiled code, which parses the target through `Target::parse`) and by eval's
+    /// `eval_constant_defined_on_host` (the host operating system); there is deliberately no third
+    /// predicate here that could disagree with them.
+    pub target_support: Option<&'static [&'static str]>,
 }

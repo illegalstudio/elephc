@@ -166,13 +166,29 @@ pub(super) fn build<T: SourceToken>(
             index += 1;
             continue;
         }
+        if id == tok::T_DOC_COMMENT {
+            let token_text = text.get(token.pos()..token.pos() + token.len())?;
+            // The lexer keeps a docblock only where a declaration can follow; the same rule
+            // here keeps the two views of one source identical.
+            let span = if fast_spans {
+                span_for_text(token_text, start)?
+            } else {
+                cursor.skip_bytes(token.len());
+                Span::with_end_from(start, cursor.span())
+            };
+            crate::syntax::lexer::retain_declaration_doc_comment(
+                &mut projected,
+                (Token::DocComment(token_text.to_owned()), TokenMetadata::new(span)),
+            );
+            index += 1;
+            continue;
+        }
         if matches!(
             id,
             tok::T_OPEN_TAG
                 | tok::T_INLINE_HTML
                 | tok::T_WHITESPACE
                 | tok::T_COMMENT
-                | tok::T_DOC_COMMENT
         ) {
             if !fast_spans {
                 cursor.skip_bytes(token.len());
@@ -283,6 +299,7 @@ pub(super) fn build<T: SourceToken>(
         cursor.span()
     };
     projected.push((Token::Eof, TokenMetadata::new(eof_span)));
+    crate::syntax::lexer::drop_undocumenting_doc_comments(&mut projected);
     Some(TokenProjection { tokens: projected })
 }
 

@@ -73,6 +73,7 @@ pub(super) fn eval_reflection_class_to_string_metadata(
         resolved_name: runtime_class_name.to_string(),
         source_location: None,
         attributes: context.native_class_attributes(runtime_class_name),
+        doc_comment: None,
         flags,
         modifiers,
         interface_names,
@@ -537,6 +538,10 @@ pub(super) fn eval_reflection_default_expr_to_string(default: &EvalExpr) -> Opti
             op: EvalUnaryOp::Negate,
             expr,
         } => eval_reflection_default_expr_to_string(expr).map(|value| format!("-{value}")),
+        EvalExpr::Unary {
+            op: EvalUnaryOp::ErrorSuppress,
+            expr,
+        } => eval_reflection_default_expr_to_string(expr).map(|value| format!("@{value}")),
         EvalExpr::ConstFetch(name) => Some(name.clone()),
         EvalExpr::NamespacedConstFetch { name, .. } => Some(name.clone()),
         EvalExpr::ClassConstantFetch {

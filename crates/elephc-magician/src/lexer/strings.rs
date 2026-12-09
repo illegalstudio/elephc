@@ -27,20 +27,150 @@ use elephc_chopper::scanner::{
 };
 use elephc_builtin_contract::string_literal::{push_escaped_byte, push_literal_char};
 
+/// Selects which of PHP's two interpolating string bodies is being scanned.
+///
+/// PHP defines a heredoc body as a double-quoted body, so one scanner serves both; the enum
+/// names the places they differ (`\"` keeps its backslash in a heredoc, and a heredoc body
+/// has no closing quote to find).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InterpolatedBody {
+    DoubleQuoted,
+    Heredoc,
+}
+
+/// Appends one SOURCE character: a binary marker stands for the raw byte it replaced.
+pub(super) fn push_source_char(ch: char, out: &mut String) {
+    match super::binary::marker_byte(ch) {
+        Some(byte) => push_escaped_byte(byte, out),
+        None => push_literal_char(ch, out),
+    }
+}
+
+/// Appends a character an escape produced (`\u{…}`): a marker-block character is real text,
+/// so it is written as its UTF-8 bytes rather than read back as one raw byte.
+fn push_escaped_scalar(ch: char, out: &mut String) {
+    if super::binary::marker_byte(ch).is_some() {
+        let mut encoded = [0; 4];
+        for byte in ch.encode_utf8(&mut encoded).bytes() {
+            push_escaped_byte(byte, out);
+        }
+    } else {
+        push_literal_char(ch, out);
+    }
+}
+
+/// Reads a heredoc or nowdoc whose `<<<` starts `text`, returning its tokens and byte length.
+///
+/// The opener, the closing-marker search and PHP 7.3+ flexible indentation are shared by both
+/// forms. A nowdoc is one verbatim literal; a heredoc body goes through the same interpolation
+/// scanner a `"…"` literal uses.
+pub(super) fn decode_heredoc(text: &str, line: i64) -> Result<(Vec<Token>, usize), EvalParseError> {
+    let mut cursor = LiteralCursor::new(text);
+    let tokens = cursor.lex_heredoc(line)?;
+    Ok((tokens, cursor.position()))
+}
+
 impl LiteralCursor<'_> {
+    /// Reads a PHP heredoc or nowdoc starting at its `<<<`.
+    fn lex_heredoc(&mut self, line: i64) -> Result<Vec<Token>, EvalParseError> {
+        for _ in 0..3 {
+            self.bump_char();
+        }
+        while matches!(self.peek_char(), Some(' ' | '\t')) {
+            self.bump_char();
+        }
+        let quote = match self.peek_char() {
+            Some(quote @ ('\'' | '"')) => Some(quote),
+            _ => None,
+        };
+        if quote.is_some() {
+            self.bump_char();
+        }
+        let label = self.lex_ident();
+        if label.is_empty() || quote.is_some_and(|quote| self.peek_char() != Some(quote)) {
+            return Err(EvalParseError::UnexpectedToken);
+        }
+        if quote.is_some() {
+            self.bump_char();
+        }
+        if self.peek_char() == Some('\r') {
+            self.bump_char();
+        }
+        if self.peek_char() != Some('\n') {
+            return Err(EvalParseError::UnexpectedToken);
+        }
+        self.bump_char();
+
+        let mut content = String::new();
+        let mut at_line_start = true;
+        loop {
+            if self.peek_char().is_none() {
+                return Err(EvalParseError::UnterminatedString);
+            }
+            if at_line_start {
+                let remaining = self.remaining();
+                let indent = remaining.bytes().take_while(|byte| matches!(*byte, b' ' | b'\t')).count();
+                let after_indent = &remaining[indent..];
+                if after_indent.starts_with(&label) {
+                    let closes = after_indent[label.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|ch| !is_ident_start(ch) && !ch.is_ascii_digit());
+                    if closes {
+                        self.skip_bytes(indent + label.len());
+                        if content.ends_with('\n') {
+                            content.pop();
+                            if content.ends_with('\r') {
+                                content.pop();
+                            }
+                        }
+                        let content = strip_heredoc_indentation(&content, indent)?;
+                        if quote == Some('\'') {
+                            let mut literal = String::with_capacity(content.len());
+                            for ch in content.chars() {
+                                push_source_char(ch, &mut literal);
+                            }
+                            return Ok(vec![Token::new(TokenKind::String(literal), line)]);
+                        }
+                        return LiteralCursor::new(&content)
+                            .lex_interpolated_body(line, InterpolatedBody::Heredoc);
+                    }
+                }
+            }
+            let ch = self.peek_char().expect("end of input handled above");
+            self.bump_char();
+            at_line_start = ch == '\n';
+            content.push(ch);
+        }
+    }
+
     /// Reads a double-quoted string literal starting at the opening quote.
     ///
     /// Returns exactly one `TokenKind::String` when the literal contains no
     /// interpolation, otherwise `( <part> . <part> ... )` as a token stream.
     pub(super) fn lex_double_quoted(&mut self, line: i64) -> Result<Vec<Token>, EvalParseError> {
         self.bump_char();
+        self.lex_interpolated_body(line, InterpolatedBody::DoubleQuoted)
+    }
+
+    /// Scans one interpolating PHP string body from the cursor to its end.
+    ///
+    /// For `InterpolatedBody::DoubleQuoted` the opening quote is already consumed and the body
+    /// ends at the closing quote, whose absence is an unterminated literal. For
+    /// `InterpolatedBody::Heredoc` the cursor runs over a body already cut out at its closing
+    /// marker, so the end of the input IS the end of the body and cannot be an error.
+    fn lex_interpolated_body(
+        &mut self,
+        line: i64,
+        body: InterpolatedBody,
+    ) -> Result<Vec<Token>, EvalParseError> {
         let mut tokens: Vec<Token> = Vec::new();
         let mut current = String::new();
         let mut has_interpolation = false;
-        let mut terminated = false;
+        let mut terminated = body == InterpolatedBody::Heredoc;
 
         while let Some(ch) = self.peek_char() {
-            if ch == '"' {
+            if ch == '"' && body == InterpolatedBody::DoubleQuoted {
                 self.bump_char();
                 terminated = true;
                 break;
@@ -49,10 +179,16 @@ impl LiteralCursor<'_> {
                 '\\' => {
                     self.bump_char();
                     let Some(escaped) = self.peek_char() else {
+                        // `php -n` 8.5.6 keeps a heredoc body's final lone backslash as text;
+                        // only a double-quoted literal can run out of input here.
+                        if body == InterpolatedBody::Heredoc {
+                            current.push('\\');
+                            break;
+                        }
                         return Err(EvalParseError::UnterminatedString);
                     };
                     self.bump_char();
-                    self.push_double_quoted_escape(escaped, &mut current)?;
+                    self.push_double_quoted_escape(body, escaped, &mut current)?;
                 }
                 // Complex interpolation: `{` is only special when a `$` follows it.
                 '{' if braced_interpolation(self.remaining().as_bytes()) == Some(BracedInterpolation::CurlyDollar) => {
@@ -95,7 +231,7 @@ impl LiteralCursor<'_> {
                     push_interp_part(&mut tokens, &mut current, part, line);
                 }
                 _ => {
-                    push_literal_char(ch, &mut current);
+                    push_source_char(ch, &mut current);
                     self.bump_char();
                 }
             }
@@ -195,7 +331,7 @@ impl LiteralCursor<'_> {
                     return Err(EvalParseError::UnexpectedToken);
                 }
                 let mut literal = String::new();
-                for ch in key.chars() { push_literal_char(ch, &mut literal); }
+                for ch in key.chars() { push_source_char(ch, &mut literal); }
                 part.push(Token::new(TokenKind::String(literal), line));
             }
         }
@@ -219,6 +355,7 @@ impl LiteralCursor<'_> {
     /// Appends one PHP double-quoted escape, consuming any hexadecimal, octal or `\u{…}` tail.
     fn push_double_quoted_escape(
         &mut self,
+        body: InterpolatedBody,
         escaped: char,
         out: &mut String,
     ) -> Result<(), EvalParseError> {
@@ -231,7 +368,9 @@ impl LiteralCursor<'_> {
             'e' => out.push('\x1b'),
             'f' => out.push('\x0c'),
             '\\' => out.push('\\'),
-            '"' => out.push('"'),
+            // `\"` is the one escape that depends on the body: a heredoc has no quote to escape,
+            // so php keeps the backslash there.
+            '"' if body == InterpolatedBody::DoubleQuoted => out.push('"'),
             '$' => out.push('$'),
             'x' | 'X' => {
                 let mut digits = String::new();
@@ -264,7 +403,7 @@ impl LiteralCursor<'_> {
             }
             other => {
                 out.push('\\');
-                push_literal_char(other, out);
+                push_source_char(other, out);
             }
         }
         Ok(())
@@ -296,7 +435,7 @@ impl LiteralCursor<'_> {
                     return Err(EvalParseError::InvalidUtf8);
                 }
                 if let Some(scalar) = char::from_u32(value) {
-                    push_literal_char(scalar, out);
+                    push_escaped_scalar(scalar, out);
                 } else if (0xd800..=0xdfff).contains(&value) {
                     for byte in [
                         0xe0 | ((value >> 12) as u8),
@@ -320,6 +459,29 @@ impl LiteralCursor<'_> {
             }
         }
     }
+}
+
+/// Removes flexible heredoc/nowdoc indentation using PHP's closing-marker width rule.
+fn strip_heredoc_indentation(content: &str, indent: usize) -> Result<String, EvalParseError> {
+    if indent == 0 {
+        return Ok(content.to_owned());
+    }
+    let mut stripped = String::new();
+    for (index, line) in content.split('\n').enumerate() {
+        if index > 0 {
+            stripped.push('\n');
+        }
+        let (body, carriage_return) = line.strip_suffix('\r').map_or((line, ""), |body| (body, "\r"));
+        let removed = body.bytes().take_while(|byte| matches!(*byte, b' ' | b'\t')).take(indent).count();
+        // A blank line shorter than the marker's indentation is stripped to empty; only text
+        // short of the indent is an error.
+        if removed < indent && removed < body.len() {
+            return Err(EvalParseError::UnexpectedToken);
+        }
+        stripped.push_str(&body[removed..]);
+        stripped.push_str(carriage_return);
+    }
+    Ok(stripped)
 }
 
 /// Appends one already-tokenized interpolation part to the running stream, flushing the

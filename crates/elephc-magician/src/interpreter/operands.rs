@@ -82,6 +82,9 @@ pub(in crate::interpreter) fn eval_unary_value(
             values.bool_value(!truthy)
         }
         EvalUnaryOp::BitNot => values.bit_not_dispatch(value),
+        // `@expr` is evaluated by `eval_expr` itself, which raises the diagnostic-suppression
+        // level around the operand; it never reaches the generic unary path.
+        EvalUnaryOp::ErrorSuppress => Err(EvalStatus::RuntimeFatal),
     }
 }
 
@@ -162,6 +165,21 @@ pub(in crate::interpreter) fn with_eval_call_arguments<V: RuntimeValueOps>(
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     with_eval_call_arguments_with_modes(args, &CallArgumentModes::default(), context, scope, values, consume)
+}
+
+/// [`with_eval_call_arguments`] for a builtin that writes its by-reference operands itself
+/// (`preg_match`'s `$matches`, `str_replace`'s `$count`): a by-reference variable stays a LOCAL
+/// target, so the write follows the recorded reference AND updates the local entry.
+pub(in crate::interpreter) fn with_eval_direct_builtin_arguments<V: RuntimeValueOps>(
+    args: &[EvalCallArg],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    consume: impl FnOnce(
+        Vec<EvaluatedCallArg>, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_eval_call_arguments_with_modes(args, &CallArgumentModes::direct_builtin(), context, scope, values, consume)
 }
 
 /// Applies resolved parameter passing modes without changing source-order argument ownership.
@@ -294,6 +312,46 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
     let result = prepared.and_then(|()| with_runtime_owners(&operands, ||
         consume(&operands, context, scope, values)));
     finish_eval_argument_values(result, operands, context, values)
+}
+
+/// Like [`with_eval_operands`] for `$array[$index]`, with the quiet-fetch mode of `??`/`isset()`
+/// lifted while the INDEX is evaluated.
+///
+/// php keeps only the fetch itself quiet: `$a[$undefined] ?? 'd'` still raises `Undefined
+/// variable $undefined` (and a null-offset deprecation) from the offset expression, so the
+/// mode must not reach into it.
+pub(in crate::interpreter) fn with_eval_array_get_operands<V: RuntimeValueOps>(
+    array: &EvalExpr,
+    index: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    consume: impl FnOnce(
+        &[RuntimeCellHandle], &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let mut operands = Vec::with_capacity(2);
+    let result = (|| {
+        operands.push(eval_owned_expr(array, context, scope, values)?);
+        let saved = context.enter_call_barrier();
+        let offset = eval_owned_expr(index, context, scope, values);
+        context.leave_call_barrier(saved);
+        operands.push(offset?);
+        consume(&operands, context, scope, values)
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = eval_release_value(context, values, operand);
+        if cleanup.is_ok() { cleanup = released; }
+    }
+    match (result, cleanup) {
+        (Err(status), _) => Err(status),
+        (Ok(value), Err(status)) => {
+            let _ = release_expr_result(value, context, values);
+            Err(status)
+        }
+        (Ok(value), Ok(())) => Ok(value),
+    }
 }
 
 /// Keeps operands alive through a statement and releases every lease on success or failure.

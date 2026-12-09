@@ -43,7 +43,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             _ => (PARAMETERS.get(index).map(|name| (*name).to_string()), arg),
         };
         if parameter.as_deref() == Some("pipes") {
-            require_variable(value)?;
+            require_variable(cx, value)?;
             continue;
         }
         cx.checker.infer_type(value, cx.env)?;
@@ -55,8 +55,12 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
 }
 
 /// Rejects a `$pipes` argument the lowering could not write back into.
-fn require_variable(value: &Expr) -> Result<(), CompileError> {
-    if matches!(value.kind, ExprKind::Variable(_)) {
+///
+/// PHP binds the argument as a by-reference place, so a declared property chain
+/// (`$this->processPipes->pipes` in Symfony's Process) writes back through the property cell
+/// exactly like a plain variable; the generic reference-place lowering handles both.
+fn require_variable(cx: &mut BuiltinCheckCtx, value: &Expr) -> Result<(), CompileError> {
+    if cx.checker.is_by_ref_argument_lvalue(value, cx.env)? {
         return Ok(());
     }
     Err(CompileError::new(value.span, "proc_open() parameter $pipes must be passed a variable"))

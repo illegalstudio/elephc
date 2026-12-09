@@ -14,24 +14,29 @@
 use super::*;
 
 /// Loads physical storage, then projects a proven integer or boxes an uncertain snapshot.
-pub(super) fn lower_local_value(
+pub(crate) fn lower_local_value(
     ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span,
 ) -> LoweredValue {
     // A branch-local view must not reinterpret a two-word frame slot as a raw scalar.
     let checked = ctx.local_value_read_types.get(&(ctx.loop_storage_scope.clone(), span, name.to_string()));
     let boxed_read = checked == Some(&PhpType::Mixed);
+    // A reference cell whose storage is boxed `Mixed` (a by-reference call into a `mixed &$v`
+    // parameter widened it) holds whatever the callee wrote: the checker's `?int` view of the read
+    // does not describe it, and loading the cell as a tagged scalar echoed its pointer as a number.
+    let boxed_cell = ctx.local_slots.get(name).is_some_and(|slot|
+        ctx.builder.function().locals[slot.as_raw() as usize].php_type.codegen_repr() == PhpType::Mixed);
     let reference_view = checked.filter(|ty| ty.codegen_repr() == PhpType::TaggedScalar
-        && ctx.is_ref_bound_local(name)).cloned();
+        && ctx.is_ref_bound_local(name) && !boxed_cell).cloned();
     let physical = reference_view.or_else(|| ctx.local_slots.get(name).and_then(|slot| {
         let local = &ctx.builder.function().locals[slot.as_raw() as usize];
         (local.ir_type == IrType::TaggedScalar).then(|| local.php_type.clone())
     }));
     let previous = physical.as_ref().and_then(|physical|
-        ctx.local_types.insert(name.to_string(), physical.clone()));
+        ctx.local_types_mut().insert(name.to_string(), physical.clone()));
     let value = ctx.load_local(name, Some(span));
     if physical.is_some() {
-        if let Some(previous) = previous { ctx.local_types.insert(name.to_string(), previous); }
-        else { ctx.local_types.remove(name); }
+        if let Some(previous) = previous { ctx.local_types_mut().insert(name.to_string(), previous); }
+        else { ctx.local_types_mut().remove(name); }
     }
     if ctx.is_promotable_array_value_read(name, span)
         && matches!(ctx.builder.value_php_type(value.value).codegen_repr(),

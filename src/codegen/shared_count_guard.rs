@@ -61,11 +61,7 @@ pub(super) fn module_shares_count_guard(
 
 /// Counts the `count()` calls on a boxed receiver across every body this module emits.
 fn boxed_count_site_count(module: &Module) -> usize {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
+    module.scan_user_bodies("shared_count_guard.rs#1")
         .map(|function| {
             function
                 .instructions

@@ -88,6 +88,7 @@ try { $n + INF; } catch (TypeError $e) { echo 'range'; }
 /// Force-enabled BCMath retains declarations for opaque eval source supplied after compilation.
 #[test]
 fn test_bcmath_number_opaque_eval_capability() {
+    let _eval = with_eval();
     let dir = FixtureDirectory(make_cli_test_dir("elephc_bcmath_number_opaque_eval"));
     let php = dir.0.join("main.php");
     fs::write(&php, "<?php eval($argv[1]);").expect("write opaque eval fixture");

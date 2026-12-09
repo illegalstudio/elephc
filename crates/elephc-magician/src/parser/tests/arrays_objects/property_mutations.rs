@@ -39,6 +39,8 @@ echo ($box->{"number"} += 1);
 }
 
 /// Indexed receivers keep property stores and updates on the property mutation path.
+///
+/// Every form keeps its dedicated member statement.
 #[test]
 fn parse_fragment_accepts_indexed_property_mutations() {
     let program = parse_fragment(br#"$view[0]->y = 1; $held[0][0]->y += 2; $view[0]->{$name}++; $view[0]->{"y"} += 3;"#)

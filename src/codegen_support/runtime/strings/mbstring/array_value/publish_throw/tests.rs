@@ -35,6 +35,7 @@ fn mbstring_native_throw_publication_ownership() {
     emitter.raw(".text");
     emit(&mut emitter);
     arrays::emit_mixed_unbox(&mut emitter);
+    crate::codegen_support::runtime::arrays::hash_layout::tests::unbox_refusal_stubs(&mut emitter);
     emit_incref_fixture(&mut emitter);
     if target.platform == Platform::Linux { emitter.raw(".section .note.GNU-stack,\"\",@progbits"); }
     std::fs::write(directory.join("publication.s"), emitter.output()).unwrap();

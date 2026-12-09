@@ -26,9 +26,11 @@
 //!   because two copies would be a redeclaration.
 
 use crate::opcache_prelude;
-use crate::parser::ast::{BinOp, CType, CastType, Expr, Program, Stmt, TypeExpr};
+use crate::parser::ast::{BinOp, CType, CastType, Expr, ExprKind, MagicConstant, Program, Stmt,
+    TypeExpr};
+use crate::span::Span;
 use crate::synthetic_class::{class, e_array, e_array_assoc, e_binop, e_bool, e_call, e_cast,
-    e_const, e_index, e_instance_of, e_int, e_method_call, e_neg, e_new, e_not, e_null,
+    e_const, e_index, e_instance_of, e_int, e_method_call, e_new, e_not, e_null,
     e_post_inc, e_static_prop, e_str, e_suppress, e_ternary, e_this, e_this_prop, e_var,
     extern_fn, function, interface, internal_declarations, method, s_array_assign, s_assign,
     s_continue, s_do_while, s_expr, s_for, s_foreach, s_global, s_if, s_prop_assign, s_return,
@@ -36,6 +38,25 @@ use crate::synthetic_class::{class, e_array, e_array_assoc, e_binop, e_bool, e_c
     t_mixed, t_nullable, t_ptr, t_union
 };
 use crate::web_prelude::PhpVersion;
+
+/// `__FILE__` — the MAGIC-CONSTANT node, not a string literal.
+///
+/// `web_prelude::inject_if_web` runs `magic_constants::substitute_file_constants` over the built
+/// program, so this resolves against the entry file exactly as the PHP form's `__FILE__` did.
+/// Spelling a literal here would instead bake in whatever path the BUILDER happened to know,
+/// which is the compiler's own working directory rather than the script's.
+fn e_magic_file() -> Expr {
+    Expr::new(ExprKind::MagicConstant(MagicConstant::File), Span::dummy())
+}
+
+/// `__DIR__` — the magic-constant node; see `e_magic_file` for why it is not a literal.
+fn e_magic_dir() -> Expr {
+    Expr::new(ExprKind::MagicConstant(MagicConstant::Dir), Span::dummy())
+}
+
+// `__LINE__` had a helper here too; its only caller was `trigger_error()`, which moved to
+// `crate::error_handling_prelude` along with the rest of the error surface and took its copy
+// with it.
 
 /// Returns true for a session option PHP still accepts while upload progress is on.
 ///
@@ -274,6 +295,14 @@ fn decl_extern_elephc_web_session_reset() -> Stmt {
 fn decl_extern_elephc_web_session_get_name() -> Stmt {
     extern_fn("elephc_web_session_get_name", "elephc_web")
         .returns(CType::Str)
+        .build()
+}
+
+/// `elephc_web_remove_cookie`: drops a cookie's pending `Set-Cookie` headers.
+fn decl_extern_elephc_web_remove_cookie() -> Stmt {
+    extern_fn("elephc_web_remove_cookie", "elephc_web")
+        .param("name", CType::Str)
+        .returns(CType::Void)
         .build()
 }
 
@@ -954,6 +983,33 @@ fn decl_stmt_bootstrap_6() -> Stmt {
     s_array_assign("_SERVER", e_str("QUERY_STRING"), e_call("elephc_web_query_string", vec![]))
 }
 
+/// `bootstrap 6a` — `$_SERVER['SCRIPT_FILENAME'] = __FILE__;`, transcribed from the PHP form.
+///
+/// LETTERED RATHER THAN RENUMBERED. The bootstrap statements run where they sit, so position is
+/// semantics: these four belong between `QUERY_STRING` (`bootstrap 6`) and the header sweep
+/// (`bootstrap 7`), which is where the PHP form put them. Renumbering the thirty-eight helpers
+/// that follow would touch every one of them to say the same thing this suffix says.
+fn decl_stmt_bootstrap_6a() -> Stmt {
+    s_array_assign("_SERVER", e_str("SCRIPT_FILENAME"), e_magic_file())
+}
+
+/// `bootstrap 6b` — `$_SERVER['DOCUMENT_ROOT'] = __DIR__;`, transcribed from the PHP form.
+fn decl_stmt_bootstrap_6b() -> Stmt {
+    s_array_assign("_SERVER", e_str("DOCUMENT_ROOT"), e_magic_dir())
+}
+
+/// `bootstrap 6c` — `$_SERVER['SCRIPT_NAME'] = '/' . basename(__FILE__);`, transcribed from the
+/// PHP form.
+fn decl_stmt_bootstrap_6c() -> Stmt {
+    s_array_assign("_SERVER", e_str("SCRIPT_NAME"), e_binop(e_str("/"), BinOp::Concat, e_call("basename", vec![e_magic_file()])))
+}
+
+/// `bootstrap 6d` — `$_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];`, transcribed from the PHP
+/// form. It READS the slot `bootstrap 6c` wrote, so it must stay after it.
+fn decl_stmt_bootstrap_6d() -> Stmt {
+    s_array_assign("_SERVER", e_str("PHP_SELF"), e_index(e_var("_SERVER"), e_str("SCRIPT_NAME")))
+}
+
 /// `bootstrap 7` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_7() -> Stmt {
     s_assign("__elephc_hc", e_call("elephc_web_header_count", vec![]))
@@ -1020,6 +1076,12 @@ fn decl_stmt_bootstrap_15() -> Stmt {
     s_array_assign("_SERVER", e_str("REQUEST_TIME"), e_call("elephc_web_request_time", vec![]))
 }
 
+/// `bootstrap 15a` — `$_SERVER['REQUEST_TIME_FLOAT'] = microtime(true);`, the float twin of
+/// `REQUEST_TIME` that php's SAPIs set (`php -S` lists it), transcribed from the PHP form.
+fn decl_stmt_bootstrap_15a() -> Stmt {
+    s_array_assign("_SERVER", e_str("REQUEST_TIME_FLOAT"), e_call("microtime", vec![e_bool(true)]))
+}
+
 /// `bootstrap 16` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_16() -> Stmt {
     s_array_assign(
@@ -1059,7 +1121,11 @@ fn decl_stmt_bootstrap_20() -> Stmt {
     s_assign("__elephc_qs", e_call("elephc_web_query_string", vec![]))
 }
 
-/// `bootstrap 21` — transcribed from the PHP form.
+/// `bootstrap 21` — `$_GET` is the query string parsed the way php parses it: `parse_str()`'s
+/// rules, which php's own request-variable parser shares (`c[]=x&c[]=y` nests into `['c' => [...]]`,
+/// `+` is a space, a key's dots and spaces become underscores). The hand-rolled split this
+/// replaced kept `c[]` as a literal key and left `+` alone, so every array-shaped query
+/// parameter reached the application as a different request than `php -S` served.
 fn decl_stmt_bootstrap_21() -> Stmt {
     s_if(
         e_binop(e_var("__elephc_qs"), BinOp::StrictNotEq, e_str("")),
@@ -1098,10 +1164,15 @@ fn decl_stmt_bootstrap_23() -> Stmt {
     s_assign("__elephc_ct", e_ternary(e_call("isset", vec![e_index(e_var("_SERVER"), e_str("CONTENT_TYPE"))]), e_index(e_var("_SERVER"), e_str("CONTENT_TYPE")), e_str("")))
 }
 
-/// `bootstrap 24` — transcribed from the PHP form.
+/// `bootstrap 24` — an urlencoded request body fills `$_POST` with the same rules as `$_GET`
+/// (see `bootstrap 21`).
 fn decl_stmt_bootstrap_24() -> Stmt {
     s_if(
-        e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("APPLICATION/X-WWW-FORM-URLENCODED")]), BinOp::StrictNotEq, e_bool(false)),
+        e_binop(
+            e_binop(e_index(e_var("_SERVER"), e_str("REQUEST_METHOD")), BinOp::StrictEq, e_str("POST")),
+            BinOp::And,
+            e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("APPLICATION/X-WWW-FORM-URLENCODED")]), BinOp::StrictNotEq, e_bool(false)),
+        ),
         vec![
             s_assign("__elephc_body_len", e_call("elephc_web_body_len", vec![])),
             s_assign("__elephc_body", e_str("")),
@@ -1147,7 +1218,11 @@ fn decl_stmt_bootstrap_25() -> Stmt {
 /// `bootstrap 26` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_26() -> Stmt {
     s_if(
-        e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("MULTIPART/FORM-DATA")]), BinOp::StrictNotEq, e_bool(false)),
+        e_binop(
+            e_binop(e_index(e_var("_SERVER"), e_str("REQUEST_METHOD")), BinOp::StrictEq, e_str("POST")),
+            BinOp::And,
+            e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("MULTIPART/FORM-DATA")]), BinOp::StrictNotEq, e_bool(false)),
+        ),
         vec![
             // The bridge has already split the body: the plain form fields arrive as one
             // url-encoded query, read by the same engine as `$_GET` and the urlencoded body,
@@ -1290,6 +1365,35 @@ fn decl_stmt_bootstrap_35() -> Stmt {
     ])
 }
 
+/// php's refusal to touch the response head once output was sent (`php -n -S`, output_buffering
+/// off): `Warning: <head>FILE:LINE<tail>`, then `$on_refuse` runs when the headers are already
+/// sent.
+fn headers_sent_refusal(message_head: &str, message_tail: &str, on_refuse: Stmt) -> Vec<Stmt> {
+    vec![
+        s_assign("__elephc_sent_file", e_str("")),
+        s_assign("__elephc_sent_line", e_int(0)),
+        s_if(
+            e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+            vec![
+                s_expr(e_call("__elephc_web_trigger_error", vec![
+                    e_binop(e_binop(e_binop(e_binop(
+                        e_str(message_head),
+                        BinOp::Concat, e_var("__elephc_sent_file")),
+                        BinOp::Concat, e_str(":")),
+                        BinOp::Concat, e_cast(CastType::String, e_var("__elephc_sent_line"))),
+                        BinOp::Concat, e_str(message_tail)),
+                    e_const("E_WARNING"),
+                ])),
+                on_refuse,
+            ],
+            vec![],
+            None,
+        ),
+    ]
+}
+
+const HEADERS_SENT_HEAD: &str = "Cannot modify header information - headers already sent by (output started at ";
+
 /// `__elephc_emit_cookie` — transcribed from the PHP form.
 fn decl_fn_elephc_emit_cookie() -> Stmt {
     function("__elephc_emit_cookie")
@@ -1301,12 +1405,39 @@ fn decl_fn_elephc_emit_cookie() -> Stmt {
         .param_untyped("secure")
         .param_untyped("httponly")
         .body(vec![
+            // The third argument is php's `expires_or_options`.
+            s_assign("__elephc_ck_exp", e_int(0)),
+            s_assign("__elephc_ck_ss", e_str("")),
+            s_if(
+                e_call("is_array", vec![e_var("expires")]),
+                vec![
+                    s_assign("__elephc_ck_o", e_var("expires")),
+                    cookie_option("__elephc_ck_exp", "expires", CastType::Int),
+                    cookie_option("path", "path", CastType::String),
+                    cookie_option("domain", "domain", CastType::String),
+                    cookie_option("secure", "secure", CastType::Bool),
+                    cookie_option("httponly", "httponly", CastType::Bool),
+                    cookie_option("__elephc_ck_ss", "samesite", CastType::String),
+                ],
+                vec![],
+                Some(vec![s_assign("__elephc_ck_exp", e_cast(CastType::Int, e_var("expires")))]),
+            ),
+            // php spells a removal `deleted`, expired one second into the epoch.
+            s_if(
+                e_binop(e_cast(CastType::String, e_var("value")), BinOp::StrictEq, e_str("")),
+                vec![
+                    s_assign("value", e_str("deleted")),
+                    s_assign("__elephc_ck_exp", e_int(1)),
+                ],
+                vec![],
+                None,
+            ),
             s_assign("c", e_binop(e_binop(e_var("name"), BinOp::Concat, e_str("=")), BinOp::Concat, e_var("value"))),
             s_if(
-                e_binop(e_var("expires"), BinOp::NotEq, e_int(0)),
+                e_binop(e_var("__elephc_ck_exp"), BinOp::NotEq, e_int(0)),
                 vec![
-                    s_assign("c", e_binop(e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; expires=")), BinOp::Concat, e_call("gmdate", vec![e_str("D, d-M-Y H:i:s"), e_var("expires")])), BinOp::Concat, e_str(" GMT"))),
-                    s_assign("c", e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; Max-Age=")), BinOp::Concat, e_binop(e_var("expires"), BinOp::Sub, e_call("time", vec![])))),
+                    s_assign("c", e_binop(e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; expires=")), BinOp::Concat, e_call("gmdate", vec![e_str("D, d M Y H:i:s"), e_var("__elephc_ck_exp")])), BinOp::Concat, e_str(" GMT"))),
+                    s_assign("c", e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; Max-Age=")), BinOp::Concat, e_call("max", vec![e_int(0), e_binop(e_var("__elephc_ck_exp"), BinOp::Sub, e_call("time", vec![]))]))),
                 ],
                 vec![],
                 None,
@@ -1343,11 +1474,30 @@ fn decl_fn_elephc_emit_cookie() -> Stmt {
                 vec![],
                 None,
             ),
+            s_if(
+                e_binop(e_var("__elephc_ck_ss"), BinOp::StrictNotEq, e_str("")),
+                vec![
+                    s_assign("c", e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; SameSite=")), BinOp::Concat, e_var("__elephc_ck_ss"))),
+                ],
+                vec![],
+                None,
+            ),
             s_expr(e_call("header", vec![e_binop(e_str("Set-Cookie: "), BinOp::Concat, e_var("c")), e_bool(false)])),
             s_return(e_bool(true)),
         ])
         .build()
 }
+
+/// `if (isset($o[$key])) { $target = (cast) $o[$key]; }`, for one `setcookie()` option.
+fn cookie_option(target: &str, key: &str, cast: CastType) -> Stmt {
+    s_if(
+        e_call("isset", vec![e_index(e_var("__elephc_ck_o"), e_str(key))]),
+        vec![s_assign(target, e_cast(cast, e_index(e_var("__elephc_ck_o"), e_str(key))))],
+        vec![],
+        None,
+    )
+}
+
 
 /// `setcookie` — transcribed from the PHP form.
 fn decl_fn_setcookie() -> Stmt {
@@ -1359,8 +1509,103 @@ fn decl_fn_setcookie() -> Stmt {
         .param_untyped_default("domain", e_str(""))
         .param_untyped_default("secure", e_bool(false))
         .param_untyped_default("httponly", e_bool(false))
+        .body({
+            let mut body = headers_sent_refusal(HEADERS_SENT_HEAD, ")", s_return(e_bool(false)));
+            body.push(s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_call("rawurlencode", vec![e_var("value")]), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])));
+            body
+        })
+        .build()
+}
+
+/// `request_parse_body()` -- php 8.4: parses the request body of a non-POST request (PUT, PATCH,
+/// DELETE, QUERY) the way php fills `$_POST` / `$_FILES` for a POST, and returns `[$post, $files]`.
+/// A body of any other content type, or none, throws `RequestParseBodyException`. php leaves
+/// `$_POST` empty for these methods, so symfony/http-foundation's `Request::createFromGlobals()`
+/// calls this for every one of them.
+fn decl_fn_request_parse_body() -> Stmt {
+    function("request_parse_body")
+        .param_untyped_default("options", e_null())
         .body(vec![
-            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_call("rawurlencode", vec![e_var("value")]), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
+            s_assign("__elephc_ct", e_ternary(e_call("isset", vec![e_index(e_var("_SERVER"), e_str("CONTENT_TYPE"))]), e_index(e_var("_SERVER"), e_str("CONTENT_TYPE")), e_str(""))),
+            s_assign("__elephc_post", e_array(vec![])),
+            s_assign("__elephc_files", e_array(vec![])),
+            s_if(
+                e_binop(e_var("__elephc_ct"), BinOp::StrictEq, e_str("")),
+                vec![s_throw(e_new("RequestParseBodyException", vec![e_str("Request does not provide a content type")]))],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("APPLICATION/X-WWW-FORM-URLENCODED")]), BinOp::StrictNotEq, e_bool(false)),
+                vec![
+                    s_assign("__elephc_body_len", e_call("elephc_web_body_len", vec![])),
+                    s_assign("__elephc_body", e_str("")),
+                    s_if(
+                        e_binop(e_var("__elephc_body_len"), BinOp::Gt, e_int(0)),
+                        vec![s_assign("__elephc_body", e_call("__elephc_ptr_read_string", vec![e_call("elephc_web_body_ptr", vec![]), e_var("__elephc_body_len")]))],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
+                        e_binop(e_binop(e_index(e_var("_SERVER"), e_str("REQUEST_METHOD")), BinOp::StrictNotEq, e_str("POST")), BinOp::And, e_binop(e_var("__elephc_body"), BinOp::StrictNotEq, e_str(""))),
+                        vec![
+                            s_if(
+                                e_binop(e_call("strpos", vec![e_var("__elephc_body"), e_str("\0")]), BinOp::StrictNotEq, e_bool(false)),
+                                vec![
+                                    s_assign("__elephc_body", e_call("str_replace", vec![e_str("\0"), e_str("%00"), e_var("__elephc_body")])),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_expr(e_call("elephc_web_input_exceeded", vec![e_call("__elephc_parse_str", vec![e_var("__elephc_body"), e_var("__elephc_post")])])),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_return(e_array(vec![e_var("__elephc_post"), e_var("__elephc_files")])),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_call("strpos", vec![e_call("strtoupper", vec![e_var("__elephc_ct")]), e_str("MULTIPART/FORM-DATA")]), BinOp::StrictNotEq, e_bool(false)),
+                vec![
+                    s_if(
+                        e_binop(e_index(e_var("_SERVER"), e_str("REQUEST_METHOD")), BinOp::StrictNotEq, e_str("POST")),
+                        vec![
+                            s_assign("__elephc_mpq", e_call("elephc_web_multipart_query", vec![])),
+                            s_if(
+                                e_binop(e_var("__elephc_mpq"), BinOp::StrictNotEq, e_str("")),
+                                vec![
+                                    s_assign("__elephc_pp", e_array(vec![])),
+                                    s_expr(e_call("elephc_web_input_exceeded", vec![e_call("__elephc_parse_str", vec![e_var("__elephc_mpq"), e_var("__elephc_pp")])])),
+                                    s_assign("__elephc_post", e_var("__elephc_pp")),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_assign("__elephc_mpj", e_call("elephc_web_files_json", vec![])),
+                            s_if(
+                                e_binop(e_var("__elephc_mpj"), BinOp::StrictNotEq, e_str("")),
+                                vec![
+                                    s_assign("__elephc_mpf", e_call("json_decode", vec![e_var("__elephc_mpj"), e_bool(true), e_call("elephc_web_files_depth", vec![])])),
+                                    s_foreach(e_var("__elephc_mpf"), Some("__elephc_mpk"), "__elephc_mpe", vec![
+                                        s_array_assign("__elephc_files", e_var("__elephc_mpk"), e_var("__elephc_mpe")),
+                                    ]),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_return(e_array(vec![e_var("__elephc_post"), e_var("__elephc_files")])),
+                ],
+                vec![],
+                None,
+            ),
+            s_throw(e_new("RequestParseBodyException", vec![e_binop(e_binop(e_str("Content-Type \""), BinOp::Concat, e_call("strtolower", vec![e_call("trim", vec![e_call("strstr", vec![e_binop(e_var("__elephc_ct"), BinOp::Concat, e_str(";")), e_str(";"), e_bool(true)])])])), BinOp::Concat, e_str("\" is not supported"))])),
         ])
         .build()
 }
@@ -1375,9 +1620,11 @@ fn decl_fn_setrawcookie() -> Stmt {
         .param_untyped_default("domain", e_str(""))
         .param_untyped_default("secure", e_bool(false))
         .param_untyped_default("httponly", e_bool(false))
-        .body(vec![
-            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_var("value"), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
-        ])
+        .body({
+            let mut body = headers_sent_refusal(HEADERS_SENT_HEAD, ")", s_return(e_bool(false)));
+            body.push(s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_var("value"), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])));
+            body
+        })
         .build()
 }
 
@@ -1835,138 +2082,118 @@ fn decl_class_elephccallablesessionhandler() -> Stmt {
         .build()
 }
 
-/// `error_log` — transcribed from the PHP form.
-fn decl_fn_error_log() -> Stmt {
-    function("error_log")
-        .param("message", TypeExpr::Str)
-        .param_default("message_type", TypeExpr::Int, e_int(0))
-        .param_default("destination", t_nullable(TypeExpr::Str), e_null())
-        .param_default("additional_headers", t_nullable(TypeExpr::Str), e_null())
-        .returns(TypeExpr::Bool)
-        .body(vec![
-            s_if(
-                e_binop(e_var("message_type"), BinOp::StrictEq, e_int(3)),
-                vec![
-                    s_if(
-                        e_binop(e_var("destination"), BinOp::StrictEq, e_null()),
-                        vec![
-                            s_return(e_bool(false)),
-                        ],
-                        vec![],
-                        None,
-                    ),
-                    s_assign("__elephc_el_fh", e_call("fopen", vec![e_cast(CastType::String, e_var("destination")), e_str("a")])),
-                    s_if(
-                        e_binop(e_var("__elephc_el_fh"), BinOp::StrictEq, e_bool(false)),
-                        vec![
-                            s_return(e_bool(false)),
-                        ],
-                        vec![],
-                        None,
-                    ),
-                    s_expr(e_call("fwrite", vec![e_var("__elephc_el_fh"), e_var("message")])),
-                    s_expr(e_call("fclose", vec![e_var("__elephc_el_fh")])),
-                    s_return(e_bool(true)),
-                ],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_binop(e_var("message_type"), BinOp::StrictEq, e_int(0)),
-                vec![
-                    s_assign("__elephc_el_m", e_var("message")),
-                    s_if(
-                        e_binop(e_binop(e_var("__elephc_el_m"), BinOp::StrictEq, e_str("")), BinOp::Or, e_binop(e_call("substr", vec![e_var("__elephc_el_m"), e_neg(e_int(1))]), BinOp::StrictNotEq, e_str("\n"))),
-                        vec![
-                            s_assign("__elephc_el_m", e_binop(e_var("__elephc_el_m"), BinOp::Concat, e_str("\n"))),
-                        ],
-                        vec![],
-                        None,
-                    ),
-                    s_expr(e_call("fwrite", vec![e_const("STDERR"), e_var("__elephc_el_m")])),
-                    s_return(e_bool(true)),
-                ],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_binop(e_var("message_type"), BinOp::StrictEq, e_int(1)),
-                vec![
-                    s_expr(e_call("fwrite", vec![e_const("STDERR"), e_binop(e_binop(e_binop(e_binop(e_binop(e_str("error_log(): mail delivery (type 1) is not supported under --web"), BinOp::Concat, e_str(" [to=")), BinOp::Concat, e_cast(CastType::String, e_var("destination"))), BinOp::Concat, e_str(", headers=")), BinOp::Concat, e_cast(CastType::String, e_var("additional_headers"))), BinOp::Concat, e_str("]\n"))])),
-                ],
-                vec![],
-                None,
-            ),
-            s_return(e_bool(false)),
-        ])
-        .build()
+// `error_log()` used to sit here. It is NOT a `--web` surface: PHP declares it in every
+// SAPI, and off `--web` elephc answered it with the registry builtin
+// (`src/builtins/system/error_log.rs`), which writes to stderr and IGNORES `$message_type`
+// — so `error_log($m, 3, $file)` silently logged to the console instead of the file. The
+// body moved to `crate::error_handling_prelude` with the rest of PHP's error surface, which
+// `declarations()` splices in below and the non-`--web` path injects pay-for-use.
+
+// `__elephc_shutdown_function_state()` and `register_shutdown_function()` used to sit here.
+// They are NOT a `--web` surface either: php declares `register_shutdown_function()` in every
+// SAPI, and a plain CLI build had none of it (`Call to undefined function
+// register_shutdown_function()`). The bodies moved to `crate::error_handling_prelude`, which
+// `declarations()` splices in below and the non-`--web` path injects pay-for-use, together
+// with the zero-argument `__elephc_shutdown_run()` entry that codegen calls by symbol at every
+// process-exit site.
+
+/// Splices every top-level `Synthetic` group of a function body into its statement list: the
+/// group only bundles one helper's statements, and printing a prelude to source (the round-trip
+/// oracle) writes them flat.
+fn flatten_groups(body: Vec<Stmt>) -> Vec<Stmt> {
+    body.into_iter()
+        .flat_map(|stmt| match stmt.kind {
+            crate::parser::ast::StmtKind::Synthetic(inner) => inner,
+            _ => vec![stmt],
+        })
+        .collect()
 }
 
-/// Formats internal Web diagnostics without exposing non-user levels to `trigger_error`.
-fn decl_fn_elephc_web_trigger_error() -> Stmt {
+/// php's refusal to change a session setting once output has been sent:
+/// `fn(): <what> cannot be changed after headers have already been sent (sent from FILE on line N)`
+/// and `false`, when `$arg` is given (a read still answers).
+///
+/// A function body lists three statements one after another (`late_header_guard_file()`,
+/// `late_header_guard_line()`, then this `if`), because a grouped statement would print and parse
+/// back as separate ones.
+fn late_header_guard(function: &str, what: &str, arg: &str) -> Stmt {
+    {
+        {
+            s_if(
+                e_binop(
+                    e_binop(e_var(arg), BinOp::StrictNotEq, e_null()),
+                    BinOp::And,
+                    e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                ),
+                vec![
+                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                        e_binop(e_binop(e_binop(e_binop(
+                            e_str(&format!("{function}(): {what} cannot be changed after headers have already been sent (sent from ")),
+                            BinOp::Concat, e_var("__elephc_sent_file")),
+                            BinOp::Concat, e_str(" on line ")),
+                            BinOp::Concat, e_cast(CastType::String, e_var("__elephc_sent_line"))),
+                            BinOp::Concat, e_str(")")),
+                        e_const("E_WARNING"),
+                    ])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            )
+        }
+    }
+}
+
+/// The local `late_header_guard` fills with the file where output started.
+fn late_header_guard_file() -> Stmt {
+    s_assign("__elephc_sent_file", e_str(""))
+}
+
+/// The local `late_header_guard` fills with the line where output started.
+fn late_header_guard_line() -> Stmt {
+    s_assign("__elephc_sent_line", e_int(0))
+}
+
+/// `__elephc_web_trigger_error`, the name every session diagnostic of the CLI and `--web`
+/// profiles raises through. It raises the engine-level diagnostic php itself raises
+/// (`__elephc_internal_warning`, whose message prefix selects E_WARNING, E_NOTICE or
+/// E_DEPRECATED), so the line reaches the response under display_errors, the user error handler
+/// (with php's errno), `error_get_last()` and the log, and `@` and `error_reporting()` silence it.
+fn decl_fn_elephc_session_trigger_error() -> Stmt {
     function("__elephc_web_trigger_error")
         .param("message", TypeExpr::Str)
-        .param_default("error_level", TypeExpr::Int, e_const("E_USER_NOTICE"))
+        .param_default("error_level", TypeExpr::Int, e_const("E_NOTICE"))
         .returns(TypeExpr::Bool)
         .body(vec![
             s_assign("__elephc_te_prefix", e_str("Notice")),
             s_if(
-                e_binop(e_var("error_level"), BinOp::StrictEq, e_const("E_USER_ERROR")),
-                vec![s_assign("__elephc_te_prefix", e_str("Fatal error"))],
-                vec![
-                    (
-                        e_binop(
-                            e_binop(
-                                e_var("error_level"),
-                                BinOp::StrictEq,
-                                e_const("E_USER_WARNING"),
-                            ),
-                            BinOp::Or,
-                            e_binop(
-                                e_var("error_level"),
-                                BinOp::StrictEq,
-                                e_const("E_WARNING"),
-                            ),
-                        ),
-                        vec![s_assign("__elephc_te_prefix", e_str("Warning"))],
+                e_binop(
+                    e_binop(e_var("error_level"), BinOp::StrictEq, e_const("E_WARNING")),
+                    BinOp::Or,
+                    e_binop(e_var("error_level"), BinOp::StrictEq, e_const("E_USER_WARNING")),
+                ),
+                vec![s_assign("__elephc_te_prefix", e_str("Warning"))],
+                vec![(
+                    e_binop(
+                        e_binop(e_var("error_level"), BinOp::StrictEq, e_const("E_DEPRECATED")),
+                        BinOp::Or,
+                        e_binop(e_var("error_level"), BinOp::StrictEq, e_const("E_USER_DEPRECATED")),
                     ),
-                    (
-                        e_binop(
-                            e_binop(
-                                e_var("error_level"),
-                                BinOp::StrictEq,
-                                e_const("E_USER_DEPRECATED"),
-                            ),
-                            BinOp::Or,
-                            e_binop(
-                                e_var("error_level"),
-                                BinOp::StrictEq,
-                                e_const("E_DEPRECATED"),
-                            ),
-                        ),
-                        vec![s_assign("__elephc_te_prefix", e_str("Deprecated"))],
-                    ),
-                ],
+                    vec![s_assign("__elephc_te_prefix", e_str("Deprecated"))],
+                )],
                 None,
             ),
             s_expr(e_call(
-                "fwrite",
-                vec![
-                    e_const("STDERR"),
+                "__elephc_internal_warning",
+                vec![e_binop(
                     e_binop(
-                        e_binop(
-                            e_binop(
-                                e_var("__elephc_te_prefix"),
-                                BinOp::Concat,
-                                e_str(": "),
-                            ),
-                            BinOp::Concat,
-                            e_var("message"),
-                        ),
+                        e_binop(e_var("__elephc_te_prefix"), BinOp::Concat, e_str(": ")),
                         BinOp::Concat,
-                        e_str("\n"),
+                        e_var("message"),
                     ),
-                ],
+                    BinOp::Concat,
+                    e_str("\n"),
+                )],
             )),
             s_return(e_bool(true)),
         ])
@@ -2052,6 +2279,32 @@ fn decl_fn_session_start() -> Stmt {
             s_assign("__elephc_opt_transsid", e_null()),
             s_assign("__elephc_opt_transtags", e_null()),
             s_assign("__elephc_opt_transhosts", e_null()),
+            s_assign("__elephc_use_cookies", e_call("elephc_web_session_get_use_cookies", vec![])),
+            // php refuses to start a cookie-based session once output has been sent, naming
+            // where the output started (the location `headers_sent()` reports).
+            s_assign("__elephc_sent_file", e_str("")),
+            s_assign("__elephc_sent_line", e_int(0)),
+            s_if(
+                e_binop(
+                    e_binop(e_var("__elephc_use_cookies"), BinOp::StrictEq, e_int(1)),
+                    BinOp::And,
+                    e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                ),
+                vec![
+                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                        e_binop(e_binop(e_binop(e_binop(
+                            e_str("session_start(): Session cannot be started after headers have already been sent (sent from "),
+                            BinOp::Concat, e_var("__elephc_sent_file")),
+                            BinOp::Concat, e_str(" on line ")),
+                            BinOp::Concat, e_cast(CastType::String, e_var("__elephc_sent_line"))),
+                            BinOp::Concat, e_str(")")),
+                        e_const("E_WARNING"),
+                    ])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_foreach(e_var("options"), Some("__elephc_ok"), "__elephc_ov", vec![
                 s_if(
                     e_call("is_int", vec![e_var("__elephc_ok")]),
@@ -2081,6 +2334,49 @@ fn decl_fn_session_start() -> Stmt {
                     e_not(e_call("__elephc_session_start_option_known", vec![e_var("__elephc_ok")])),
                     vec![
                         s_expr(e_call("__elephc_web_trigger_error", vec![e_binop(e_binop(e_str("session_start(): Setting option \""), BinOp::Concat, e_var("__elephc_ok")), BinOp::Concat, e_str("\" failed")), e_const("E_WARNING")])),
+                        s_continue(1),
+                    ],
+                    vec![],
+                    None,
+                ),
+                // php applies each option as an ini change at once: after output (a diagnostic
+                // displayed by an earlier option counts), every later option is refused, and an
+                // invalid `name` fails where it stands.
+                s_if(
+                    e_binop(e_var("__elephc_ok"), BinOp::StrictNotEq, e_str("read_and_close")),
+                    vec![
+                        s_assign("__elephc_sent_file", e_str("")),
+                        s_assign("__elephc_sent_line", e_int(0)),
+                        s_if(
+                            e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                            vec![
+                                s_expr(e_call("__elephc_web_trigger_error", vec![
+                                    e_binop(e_binop(e_binop(
+                                        e_str("session_start(): Session ini settings cannot be changed after headers have already been sent (sent from "),
+                                        BinOp::Concat, e_var("__elephc_sent_file")),
+                                        BinOp::Concat, e_str(" on line ")),
+                                        BinOp::Concat, e_binop(e_cast(CastType::String, e_var("__elephc_sent_line")), BinOp::Concat, e_str(")"))),
+                                    e_const("E_WARNING"),
+                                ])),
+                                s_expr(e_call("__elephc_web_trigger_error", vec![e_binop(e_binop(e_str("session_start(): Setting option \""), BinOp::Concat, e_var("__elephc_ok")), BinOp::Concat, e_str("\" failed")), e_const("E_WARNING")])),
+                                s_continue(1),
+                            ],
+                            vec![],
+                            None,
+                        ),
+                    ],
+                    vec![],
+                    None,
+                ),
+                s_if(
+                    e_binop(
+                        e_binop(e_var("__elephc_ok"), BinOp::StrictEq, e_str("name")),
+                        BinOp::And,
+                        e_not(e_call("__elephc_session_name_valid", vec![e_cast(CastType::String, e_var("__elephc_ov"))])),
+                    ),
+                    vec![
+                        s_expr(e_call("__elephc_web_trigger_error", vec![e_binop(e_binop(e_str("session_start(): session.name \""), BinOp::Concat, e_cast(CastType::String, e_var("__elephc_ov"))), BinOp::Concat, e_str("\" must not be numeric, empty, contain null bytes or any of the following characters \"=,;.[ \\t\\r\\n\\013\\014\"")), e_const("E_WARNING")])),
+                        s_expr(e_call("__elephc_web_trigger_error", vec![e_str("session_start(): Setting option \"name\" failed"), e_const("E_WARNING")])),
                         s_continue(1),
                     ],
                     vec![],
@@ -2659,6 +2955,28 @@ fn decl_fn_session_start() -> Stmt {
                 vec![],
                 None,
             ),
+            s_foreach(
+                e_array(vec![
+                    e_array(vec![e_str("session.cookie_secure"), e_var("__elephc_opt_cs")]),
+                    e_array(vec![e_str("session.cookie_partitioned"), e_var("__elephc_opt_cpart")]),
+                    e_array(vec![e_str("session.cookie_httponly"), e_var("__elephc_opt_ch")]),
+                    e_array(vec![e_str("session.use_strict_mode"), e_var("__elephc_opt_strict")]),
+                    e_array(vec![e_str("session.use_cookies"), e_var("__elephc_opt_usecookies")]),
+                    e_array(vec![e_str("session.use_only_cookies"), e_var("__elephc_opt_useonly")]),
+                    e_array(vec![e_str("session.lazy_write"), e_var("__elephc_opt_lazy")]),
+                    e_array(vec![e_str("session.use_trans_sid"), e_var("__elephc_opt_transsid")]),
+                ]),
+                None,
+                "__elephc_pair",
+                vec![
+                    s_if(
+                        e_binop(e_index(e_var("__elephc_pair"), e_int(1)), BinOp::StrictNotEq, e_null()),
+                        vec![s_expr(e_call("__elephc_session_remember_bool_text", vec![e_index(e_var("__elephc_pair"), e_int(0)), e_index(e_var("__elephc_pair"), e_int(1))]))],
+                        vec![],
+                        None,
+                    ),
+                ],
+            ),
             s_return(e_call("__elephc_session_start_core", vec![e_var("read_and_close")])),
         ])
         .build()
@@ -2965,7 +3283,15 @@ fn decl_fn_elephc_session_start_core() -> Stmt {
                 vec![],
                 None,
             ),
-            s_expr(e_call("__elephc_session_send_cache_headers", vec![])),
+            s_if(
+                e_not(e_call("__elephc_session_send_cache_headers", vec![])),
+                vec![
+                    s_expr(e_call("session_abort", vec![])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_if(
                 e_binop(e_var("read_and_close"), BinOp::StrictEq, e_int(1)),
                 vec![
@@ -3108,7 +3434,7 @@ fn decl_fn_session_id() -> Stmt {
     function("session_id")
         .param_default("id", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("id"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3118,6 +3444,9 @@ fn decl_fn_session_id() -> Stmt {
                 vec![],
                 None,
             ),
+            late_header_guard_file(),
+            late_header_guard_line(),
+            late_header_guard("session_id", "Session ID", "id"),
             s_assign("old", e_call("elephc_web_session_get_id", vec![])),
             s_if(
                 e_binop(e_var("id"), BinOp::StrictNotEq, e_null()),
@@ -3141,7 +3470,7 @@ fn decl_fn_session_id() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3189,7 +3518,7 @@ fn decl_fn_session_name() -> Stmt {
     function("session_name")
         .param_default("name", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("name"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3199,6 +3528,9 @@ fn decl_fn_session_name() -> Stmt {
                 vec![],
                 None,
             ),
+            late_header_guard_file(),
+            late_header_guard_line(),
+            late_header_guard("session_name", "Session name", "name"),
             s_if(
                 e_binop(e_var("name"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.name"))],
@@ -3225,7 +3557,7 @@ fn decl_fn_session_name() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3301,7 +3633,7 @@ fn decl_fn_session_save_path() -> Stmt {
     function("session_save_path")
         .param_default("path", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("path"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3311,6 +3643,9 @@ fn decl_fn_session_save_path() -> Stmt {
                 vec![],
                 None,
             ),
+            late_header_guard_file(),
+            late_header_guard_line(),
+            late_header_guard("session_save_path", "Session save path", "path"),
             s_if(
                 e_binop(e_var("path"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.save_path"))],
@@ -3328,7 +3663,7 @@ fn decl_fn_session_save_path() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3501,7 +3836,7 @@ fn decl_fn_session_regenerate_id() -> Stmt {
                 e_binop(e_call("elephc_web_session_get_use_cookies", vec![]), BinOp::StrictEq, e_int(1)),
                 vec![
                     s_if(
-                        e_not(e_call("__elephc_session_send_cookie", vec![])),
+                        e_not(e_call("__elephc_session_send_cookie", vec![e_str("session_regenerate_id")])),
                         vec![
                             s_return(e_bool(false)),
                         ],
@@ -3676,7 +4011,7 @@ fn decl_fn_session_cache_limiter() -> Stmt {
     function("session_cache_limiter")
         .param_default("value", t_nullable(TypeExpr::Str), e_null())
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("value"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3685,6 +4020,9 @@ fn decl_fn_session_cache_limiter() -> Stmt {
                 vec![],
                 None,
             ),
+            late_header_guard_file(),
+            late_header_guard_line(),
+            late_header_guard("session_cache_limiter", "Session cache limiter", "value"),
             s_if(
                 e_binop(e_var("value"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.cache_limiter"))],
@@ -3702,7 +4040,7 @@ fn decl_fn_session_cache_limiter() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3711,7 +4049,7 @@ fn decl_fn_session_cache_expire() -> Stmt {
     function("session_cache_expire")
         .param_default("value", t_nullable(TypeExpr::Int), e_null())
         .returns(t_union(vec![TypeExpr::Int, TypeExpr::False]))
-        .body(vec![
+        .body(flatten_groups(vec![
             s_if(
                 e_binop(e_binop(e_var("value"), BinOp::StrictNotEq, e_null()), BinOp::And, e_binop(e_call("elephc_web_session_get_status", vec![]), BinOp::StrictEq, e_const("PHP_SESSION_ACTIVE"))),
                 vec![
@@ -3720,6 +4058,9 @@ fn decl_fn_session_cache_expire() -> Stmt {
                 vec![],
                 None,
             ),
+            late_header_guard_file(),
+            late_header_guard_line(),
+            late_header_guard("session_cache_expire", "Session cache expiration", "value"),
             s_if(
                 e_binop(e_var("value"), BinOp::StrictNotEq, e_null()),
                 vec![session_ini_mark_modified(e_str("session.cache_expire"))],
@@ -3737,7 +4078,7 @@ fn decl_fn_session_cache_expire() -> Stmt {
                 None,
             ),
             s_return(e_var("old")),
-        ])
+        ]))
         .build()
 }
 
@@ -3907,7 +4248,7 @@ fn decl_fn_session_set_cookie_params() -> Stmt {
                 None,
             ),
             s_if(
-                e_binop(e_binop(e_binop(e_binop(e_var("__elephc_scp_css"), BinOp::StrictNotEq, e_str("")), BinOp::And, e_binop(e_var("__elephc_scp_css"), BinOp::StrictNotEq, e_str("Strict"))), BinOp::And, e_binop(e_var("__elephc_scp_css"), BinOp::StrictNotEq, e_str("Lax"))), BinOp::And, e_binop(e_var("__elephc_scp_css"), BinOp::StrictNotEq, e_str("None"))),
+                e_binop(e_binop(e_binop(e_binop(e_var("__elephc_scp_css"), BinOp::StrictNotEq, e_str("")), BinOp::And, e_binop(e_call("strtolower", vec![e_cast(CastType::String, e_var("__elephc_scp_css"))]), BinOp::StrictNotEq, e_str("strict"))), BinOp::And, e_binop(e_call("strtolower", vec![e_cast(CastType::String, e_var("__elephc_scp_css"))]), BinOp::StrictNotEq, e_str("lax"))), BinOp::And, e_binop(e_call("strtolower", vec![e_cast(CastType::String, e_var("__elephc_scp_css"))]), BinOp::StrictNotEq, e_str("none"))),
                 vec![
                     s_return(e_bool(false)),
                 ],
@@ -3990,7 +4331,11 @@ fn decl_fn_session_module_name() -> Stmt {
 /// `session_set_save_handler` — transcribed from the PHP form.
 fn decl_fn_session_set_save_handler() -> Stmt {
     function("session_set_save_handler")
-        .param_untyped_default("handler_or_open", e_null())
+        // php declares `SessionHandlerInterface|callable $open`. Left untyped, the checker
+        // specialized it to a call site's `string` (the callback-name form), and the
+        // `instanceof SessionHandlerInterface` branch then stored a `string` into the typed
+        // `$handler` static: the whole program was refused.
+        .param_default("handler_or_open", t_mixed(), e_null())
         .param_untyped_default("register_or_close", e_bool(true))
         .param_untyped_default("read", e_null())
         .param_untyped_default("write", e_null())
@@ -4178,8 +4523,28 @@ fn decl_fn_elephc_session_decode() -> Stmt {
 /// `__elephc_session_send_cookie` — transcribed from the PHP form.
 fn decl_fn_elephc_session_send_cookie() -> Stmt {
     function("__elephc_session_send_cookie")
+        .param_default("fn", TypeExpr::Str, e_str("session_start"))
         .returns(TypeExpr::Bool)
         .body(vec![
+            s_assign("__elephc_sent_file", e_str("")),
+            s_assign("__elephc_sent_line", e_int(0)),
+            s_if(
+                e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                vec![
+                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                        e_binop(e_binop(e_binop(e_binop(e_var("fn"),
+                            BinOp::Concat, e_str("(): Session cookie cannot be sent after headers have already been sent (sent from ")),
+                            BinOp::Concat, e_var("__elephc_sent_file")),
+                            BinOp::Concat, e_str(" on line ")),
+                            BinOp::Concat, e_binop(e_cast(CastType::String, e_var("__elephc_sent_line")), BinOp::Concat, e_str(")"))),
+                        e_const("E_WARNING"),
+                    ])),
+                    // php 8.5.10 (`php -n -S`): the refusal fails the start (`false`, status NONE).
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_assign("name", e_call("elephc_web_session_get_name", vec![])),
             s_assign("id", e_call("elephc_web_session_get_id", vec![])),
             s_assign("lifetime", e_call("elephc_web_session_get_cookie_lifetime", vec![])),
@@ -4256,6 +4621,8 @@ fn decl_fn_elephc_session_send_cookie() -> Stmt {
                 vec![],
                 None,
             ),
+            // php sends one session cookie per response, the last.
+            s_expr(e_call("elephc_web_remove_cookie", vec![e_var("name")])),
             s_expr(e_suppress(e_call("header", vec![e_binop(e_str("Set-Cookie: "), BinOp::Concat, e_var("cookie")), e_bool(false)]))),
             s_return(e_bool(true)),
         ])
@@ -4265,9 +4632,32 @@ fn decl_fn_elephc_session_send_cookie() -> Stmt {
 /// `__elephc_session_send_cache_headers` — transcribed from the PHP form.
 fn decl_fn_elephc_session_send_cache_headers() -> Stmt {
     function("__elephc_session_send_cache_headers")
-        .returns(TypeExpr::Void)
+        .returns(TypeExpr::Bool)
         .body(vec![
             s_assign("limiter", e_call("elephc_web_session_get_cache_limiter", vec![])),
+            // php refuses a non-empty cache limiter once output was sent and fails the start.
+            s_assign("__elephc_sent_file", e_str("")),
+            s_assign("__elephc_sent_line", e_int(0)),
+            s_if(
+                e_binop(
+                    e_binop(e_var("limiter"), BinOp::StrictNotEq, e_str("")),
+                    BinOp::And,
+                    e_call("headers_sent", vec![e_var("__elephc_sent_file"), e_var("__elephc_sent_line")]),
+                ),
+                vec![
+                    s_expr(e_call("__elephc_web_trigger_error", vec![
+                        e_binop(e_binop(e_binop(
+                            e_str("session_start(): Session cache limiter cannot be sent after headers have already been sent (sent from "),
+                            BinOp::Concat, e_var("__elephc_sent_file")),
+                            BinOp::Concat, e_str(" on line ")),
+                            BinOp::Concat, e_binop(e_cast(CastType::String, e_var("__elephc_sent_line")), BinOp::Concat, e_str(")"))),
+                        e_const("E_WARNING"),
+                    ])),
+                    s_return(e_bool(false)),
+                ],
+                vec![],
+                None,
+            ),
             s_if(
                 e_binop(e_var("limiter"), BinOp::StrictEq, e_str("nocache")),
                 vec![
@@ -4296,6 +4686,7 @@ fn decl_fn_elephc_session_send_cache_headers() -> Stmt {
             ],
                 None,
             ),
+            s_return(e_bool(true)),
         ])
         .build()
 }
@@ -4578,7 +4969,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_secure")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_secure", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.cookie_secure"), e_call("elephc_web_session_get_cookie_secure", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4586,7 +4977,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_partitioned")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_partitioned", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.cookie_partitioned"), e_call("elephc_web_session_get_cookie_partitioned", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4594,7 +4985,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.cookie_httponly")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_cookie_httponly", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.cookie_httponly"), e_call("elephc_web_session_get_cookie_httponly", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4602,7 +4993,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_strict_mode")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_strict_mode", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_strict_mode"), e_call("elephc_web_session_get_strict_mode", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4610,7 +5001,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_cookies")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_cookies"), e_call("elephc_web_session_get_use_cookies", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4618,7 +5009,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_only_cookies")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_only_cookies", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_only_cookies"), e_call("elephc_web_session_get_use_only_cookies", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4626,7 +5017,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.lazy_write")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_lazy_write", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.lazy_write"), e_call("elephc_web_session_get_lazy_write", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4634,7 +5025,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.use_trans_sid")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_use_trans_sid", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_call("__elephc_session_bool_text", vec![e_str("session.use_trans_sid"), e_call("elephc_web_session_get_use_trans_sid", vec![])])),
                 ],
                 vec![],
                 None,
@@ -4642,7 +5033,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.upload_progress.enabled")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_enabled", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_enabled", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4650,7 +5041,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.upload_progress.cleanup")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_cleanup", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_upload_progress_cleanup", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4658,7 +5049,7 @@ fn decl_fn_elephc_ini_get_raw() -> Stmt {
             s_if(
                 e_binop(e_var("key"), BinOp::StrictEq, e_str("session.auto_start")),
                 vec![
-                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_auto_start", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str(""))),
+                    s_return(e_ternary(e_binop(e_call("elephc_web_session_get_auto_start", vec![]), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
                 ],
                 vec![],
                 None,
@@ -4734,6 +5125,79 @@ fn decl_fn_elephc_session_ini_bool() -> Stmt {
             ),
             s_return(e_ternary(e_var("value"), e_int(1), e_int(0))),
         ])
+        .build()
+}
+
+/// `__elephc_session_bool_text(option, flag)`: what `ini_get()` answers for a boolean `session.*`
+/// directive. php stores the string `ini_set()` was given and derives the flag from it, so the
+/// text the script set wins for as long as it still parses to the current flag; otherwise the
+/// canonical `"1"` / `"0"` (php's default for an off directive is `"0"`).
+fn decl_fn_elephc_session_bool_text() -> Stmt {
+    function("__elephc_session_bool_text")
+        .param("option", TypeExpr::Str)
+        .param("flag", TypeExpr::Int)
+        .returns(TypeExpr::Str)
+        .body(vec![
+            s_if(
+                e_binop(e_call("elephc_web_session_bool_text_has", vec![e_var("option")]), BinOp::StrictEq, e_int(1)),
+                vec![
+                    s_assign("text", e_call("elephc_web_session_bool_text_get", vec![e_var("option")])),
+                    s_if(
+                        e_binop(e_call("__elephc_session_ini_bool", vec![e_var("text")]), BinOp::StrictEq, e_var("flag")),
+                        vec![s_return(e_var("text"))],
+                        vec![],
+                        None,
+                    ),
+                ],
+                vec![],
+                None,
+            ),
+            s_return(e_ternary(e_binop(e_var("flag"), BinOp::StrictEq, e_int(1)), e_str("1"), e_str("0"))),
+        ])
+        .build()
+}
+
+/// `__elephc_session_remember_bool_text(option, value)`: the one entry point that stores the text a
+/// boolean `session.*` directive was given. `ini_set()` and the options of `session_start()` both
+/// call it, after the flag setter (which clears the previous text). php keeps the string it was
+/// handed (`false` becomes `""`), and `ini_get()` reads it back through `__elephc_session_bool_text`.
+fn decl_fn_elephc_session_remember_bool_text() -> Stmt {
+    function("__elephc_session_remember_bool_text")
+        .param("option", TypeExpr::Str)
+        .param("value", t_mixed())
+        .returns(TypeExpr::Void)
+        .body(vec![
+            s_if(
+                e_binop(e_binop(e_binop(e_binop(e_binop(e_binop(e_binop(e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_secure")), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_partitioned"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_httponly"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_strict_mode"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_cookies"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_only_cookies"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.lazy_write"))), BinOp::Or, e_binop(e_var("option"), BinOp::StrictEq, e_str("session.use_trans_sid"))),
+                vec![
+                    s_expr(e_call("elephc_web_session_bool_text_set", vec![e_var("option"), e_cast(CastType::String, e_var("value"))])),
+                ],
+                vec![],
+                None,
+            ),
+        ])
+        .build()
+}
+
+fn decl_extern_session_bool_text_set() -> Stmt {
+    extern_fn("elephc_web_session_bool_text_set", "elephc_web")
+        .param("option", CType::Str)
+        .param("value", CType::Str)
+        .returns(CType::Void)
+        .build()
+}
+
+fn decl_extern_session_bool_text_has() -> Stmt {
+    extern_fn("elephc_web_session_bool_text_has", "elephc_web")
+        .param("option", CType::Str)
+        .returns(CType::Int)
+        .build()
+}
+
+fn decl_extern_session_bool_text_get() -> Stmt {
+    extern_fn("elephc_web_session_bool_text_get", "elephc_web")
+        .param("option", CType::Str)
+        .returns(CType::Str)
         .build()
 }
 
@@ -4861,7 +5325,7 @@ fn decl_fn_ini_set() -> Stmt {
                 None,
             ),
             s_if(
-                e_binop(e_binop(e_binop(e_binop(e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_samesite")), BinOp::And, e_binop(e_var("value"), BinOp::StrictNotEq, e_str(""))), BinOp::And, e_binop(e_var("value"), BinOp::StrictNotEq, e_str("Strict"))), BinOp::And, e_binop(e_var("value"), BinOp::StrictNotEq, e_str("Lax"))), BinOp::And, e_binop(e_var("value"), BinOp::StrictNotEq, e_str("None"))),
+                e_binop(e_binop(e_binop(e_binop(e_binop(e_var("option"), BinOp::StrictEq, e_str("session.cookie_samesite")), BinOp::And, e_binop(e_var("value"), BinOp::StrictNotEq, e_str(""))), BinOp::And, e_binop(e_call("strtolower", vec![e_cast(CastType::String, e_var("value"))]), BinOp::StrictNotEq, e_str("strict"))), BinOp::And, e_binop(e_call("strtolower", vec![e_cast(CastType::String, e_var("value"))]), BinOp::StrictNotEq, e_str("lax"))), BinOp::And, e_binop(e_call("strtolower", vec![e_cast(CastType::String, e_var("value"))]), BinOp::StrictNotEq, e_str("none"))),
                 vec![
                     s_return(e_bool(false)),
                 ],
@@ -5198,6 +5662,7 @@ fn decl_fn_ini_set() -> Stmt {
                 vec![],
                 None,
             ),
+            s_expr(e_call("__elephc_session_remember_bool_text", vec![e_var("option"), e_var("value")])),
             s_return(e_var("old")),
     ]);
     function("ini_set")
@@ -5417,6 +5882,36 @@ fn decl_stmt_bootstrap_43() -> Stmt {
     s_static_prop_assign("__ElephcSessionState", "sendCookie", e_bool(false))
 }
 
+/// `bootstrap 43a` — `__elephc_shutdown_function_state(null, [], 3);`, transcribed from the PHP
+/// form.
+///
+/// A PER-REQUEST RESET, not initialization. The registry is a STATIC function local, so it
+/// outlives the request that filled it: a reused worker would otherwise re-run the previous
+/// request's shutdown callbacks. Lettered rather than renumbered for the reason `bootstrap 6a`
+/// is — it must sit after the `__ElephcSessionState` resets and BEFORE the `session.auto_start`
+/// check, because that check can run user code.
+fn decl_stmt_bootstrap_43a() -> Stmt {
+    s_expr(e_call("__elephc_shutdown_function_state", vec![e_null(), e_array(vec![]), e_int(3)]))
+}
+
+/// `bootstrap 43c` — `__elephc_last_error_int(2);`, the same per-request reset for
+/// `error_get_last()`'s native record.
+///
+/// php starts every request with no last error: a fresh php-fpm or `php -S` request answers
+/// `error_get_last()` with `null` however many diagnostics the PREVIOUS request raised.
+///
+/// The record is native process storage, and every request is served by a FORKED HANDLER CHILD
+/// (`elephc-web/src/isolated_worker.rs`), so a child already starts from whatever the parent
+/// held -- which is a record the parent wrote before forking, if any diagnostic fired while it
+/// booted. Clearing at the head of the request makes the record request-scoped whatever the
+/// isolation mode, beside `43a` and `43b`; what else crosses a boundary is listed under
+/// `REQUEST_SCOPED_RUNTIME_FLAGS` and `__elephc_eval_include_request_reset`.
+///
+/// Field 2 clears: the reader then returns `null` exactly as a first-ever call does.
+fn decl_stmt_bootstrap_43c() -> Stmt {
+    s_expr(e_call("__elephc_last_error_int", vec![e_int(2)]))
+}
+
 /// `bootstrap 44` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_44() -> Stmt {
     s_if(
@@ -5481,6 +5976,7 @@ pub(crate) fn web_declarations_with_environment(
             decl_extern_elephc_web_session_reset(),
             decl_extern_elephc_web_session_get_name(),
             decl_extern_elephc_web_session_set_name(),
+            decl_extern_elephc_web_remove_cookie(),
             decl_extern_elephc_web_session_get_id(),
             decl_extern_elephc_web_session_set_id(),
             decl_extern_elephc_web_session_clear_id(),
@@ -5568,6 +6064,10 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_4(),
             decl_stmt_bootstrap_5(),
             decl_stmt_bootstrap_6(),
+            decl_stmt_bootstrap_6a(),
+            decl_stmt_bootstrap_6b(),
+            decl_stmt_bootstrap_6c(),
+            decl_stmt_bootstrap_6d(),
             decl_stmt_bootstrap_7(),
             decl_stmt_bootstrap_8(),
             decl_stmt_bootstrap_9(),
@@ -5577,6 +6077,7 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_13(),
             decl_stmt_bootstrap_14(),
             decl_stmt_bootstrap_15(),
+            decl_stmt_bootstrap_15a(),
             decl_stmt_bootstrap_16(),
             decl_stmt_bootstrap_17(),
             decl_stmt_bootstrap_18(),
@@ -5600,12 +6101,16 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_33(),
         ];
         if populate_environment {
-            declarations.extend([decl_stmt_bootstrap_34(), decl_stmt_bootstrap_35()]);
+            declarations.extend([
+                decl_stmt_bootstrap_34(),
+                decl_stmt_bootstrap_35(),
+            ]);
         }
         declarations.extend([
             decl_fn_elephc_emit_cookie(),
             decl_fn_setcookie(),
             decl_fn_setrawcookie(),
+            decl_fn_request_parse_body(),
             decl_stmt_bootstrap_36(),
             decl_stmt_bootstrap_37(),
             decl_stmt_bootstrap_38(),
@@ -5619,8 +6124,12 @@ pub(crate) fn web_declarations_with_environment(
             decl_class_sessionhandler(),
             decl_class_elephcsessionstate(),
             decl_class_elephccallablesessionhandler(),
-            decl_fn_error_log(),
-            decl_fn_elephc_web_trigger_error(),
+            // `decl_fn_error_log()` stood here, and `decl_fn_elephc_shutdown_function_state()` /
+            // `decl_fn_register_shutdown_function()` right after it; all three are now among the
+            // declarations `error_handling_prelude::declarations()` contributes further down.
+            // Function declarations are hoisted, so moving them past the session helpers is a
+            // change of reading order only.
+            decl_fn_elephc_session_trigger_error(),
             decl_fn_elephc_session_start_option_known(),
             decl_fn_session_start(),
             decl_fn_elephc_session_start_core(),
@@ -5657,6 +6166,19 @@ pub(crate) fn web_declarations_with_environment(
             decl_fn_elephc_request_merge(),
         ]);
 
+        // PHP's error/exception-handling surface — `error_reporting()`, the two handler
+        // stacks, `trigger_error()` and the engine-diagnostic dispatch pair. It used to be
+        // spelled out inline right after `error_log()` above, but it is not a `--web` surface:
+        // every SAPI has it, and a plain CLI build had NONE of it (`Call to undefined function
+        // error_reporting()`). The bodies moved to `crate::error_handling_prelude`, which the
+        // non-`--web` path injects pay-for-use, and `--web` takes the SAME declarations from
+        // there. Two copies of PHP's error rule would diverge; one hands out both surfaces.
+        //
+        // The order moved with it (from between `error_log` and the shutdown registry to here).
+        // These twelve are all FUNCTION DECLARATIONS, which are hoisted — unlike the executable
+        // `bootstrap N` statements interleaved further down, whose position IS semantics.
+        declarations.extend(crate::error_handling_prelude::declarations());
+
         // The shared `opcache.*` INI helpers (`__elephc_opcache_ini_string` / `_access` / `_keys`
         // / `_all_details` / `_all_plain`), baked for the compile target so `ini_get`/`ini_set`/
         // `ini_get_all` can answer opcache directive queries ahead of the session dispatch. The
@@ -5679,15 +6201,21 @@ pub(crate) fn web_declarations_with_environment(
 
         // `__elephc_ini_module_known($m)`: the KNOWN-MODULE predicate `ini_get_all`'s extension
         // filter uses to tell "known module with no INI directives" (`[]`) from "no such module"
-        // (`E_WARNING` + `false`). Derived from `CORE_LOADED_EXTENSIONS`, lowercased, plus
-        // `'session'` (the extra module a `--web` binary registers), so the filter list cannot
-        // drift from the `extension_loaded()`/`get_loaded_extensions()` set.
+        // (`E_WARNING` + `false`). Rendered from `opcache_prelude::cli_ini::INI_KNOWN_MODULES`,
+        // lowercased, plus `'session'` (the extra module a `--web` binary registers). This is
+        // deliberately NOT the `extension_loaded()` set: recognition survives partial function
+        // coverage (`ini_get_all('ctype')` is `[]` in reference PHP), the loaded promise does not.
         declarations.push(opcache_prelude::ini_module_known_declaration(true));
 
         declarations.extend([
             decl_fn_ini_get(),
             decl_fn_elephc_session_ini_perdir(),
             decl_fn_elephc_session_ini_bool(),
+            decl_fn_elephc_session_bool_text(),
+            decl_fn_elephc_session_remember_bool_text(),
+            decl_extern_session_bool_text_set(),
+            decl_extern_session_bool_text_has(),
+            decl_extern_session_bool_text_get(),
             decl_fn_elephc_session_name_valid(),
             decl_fn_ini_set(),
             decl_fn_elephc_ini_session_details(),
@@ -5705,9 +6233,185 @@ pub(crate) fn web_declarations_with_environment(
             decl_stmt_bootstrap_41(),
             decl_stmt_bootstrap_42(),
             decl_stmt_bootstrap_43(),
+            decl_stmt_bootstrap_43a(),
+            decl_stmt_bootstrap_43c(),
             decl_stmt_bootstrap_44(),
         ]);
 
+        // php opens the request with an output buffer when `output_buffering` is configured
+        // (`php -d output_buffering=4096 -S`): the response head stays editable until that many
+        // bytes were produced. The value comes from `--ini` at compile time or from the runtime
+        // `ELEPHC_INI_output_buffering` environment variable (the runtime one wins).
+        declarations.push(extern_fn("elephc_web_output_buffering", "elephc_web")
+            .param("compiled", CType::Int)
+            .returns(CType::Int)
+            .build());
+        declarations.push(crate::shared_ini_prelude::output_buffering_start_decl());
+        declarations.push(s_expr(e_call(
+            "__elephc_output_buffering_start",
+            vec![e_int(crate::shared_ini_prelude::output_buffering_level(ini_overrides))],
+        )));
+
+        declarations
+    })
+}
+
+/// Builds the same PHP-level session extension used by `--web`, with no HTTP globals or
+/// executable request bootstraps. The functions share the existing session C ABI; a CLI
+/// link pulls those referenced archive members without whole-archiving the web entrypoint.
+pub(crate) fn session_declarations(
+    php_version: PhpVersion,
+    _ini_overrides: &[(String, String)],
+) -> Program {
+    internal_declarations(|| {
+        let mut declarations: Program = vec![
+            decl_extern_elephc_web_session_reset(),
+            decl_extern_elephc_web_session_get_name(),
+            decl_extern_elephc_web_session_set_name(),
+            decl_extern_elephc_web_remove_cookie(),
+            decl_extern_elephc_web_session_get_id(),
+            decl_extern_elephc_web_session_set_id(),
+            decl_extern_elephc_web_session_get_status(),
+            decl_extern_elephc_web_session_set_status(),
+            decl_extern_elephc_web_session_get_save_path(),
+            decl_extern_elephc_web_session_set_save_path(),
+            decl_extern_elephc_web_session_get_cache_limiter(),
+            decl_extern_elephc_web_session_set_cache_limiter(),
+            decl_extern_elephc_web_session_get_cache_expire(),
+            decl_extern_elephc_web_session_set_cache_expire(),
+            decl_extern_elephc_web_session_get_cookie_lifetime(),
+            decl_extern_elephc_web_session_get_cookie_path(),
+            decl_extern_elephc_web_session_get_cookie_domain(),
+            decl_extern_elephc_web_session_get_cookie_secure(),
+            decl_extern_elephc_web_session_get_cookie_partitioned(),
+            decl_extern_elephc_web_session_get_cookie_httponly(),
+            decl_extern_elephc_web_session_get_cookie_samesite(),
+            decl_extern_elephc_web_session_set_cookie_params(),
+            decl_extern_elephc_web_session_data_stage(),
+            decl_extern_elephc_web_session_data_len(),
+            decl_extern_elephc_web_session_read_bytes(),
+            decl_extern_elephc_web_session_last_read_ok(),
+            decl_extern_elephc_web_session_write_bytes(),
+            decl_extern_elephc_web_session_destroy(),
+            decl_extern_elephc_web_session_abort(),
+            decl_extern_elephc_web_session_create_id(),
+            decl_extern_elephc_web_session_gc(),
+            decl_extern_elephc_web_session_count_entries_bytes(),
+            decl_extern_elephc_web_session_entry_key_bytes(),
+            decl_extern_elephc_web_session_entry_value_bytes(),
+            decl_extern_elephc_web_session_snapshot_bytes(),
+            decl_extern_elephc_web_session_file_exists(),
+            decl_extern_elephc_web_session_touch(),
+            decl_extern_elephc_web_session_should_gc(),
+            decl_extern_elephc_web_session_get_strict_mode(),
+            decl_extern_elephc_web_session_set_strict_mode(),
+            decl_extern_elephc_web_session_get_serialize_handler(),
+            decl_extern_elephc_web_session_set_serialize_handler(),
+            decl_extern_elephc_web_session_get_gc_probability(),
+            decl_extern_elephc_web_session_set_gc_probability(),
+            decl_extern_elephc_web_session_get_gc_divisor(),
+            decl_extern_elephc_web_session_set_gc_divisor(),
+            decl_extern_elephc_web_session_get_gc_maxlifetime(),
+            decl_extern_elephc_web_session_set_gc_maxlifetime(),
+            decl_extern_elephc_web_session_get_sid_length(),
+            decl_extern_elephc_web_session_set_sid_length(),
+            decl_extern_elephc_web_session_get_sid_bits_per_character(),
+            decl_extern_elephc_web_session_set_sid_bits_per_character(),
+            decl_extern_elephc_web_session_count_entries_bin_bytes(),
+            decl_extern_elephc_web_session_entry_key_bin_bytes(),
+            decl_extern_elephc_web_session_entry_value_bin_bytes(),
+            decl_extern_elephc_web_session_get_referer_check(),
+            decl_extern_elephc_web_session_set_referer_check(),
+            decl_extern_elephc_web_session_get_use_only_cookies(),
+            decl_extern_elephc_web_session_set_use_only_cookies(),
+            decl_extern_elephc_web_session_get_use_cookies(),
+            decl_extern_elephc_web_session_set_use_cookies(),
+            decl_extern_elephc_web_session_get_lazy_write(),
+            decl_extern_elephc_web_session_set_lazy_write(),
+            decl_extern_elephc_web_session_get_use_trans_sid(),
+            decl_extern_elephc_web_session_set_use_trans_sid(),
+            decl_extern_elephc_web_session_get_trans_sid_tags(),
+            decl_extern_elephc_web_session_set_trans_sid_tags(),
+            decl_extern_elephc_web_session_get_trans_sid_hosts(),
+            decl_extern_elephc_web_session_set_trans_sid_hosts(),
+            decl_extern_elephc_web_session_get_upload_progress_enabled(),
+            decl_extern_elephc_web_session_set_upload_progress_enabled(),
+            decl_extern_elephc_web_session_get_upload_progress_cleanup(),
+            decl_extern_elephc_web_session_set_upload_progress_cleanup(),
+            decl_extern_elephc_web_session_get_upload_progress_prefix(),
+            decl_extern_elephc_web_session_set_upload_progress_prefix(),
+            decl_extern_elephc_web_session_get_upload_progress_name(),
+            decl_extern_elephc_web_session_set_upload_progress_name(),
+            decl_extern_elephc_web_session_get_upload_progress_freq(),
+            decl_extern_elephc_web_session_set_upload_progress_freq(),
+            decl_extern_elephc_web_session_get_upload_progress_min_freq(),
+            decl_extern_elephc_web_session_set_upload_progress_min_freq(),
+            decl_extern_elephc_web_session_get_auto_start(),
+            decl_extern_elephc_web_session_set_auto_start(),
+            decl_fn_elephc_php_version_id(php_version.version_id()),
+            decl_fn_elephc_emit_cookie(),
+            decl_fn_setcookie(),
+            decl_fn_setrawcookie(),
+            decl_stmt_bootstrap_36(),
+            decl_stmt_bootstrap_37(),
+            decl_stmt_bootstrap_38(),
+            decl_fn_elephc_session_stage_bytes(),
+            decl_fn_elephc_session_copy_bytes(),
+            decl_fn_elephc_session_read_file(),
+            decl_fn_elephc_session_write_file(),
+            decl_fn_elephc_session_snapshot_bytes(),
+            decl_fn_elephc_session_entry_count(),
+            decl_fn_elephc_session_entry_bytes(),
+            decl_class_sessionhandler(),
+            decl_class_elephcsessionstate(),
+            decl_class_elephccallablesessionhandler(),
+            decl_fn_elephc_session_trigger_error(),
+            decl_fn_elephc_session_start_option_known(),
+            decl_fn_session_start(),
+            decl_fn_elephc_session_start_core(),
+            decl_fn_session_write_close(),
+            decl_fn_session_destroy(),
+            decl_fn_session_id(),
+            decl_fn_session_name(),
+            decl_fn_session_status(),
+            decl_fn_session_unset(),
+            decl_fn_session_encode(),
+            decl_fn_session_decode(),
+            decl_fn_session_save_path(),
+            decl_fn_session_regenerate_id(),
+            decl_fn_session_create_id(),
+            decl_fn_session_gc(),
+            decl_fn_session_abort(),
+            decl_fn_session_reset(),
+            decl_fn_session_cache_limiter(),
+            decl_fn_session_cache_expire(),
+            decl_fn_session_get_cookie_params(),
+            decl_fn_session_set_cookie_params(),
+            decl_fn_session_commit(),
+            decl_fn_session_register_shutdown(),
+            decl_fn_session_module_name(),
+            decl_fn_session_set_save_handler(),
+            decl_fn_elephc_session_encode(),
+            decl_fn_elephc_session_decode(),
+            decl_fn_elephc_session_send_cookie(),
+            decl_fn_elephc_session_send_cache_headers(),
+            decl_fn_elephc_ini_session_keys(),
+            decl_fn_elephc_is_session_ini(),
+            decl_fn_elephc_ini_get_raw(),
+        ];
+        declarations.extend([
+            decl_fn_elephc_session_ini_perdir(),
+            decl_fn_elephc_session_ini_bool(),
+            decl_fn_elephc_session_bool_text(),
+            decl_fn_elephc_session_remember_bool_text(),
+            decl_extern_session_bool_text_set(),
+            decl_extern_session_bool_text_has(),
+            decl_extern_session_bool_text_get(),
+            decl_fn_elephc_session_name_valid(),
+            decl_fn_elephc_ini_session_details(),
+            decl_fn_elephc_ini_session_detail_value(),
+            decl_fn_elephc_ini_session_plain(),
+        ]);
         declarations
     })
 }

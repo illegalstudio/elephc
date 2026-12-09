@@ -40,6 +40,8 @@ mod paths;
 mod modify;
 #[path = "io/nul_byte_paths.rs"]
 mod nul_byte_paths;
+#[path = "io/by_ref_outputs.rs"]
+mod by_ref_outputs;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
 #[path = "io/high_fds.rs"]
@@ -50,3 +52,5 @@ mod feof_short_read;
 mod tls_verify_options;
 #[path = "io/symlinks.rs"]
 mod symlinks;
+#[path = "io/proc_open.rs"]
+mod proc_open;

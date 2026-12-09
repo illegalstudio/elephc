@@ -8,7 +8,7 @@
 //! Key details:
 //! - Branch removal must happen structurally so later passes never see statements from inactive code.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::parser::ast::{CatchClause, Stmt, StmtKind};
 
@@ -78,7 +78,7 @@ mod tests {
             span,
         );
 
-        let mut defines = HashSet::new();
+        let mut defines = HashSet::default();
         defines.insert("FEATURE".to_string());
         let result = apply_stmts(vec![for_stmt], &defines);
 
@@ -104,9 +104,10 @@ mod tests {
 fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
     match kind {
         StmtKind::Synthetic(stmts) => StmtKind::Synthetic(apply_stmts(stmts, defines)),
-        StmtKind::IncludeOnceMark { label } => StmtKind::IncludeOnceMark { label },
-        StmtKind::IncludeOnceGuard { label, body } => StmtKind::IncludeOnceGuard {
-            label,
+        StmtKind::IncludeOnceMark { source_path } => StmtKind::IncludeOnceMark { source_path },
+        StmtKind::IncludeOnceGuard { source_path, required, body } => StmtKind::IncludeOnceGuard {
+            source_path,
+            required,
             body: apply_stmts(body, defines),
         },
         StmtKind::Echo(expr) => StmtKind::Echo(rewrite_expr(expr, defines)),
@@ -280,6 +281,7 @@ fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
         StmtKind::ClassDecl {
             generics,
             name,
+            doc_comment,
             extends,
             implements,
             is_abstract,
@@ -292,6 +294,7 @@ fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
         } => StmtKind::ClassDecl {
             generics,
             name,
+            doc_comment,
             extends,
             implements,
             is_abstract,
@@ -406,6 +409,15 @@ fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
             property,
             value: rewrite_expr(value, defines),
         },
+        StmtKind::PropertyRefAssign {
+            object,
+            property,
+            source,
+        } => StmtKind::PropertyRefAssign {
+            object: Box::new(rewrite_expr(*object, defines)),
+            property,
+            source: rewrite_expr(source, defines),
+        },
         StmtKind::StaticPropertyAssign {
             receiver,
             property,
@@ -433,6 +445,30 @@ fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
             receiver,
             property,
             index: rewrite_expr(index, defines),
+            value: rewrite_expr(value, defines),
+        },
+        StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            property,
+            index,
+            source,
+        } => StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            property,
+            index: rewrite_expr(index, defines),
+            source: rewrite_expr(source, defines),
+        },
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property,
+            index,
+            append,
+            value,
+        } => StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property: Box::new(rewrite_expr(*property, defines)),
+            index: index.map(|index| rewrite_expr(index, defines)),
+            append,
             value: rewrite_expr(value, defines),
         },
         StmtKind::PropertyArrayPush {
@@ -467,6 +503,7 @@ fn rewrite_stmt_kind(kind: StmtKind, defines: &HashSet<String>) -> StmtKind {
             library,
         },
         StmtKind::ExternClassDecl { name, fields } => StmtKind::ExternClassDecl { name, fields },
+        StmtKind::ClassLikeActivate { name, kind, source_path, starts_inactive } => StmtKind::ClassLikeActivate { name, kind, source_path, starts_inactive },
         StmtKind::ExternGlobalDecl { name, c_type } => {
             StmtKind::ExternGlobalDecl { name, c_type }
         }

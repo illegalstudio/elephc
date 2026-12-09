@@ -100,9 +100,9 @@ pub(super) fn network_uri() -> Stmt {
         s_assign("_url_colon", e_cast(CastType::Int, e_call("strpos", vec![e_var("filename"), e_str(":")]))),
         s_assign("_url_name", e_binop(e_call("strtolower", vec![e_call("substr", vec![e_var("filename"), e_int(0), e_var("_url_colon")])]),
             BinOp::Concat, e_call("substr", vec![e_var("filename"), e_var("_url_colon")]))),
-        // Context resources share the stream layer's option store. Passing literal null
-        // selects that store without hitting file_get_contents' dynamic-context ABI guard.
-        s_assign("_url_data", e_call("file_get_contents", vec![e_var("_url_name"), e_bool(false), e_null(), e_int(0), e_int(7340032)])),
+        // The caller's context (null selects the default one) goes to the open, which runs with
+        // that context's options active.
+        s_assign("_url_data", e_call("file_get_contents", vec![e_var("_url_name"), e_bool(false), e_var("context"), e_int(0), e_int(7340032)])),
         s_if(e_binop(e_var("_url_data"), BinOp::StrictEq, e_bool(false)), failure(e_call("elephc_fileinfo_network_error", vec![
             e_call("elephc_runtime_stream_error_code", vec![]), e_call("elephc_runtime_stream_tls_error", vec![]),
         ])), vec![], None),

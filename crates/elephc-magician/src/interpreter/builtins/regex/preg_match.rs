@@ -41,7 +41,7 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_call(
     // the call) can run a destructor whose nested `preg_*` call resets the error state. php-src
     // empties `$matches` before matching, so the call's own outcome is restored last.
     let mut outcome = None;
-    let result = with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
+    let result = with_eval_direct_builtin_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
         let (bound, _) = bind_evaluated_ref_builtin_args(
             &["pattern", "subject", "matches", "flags", "offset"],
             &evaluated_args,
@@ -60,10 +60,14 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_call(
             .ref_target
             .clone()
             .ok_or(EvalStatus::RuntimeFatal)?;
+        eval_preg_define_matches_target(&target, matches.value, context, values)?;
         let (result, matches_array) =
             eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
         outcome = Some(eval_preg_last_error_code());
-        eval_write_preg_matches_target(&target, matches_array, context, values)?;
+        // A pattern php rejects leaves `$matches` as it was.
+        if let Some(matches_array) = matches_array {
+            eval_write_preg_matches_target(&target, matches_array, context, values)?;
+        }
         Ok(result)
     });
     if let (Some(code), Ok(_)) = (outcome, &result) {
@@ -81,7 +85,9 @@ pub(in crate::interpreter) fn eval_preg_match_result(
     offset: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let regex = eval_preg_regex(pattern, values)?;
+    let Some(regex) = eval_preg_regex(pattern, "preg_match", values)? else {
+        return values.bool_value(false);
+    };
     let subject = values.string_bytes(subject)?;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         return values.bool_value(false);
@@ -97,38 +103,48 @@ pub(in crate::interpreter) fn eval_preg_match_result(
 ///
 /// The search starts at the PHP `$offset` while anchors and lookbehind still see the
 /// whole subject. An offset past the end returns `false` with an empty array, as PHP does.
+/// No array comes back for a pattern php rejects: `$matches` is left as it was.
 pub(in crate::interpreter) fn eval_preg_match_capture_result(
     pattern: RuntimeCellHandle,
     subject: RuntimeCellHandle,
     flags: i64,
     offset: i64,
     values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
-    let regex = eval_preg_regex(pattern, values)?;
+) -> Result<(RuntimeCellHandle, Option<RuntimeCellHandle>), EvalStatus> {
+    let Some(regex) = eval_preg_regex(pattern, "preg_match", values)? else {
+        return Ok((values.bool_value(false)?, None));
+    };
     let subject = values.string_bytes(subject)?;
     let offset_capture = flags & EVAL_PREG_OFFSET_CAPTURE != 0;
     let unmatched_as_null = flags & EVAL_PREG_UNMATCHED_AS_NULL != 0;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         let matches = values.array_new(0)?;
         let result = values.bool_value(false)?;
-        return Ok((result, matches));
+        return Ok((result, Some(matches)));
     };
     if let Some(captures) = regex.captures_at(&subject, start) {
         let matches = eval_preg_capture_array(
             &subject,
+            &regex,
             Some(&captures),
             offset_capture,
             unmatched_as_null,
             values,
         )?;
         let matched = values.int(1)?;
-        return Ok((matched, matches));
+        return Ok((matched, Some(matches)));
     }
-    let matches =
-        eval_preg_capture_array(&subject, None, offset_capture, unmatched_as_null, values)?;
+    let matches = eval_preg_capture_array(
+        &subject,
+        &regex,
+        None,
+        offset_capture,
+        unmatched_as_null,
+        values,
+    )?;
     // A match error (malformed UTF-8, exhausted limits) is PHP `false` with `[]`.
     let matched = if eval_preg_failed() { values.bool_value(false)? } else { values.int(0)? };
-    Ok((matched, matches))
+    Ok((matched, Some(matches)))
 }
 
 /// Returns the `preg_match()` flags, raising PHP's `ValueError` for an order flag.
@@ -174,6 +190,8 @@ pub(in crate::interpreter) fn eval_preg_match_values_result(
     let offset = eval_preg_offset_value(rest.get(2).copied(), values)?;
     let (matched, matches) =
         eval_preg_match_capture_result(pattern, subject, flags, offset, values)?;
-    values.release(matches)?;
+    if let Some(matches) = matches {
+        values.release(matches)?;
+    }
     Ok(matched)
 }

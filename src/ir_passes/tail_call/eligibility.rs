@@ -40,7 +40,8 @@ pub(super) fn frame_is_safe(function: &Function, module: &Module) -> bool {
         && function.params.iter().all(|param| {
             !param.by_ref && !param.variadic && scalar_type(&param.php_type)
                 && param.php_type != PhpType::Void
-                && !matches!(param.name.as_str(), crate::func_args::HIDDEN_ARGS_PARAM | crate::func_args::HIDDEN_ARGC_PARAM)
+                && (param.name == crate::func_args::HIDDEN_ARGC_PARAM && carries_only_count_argc(function)
+                    || !matches!(param.name.as_str(), crate::func_args::HIDDEN_ARGS_PARAM | crate::func_args::HIDDEN_ARGC_PARAM))
         })
         && function.locals.iter().all(|local| {
             roots.contains(&local.id) || (scalar_type(&local.php_type)
@@ -87,7 +88,7 @@ pub(super) fn activation_chain_is_observable(module: &Module) -> bool {
         .chain(&module.class_methods).chain(&module.closures).chain(&module.fiber_wrappers)
         .chain(&module.callback_wrappers).chain(&module.extern_callback_trampolines)
         .chain(&module.runtime_callable_invokers).any(|function| {
-            function.params.iter().any(|param| matches!(param.name.as_str(),
+            !function.is_builtin_throwable_constructor() && !carries_only_count_argc(function) && function.params.iter().any(|param| matches!(param.name.as_str(),
                 crate::func_args::HIDDEN_ARGS_PARAM | crate::func_args::HIDDEN_ARGC_PARAM))
                 || function.instructions.iter().any(|inst| {
                     inst.op == Op::CoreBuiltin && matches!(inst.immediate,
@@ -100,7 +101,7 @@ pub(super) fn activation_chain_is_observable(module: &Module) -> bool {
 
 /// Rejects implicit address-taking consumers, resolving ordinary calls against their signatures.
 fn calls_are_value_only(function: &Function, module: &Module) -> bool {
-    let local_reads: std::collections::HashSet<_> = function.instructions.iter()
+    let local_reads: crate::fast_hash::FastSet<_> = function.instructions.iter()
         .filter(|inst| inst.op == Op::LoadLocal).filter_map(|inst| inst.result).collect();
     function.instructions.iter().all(|inst| {
         if inst.op == Op::Call {
@@ -112,4 +113,14 @@ fn calls_are_value_only(function: &Function, module: &Module) -> bool {
         super::super::by_ref_alias::op_is_value_only_consumer(inst.op)
             || !inst.operands.iter().any(|value| local_reads.contains(value))
     })
+}
+
+/// Returns whether the only hidden parameter is the count-only argc: no surplus collector and no
+/// source variadic. Its value is a plain integer every caller passes (`-1` when unknown), so a
+/// self tail call rebinds it like any scalar parameter and the frame stays reproducible.
+fn carries_only_count_argc(function: &Function) -> bool {
+    function.params.iter().any(|param| param.name == crate::func_args::HIDDEN_ARGC_PARAM)
+        && !function.params.iter().any(|param| {
+            param.variadic || param.name == crate::func_args::HIDDEN_ARGS_PARAM
+        })
 }

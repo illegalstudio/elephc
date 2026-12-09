@@ -135,6 +135,30 @@ stream_wrapper_unregister("statorder"); unset($f, $error);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// A backtrace built inside a user filter hook captures every prelude frame's arguments,
+/// including a by-reference bool widened to Mixed; the boxed copy it takes must be released.
+#[test]
+fn test_fileinfo_user_filter_backtrace_releases_by_reference_bool_frame_argument() {
+    if fileinfo_native::skip("test_fileinfo_user_filter_backtrace_releases_by_reference_bool_frame_argument") { return; }
+    let source = r#"<?php
+class BacktraceFilter extends php_user_filter {
+    public function onCreate(): bool { $trace = debug_backtrace(); echo count($trace) > 1 ? "trace\n" : "short\n"; unset($trace); return true; }
+    public function filter($in, $out, &$consumed, $closing): int {
+        while ($bucket = stream_bucket_make_writeable($in)) { $consumed += $bucket->datalen; stream_bucket_append($out, $bucket); }
+        return PSFS_PASS_ON;
+    }
+}
+stream_filter_register("fileinfo.backtrace", "BacktraceFilter");
+$f = new finfo(FILEINFO_MIME_TYPE);
+echo var_export($f->file("php://filter/read=fileinfo.backtrace/resource=data://text/plain,abc"), true), "\n";
+unset($f);
+"#;
+    let (out, _) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "fileinfo program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "trace\n'text/plain'\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Direct HTTP wrapper stat fails; filtering exposes socket stat and PHP's directory-bit result.
 #[test]
 fn test_fileinfo_http_wrapper_stat_entry_points() {

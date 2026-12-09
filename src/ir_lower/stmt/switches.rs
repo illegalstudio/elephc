@@ -8,7 +8,7 @@
 //! - Preserves statement ordering, CFG shape, EIR effects, and ownership contracts.
 
 use super::*;
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::ir_lower::context::IfArmExit;
 
@@ -35,8 +35,7 @@ pub(super) fn lower_switch(
         let mut subject = lower_expr(ctx, subject_expr);
         let preserve_subject = live_subject.is_none()
             && matches!(subject.ir_type, IrType::Heap(crate::ir::IrHeapKind::Object | crate::ir::IrHeapKind::Mixed))
-            && ctx.classes.keys().any(|name| elephc_builtin_contract::lookup_class(name)
-                .is_some_and(|class| class.operators.is_some()));
+            && ctx.program_has_operator_classes();
         if preserve_subject {
             if matches!(subject.ir_type, IrType::Heap(crate::ir::IrHeapKind::Mixed)) {
                 subject = crate::ir_lower::ownership::copy_assignment_value(ctx, subject, Some(span));
@@ -100,7 +99,7 @@ fn switch_dispatch_edge(ctx: &LoweringContext<'_, '_>, tail: BlockId) -> IfArmEx
         tail,
         types: ctx.local_types_snapshot(),
         initialized: ctx.initialized_slots_snapshot(),
-        static_callables: HashMap::new(),
+        static_callables: HashMap::default(),
         reflection: ctx.reflection_bindings_snapshot(),
     }
 }
@@ -359,10 +358,12 @@ pub(super) fn lower_switch_bodies(
     });
     ctx.join_edge_arms.push((exit, Vec::new()));
     let mut fallthrough = None;
+    let switch_try_handler_stack = ctx.try_handler_stack.clone();
     for index in 0..=cases.len() {
         if default.is_some() && default_index == index {
             let edge = default_edge.take().expect("the default edge is entered once");
             enter_switch_body(ctx, vec![edge], fallthrough.take(), span);
+            ctx.try_handler_stack = switch_try_handler_stack.clone();
             if let Some(default) = default {
                 lower_block(ctx, default);
             }
@@ -371,6 +372,7 @@ pub(super) fn lower_switch_bodies(
         if let Some((_, body)) = cases.get(index) {
             let edges = case_edges.next().expect("the dispatch left edges for every case");
             enter_switch_body(ctx, edges, fallthrough.take(), span);
+            ctx.try_handler_stack = switch_try_handler_stack.clone();
             lower_block(ctx, body);
             fallthrough = leave_switch_body(ctx);
         }
@@ -381,8 +383,11 @@ pub(super) fn lower_switch_bodies(
         exit_edges.extend(default_edge.take());
     }
     ctx.loop_stack.pop();
+    ctx.try_handler_stack = switch_try_handler_stack;
     join_edges(ctx, exit_edges, exit, span, ContainerJoin::Reconcile);
     ctx.builder.position_at_end(exit);
+    // A `break` out of a nested `if` inside a case records no exit state; see the loop exits.
+    ctx.reassert_widened_local_storage_types();
     ctx.clear_static_callable_locals();
 }
 

@@ -16,7 +16,7 @@
 //! - Namespaced PHP names receive deterministic C-safe public symbols while
 //!   unnamespaced C identifiers preserve their existing ABI spelling.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Program, Stmt, StmtKind};
@@ -74,7 +74,7 @@ fn collect_mode(
     functions: &HashMap<String, FunctionSig>,
     php: bool,
 ) -> Result<HashMap<String, ExportedFunction>, CompileError> {
-    let mut exports = HashMap::new();
+    let mut exports = HashMap::default();
     let include_variants = program.iter().filter_map(|stmt| {
         let StmtKind::FunctionVariantGroup { name, variants } = &stmt.kind else {
             return None;
@@ -208,6 +208,12 @@ pub fn public_c_name(php_name: &str) -> String {
 /// the bare and fully-qualified spellings are accepted.
 pub(crate) fn has_export_attribute(stmt: &Stmt) -> bool {
     attributes_mark_export(&stmt.attributes)
+}
+
+/// [`has_export_attribute`] for a declaration's attribute groups alone, which the checker keeps
+/// on its function declarations after the statement itself is gone.
+pub(crate) fn has_export_attribute_groups(groups: &[crate::parser::ast::AttributeGroup]) -> bool {
+    attributes_mark_export(groups)
 }
 
 /// Returns `true` if a declaration's attribute groups include `#[Export]` (or
@@ -377,7 +383,7 @@ mod tests {
     /// Builds a fully declared fixed signature for export validation tests.
     fn signature(params: Vec<(String, PhpType)>, return_type: PhpType) -> FunctionSig {
         let len = params.len();
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params,
             param_type_exprs: vec![None; len],
             param_attributes: vec![Vec::new(); len],

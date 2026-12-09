@@ -9,7 +9,7 @@
 //! - Headers survive so cleanup cannot undo LICM or change loop entry semantics.
 //! - Retired parameters keep stable value IDs through unused Nop definitions.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 use crate::ir::{BlockId, Function, InstId, Instruction, Op, Terminator, ValueDef};
 use super::cfg::{predecessors, successor_edges};
 use super::rewrite::replace_all_uses;
@@ -21,7 +21,7 @@ pub(super) fn has_suspension(function: &Function) -> bool {
 
 /// Merges one sweep of straight-line loop blocks, retaining headers and stable IDs.
 pub(super) fn merge_loop_blocks(function: &mut Function) -> bool {
-    if has_suspension(function) { return false; }
+    if has_suspension(function) || !super::cfg::may_have_cycle(function) { return false; }
     let dominance = super::dominance::compute_dominance(function);
     let loops = super::loops::compute_loops(function, &dominance);
     let mut preds = predecessors(function);

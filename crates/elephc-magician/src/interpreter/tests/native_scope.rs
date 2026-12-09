@@ -67,7 +67,8 @@ fn native_callable_return_contracts_preserve_descriptor_owners() {
             assert_eq!(result, Ok(descriptor));
             assert!(!values.releases.contains(&descriptor));
         } else {
-            assert_eq!(result, Err(EvalStatus::RuntimeFatal));
+            // php throws a catchable TypeError for a return value of the wrong type.
+            assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
             assert_eq!(values.releases.iter().filter(|cell| **cell == descriptor).count(), 1);
         }
     }
@@ -90,7 +91,7 @@ fn native_same_cell_reference_writeback_marks_the_owning_snapshot_dirty() {
                 assert!(context.set_global_scope(&mut global));
                 local.mark_global_alias("text");
             }
-            let target = EvalReferenceTarget::Variable { scope: &mut local, name: "text".into() };
+            let target = EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut local), name: "text".into() };
             if through_method {
                 write_back_method_ref_target(&target, value, &mut context, &mut values).unwrap();
             } else {
@@ -235,7 +236,10 @@ fn execute_program_checks_registered_native_function_return_type() {
     let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect_err("native return type mismatch should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    // A return-type violation is a CATCHABLE TypeError in php whatever the callee is, so a
+    // registered native function answers the same way an eval-declared one does. The
+    // expectation said `RuntimeFatal` because nothing threw before.
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
     assert_eq!(values.releases.iter().filter(|value| **value == expected).count(), 1);
 }
 

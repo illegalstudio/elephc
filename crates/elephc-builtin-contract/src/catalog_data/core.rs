@@ -627,7 +627,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         min_args: None,
         max_args: None,
         arity_error: None,
-        returns: TypeSpec::Str,
+        returns: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::False]),
         by_ref_return: false,
         summary: "Returns the name of the parent class of an object or class.",
         examples: &[

@@ -34,6 +34,20 @@ impl InvokerArgumentOwners {
         }
     }
 
+    /// Number of argument owner slots (the boxed-return and pending slots follow them).
+    pub(super) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Bit `i` set when owner `i` is a raw callable descriptor (released through its own entry).
+    pub(super) fn descriptor_mask(&self) -> u64 {
+        self.descriptor_slots
+            .iter()
+            .enumerate()
+            .filter(|(index, descriptor)| **descriptor && *index < 64)
+            .fold(0u64, |mask, (index, _)| mask | (1u64 << index))
+    }
+
     /// Returns the aligned frame size including every argument and the boxed return slot.
     pub(super) fn frame_size(&self) -> usize {
         self.frame_size
@@ -47,6 +61,11 @@ impl InvokerArgumentOwners {
         abi::emit_temporary_stack_address(emitter, base, abi::CALL_OPERAND_OWNER_RECORD_BYTES);
         abi::emit_link_call_operand_custom_cleanup_at_stack(emitter, base,
             &format!("{visitor}_cleanup"), visitor, 0);
+    }
+
+    /// Loads the address of this invoker's owner record into `register`.
+    pub(super) fn record_address(&self, emitter: &mut Emitter, register: &str) {
+        abi::emit_frame_slot_address(emitter, register, self.frame_size - 16);
     }
 
     /// Removes the exact record after the local exception boundary has finished its cleanup.
@@ -97,6 +116,13 @@ impl InvokerArgumentOwners {
         let scratch = abi::secondary_scratch_reg(emitter);
         abi::emit_load_temporary_stack_slot(emitter, scratch, 0);
         abi::store_at_offset(emitter, scratch, self.offset(index));
+    }
+
+    /// Adopts the owned container a named-argument normalization produced, held in the integer
+    /// result register, in the extra slot past the parameters'.
+    pub(super) fn record_normalized_container(&self, index: usize, emitter: &mut Emitter) {
+        assert!(index < self.count, "normalized container owner exceeds its frame layout");
+        abi::store_at_offset(emitter, abi::int_result_reg(emitter), self.offset(index));
     }
 
     /// Roots an owned conversion input in the boxed-result slot before the native call starts.
@@ -190,7 +216,7 @@ mod tests {
                 assert!(assembly.contains(&address), "{name}: missing slot {index}: {assembly}");
             }
             let data = if target.arch == crate::codegen_support::platform::Arch::AArch64 {
-                "mov x0, sp\n    add x0, x0, #48"
+                "add x0, sp, #48"
             } else { "lea rax, [rsp + 48]" };
             assert!(assembly.contains(data), "{name}: an extended inventory cannot use the compact guard marker");
             assert!(assembly.contains("invoker_owners_probe_cleanup"), "{name}: {assembly}");

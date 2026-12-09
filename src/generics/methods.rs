@@ -17,13 +17,49 @@
 //!   the slot from one and indexes the other — the failure `reachability/reconcile.rs` documents.
 //!   Static dispatch avoids the question: the call site names the exact method.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet};
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{ClassMethod, Program, Stmt, StmtKind, TypeExpr, TypeParam};
 use crate::span::Span;
 
 use super::{instantiated_name, Bindings};
+
+/// What the body of a PHPDoc method template PROVES about its result, whatever the annotation
+/// claims. The twin's body holds only the proof (see [`DocProof::from_twin_body`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DocProof {
+    /// Nothing: the call keeps the method's native result type and representation.
+    #[default]
+    None,
+    /// The body is `return $param;` and nothing else: the result is the argument, unchanged.
+    Identity { param: usize },
+    /// The body is `return new $param(...);` and nothing else: the result is an instance of
+    /// exactly the class the argument names.
+    NewClass { param: usize },
+}
+
+impl DocProof {
+    /// Reads the proof a twin's body carries.
+    pub fn from_twin_body(body: &[Stmt], param_names: &[String]) -> Self {
+        use crate::parser::ast::ExprKind;
+        let [Stmt { kind: StmtKind::Return(Some(expr)), .. }] = body else {
+            return DocProof::None;
+        };
+        let index = |name: &str| param_names.iter().position(|param| param == name);
+        match &expr.kind {
+            ExprKind::Variable(name) => index(name).map_or(DocProof::None, |param| DocProof::Identity { param }),
+            ExprKind::NewDynamic { name_expr, .. } => match &name_expr.kind {
+                ExprKind::Variable(name) => {
+                    index(name).map_or(DocProof::None, |param| DocProof::NewClass { param })
+                }
+                _ => DocProof::None,
+            },
+            _ => DocProof::None,
+        }
+    }
+}
 
 /// A method that declares type parameters of its own, lifted out of its class.
 #[derive(Debug, Clone)]
@@ -44,6 +80,25 @@ pub struct MethodTemplate {
     /// position like the fixed ones, and it lives in its own field rather than in `params`.
     pub variadic_type: Option<TypeExpr>,
     pub return_type: Option<TypeExpr>,
+    /// What the written method's body proves about its result (PHPDoc twins only).
+    pub proof: DocProof,
+    /// Where the method is declared, which tells a trait's method from a class's own redeclaration.
+    pub span: Span,
+}
+
+/// The name of the hidden twin that carries the PHPDoc reading of the method `written`.
+///
+/// A method whose type parameters all come from PHPDoc stays as written (one body, native types,
+/// one name). Its annotated signature is declared once more as a twin template, which the checker
+/// reads at each call to type the result and which is dropped before lowering like every
+/// template. See [`crate::generics::DOC_TWIN_SUFFIX`].
+pub fn doc_twin_name(written: &str) -> String {
+    format!("{written}{}", super::DOC_TWIN_SUFFIX)
+}
+
+/// Whether `name` is the hidden twin of a PHPDoc method template.
+pub fn is_doc_twin(name: &str) -> bool {
+    name.ends_with(super::DOC_TWIN_SUFFIX)
 }
 
 /// The key a template is found by: the class and the method, both normalized.
@@ -60,7 +115,7 @@ pub fn template_key(class: &str, method: &str) -> (String, String) {
 /// is instantiated: `Box<int>` gets `map<U>` from `Box<T>`, and only then can a call on a
 /// `Box<int>` find it.
 pub fn collect(program: &Program) -> HashMap<(String, String), MethodTemplate> {
-    let mut templates = HashMap::new();
+    let mut templates = HashMap::default();
     collect_into(program, &mut templates);
     templates
 }
@@ -113,6 +168,15 @@ fn collect_declared(
                     .collect(),
                 variadic_type: method.variadic_type.clone(),
                 return_type: method.return_type.clone(),
+                span: method.span,
+                proof: if is_doc_twin(&method.name) {
+                    DocProof::from_twin_body(
+                        &method.body,
+                        &method.params.iter().map(|(name, _, _, _)| name.clone()).collect::<Vec<_>>(),
+                    )
+                } else {
+                    DocProof::None
+                },
             },
         );
     }
@@ -147,9 +211,18 @@ pub fn instantiate(
     if requested.is_empty() {
         return Ok((program, 0));
     }
-    let mut names: HashMap<(String, Span), String> = HashMap::new();
+    let mut names: HashMap<(String, Span), String> = HashMap::default();
     for (site, selected) in &requested.sites {
         if selected.len() > 1 {
+            // A PHPDoc template is tolerant: when its all-`mixed` instantiation is among the
+            // candidates, that one is the erased reading php itself runs, correct for every
+            // argument the other candidates were bound from (Symfony's
+            // `DeepCloner::deepClone()`, reached as `deepClone<ChildDefinition>` and
+            // `deepClone<mixed>`). Written generic syntax keeps the refusal below.
+            if let Some(erased) = doc_template_erased_candidate(templates, selected) {
+                names.insert(site.clone(), erased);
+                continue;
+            }
             // Same position, same enclosing name, two different methods. Renaming it to either
             // one compiles a program that calls the wrong method at one of the two places it
             // appears, and nothing afterwards could notice — the AST would name a method that
@@ -179,6 +252,10 @@ pub fn instantiate(
         let instantiated = instantiated_name(&template.declared_method, bindings);
         if attach(&mut program, class_key, &template.declared_method, &instantiated, bindings) {
             added += 1;
+            super::stats::record_method_instance(
+                !template.type_params.is_empty()
+                    && template.type_params.iter().all(|param| param.from_docblock),
+            );
         }
     }
 
@@ -190,6 +267,29 @@ pub fn instantiate(
         crate::magic_constants::walker::walk_program(program, &mut pass),
         added,
     ))
+}
+
+/// The all-`mixed` instantiation of a PHPDoc method template, when a site selected it among others.
+fn doc_template_erased_candidate(
+    templates: &HashMap<(String, String), MethodTemplate>,
+    selected: &BTreeSet<String>,
+) -> Option<String> {
+    let mixed = TypeExpr::Named(crate::names::Name::unqualified("mixed"));
+    templates
+        .values()
+        .filter(|template| {
+            !template.type_params.is_empty()
+                && template.type_params.iter().all(|param| param.from_docblock)
+        })
+        .map(|template| {
+            let bindings: Bindings = template
+                .type_params
+                .iter()
+                .map(|param| (param.name.clone(), mixed.clone()))
+                .collect();
+            instantiated_name(&template.declared_method, &bindings)
+        })
+        .find(|erased| selected.contains(erased))
 }
 
 /// Adds one instantiated method to its class, and reports whether it was new.
@@ -252,7 +352,7 @@ fn attach(
 /// checker from treating the result as a template again.
 fn substitute(mut method: ClassMethod, instantiated: &str, bindings: &Bindings) -> ClassMethod {
     method.name = instantiated.to_string();
-    let erased = super::docblock_params_read_as_mixed(&method.type_params, bindings);
+    let erased = super::docblock_params_read_bare(&method.type_params, bindings);
     method.type_params = Vec::new();
     for (_, declared, _, _) in method.params.iter_mut() {
         if let Some(ty) = declared.as_mut() {

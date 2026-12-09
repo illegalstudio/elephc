@@ -6,6 +6,9 @@
 //!
 //! Key details:
 //! - Static and computed receivers retain the same interpreter write forms.
+//! - A reference bind picks its statement family from the target's storage shape.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use elephc_chopper::syntax::parser::ast::{Expr, RuntimeWrite};
 
@@ -17,56 +20,193 @@ use crate::{
 use super::{Scope, lower_bin_op, lower_expression};
 
 /// Lowers a source mutation without applying native assignment rewrites.
-pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) -> Option<EvalStmt> {
+pub(super) fn lower_write(
+    scope: &Scope<'_>,
+    target: Expr,
+    write: RuntimeWrite,
+    statements: &mut Vec<EvalStmt>,
+) -> Option<()> {
     let target = lower_expression(scope, target)?;
-    match write {
+    let stmt = match write {
+        RuntimeWrite::NullCoalesce(default) => EvalStmt::Expr(EvalExpr::NullCoalesceAssign {
+            target: Box::new(target),
+            default: Box::new(lower_expression(scope, default)?),
+        }),
         RuntimeWrite::Assign { op, value } => {
             let op = match op {
                 Some(op) => Some(lower_bin_op(op)?),
                 None => None,
             };
             let value = lower_expression(scope, value)?;
-            if let EvalExpr::ArrayGet { array, index } = &target {
-                if let (EvalExpr::LoadVar(name), None) = (array.as_ref(), op) {
-                    return Some(EvalStmt::ArraySetVar { name: name.clone(), index: *index.clone(), value });
+            match target {
+                // Elements of `$GLOBALS` are global variables: only the expression path writes
+                // through to them (a `DimensionWrite` would write a local array).
+                target if is_globals_rooted(&target) && !matches!(&target, EvalExpr::ArrayGet { array, .. } if matches!(**array, EvalExpr::LoadVar(_)) && op.is_none()) => {
+                    EvalStmt::Expr(match op {
+                        None => EvalExpr::Assign { target: Box::new(target), value: Box::new(value) },
+                        Some(op) => EvalExpr::CompoundAssign { target: Box::new(target), op, value: Box::new(value) },
+                    })
                 }
+                EvalExpr::DynamicVar(_) => EvalStmt::Expr(match op {
+                    None => EvalExpr::Assign { target: Box::new(target), value: Box::new(value) },
+                    Some(op) => EvalExpr::CompoundAssign { target: Box::new(target), op, value: Box::new(value) },
+                }),
+                EvalExpr::ArrayGet { array, index } if op.is_none() && matches!(*array, EvalExpr::LoadVar(_)) => {
+                    let EvalExpr::LoadVar(name) = *array else { unreachable!() };
+                    EvalStmt::ArraySetVar { name, index: *index, value }
+                }
+                EvalExpr::ArrayAppendSlot { target: base } => match op {
+                    None => EvalStmt::Expr(EvalExpr::ArrayAppendAssign { target: base, value: Box::new(value) }),
+                    Some(_) => return None,
+                },
+                target => property_assignment_stmt(target, op, value).ok()?,
             }
-            property_assignment_stmt(target, op, value).ok()
         }
         RuntimeWrite::Append(value) => {
             let value = lower_expression(scope, value)?;
             match target {
-                EvalExpr::LoadVar(name) => Some(EvalStmt::ArrayAppendVar { name, value }),
-                _ => property_array_append_stmt(target, value).ok(),
+                target if is_globals_rooted(&target) => {
+                    EvalStmt::Expr(EvalExpr::ArrayAppendAssign { target: Box::new(target), value: Box::new(value) })
+                }
+                EvalExpr::LoadVar(name) => EvalStmt::ArrayAppendVar { name, value },
+                _ => property_array_append_stmt(target, value).ok()?,
             }
         }
-        RuntimeWrite::BindReference(source) => property_reference_bind_stmt(target, source).ok(),
-        RuntimeWrite::IncDec { increment, .. } => property_inc_dec_stmt(target, increment).ok(),
+        RuntimeWrite::BindReference(source) => {
+            let source = lower_expression(scope, source)?;
+            return reference_bind_statements(target, source, statements);
+        }
+        RuntimeWrite::IncDec { increment, .. } => match property_inc_dec_stmt(target.clone(), increment) {
+            Ok(stmt) => stmt,
+            // An element or any other lvalue updates in place like a compound assignment.
+            Err(_) => EvalStmt::Expr(inc_dec_update(target, increment)),
+        },
+    };
+    statements.push(stmt);
+    Some(())
+}
+
+/// Returns whether an element chain is rooted in `$GLOBALS`.
+fn is_globals_rooted(expr: &EvalExpr) -> bool {
+    let mut root = expr;
+    while let EvalExpr::ArrayGet { array, .. } = root {
+        root = array;
+    }
+    !std::ptr::eq(root, expr) && matches!(root, EvalExpr::LoadVar(name) if name == "GLOBALS")
+}
+
+/// `++`/`--` on an lvalue with no dedicated statement: a compound update by one.
+fn inc_dec_update(target: EvalExpr, increment: bool) -> EvalExpr {
+    EvalExpr::CompoundAssign {
+        target: Box::new(target),
+        op: if increment { EvalBinOp::Add } else { EvalBinOp::Sub },
+        value: Box::new(EvalExpr::Const(EvalConst::Int(1))),
     }
 }
 
-/// Converts a property mutation that yields the old or updated value.
+/// Returns a scope name for one hidden reference binding.
+///
+/// The leading NUL byte cannot appear in a PHP variable name, so the binding stays invisible to
+/// user code, like the property aliases the interpreter keeps out of the visible scope.
+fn next_reference_binding_name() -> String {
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    format!("\0elephc_reference_source:{}", COUNTER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Lowers one `TARGET = &SOURCE` into the statement family that binds it.
+///
+/// Each target family has its own statement because each resolves its source differently: an
+/// element writes through `ArrayReferenceBind`, a plain name aliases symmetrically through
+/// `ReferenceAssign`, and a property identifies its source by scope NAME, so a source that is not
+/// already a name is bound to a hidden one first.
+fn reference_bind_statements(target: EvalExpr, source: EvalExpr, statements: &mut Vec<EvalStmt>) -> Option<()> {
+    match target {
+        EvalExpr::ArrayAppendSlot { target } => {
+            statements.push(EvalStmt::ArrayAppendReferenceBind { target: *target, source });
+        }
+        target @ EvalExpr::ArrayGet { .. } => {
+            statements.push(EvalStmt::Expr(EvalExpr::ReferenceBind {
+                target: Box::new(target),
+                source: Box::new(source),
+            }));
+        }
+        EvalExpr::LoadVar(name) => statements.push(match source {
+            EvalExpr::LoadVar(source) => EvalStmt::ReferenceAssign { target: name, source },
+            source => EvalStmt::VarReferenceBind { target: name, source },
+        }),
+        target => {
+            let source = match source {
+                EvalExpr::LoadVar(name) => name,
+                source => {
+                    let alias = next_reference_binding_name();
+                    statements.push(EvalStmt::VarReferenceBind { target: alias.clone(), source });
+                    alias
+                }
+            };
+            let hidden = source.starts_with('\0').then(|| source.clone());
+            statements.push(property_reference_bind_stmt(target, source).ok()?);
+            // The hidden name only carried the source to the bind; dropping it releases its
+            // reference like php's temporary instead of keeping the value alive to scope end.
+            statements.extend(hidden.map(|name| EvalStmt::UnsetVar { name }));
+        }
+    }
+    Some(())
+}
+
+/// Lowers a write used where a value is wanted, as in `return $this->rules[] = $r;`.
 pub(super) fn lower_write_expression(
     scope: &Scope<'_>,
     target: Expr,
     write: RuntimeWrite,
 ) -> Option<EvalExpr> {
-    let (object, property, dynamic) = match lower_expression(scope, target)? {
-        EvalExpr::PropertyGet { object, property } => {
-            (object, Box::new(EvalExpr::Const(EvalConst::String(property))), false)
-        }
-        EvalExpr::DynamicPropertyGet { object, property } => (object, property, true),
-        _ => return None,
-    };
+    let target = lower_expression(scope, target)?;
+    let is_property = matches!(target, EvalExpr::PropertyGet { .. } | EvalExpr::DynamicPropertyGet { .. });
     Some(match write {
-        RuntimeWrite::Assign { op: Some(op), value } => EvalExpr::PropertyCompoundAssign {
-            object, property, dynamic, op: lower_bin_op(op)?,
+        RuntimeWrite::NullCoalesce(default) => EvalExpr::NullCoalesceAssign {
+            target: Box::new(target),
+            default: Box::new(lower_expression(scope, default)?),
+        },
+        RuntimeWrite::Assign { op: None, value } => {
+            let value = Box::new(lower_expression(scope, value)?);
+            match target {
+                EvalExpr::ArrayAppendSlot { target } => EvalExpr::ArrayAppendAssign { target, value },
+                target => EvalExpr::Assign { target: Box::new(target), value },
+            }
+        }
+        RuntimeWrite::Assign { op: Some(op), value } => {
+            let (op, value) = (lower_bin_op(op)?, Box::new(lower_expression(scope, value)?));
+            match target {
+                EvalExpr::PropertyGet { object, property } => EvalExpr::PropertyCompoundAssign {
+                    object, property: Box::new(EvalExpr::Const(EvalConst::String(property))), dynamic: false, op, value,
+                },
+                EvalExpr::DynamicPropertyGet { object, property } => EvalExpr::PropertyCompoundAssign {
+                    object, property, dynamic: true, op, value,
+                },
+                EvalExpr::ArrayAppendSlot { .. } => return None,
+                target => EvalExpr::CompoundAssign { target: Box::new(target), op, value },
+            }
+        }
+        RuntimeWrite::Append(value) => EvalExpr::ArrayAppendAssign {
+            target: Box::new(target),
             value: Box::new(lower_expression(scope, value)?),
         },
-        RuntimeWrite::IncDec { increment, prefix } => EvalExpr::PropertyIncDec {
-            object, property, dynamic, increment, prefix,
+        RuntimeWrite::IncDec { increment, prefix } => match target {
+            EvalExpr::PropertyGet { object, property } => EvalExpr::PropertyIncDec {
+                object, property: Box::new(EvalExpr::Const(EvalConst::String(property))), dynamic: false, increment, prefix,
+            },
+            EvalExpr::DynamicPropertyGet { object, property } => EvalExpr::PropertyIncDec {
+                object, property, dynamic: true, increment, prefix,
+            },
+            EvalExpr::ArrayAppendSlot { .. } => return None,
+            target if prefix => inc_dec_update(target, increment),
+            target => EvalExpr::PostfixIncDec { target: Box::new(target), increment },
         },
-        _ => return None,
+        // `TARGET = &SOURCE` as a value: the bound value as a copy, not a second alias.
+        RuntimeWrite::BindReference(source) if !matches!(target, EvalExpr::ArrayAppendSlot { .. }) => {
+            let _ = is_property;
+            EvalExpr::ReferenceBind { target: Box::new(target), source: Box::new(lower_expression(scope, source)?) }
+        }
+        RuntimeWrite::BindReference(_) => return None,
     })
 }
 

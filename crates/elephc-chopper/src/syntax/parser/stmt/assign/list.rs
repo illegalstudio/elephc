@@ -11,7 +11,9 @@
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
-use crate::syntax::parser::ast::{Expr, ExprKind, Stmt};
+use crate::syntax::parser::ast::{
+    Expr, ExprKind, RuntimeDestructureSlot, RuntimeDestructureTarget, RuntimeExpr, Stmt,
+};
 use crate::syntax::parser::expr::{parse_assignment_value_expr, parse_expr};
 use crate::syntax::span::Span;
 
@@ -20,6 +22,130 @@ use super::super::{expect_semicolon, expect_token};
 mod lower;
 
 use lower::lower_list_unpack;
+
+/// Parses a destructuring pattern that is immediately followed by `=` in expression position.
+///
+/// Returns `None` for ordinary array literals and `list(...)`-shaped calls so the Pratt parser
+/// can keep handling them normally. Once an assignment token follows the matching delimiter,
+/// the pattern is validated with the same parser used by statement and `foreach` destructuring.
+pub(crate) fn try_parse_destructuring_assignment_expression_pattern(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    span: Span,
+) -> Result<Option<ListPattern>, CompileError> {
+    let (open_pos, open, close) = match tokens.get(*pos).map(|(token, _)| token) {
+        Some(Token::LBracket) => (*pos, Token::LBracket, Token::RBracket),
+        Some(Token::Identifier(name))
+            if name.eq_ignore_ascii_case("list")
+                && matches!(
+                    tokens.get(*pos + 1).map(|(token, _)| token),
+                    Some(Token::LParen)
+                ) => (*pos + 1, Token::LParen, Token::RParen),
+        _ => return Ok(None),
+    };
+    let Some(close_pos) = find_matching_delimiter(tokens, open_pos, &open, &close) else {
+        return Ok(None);
+    };
+    if !matches!(
+        tokens.get(close_pos + 1).map(|(token, _)| token),
+        Some(Token::Assign)
+    ) {
+        return Ok(None);
+    }
+
+    let pattern = if open == Token::LBracket {
+        parse_bracket_list_pattern(tokens, pos, span)?
+    } else {
+        parse_list_construct_pattern(tokens, pos, span)?
+    };
+    *pos += 1; // consume the `=` proven to follow the matching pattern delimiter
+    Ok(Some(pattern))
+}
+
+/// Lowers a validated destructuring assignment used as an expression.
+///
+/// PHP evaluates the RHS once, assigns its elements to the pattern, and yields that original RHS
+/// as the expression result. A reserved temporary anchors the RHS; the ordinary list lowerer then
+/// performs the assignments from that temporary before the enclosing assignment-expression node
+/// reloads it as the result.
+pub(crate) fn lower_destructuring_assignment_expression(
+    pattern: ListPattern,
+    value: Expr,
+    span: Span,
+) -> Expr {
+    if let Some(destructure) = runtime_destructure(&pattern, &value, span) {
+        return destructure;
+    }
+    let result_name = crate::syntax::names::generated_local_name(&format!(
+        "__elephc_list_expr_{}_{}",
+        span.line, span.col
+    ));
+    let result = Expr::new(ExprKind::Variable(result_name.clone()), span);
+    let prelude = vec![
+        Stmt::new(
+            crate::syntax::parser::ast::StmtKind::Assign {
+                name: result_name,
+                value,
+            },
+            span,
+        ),
+        lower_list_unpack(pattern, result.clone(), span),
+    ];
+    Expr::new(
+        ExprKind::Assignment {
+            target: Box::new(result.clone()),
+            value: Box::new(result),
+            result_target: None,
+            prelude,
+            conditional_value_temp: None,
+        },
+        span,
+    )
+}
+
+/// Keeps a destructuring pattern as written for the runtime, where PHP's own evaluation order and
+/// lvalue kinds apply instead of the compiler's temporaries.
+///
+/// A by-reference slot has no runtime form yet, so a pattern holding one keeps the compile lowering.
+pub(super) fn runtime_destructure(pattern: &ListPattern, value: &Expr, span: Span) -> Option<Expr> {
+    if !crate::syntax::parser::runtime_fragment() || validation_only() || pattern_has_by_ref(pattern) {
+        return None;
+    }
+    Some(Expr::new(
+        ExprKind::Runtime(Box::new(RuntimeExpr::Destructure {
+            pattern: runtime_slots(pattern, span),
+            value: value.clone(),
+        })),
+        span,
+    ))
+}
+
+/// Tells whether any slot of the pattern, at any depth, binds by reference.
+fn pattern_has_by_ref(pattern: &ListPattern) -> bool {
+    pattern.entries.iter().any(|entry| match entry {
+        ListEntry::Skip => false,
+        ListEntry::Target { target: ListTarget::Ref(_), .. } => true,
+        ListEntry::Target { target: ListTarget::Nested(nested), .. } => pattern_has_by_ref(nested),
+        ListEntry::Target { .. } => false,
+    })
+}
+
+/// Converts the validated pattern to its runtime slots.
+fn runtime_slots(pattern: &ListPattern, span: Span) -> Vec<Option<RuntimeDestructureSlot>> {
+    pattern.entries.iter().map(|entry| match entry {
+        ListEntry::Skip => None,
+        ListEntry::Target { key, target } => Some(RuntimeDestructureSlot {
+            key: key.clone(),
+            target: match target {
+                ListTarget::Expr(expr) => RuntimeDestructureTarget::Lvalue(expr.clone()),
+                ListTarget::Append(base) => RuntimeDestructureTarget::Lvalue(Expr::new(
+                    ExprKind::Runtime(Box::new(RuntimeExpr::AppendSlot(base.clone()))), span)),
+                ListTarget::Nested(nested) => RuntimeDestructureTarget::Nested(runtime_slots(nested, span)),
+                ListTarget::Ref(_) => unreachable!("a by-reference pattern keeps the compile lowering"),
+            },
+        }),
+    }).collect()
+}
 
 /// Parses a `list([]) = $x;` destructuring assignment statement.
 /// Consumes the opening `[`, parses the bracket-enclosed pattern, expects `=`, parses the
@@ -111,7 +237,7 @@ pub fn starts_destructuring_pattern(
 
 /// Represents a list destructuring pattern with ordered entries.
 #[derive(Debug, Clone)]
-struct ListPattern {
+pub(crate) struct ListPattern {
     entries: Vec<ListEntry>,
 }
 
@@ -125,10 +251,13 @@ enum ListEntry {
     },
 }
 
-/// The target of a list pattern entry: a plain expression, an append target (`$x[]`), or a nested list.
+/// The target of a list pattern entry: a plain expression, a by-reference variable (`&$x`), an
+/// append target (`$x[]`), or a nested list.
 #[derive(Debug, Clone)]
 enum ListTarget {
     Expr(Expr),
+    /// `[$a, &$b] = $arr`: the variable becomes a reference to the source element.
+    Ref(String),
     Append(Expr),
     Nested(ListPattern),
 }
@@ -267,6 +396,17 @@ fn parse_list_target_from_slice(
 ) -> Result<ListTarget, CompileError> {
     if tokens.is_empty() {
         return Err(CompileError::new(span, "Expected target in list unpacking"));
+    }
+
+    if tokens[0].0 == Token::Ampersand {
+        let expr = parse_expr_from_slice(&tokens[1..], span)?;
+        return match expr.kind {
+            ExprKind::Variable(name) => Ok(ListTarget::Ref(name)),
+            _ => Err(CompileError::new(
+                span,
+                "Only a variable can be a by-reference list destructuring target",
+            )),
+        };
     }
 
     // Spread elements and arbitrary expressions are grammar-valid list entries; PHP
@@ -452,12 +592,9 @@ fn is_list_destructuring_target(expr: &Expr) -> bool {
         ExprKind::Variable(_)
         | ExprKind::PropertyAccess { .. }
         | ExprKind::StaticPropertyAccess { .. } => true,
-        ExprKind::ArrayAccess { array, .. } => matches!(
-            &array.kind,
-            ExprKind::Variable(_)
-                | ExprKind::PropertyAccess { .. }
-                | ExprKind::StaticPropertyAccess { .. }
-        ),
+        // Any depth, as php allows: Doctrine's `DoctrineDataCollector` destructures into
+        // `$query['params'][$j]`.
+        ExprKind::ArrayAccess { array, .. } => is_append_target_base(array),
         _ => false,
     }
 }
@@ -465,12 +602,13 @@ fn is_list_destructuring_target(expr: &Expr) -> bool {
 /// Returns `true` if the expression is a valid base for an append target (`$x[] = ...`).
 /// Must be a variable, property access, or static property access.
 fn is_append_target_base(expr: &Expr) -> bool {
-    matches!(
-        &expr.kind,
+    match &expr.kind {
         ExprKind::Variable(_)
-            | ExprKind::PropertyAccess { .. }
-            | ExprKind::StaticPropertyAccess { .. }
-    )
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::ArrayAccess { array, .. } => is_append_target_base(array),
+        _ => false,
+    }
 }
 
 /// Maps bracket and parenthesis open tokens to their textual label for error messages.

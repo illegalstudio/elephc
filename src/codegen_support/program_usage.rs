@@ -12,5 +12,4 @@ mod required_classes;
 
 pub(super) use required_classes::{
     collect_required_class_names, collect_required_class_names_in_stmts,
-    program_has_dynamic_instanceof,
 };

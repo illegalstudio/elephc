@@ -9,7 +9,7 @@
 //! - Path operands are already evaluated by EIR and are materialized into the
 //!   string result registers expected by the shared runtime helpers.
 
-use crate::codegen::{abi, callable_descriptor, emit_box_current_value_as_mixed, NULL_SENTINEL};
+use crate::codegen::{abi, emit_box_current_value_as_mixed, NULL_SENTINEL};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
@@ -107,6 +107,7 @@ pub(crate) use stream_context::{
     lower_stream_wrapper_register, lower_stream_wrapper_unregister, lower_stream_wrapper_restore, lower_stream_context_create,
     lower_stream_context_get_default, lower_stream_context_set_default, lower_stream_context_set_option, lower_stream_context_set_params,
     lower_stream_context_get_options, lower_stream_context_get_params, lower_stream_get_contents,
+    note_stream_context, with_active_context,
 };
 pub(crate) use stream_copy_queries::{
     lower_stream_copy_to_stream, lower_stream_get_line, lower_stream_get_meta_data, lower_stream_get_wrappers,
@@ -145,6 +146,7 @@ pub(crate) use host_directory_process::{
     lower_gethostbyaddr, lower_getprotobyname, lower_getprotobynumber, lower_getservbyname,
     lower_getservbyport, lower_opendir, lower_readdir, lower_closedir,
     lower_rewinddir, lower_popen, lower_pclose, lower_fsockopen,
+    lower_elephc_stream_fd, lower_elephc_fd_to_stream,
     lower_file, lower_realpath, lower_realpath_cache_get, lower_realpath_cache_size,
 };
 pub(crate) use phar_write::{

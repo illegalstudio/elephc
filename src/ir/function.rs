@@ -12,6 +12,7 @@
 //! - `inlined_scopes` keeps the PHP class scope of instructions spliced in from a method body.
 
 use crate::ir::block::{BasicBlock, BlockId};
+use crate::ir::guarded::GuardedVec;
 use crate::ir::instr::{Immediate, InstId, Instruction, Op};
 use crate::ir::types::IrType;
 use crate::ir::value::{Value, ValueId};
@@ -65,10 +66,10 @@ pub struct Function {
     pub params: Vec<FunctionParam>,
     pub return_type: IrType,
     pub return_php_type: PhpType,
-    pub locals: Vec<LocalSlot>,
-    pub blocks: Vec<BasicBlock>,
-    pub values: Vec<Value>,
-    pub instructions: Vec<Instruction>,
+    pub locals: GuardedVec<LocalSlot>,
+    pub blocks: GuardedVec<BasicBlock>,
+    pub values: GuardedVec<Value>,
+    pub instructions: GuardedVec<Instruction>,
     pub entry: BlockId,
     pub source_signature: Option<String>,
     pub signature: Option<FunctionSig>,
@@ -80,6 +81,7 @@ pub struct Function {
     pub lexical_class: Option<String>,
     /// Normalized expression evaluated by this native callable-default helper, if any.
     pub callable_default: Option<crate::parser::ast::Expr>,
+    pub generator_source: Option<GeneratorSource>,
     pub flags: FunctionFlags,
     /// PHP-visible label of a closure (`{closure:<context>:<line>}`), when it differs from `name`.
     ///
@@ -95,7 +97,7 @@ pub struct Function {
     /// sweeps `HiddenTemp` too, so the exclusion was a no-op and the host released a reference
     /// it did not own. A read-only `array` parameter called in a loop therefore died with
     /// `heap debug detected bad refcount` under `-O`, while `-O0` was clean.
-    pub no_epilogue_cleanup_slots: std::collections::HashSet<LocalSlotId>,
+    pub no_epilogue_cleanup_slots: crate::fast_hash::FastSet<LocalSlotId>,
     /// PHP lexical class scope of instructions the inliner spliced in from a method body.
     ///
     /// Property name resolution, visibility checks and the callable invocation scope all read
@@ -106,7 +108,80 @@ pub struct Function {
     /// `lexical_class` through `FunctionContext::lexical_class`. Instruction ids are stable
     /// (passes neutralize or relocate instructions rather than renumbering them), and passes
     /// that copy a body into another function carry the entries along.
-    pub inlined_scopes: std::collections::HashMap<InstId, String>,
+    pub inlined_scopes: crate::fast_hash::FastMap<InstId, String>,
+    /// By-value parameter slots whose address this body hands to a by-reference parameter.
+    ///
+    /// The callee can overwrite the slot through that reference and releases what it replaces,
+    /// but a by-value parameter holds a +0 borrow of the caller's argument. The frame must
+    /// therefore own its parameter (retain it in the prologue) exactly as it would for a slot an
+    /// ordinary `StoreLocal` overwrites; no EIR store names the slot, so the lowering records it.
+    pub by_ref_argument_param_slots: crate::fast_hash::FastSet<LocalSlotId>,
+    /// Where a closure literal sits, for php's `{closure:SCOPE:LINE}` name and its reflected
+    /// line range. `None` for every non-closure body and for synthesized closures.
+    pub closure_origin: Option<ClosureOrigin>,
+    /// What other functions' code generation asks about this body, answered while it is live.
+    pub callee_facts: CalleeFacts,
+}
+
+/// Answers about one function's body that its CALLERS' code generation reads.
+///
+/// A caller is emitted before or after its callee and the callee's body may already be released
+/// by then, so each question is answered once, up front (`codegen::block_emit`), and kept here;
+/// a [`Function::shell`] carries it. `None` means "not computed": the live body is scanned
+/// instead, and a released body panics.
+#[derive(Debug, Clone, Default)]
+pub struct CalleeFacts {
+    /// Per parameter: whether a Mixed parameter is only loaded for a boolean conversion.
+    pub truthiness_only_params: Option<Vec<bool>>,
+    /// Whether every returning path hands back an owned string (a descriptor invoker can then
+    /// skip its copy).
+    pub returns_owned_string: Option<bool>,
+    /// A closure body that can run without throwing, warning or mutating state (`array_filter`
+    /// over a raw integer predicate).
+    pub pure_predicate_body: Option<bool>,
+    /// A closure body that cannot mutate state, warn or output (`array_reduce` over integers).
+    pub safe_reducer_body: Option<bool>,
+    /// A constructor: per count of leading parameters, whether it forwards them unchanged to
+    /// `parent::__construct()` as its first action (the reflection-subclass check).
+    pub constructor_forwards: Option<Vec<bool>>,
+}
+
+/// Source position of a closure literal: the body that declared it and its line range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureOrigin {
+    /// EIR name of the enclosing body (`"main"`, a function, `"Class::method"`, or another
+    /// closure's `__eir_closure_*` name).
+    pub owner: String,
+    /// The literal's span: its start and end lines, and the source file identity.
+    pub span: crate::span::Span,
+}
+
+/// Rebuilds `vec` with exact capacity whenever it carries any spare room.
+///
+/// The optimizer's appends leave about a tenth of every instruction table unused, under the
+/// eighth that [`tighten`] ignores; after the last pass that room is dead weight.
+fn tighten_exact<T>(vec: &mut Vec<T>) {
+    if vec.capacity() == vec.len() {
+        return;
+    }
+    let mut exact = Vec::with_capacity(vec.len());
+    exact.append(vec);
+    *vec = exact;
+}
+
+/// Rebuilds `vec` with exact capacity when it carries noticeable spare room.
+///
+/// `Vec::shrink_to_fit` is not enough under mimalloc: its `realloc` keeps the block whenever the
+/// new size is at least half the old one, which is the usual case after doubling growth, so the
+/// spare capacity stays resident. Copying into an exact allocation hands the old block back.
+fn tighten<T>(vec: &mut Vec<T>) {
+    let spare = vec.capacity() - vec.len();
+    if spare == 0 || spare <= vec.len() / 8 {
+        return;
+    }
+    let mut exact = Vec::with_capacity(vec.len());
+    exact.append(vec);
+    *vec = exact;
 }
 
 impl Function {
@@ -121,8 +196,13 @@ impl Function {
     }
 
     /// Counts instruction and terminator value uses without counting definitions.
-    pub(crate) fn value_use_counts(&self) -> std::collections::HashMap<ValueId, usize> {
-        let mut counts = std::collections::HashMap::new();
+    ///
+    /// Keyed with `FxHasher`: passes and codegen recount every body several times, and SipHash
+    /// on these dense integer keys showed in every window of the Symfony build profile.
+    pub(crate) fn value_use_counts(&self) -> ValueUseCounts {
+        #[cfg(test)]
+        VALUE_USE_COUNTINGS.with(|count| count.set(count.get() + 1));
+        let mut counts = ValueUseCounts::default();
         for inst in &self.instructions {
             for &operand in &inst.operands {
                 *counts.entry(operand).or_insert(0) += 1;
@@ -138,6 +218,40 @@ impl Function {
         counts
     }
 
+    /// Releases the spare capacity the builder's doubling growth left in the function tables.
+    ///
+    /// A finished body never grows again except through passes that append, and those reallocate
+    /// on their own. Lowering a Symfony Demo leaves 55 bytes of unused `Vec<Instruction>` capacity
+    /// per instruction (1.2 GB) and a third of the value table (0.3 GB); content and ids are
+    /// untouched, so the output is byte-identical.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        tighten(&mut self.instructions);
+        tighten(&mut self.values);
+        tighten(&mut self.locals);
+        tighten(&mut self.blocks);
+        for block in &mut self.blocks {
+            tighten(&mut block.params);
+            tighten(&mut block.instructions);
+        }
+    }
+
+    /// Releases every byte of spare capacity in the function tables (see [`tighten_exact`]).
+    ///
+    /// For the end of the optimizer, when nothing grows the tables again. Returns the spare
+    /// instruction slots it gave back, the counter the regression test holds still.
+    pub(crate) fn shrink_to_fit_exact(&mut self) -> usize {
+        let spare = self.instructions.capacity() - self.instructions.len();
+        tighten_exact(&mut self.instructions);
+        tighten_exact(&mut self.values);
+        tighten_exact(&mut self.locals);
+        tighten_exact(&mut self.blocks);
+        for block in &mut self.blocks {
+            tighten_exact(&mut block.params);
+            tighten_exact(&mut block.instructions);
+        }
+        spare
+    }
+
     /// Creates an empty function with no blocks or locals.
     pub fn new(name: String, return_type: IrType, return_php_type: PhpType) -> Self {
         Self {
@@ -147,10 +261,10 @@ impl Function {
             params: Vec::new(),
             return_type,
             return_php_type,
-            locals: Vec::new(),
-            blocks: Vec::new(),
-            values: Vec::new(),
-            instructions: Vec::new(),
+            locals: GuardedVec::default(),
+            blocks: GuardedVec::default(),
+            values: GuardedVec::default(),
+            instructions: GuardedVec::default(),
             entry: BlockId::from_raw(0),
             source_signature: None,
             signature: None,
@@ -159,10 +273,14 @@ impl Function {
             lexical_class: None,
             callable_default: None,
             source_defaults: Vec::new(),
+            generator_source: None,
             flags: FunctionFlags::default(),
             display_name: None,
-            no_epilogue_cleanup_slots: std::collections::HashSet::new(),
-            inlined_scopes: std::collections::HashMap::new(),
+            no_epilogue_cleanup_slots: crate::fast_hash::FastSet::default(),
+            inlined_scopes: crate::fast_hash::FastMap::default(),
+            by_ref_argument_param_slots: crate::fast_hash::FastSet::default(),
+            closure_origin: None,
+            callee_facts: CalleeFacts::default(),
         }
     }
 
@@ -240,6 +358,9 @@ impl Function {
     /// frame using the same storage for `func_get_args()` is an intentional conservative match: it
     /// costs an inactive reader slot but cannot change PHP behavior.
     pub(crate) fn keeps_backtrace_argument_snapshot(&self) -> bool {
+        if self.is_builtin_throwable_constructor() {
+            return false;
+        }
         self.params.iter().any(|param| {
             matches!(
                 param.name.as_str(),
@@ -255,6 +376,63 @@ impl Function {
                     | Some(crate::func_args::SNAPSHOT_VALUE_LOCAL)
             )
         })
+    }
+
+    /// Whether this body is the builtin `Exception::__construct` or `Error::__construct`.
+    ///
+    /// Their hidden argument collector only reports the call's own argument count to the
+    /// constructor prologue (so `new E` keeps a redeclared `$message` default and a fourth argument
+    /// raises `ArgumentCountError`). It is never read by `func_get_args()` or a backtrace, so it must
+    /// not count as an argument snapshot or an observer of the physical call chain, which would turn
+    /// off tail-call rebinding and force backtrace activations in every program.
+    pub(crate) fn is_builtin_throwable_constructor(&self) -> bool {
+        self.flags.is_method && matches!(self.name.as_str(), "Exception::__construct" | "Error::__construct")
+    }
+
+    /// This function without its body: every field that describes it (name, parameters, signature,
+    /// flags, attributes) is copied, while the instruction, block, value and local tables are
+    /// stripped, so reading one panics instead of answering from an empty body.
+    pub(crate) fn shell(&self) -> Function {
+        Function {
+            id: self.id,
+            name: self.name.clone(),
+            source_name: self.source_name.clone(),
+            params: self.params.clone(),
+            return_type: self.return_type.clone(),
+            return_php_type: self.return_php_type.clone(),
+            locals: GuardedVec::stripped(),
+            blocks: GuardedVec::stripped(),
+            values: GuardedVec::stripped(),
+            instructions: GuardedVec::stripped(),
+            entry: self.entry,
+            source_signature: self.source_signature.clone(),
+            signature: self.signature.clone(),
+            source_defaults: self.source_defaults.clone(),
+            attribute_names: self.attribute_names.clone(),
+            attribute_args: self.attribute_args.clone(),
+            lexical_class: self.lexical_class.clone(),
+            callable_default: self.callable_default.clone(),
+            generator_source: self.generator_source.clone(),
+            flags: self.flags.clone(),
+            display_name: self.display_name.clone(),
+            no_epilogue_cleanup_slots: Default::default(),
+            inlined_scopes: Default::default(),
+            by_ref_argument_param_slots: Default::default(),
+            closure_origin: self.closure_origin.clone(),
+            callee_facts: self.callee_facts.clone(),
+        }
+    }
+
+    /// Whether this function is a shell (its body was moved out or released).
+    #[cfg(test)]
+    pub(crate) fn is_shell(&self) -> bool {
+        self.instructions.is_stripped()
+    }
+
+    /// Moves the whole function (body included) out, leaving a [`Self::shell`] in its place.
+    pub(crate) fn take_body(&mut self) -> Function {
+        let shell = self.shell();
+        std::mem::replace(self, shell)
     }
 
     /// Assigns the module-local function identifier.
@@ -323,6 +501,9 @@ pub struct FunctionFlags {
     pub is_callback_wrapper: bool,
     pub is_runtime_callable_invoker: bool,
     pub is_static: bool,
+    /// `true` for a closure whose enclosing scope has no `$this` (declared in a static method or
+    /// inside a static closure) or that is itself `static`: a trace names its call type `::`.
+    pub closure_without_this: bool,
     /// `true` when the function/closure returns by reference (`function &f()` / `fn &()`).
     pub by_ref_return: bool,
     /// The source declared PHP's standalone `null` return type. Its EIR body storage is Mixed
@@ -336,4 +517,83 @@ pub struct FunctionFlags {
     pub is_native_reference_validator: bool,
     /// Eager generator guard borrows arguments before the constructor captures their bindings.
     pub is_eager_parameter_validator: bool,
+}
+
+/// Source metadata retained for generator functions during the Phase 04 EIR backend bridge.
+#[derive(Debug, Clone)]
+pub struct GeneratorSource {
+    pub body: Vec<crate::parser::ast::Stmt>,
+    pub visible_param_count: usize,
+}
+
+/// Use count per value, as `Function::value_use_counts` returns it.
+pub(crate) type ValueUseCounts = crate::fast_hash::FastMap<ValueId, usize>;
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whole-body use countings (`Function::value_use_counts`) on this test thread.
+    pub(crate) static VALUE_USE_COUNTINGS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tighten_tests {
+    use super::*;
+
+    /// A vector with noticeable spare room is rebuilt exactly; one that is nearly full is left alone.
+    #[test]
+    fn tighten_releases_spare_capacity_only_when_it_is_noticeable() {
+        let mut roomy: Vec<u32> = Vec::with_capacity(1000);
+        roomy.extend(0..600);
+        tighten(&mut roomy);
+        assert_eq!(roomy.capacity(), roomy.len());
+        assert_eq!(roomy[599], 599);
+
+        let mut snug: Vec<u32> = Vec::with_capacity(104);
+        snug.extend(0..100);
+        let before = snug.as_ptr();
+        tighten(&mut snug);
+        assert_eq!(snug.as_ptr(), before, "a few spare slots are not worth a copy");
+    }
+
+    /// A finished function reports no spare capacity in its big tables after `shrink_to_fit`.
+    #[test]
+    fn shrink_to_fit_leaves_no_spare_capacity_in_the_function_tables() {
+        let mut function = Function::new("f".to_string(), IrType::Void, PhpType::Void);
+        function.instructions.reserve(4096);
+        function.values.reserve(4096);
+        function.shrink_to_fit();
+        assert_eq!(function.instructions.capacity(), 0);
+        assert_eq!(function.values.capacity(), 0);
+    }
+
+    /// A counter, not a size: the exact shrink after the optimizer releases a spare tenth that
+    /// `tighten` ignores, in every table of every function of the module, and reports the spare
+    /// instruction slots it gave back (none the second time).
+    #[test]
+    fn shrink_bodies_releases_the_spare_room_tighten_ignores() {
+        use crate::codegen::platform::Target;
+        let mut module = crate::ir::Module::new(Target::parse("macos-aarch64").unwrap());
+        // Built twice: a clone would not keep the spare capacity.
+        let roomy = || {
+            let mut function = Function::new("f".to_string(), IrType::Void, PhpType::Void);
+            function.values.reserve_exact(1000);
+            function.instructions.reserve_exact(1000);
+            function
+        };
+        module.functions.push(roomy());
+        module.class_methods.push(roomy());
+        // Spare instructions: at least 1000 slots in each of the two bodies.
+        let expected = released_expected(&module);
+        assert!(expected >= 2000);
+        assert_eq!(module.shrink_bodies(), expected);
+        assert_eq!(module.functions[0].instructions.capacity(), module.functions[0].instructions.len());
+        assert_eq!(module.class_methods[0].values.capacity(), module.class_methods[0].values.len());
+        assert_eq!(module.shrink_bodies(), 0, "nothing left to give back");
+    }
+
+    /// The spare instruction slots the module's two fixture bodies hold right now.
+    fn released_expected(module: &crate::ir::Module) -> usize {
+        let spare = |function: &Function| function.instructions.capacity() - function.instructions.len();
+        spare(&module.functions[0]) + spare(&module.class_methods[0])
+    }
 }

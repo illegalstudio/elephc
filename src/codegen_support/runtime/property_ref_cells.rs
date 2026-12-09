@@ -137,13 +137,23 @@ fn emit_property_store_guard(emitter: &mut Emitter) {
 
 /// Emits the reference-assignment type guard for AArch64.
 fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
+    // -- weak entry: php's coercive typing mode --
+    emitter.instruction("mov x2, #0");                                          // the site is not under strict_types
+    emitter.instruction("b __rt_prop_ref_guard_body");                          // share the guard body with the strict entry
+    // -- strict entry: the assignment site declares strict_types=1 --
+    emitter.label_global("__rt_prop_ref_store_guard_strict");
+    emitter.instruction("mov x2, #1");                                          // the site is under strict_types
+    emitter.instruction("b __rt_prop_ref_guard_body");                          // share the guard body with the weak entry
+    // The body is its own global atom: a local label would be dead-stripped away from the entries.
+    emitter.label_global("__rt_prop_ref_guard_body");
     // -- validate that the reference target is a live typed-property cell --
     emitter.instruction("sub sp, sp, #96");                                     // reserve target, source, unbox and message slots
     emitter.instruction("stp x29, x30, [sp, #80]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #80");                                    // establish the guard frame
     emitter.instruction("stp x0, x1, [sp, #0]");                                // keep the cell address and boxed source
+    emitter.instruction("str x2, [sp, #64]");                                   // keep the site's strict_types flag
     abi::emit_call_label(emitter, "__rt_gc_candidate_live");                   // validate allocator-owned cell identity
-    emitter.instruction("cbz x0, __rt_property_reference_store_guard_done");    // stack-backed references need no property guard
+    emitter.instruction("cbz x0, __rt_property_reference_static_lookup");       // a stack or static-slot address: probe the typed-static guard table
     emitter.instruction("ldrb w10, [x0, #-8]");                                 // inspect the live allocation kind
     emitter.instruction(&format!("cmp w10, #{REFERENCE_CELL_HEAP_KIND}"));      // is this an owned reference cell?
     emitter.instruction("b.ne __rt_property_reference_store_guard_done");       // ordinary heap allocations have no typed-property metadata
@@ -151,12 +161,16 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, "x11", PROPERTY_REFERENCE_CELL_FLAG); // materialize the property marker
     emitter.instruction("tst x10, x11");                                        // does this cell carry a typed-property guard?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // ordinary local references keep their fast path
+    emitter.label("__rt_property_reference_guard_have_cell");
     emitter.instruction("str x0, [sp, #16]");                                   // keep the validated property cell
     // -- unbox the source value into a runtime tag and payload words --
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed source value
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                         // expose the source runtime tag and payload
     emitter.instruction("stp x0, x1, [sp, #24]");                               // keep the source tag and low payload word
     emitter.instruction("str x2, [sp, #40]");                                   // keep the source high payload word for string lengths
+    // -- strict_types sites accept only the exact type (and int widening to float) --
+    emitter.instruction("ldr x9, [sp, #64]");                                   // reload the site's strict_types flag
+    emitter.instruction("cbnz x9, __rt_property_reference_guard_strict");       // judge the source without weak coercion
     // -- dispatch on the property's declared type --
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
     emitter.instruction(&format!("ldr x10, [x9, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // load the declared-type acceptance code
@@ -173,6 +187,40 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_ARRAY}"));       // is the property declared array?
     emitter.instruction("b.eq __rt_property_reference_guard_array");            // accept array payloads
     emitter.instruction("b __rt_property_reference_store_guard_done");          // unknown selector keeps prior semantics
+
+    emitter.label("__rt_property_reference_guard_strict");
+    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
+    emitter.instruction(&format!("ldr x10, [x9, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // load the declared-type acceptance code
+    emitter.instruction("ldr x11, [sp, #24]");                                  // reload the source tag
+    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_FALSE}"));       // is the property declared false?
+    emitter.instruction("b.eq __rt_property_reference_guard_false");            // the false literal contract is already exact
+    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_ARRAY}"));       // is the property declared array?
+    emitter.instruction("b.eq __rt_property_reference_guard_array");            // the array contract is already exact
+    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_INT}"));         // is the property declared int?
+    emitter.instruction("b.eq __rt_property_reference_strict_int");             // only an int satisfies it
+    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_FLOAT}"));       // is the property declared float?
+    emitter.instruction("b.eq __rt_property_reference_strict_float");           // floats and ints satisfy it
+    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_STRING}"));      // is the property declared string?
+    emitter.instruction("b.eq __rt_property_reference_strict_string");          // only a string satisfies it
+    emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_BOOL}"));        // is the property declared bool?
+    emitter.instruction("b.eq __rt_property_reference_strict_bool");            // only a bool satisfies it
+    emitter.instruction("b __rt_property_reference_store_guard_done");          // unknown selector keeps prior semantics
+    emitter.label("__rt_property_reference_strict_int");
+    emitter.instruction("cbz x11, __rt_property_reference_store_guard_done");   // an int satisfies an int property
+    emitter.instruction("b __rt_property_reference_guard_reject");              // anything else is a TypeError under strict_types
+    emitter.label("__rt_property_reference_strict_float");
+    emitter.instruction("cbz x11, __rt_property_reference_store_guard_done");   // the one widening strict_types allows: int to float
+    emitter.instruction("cmp x11, #2");                                         // is the source a float?
+    emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // floats satisfy float properties
+    emitter.instruction("b __rt_property_reference_guard_reject");              // anything else is a TypeError under strict_types
+    emitter.label("__rt_property_reference_strict_string");
+    emitter.instruction("cmp x11, #1");                                         // is the source a string?
+    emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // strings satisfy string properties
+    emitter.instruction("b __rt_property_reference_guard_reject");              // anything else is a TypeError under strict_types
+    emitter.label("__rt_property_reference_strict_bool");
+    emitter.instruction("cmp x11, #3");                                         // is the source a bool?
+    emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // bools satisfy bool properties
+    emitter.instruction("b __rt_property_reference_guard_reject");              // anything else is a TypeError under strict_types
 
     emitter.label("__rt_property_reference_guard_int");
     // -- int properties accept ints, bools, and numeric strings --
@@ -280,6 +328,24 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the caller frame and return address
     emitter.instruction("add sp, sp, #96");                                     // release the guard frame
     abi::emit_return(emitter);
+    // -- find the typed-static guard entry whose slot address is the reference target --
+    emitter.label("__rt_property_reference_static_lookup");
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the reference target address
+    abi::emit_symbol_address(emitter, "x10", "_typed_static_guards");           // locate the registered guard table header
+    emitter.instruction("ldr x11, [x10, #8]");                                  // load the number of registered entries
+    emitter.instruction("ldr x10, [x10]");                                      // load the first entry address
+    emitter.instruction("cbz x11, __rt_property_reference_store_guard_done");   // no registered static guards in this program
+    emitter.label("__rt_property_reference_static_lookup_loop");
+    emitter.instruction("ldr x12, [x10]");                                      // load the entry's slot address
+    emitter.instruction("cmp x12, x9");                                         // is this the aliased static slot?
+    emitter.instruction("b.eq __rt_property_reference_static_lookup_found");    // use its guard metadata like a typed cell's
+    emitter.instruction("add x10, x10, #48");                                   // advance to the next 48-byte entry
+    emitter.instruction("subs x11, x11, #1");                                   // count the entry off
+    emitter.instruction("b.ne __rt_property_reference_static_lookup_loop");     // keep scanning
+    emitter.instruction("b __rt_property_reference_store_guard_done");          // an unregistered address carries no guard
+    emitter.label("__rt_property_reference_static_lookup_found");
+    emitter.instruction("mov x0, x10");                                         // the entry mirrors a typed cell's metadata offsets
+    emitter.instruction("b __rt_property_reference_guard_have_cell");           // continue with the shared acceptance dispatch
 }
 
 /// Materializes the rejected source's PHP type name row for the AArch64 guard.
@@ -342,21 +408,32 @@ fn emit_name_row_aarch64(emitter: &mut Emitter, label: &str, symbol: &str, len: 
 
 /// Emits the reference-assignment type guard for x86_64.
 fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
+    // -- weak entry: php's coercive typing mode --
+    emitter.instruction("xor edx, edx");                                        // the site is not under strict_types
+    emitter.instruction("jmp __rt_prop_ref_guard_body");                        // share the guard body with the strict entry
+    // -- strict entry: the assignment site declares strict_types=1 --
+    emitter.label_global("__rt_prop_ref_store_guard_strict");
+    emitter.instruction("mov edx, 1");                                          // the site is under strict_types
+    emitter.instruction("jmp __rt_prop_ref_guard_body");                        // share the guard body with the weak entry
+    // The body is its own global atom: a local label would be dead-stripped away from the entries.
+    emitter.label_global("__rt_prop_ref_guard_body");
     // -- validate that the reference target is a live typed-property cell --
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the guard frame
     emitter.instruction("sub rsp, 96");                                         // reserve target, source, unbox and message slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // keep the cell address
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // keep the boxed source
+    emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // keep the site's strict_types flag
     emitter.instruction("mov rax, rdi");                                        // validate the candidate cell address
     abi::emit_call_label(emitter, "__rt_gc_candidate_live");                   // require exact allocator-owned identity
     emitter.instruction("test rax, rax");                                       // did the address name a live allocation?
-    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // stack-backed references need no property guard
+    emitter.instruction("je __rt_property_reference_static_lookup_x");          // a stack or static-slot address: probe the typed-static guard table
     emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // is this an owned reference cell?
     emitter.instruction("jne __rt_property_reference_store_guard_done_x");      // ordinary allocations have no typed-property metadata
     abi::emit_load_int_immediate(emitter, "r10", PROPERTY_REFERENCE_CELL_FLAG); // materialize the property marker
     emitter.instruction("test QWORD PTR [rax - 8], r10");                       // does this cell carry a typed-property guard?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // ordinary local references keep their fast path
+    emitter.label("__rt_property_reference_guard_have_cell_x");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the validated property cell
     // -- unbox the source value into a runtime tag and payload words --
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed source value
@@ -364,6 +441,9 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the source tag
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // keep the source low payload word
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // keep the source high payload word for string lengths
+    // -- strict_types sites accept only the exact type (and int widening to float) --
+    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // is the site under strict_types?
+    emitter.instruction("jne __rt_property_reference_guard_strict_x");          // judge the source without weak coercion
     // -- dispatch on the property's declared type --
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
     emitter.instruction(&format!("mov r10, QWORD PTR [r9 + {PROPERTY_REFERENCE_TYPE_CODE}]")); // load the declared-type acceptance code
@@ -380,6 +460,42 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_ARRAY}"));        // is the property declared array?
     emitter.instruction("je __rt_property_reference_guard_array_x");            // accept array payloads
     emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // unknown selector keeps prior semantics
+
+    emitter.label("__rt_property_reference_guard_strict_x");
+    emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
+    emitter.instruction(&format!("mov r10, QWORD PTR [r9 + {PROPERTY_REFERENCE_TYPE_CODE}]")); // load the declared-type acceptance code
+    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the source tag
+    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_FALSE}"));        // is the property declared false?
+    emitter.instruction("je __rt_property_reference_guard_false_x");            // the false literal contract is already exact
+    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_ARRAY}"));        // is the property declared array?
+    emitter.instruction("je __rt_property_reference_guard_array_x");            // the array contract is already exact
+    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_INT}"));          // is the property declared int?
+    emitter.instruction("je __rt_property_reference_strict_int_x");             // only an int satisfies it
+    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_FLOAT}"));        // is the property declared float?
+    emitter.instruction("je __rt_property_reference_strict_float_x");           // floats and ints satisfy it
+    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_STRING}"));       // is the property declared string?
+    emitter.instruction("je __rt_property_reference_strict_string_x");          // only a string satisfies it
+    emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_BOOL}"));         // is the property declared bool?
+    emitter.instruction("je __rt_property_reference_strict_bool_x");            // only a bool satisfies it
+    emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // unknown selector keeps prior semantics
+    emitter.label("__rt_property_reference_strict_int_x");
+    emitter.instruction("test r11, r11");                                       // is the source an int?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // an int satisfies an int property
+    emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // anything else is a TypeError under strict_types
+    emitter.label("__rt_property_reference_strict_float_x");
+    emitter.instruction("test r11, r11");                                       // is the source an int?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // the one widening strict_types allows: int to float
+    emitter.instruction("cmp r11, 2");                                          // is the source a float?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // floats satisfy float properties
+    emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // anything else is a TypeError under strict_types
+    emitter.label("__rt_property_reference_strict_string_x");
+    emitter.instruction("cmp r11, 1");                                          // is the source a string?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // strings satisfy string properties
+    emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // anything else is a TypeError under strict_types
+    emitter.label("__rt_property_reference_strict_bool_x");
+    emitter.instruction("cmp r11, 3");                                          // is the source a bool?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // bools satisfy bool properties
+    emitter.instruction("jmp __rt_property_reference_guard_reject_x");          // anything else is a TypeError under strict_types
 
     emitter.label("__rt_property_reference_guard_int_x");
     // -- int properties accept ints, bools, and numeric strings --
@@ -490,6 +606,24 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsp, rbp");                                        // release the guard frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     abi::emit_return(emitter);
+    // -- find the typed-static guard entry whose slot address is the reference target --
+    emitter.label("__rt_property_reference_static_lookup_x");
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the reference target address
+    abi::emit_symbol_address(emitter, "r10", "_typed_static_guards");           // locate the registered guard table header
+    emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // load the number of registered entries
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the first entry address
+    emitter.instruction("test r11, r11");                                       // does this program register static guards?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // no registered static guards in this program
+    emitter.label("__rt_property_reference_static_lookup_loop_x");
+    emitter.instruction("cmp QWORD PTR [r10], r9");                             // is this the aliased static slot?
+    emitter.instruction("je __rt_property_reference_static_lookup_found_x");    // use its guard metadata like a typed cell's
+    emitter.instruction("add r10, 48");                                         // advance to the next 48-byte entry
+    emitter.instruction("sub r11, 1");                                          // count the entry off
+    emitter.instruction("jne __rt_property_reference_static_lookup_loop_x");    // keep scanning
+    emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // an unregistered address carries no guard
+    emitter.label("__rt_property_reference_static_lookup_found_x");
+    emitter.instruction("mov rax, r10");                                        // the entry mirrors a typed cell's metadata offsets
+    emitter.instruction("jmp __rt_property_reference_guard_have_cell_x");       // continue with the shared acceptance dispatch
 }
 
 /// Materializes the rejected source's PHP type name row for the x86_64 guard.

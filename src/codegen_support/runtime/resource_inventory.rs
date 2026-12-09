@@ -16,7 +16,7 @@ use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::RuntimeFeatures;
 
-/// Synthetic payload reserved for PHP's implicit default stream context, resource id 4.
+/// Synthetic payload reserved for PHP's implicit default stream context, resource id bound at its first use (`_default_context_id`).
 pub(crate) const DEFAULT_CONTEXT_PAYLOAD: i64 = (1_i64 << 62) - 1;
 
 /// Number of payload bytes in one append-only resource inventory node.
@@ -148,8 +148,9 @@ fn emit_reset_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.label("__rt_resource_inventory_reset_done");
     abi::emit_store_zero_to_symbol(emitter, "_resource_inventory_head", 0);
     abi::emit_store_zero_to_symbol(emitter, "_resource_inventory_tail", 0);
-    abi::emit_load_int_immediate(emitter, "x9", 5);
+    abi::emit_load_int_immediate(emitter, "x9", 4);
     abi::emit_store_reg_to_symbol(emitter, "x9", "_resource_id_next", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_default_context_id", 0);
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore caller frame state
     emitter.instruction("add sp, sp, #32");                                     // release reset storage
     emitter.instruction("ret");                                                 // return with an empty inventory
@@ -165,7 +166,7 @@ fn emit_register_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish the inventory registration frame
     emitter.instruction("stp x0, x1, [sp, #0]");                                // save PHP id and native payload
     emitter.instruction("str x2, [sp, #16]");                                   // save the resource subtype
-    emitter.instruction("cmp x0, #4");                                          // standard streams and the implicit context are synthesized
+    emitter.instruction("cmp x0, #3");                                          // the standard streams are synthesized
     emitter.instruction("b.le __rt_resource_inventory_register_standard");      // synthesized entries need no canonical inventory cell
     abi::emit_symbol_address(emitter, "x9", "_resource_inventory_head");
     emitter.instruction("ldr x10, [x9]");                                       // load the first recorded incarnation
@@ -291,6 +292,49 @@ fn emit_type_selector_aarch64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("ret");                                                 // return selector in x0
 }
 
+/// Inserts the still-pending default context into the result: php lists resources in id order, so
+/// the walk places it before the first node whose id is greater (`before_node`), or at the end.
+fn emit_flush_default_context_aarch64(emitter: &mut Emitter, tag: &str, before_node: bool) {
+    let skip = format!("__rt_get_resources_flush_skip_{tag}");
+    emitter.instruction("ldr x10, [sp, #24]");                                  // the default context's id while it is pending
+    emitter.instruction(&format!("cbz x10, {skip}"));                           // nothing pending
+    if before_node {
+        emitter.instruction("ldr x9, [sp, #16]");                               // current node
+        emitter.instruction("ldr x11, [x9, #8]");                               // the node's id
+        emitter.instruction("cmp x11, x10");                                    // has the walk passed the default context's id?
+        emitter.instruction(&format!("b.lo {skip}"));                           // not yet
+    }
+    emitter.instruction("str xzr, [sp, #24]");                                  // flushed exactly once
+    emitter.instruction("ldr x0, [sp, #8]");                                    // destination hash
+    emitter.instruction("mov x1, x10");                                         // the id the default context was bound to
+    abi::emit_load_int_immediate(emitter, "x2", DEFAULT_CONTEXT_PAYLOAD);
+    emitter.instruction("mov x3, #10");                                         // subtype 10 = stream-context
+    abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
+    emitter.instruction("str x0, [sp, #8]");                                    // save the possibly-grown hash
+    emitter.label(&skip);
+}
+
+/// x86_64 twin of `emit_flush_default_context_aarch64` (pending id in `[rbp - 32]`).
+fn emit_flush_default_context_x86_64(emitter: &mut Emitter, tag: &str, before_node: bool) {
+    let skip = format!("__rt_get_resources_flush_skip_{tag}_x86");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // the default context's id while it is pending
+    emitter.instruction("test r10, r10");                                       // anything pending?
+    emitter.instruction(&format!("jz {skip}"));                                 // nothing pending
+    if before_node {
+        emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // current node
+        emitter.instruction("cmp QWORD PTR [r11 + 8], r10");                    // has the walk passed the default context's id?
+        emitter.instruction(&format!("jb {skip}"));                             // not yet
+    }
+    emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // flushed exactly once
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // destination hash
+    emitter.instruction("mov rdi, r10");                                        // the id the default context was bound to
+    abi::emit_load_int_immediate(emitter, "rsi", DEFAULT_CONTEXT_PAYLOAD);
+    emitter.instruction("mov rdx, 10");                                         // subtype 10 = stream-context
+    abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the possibly-grown hash
+    emitter.label(&skip);
+}
+
 /// Materializes PHP's integer-keyed resource inventory on AArch64.
 fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.blank();
@@ -323,21 +367,17 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     }
 
     emitter.label("__rt_get_resources_context");
-    abi::emit_symbol_address(emitter, "x9", "_resource_inventory_head");
-    emitter.instruction("ldr x9, [x9]");                                        // any user resource implies PHP's default context exists
-    emitter.instruction("cbz x9, __rt_get_resources_nodes");                    // startup-only inventories contain no context id 4
+    abi::emit_symbol_address(emitter, "x9", "_default_context_id");
+    emitter.instruction("ldr x9, [x9]");                                        // the id PHP bound its default context to at first use, 0 while unbound
+    emitter.instruction("str xzr, [sp, #24]");                                  // nothing pending unless the filter admits the default context
+    emitter.instruction("cbz x9, __rt_get_resources_nodes");                    // an unbound default context is not listed
     emitter.instruction("ldr x10, [sp, #0]");                                   // inspect requested resource type
     emitter.instruction("cmn x10, #1");                                         // all types include the default context
-    emitter.instruction("b.eq __rt_get_resources_add_context");                 // add it before user resources to preserve PHP order
+    emitter.instruction("b.eq __rt_get_resources_add_context");                 // keep it pending until the walk reaches its id
     emitter.instruction("cmp x10, #1");                                         // selector 1 names stream-context
     emitter.instruction("b.ne __rt_get_resources_nodes");                       // other filters skip the context
     emitter.label("__rt_get_resources_add_context");
-    emitter.instruction("ldr x0, [sp, #8]");                                    // destination hash
-    emitter.instruction("mov x1, #4");                                          // PHP reserves resource id 4 for the default context
-    abi::emit_load_int_immediate(emitter, "x2", DEFAULT_CONTEXT_PAYLOAD);
-    emitter.instruction("mov x3, #10");                                         // subtype 10 = stream-context
-    abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
-    emitter.instruction("str x0, [sp, #8]");                                    // save the possibly-grown hash
+    emitter.instruction("str x9, [sp, #24]");                                   // php lists resources in id order: the walk inserts it in place
 
     emitter.label("__rt_get_resources_nodes");
     abi::emit_symbol_address(emitter, "x9", "_resource_inventory_head");
@@ -375,7 +415,9 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x11, x10");                                        // otherwise require an exact type match
     emitter.instruction("b.ne __rt_get_resources_next");                        // skip nonmatching resources
     emitter.label("__rt_get_resources_insert_node");
-    emitter.instruction("ldr x0, [x9, #40]");                                   // retain the shared cell for the new hash owner
+    emit_flush_default_context_aarch64(emitter, "node", true);
+    emitter.instruction("ldr x9, [sp, #16]");                                   // restore current node after the optional flush
+    emitter.instruction("ldr x0, [x9, #40]");                                 // retain the shared cell for the new hash owner
     abi::emit_call_label(emitter, "__rt_incref");
     emitter.instruction("ldr x9, [sp, #16]");                                   // restore current node after retention
     emitter.instruction("ldr x0, [sp, #8]");                                    // destination hash
@@ -393,6 +435,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_get_resources_loop");                           // continue enumeration
 
     emitter.label("__rt_get_resources_done");
+    emit_flush_default_context_aarch64(emitter, "done", false);
     emitter.instruction("ldr x0, [sp, #8]");                                    // return the final hash pointer
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore caller frame state
     emitter.instruction("add sp, sp, #64");                                     // release enumeration storage
@@ -471,8 +514,9 @@ fn emit_reset_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.label("__rt_resource_inventory_reset_done_x86");
     abi::emit_store_zero_to_symbol(emitter, "_resource_inventory_head", 0);
     abi::emit_store_zero_to_symbol(emitter, "_resource_inventory_tail", 0);
-    abi::emit_load_int_immediate(emitter, "r10", 5);
+    abi::emit_load_int_immediate(emitter, "r10", 4);
     abi::emit_store_reg_to_symbol(emitter, "r10", "_resource_id_next", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_default_context_id", 0);
     emitter.instruction("leave");                                               // release reset storage and restore rbp
     emitter.instruction("ret");                                                 // return with an empty inventory
 }
@@ -488,7 +532,7 @@ fn emit_register_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save PHP id
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save native payload
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save resource subtype
-    emitter.instruction("cmp rdi, 4");                                          // ids 1 through 4 are synthesized
+    emitter.instruction("cmp rdi, 3");                                          // ids 1 through 3 (the standard streams) are synthesized
     emitter.instruction("jle __rt_resource_inventory_register_standard_x86");   // synthesized entries need no canonical inventory cell
     abi::emit_symbol_address(emitter, "r10", "_resource_inventory_head");
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load first node
@@ -655,22 +699,18 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     }
 
     emitter.label("__rt_get_resources_context_x86");
-    abi::emit_symbol_address(emitter, "r10", "_resource_inventory_head");
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // any user resource implies default context id 4
-    emitter.instruction("test r10, r10");                                       // is the inventory still startup-only?
-    emitter.instruction("jz __rt_get_resources_nodes_x86");                     // no context before a user resource exists
+    abi::emit_symbol_address(emitter, "r10", "_default_context_id");
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // the id PHP bound its default context to at first use, 0 while unbound
+    emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // nothing pending unless the filter admits the default context
+    emitter.instruction("test r10, r10");                                       // is the default context bound?
+    emitter.instruction("jz __rt_get_resources_nodes_x86");                     // an unbound default context is not listed
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload selector
     emitter.instruction("cmp r11, -1");                                         // all types include context
-    emitter.instruction("je __rt_get_resources_add_context_x86");               // insert it before user resources
+    emitter.instruction("je __rt_get_resources_add_context_x86");               // keep it pending until the walk reaches its id
     emitter.instruction("cmp r11, 1");                                          // selector 1 = stream-context
     emitter.instruction("jne __rt_get_resources_nodes_x86");                    // other filters skip context
     emitter.label("__rt_get_resources_add_context_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // destination hash
-    emitter.instruction("mov rdi, 4");                                          // reserved default-context id
-    abi::emit_load_int_immediate(emitter, "rsi", DEFAULT_CONTEXT_PAYLOAD);
-    emitter.instruction("mov rdx, 10");                                         // subtype 10 = stream-context
-    abi::emit_call_label(emitter, "__rt_resource_inventory_insert");
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save possibly-grown hash
+    emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // php lists resources in id order: the walk inserts it in place
 
     emitter.label("__rt_get_resources_nodes_x86");
     abi::emit_symbol_address(emitter, "r10", "_resource_inventory_head");
@@ -709,6 +749,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, r11");                                        // otherwise require exact type match
     emitter.instruction("jne __rt_get_resources_next_x86");                     // skip nonmatching resource
     emitter.label("__rt_get_resources_insert_node_x86");
+    emit_flush_default_context_x86_64(emitter, "node", true);
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // restore current node
     emitter.instruction("mov rax, QWORD PTR [r10 + 40]");                       // retain the shared cell for the new hash owner
     abi::emit_call_label(emitter, "__rt_incref");
@@ -728,6 +769,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_get_resources_loop_x86");                     // continue enumeration
 
     emitter.label("__rt_get_resources_done_x86");
+    emit_flush_default_context_x86_64(emitter, "done", false);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return final hash pointer
     emitter.instruction("add rsp, 32");                                         // release enumeration spills
     emitter.instruction("pop rbp");                                             // restore caller frame pointer

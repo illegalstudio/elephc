@@ -13,12 +13,26 @@ use super::*;
 pub(super) fn lower_property_init_thunks(
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
 ) {
     let mut classes = check_result.classes.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
+    let private_thunk_classes =
+        crate::types::private_property_init_thunk_classes(check_result.classes.iter());
     for (class_name, class_info) in classes {
+        // Lowered for every owner, reflection classes included: the data table only points at
+        // one when the owner's own thunk survives, so an unused private thunk is never read.
+        if private_thunk_classes.contains(&class_name.trim_start_matches('\\').to_ascii_lowercase()) {
+            function::lower_private_property_init_thunk(
+                class_name,
+                class_info,
+                module,
+                check_result,
+                constants,
+                fiber_return_sigs,
+            );
+        }
         if crate::ir_lower::reflection::canonical_builtin_reflection_class_name(class_name).is_some() {
             continue;
         }
@@ -34,7 +48,9 @@ pub(super) fn lower_property_init_thunks(
 }
 
 /// Returns deterministic sorted keys for metadata placeholder tables.
-pub(super) fn sorted_keys<T>(map: &std::collections::HashMap<String, T>) -> Vec<String> {
+pub(super) fn sorted_keys<T, S: std::hash::BuildHasher>(
+    map: &std::collections::HashMap<String, T, S>,
+) -> Vec<String> {
     let mut keys = map.keys().cloned().collect::<Vec<_>>();
     keys.sort();
     keys
@@ -43,13 +59,13 @@ pub(super) fn sorted_keys<T>(map: &std::collections::HashMap<String, T>) -> Vec<
 /// Collects PHP-visible class and enum names in the order `get_declared_classes()` must expose.
 pub(super) fn collect_declared_class_names(
     program: &Program,
-    classes: &HashMap<String, ClassInfo>,
+    classes: &crate::fast_hash::FastMap<String, ClassInfo>,
 ) -> Vec<String> {
     let mut user_names = Vec::new();
     collect_program_declared_names(
         program,
         classes,
-        &mut HashSet::new(),
+        &mut HashSet::default(),
         &mut user_names,
         |stmt| match &stmt.kind {
             StmtKind::ClassDecl { name, .. } | StmtKind::EnumDecl { name, .. } => {
@@ -70,7 +86,7 @@ pub(super) fn collect_declared_interface_names(
     collect_program_declared_names(
         program,
         interfaces,
-        &mut HashSet::new(),
+        &mut HashSet::default(),
         &mut user_names,
         |stmt| match &stmt.kind {
             StmtKind::InterfaceDecl { name, .. } => Some(name.as_str()),
@@ -97,7 +113,7 @@ pub(super) fn collect_declared_trait_names(program: &Program) -> Vec<String> {
 
 /// Collects source line metadata for user-declared traits, keyed by trait name.
 pub(super) fn collect_declared_trait_source_lines(program: &Program) -> HashMap<String, u32> {
-    let mut lines = HashMap::new();
+    let mut lines = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl { name, .. } => {
@@ -112,9 +128,54 @@ pub(super) fn collect_declared_trait_source_lines(program: &Program) -> HashMap<
     lines
 }
 
+/// Collects source line ranges for user-declared functions, keyed by canonical function name.
+///
+/// A function declared under a condition or loaded from an include is hoisted under a private
+/// variant symbol and keeps its public name only on its `FunctionVariantGroup`. The group's name
+/// takes the lines of its first variant, so a reflector looking the function up by the name the
+/// program spells finds a user-defined function instead of reporting an internal one.
+pub(super) fn collect_declared_function_source_lines(
+    program: &Program,
+) -> HashMap<String, (u32, u32)> {
+    let mut lines = HashMap::default();
+    let mut groups = Vec::new();
+    collect_function_lines_and_groups(program, &mut lines, &mut groups);
+    for (name, first_variant) in groups {
+        if let Some(range) = lines.get(&first_variant).copied() {
+            lines.entry(name).or_insert(range);
+        }
+    }
+    lines
+}
+
+/// Fills `lines` with every hoisted function declaration and `groups` with each variant group's
+/// public name paired with its first variant symbol.
+fn collect_function_lines_and_groups(
+    program: &Program,
+    lines: &mut HashMap<String, (u32, u32)>,
+    groups: &mut Vec<(String, String)>,
+) {
+    for stmt in program {
+        match &stmt.kind {
+            StmtKind::FunctionDecl { name, .. } => {
+                lines.insert(name.clone(), (stmt.span.line, stmt.span.end_line));
+            }
+            StmtKind::FunctionVariantGroup { name, variants } => {
+                if let Some(first) = variants.first() {
+                    groups.push((name.clone(), first.clone()));
+                }
+            }
+            StmtKind::NamespaceBlock { body, .. } | StmtKind::Synthetic(body) => {
+                collect_function_lines_and_groups(body, lines, groups);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Collects direct trait-to-trait use declarations keyed by declaring trait name.
 pub(super) fn collect_declared_trait_uses(program: &Program) -> HashMap<String, Vec<String>> {
-    let mut uses = HashMap::new();
+    let mut uses = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -139,8 +200,12 @@ pub(super) fn collect_declared_trait_uses(program: &Program) -> HashMap<String, 
 }
 
 /// Collects direct PHP method names declared by each trait in source order.
+///
+/// The declared spelling is kept: PHP matches a trait method case-insensitively but reports it
+/// from `ReflectionMethod::getName()` exactly as it was written, and every consumer of this list
+/// re-keys with `php_symbol_key` before it looks anything up.
 pub(super) fn collect_declared_trait_method_names(program: &Program) -> HashMap<String, Vec<String>> {
-    let mut methods = HashMap::new();
+    let mut methods = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -152,7 +217,7 @@ pub(super) fn collect_declared_trait_method_names(program: &Program) -> HashMap<
                     name.clone(),
                     trait_methods
                         .iter()
-                        .map(|method| php_symbol_key(&method.name))
+                        .map(|method| method.name.clone())
                         .collect(),
                 );
             }
@@ -169,7 +234,7 @@ pub(super) fn collect_declared_trait_method_names(program: &Program) -> HashMap<
 pub(super) fn collect_declared_trait_methods(
     program: &Program,
 ) -> HashMap<String, HashMap<String, TraitMethodInfo>> {
-    let mut methods = HashMap::new();
+    let mut methods = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -218,7 +283,7 @@ pub(super) fn collect_declared_trait_methods(
 pub(super) fn collect_declared_trait_properties(
     program: &Program,
 ) -> HashMap<String, Vec<crate::parser::ast::ClassProperty>> {
-    let mut properties = HashMap::new();
+    let mut properties = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -242,7 +307,7 @@ pub(super) fn collect_declared_trait_properties(
 
 /// Collects direct PHP constant names declared by each trait in source order.
 pub(super) fn collect_declared_trait_constant_names(program: &Program) -> HashMap<String, Vec<String>> {
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -269,7 +334,7 @@ pub(super) fn collect_declared_trait_constant_names(program: &Program) -> HashMa
 
 /// Collects direct PHP constant expressions declared by each trait.
 pub(super) fn collect_declared_trait_constants(program: &Program) -> HashMap<String, HashMap<String, Expr>> {
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -298,7 +363,7 @@ pub(super) fn collect_declared_trait_constants(program: &Program) -> HashMap<Str
 pub(super) fn collect_declared_trait_constant_types(
     program: &Program,
 ) -> HashMap<String, HashMap<String, crate::parser::ast::TypeExpr>> {
-    let mut types = HashMap::new();
+    let mut types = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -332,7 +397,7 @@ pub(super) fn collect_declared_trait_constant_types(
 pub(super) fn collect_declared_trait_constant_visibilities(
     program: &Program,
 ) -> HashMap<String, HashMap<String, Visibility>> {
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -359,7 +424,7 @@ pub(super) fn collect_declared_trait_constant_visibilities(
 
 /// Collects direct PHP final constant names declared by each trait.
 pub(super) fn collect_declared_trait_final_constants(program: &Program) -> HashMap<String, HashSet<String>> {
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -386,9 +451,9 @@ pub(super) fn collect_declared_trait_final_constants(program: &Program) -> HashM
 }
 
 /// Recursively collects source-declared names that are present in checked metadata.
-pub(super) fn collect_program_declared_names<T>(
+pub(super) fn collect_program_declared_names<T, S: std::hash::BuildHasher>(
     program: &Program,
-    known: &HashMap<String, T>,
+    known: &std::collections::HashMap<String, T, S>,
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
     pick: impl Copy + Fn(&Stmt) -> Option<&str>,
@@ -433,13 +498,18 @@ pub(super) fn prepend_internal_names<'a>(
         .cloned()
         .collect();
     names.sort();
-    names.extend(user_names.iter().cloned());
+    names.extend(
+        user_names
+            .iter()
+            .filter(|name| !is_internal_synthetic_class_name(name))
+            .cloned(),
+    );
     names
 }
 
 /// Returns true for compiler-internal helper classes hidden from PHP introspection.
 pub(super) fn is_internal_synthetic_class_name(name: &str) -> bool {
-    crate::names::php_symbol_key(name).starts_with("__elephc")
+    crate::names::has_internal_elephc_prefix(name)
 }
 
 /// Converts a PHP type to EIR storage while preserving true void returns.
@@ -453,9 +523,9 @@ pub(super) fn value_or_void_ir_type(php_type: &PhpType) -> IrType {
 /// Retains trait origin by comparing composed declarations with the owner's direct source methods.
 /// This also handles aliases and nested trait uses without matching spans or method bodies.
 pub(super) fn collect_imported_trait_method_names(
-    program: &Program, classes: &HashMap<String, ClassInfo>,
+    program: &Program, classes: &crate::fast_hash::FastMap<String, ClassInfo>,
 ) -> HashMap<String, HashSet<String>> {
-    let mut imported = HashMap::new();
+    let mut imported = HashMap::default();
     for statement in program {
         match &statement.kind {
             StmtKind::ClassDecl { name, methods, .. } | StmtKind::EnumDecl { name, methods, .. } => {

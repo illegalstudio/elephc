@@ -94,7 +94,7 @@ fn query_engine(file: bool, open_basedir: Option<&str>) -> crate::synthetic_clas
 /// Public method dispatch remains overridable; procedural calls use the final engine helper.
 fn query_method(file: bool) -> crate::synthetic_class::MethodBuilder {
     let (name, parameter) = if file { ("file", "filename") } else { ("buffer", "string") };
-    let mut body = Vec::new();
+    let mut body = coerce_string_parameter(&format!("finfo::{name}"), parameter);
     if !file {
         body.push(buffer_context("finfo::buffer", 2));
     }
@@ -104,6 +104,8 @@ fn query_method(file: bool) -> crate::synthetic_class::MethodBuilder {
     body.push(s_return(e_method_call(e_this(), &format!("__elephc_{name}"), vec![
         e_str(&format!("finfo::{name}")), e_var(parameter), e_var("flags"), e_var("context"),
     ])));
+    // Declared `string` for reflection; the ABI slot is widened (`abi::widened_method_param`) so
+    // the weak coercion in the body runs instead of a compile-time refusal.
     method(name).param(parameter, TypeExpr::Str)
         .param_default("flags", TypeExpr::Int, e_int(0))
         .param_untyped_default("context", e_null()).returns(result_type())
@@ -354,6 +356,7 @@ pub(super) fn declarations(php_version: PhpVersion) -> Program {
             extern_fn("elephc_fileinfo_get_flags", "elephc_fileinfo").param("handle", CType::Int).returns(CType::Int).build(),
             extern_fn("elephc_runtime_stream_has_wrapper", "System").param("scheme", CType::Str).returns(CType::Int).build(),
             extern_fn("elephc_runtime_stream_reset_error", "System").build(),
+            extern_fn("elephc_runtime_stream_open_quiet", "System").param("quiet", CType::Int).build(),
             extern_fn("elephc_runtime_stream_error_code", "System").returns(CType::Int).build(),
             extern_fn("elephc_runtime_stream_tls_error", "System").returns(CType::Str).build(),
             extern_fn("elephc_fileinfo_network_error", "elephc_fileinfo").param("code", CType::Int).param("detail", CType::Str).returns(CType::Str).build(),
@@ -385,9 +388,11 @@ fn filename_check(null_bytes: bool) -> Stmt {
     } else {
         eq(e_var("filename"), e_str(""))
     };
+    // php-src reports the empty filename of the *method* against argument 2 (named `$flags`).
+    let method_argument = if null_bytes { "(): Argument #1 ($filename) " } else { "(): Argument #2 ($flags) " };
     let message = concat(concat(e_var("_function"), e_ternary(
         eq(e_var("_function"), e_str("finfo_file")),
-        e_str("(): Argument #2 ($filename) "), e_str("(): Argument #1 ($filename) "),
+        e_str("(): Argument #2 ($filename) "), e_str(method_argument),
     )), e_str(if null_bytes { "must not contain any null bytes" } else { "must not be empty" }));
     let error = s_throw(e_new_fq("ValueError", vec![message.clone()]));
     let error = if null_bytes {
@@ -712,6 +717,38 @@ fn coerce_magic_database(function: &str, variable: &str) -> Vec<Stmt> {
                 e_str(&message), concat(zend_type_name(e_var(variable)), e_str(" given")))])),
             ])),
     ], vec![], None)]
+}
+
+/// Coerces a `string` parameter the way PHP's weak-mode parser does: null is deprecated and
+/// becomes "", scalars and Stringable objects convert, anything else is a TypeError. The
+/// parameter is declared untyped so the coercion (and its diagnostics) run in this body.
+fn coerce_string_parameter(function: &str, variable: &str) -> Vec<Stmt> {
+    let stringable = Expr::new(
+        ExprKind::InstanceOf {
+            value: Box::new(e_var(variable)),
+            target: InstanceOfTarget::Name(Name::unqualified("Stringable")),
+        },
+        Span::dummy(),
+    );
+    let scalar_or_stringable = e_binop(
+        e_binop(e_call("is_int", vec![e_var(variable)]), BinOp::Or,
+            e_call("is_float", vec![e_var(variable)])),
+        BinOp::Or,
+        e_binop(e_call("is_bool", vec![e_var(variable)]), BinOp::Or, stringable),
+    );
+    let null_message = format!("{function}(): Passing null to parameter #1 (${variable}) of type string is deprecated");
+    let type_error = format!("{function}(): Argument #1 (${variable}) must be of type string, ");
+    let convert = s_if(scalar_or_stringable,
+        vec![s_assign(variable, e_cast(CastType::String, e_var(variable)))],
+        vec![], Some(vec![s_throw(e_new_fq("TypeError", vec![concat(
+            e_str(&type_error), concat(zend_type_name(e_var(variable)), e_str(" given")))]))]));
+    vec![s_if(e_call("is_null", vec![e_var(variable)]),
+        vec![
+            s_if(e_binop(e_const("PHP_VERSION_ID"), BinOp::GtEq, e_int(80100)),
+                vec![s_expr(e_call("__elephc_builtin_deprecated", vec![e_str(&null_message)]))], vec![], None),
+            s_assign(variable, e_str("")),
+        ],
+        vec![], Some(vec![s_if(e_not(e_call("is_string", vec![e_var(variable)])), vec![convert], vec![], None)]))]
 }
 
 /// Includes the offending runtime type in mime_content_type's mixed-argument diagnostic.

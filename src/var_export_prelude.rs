@@ -242,7 +242,8 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                 None,
             ),
             s_if(
-                e_call("is_null", vec![e_var("value")]),
+                // php exports a resource as NULL.
+                e_binop(e_call("is_null", vec![e_var("value")]), BinOp::Or, e_call("is_resource", vec![e_var("value")])),
                 vec![
                     s_return(e_str("NULL")),
                 ],

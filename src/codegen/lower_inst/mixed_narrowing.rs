@@ -152,7 +152,7 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     }
     let null_label = ctx.next_label("ret_boundary_int_null");
     super::scalar_param_guard::emit_rejected_type_name(ctx, input, &null_label)?;
-    super::scalar_param_guard::emit_throw_with_name(ctx, &prefix, " returned", &[], false)?;
+    super::scalar_param_guard::emit_throw_with_name(ctx, inst, &prefix, " returned", &[], false)?;
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }

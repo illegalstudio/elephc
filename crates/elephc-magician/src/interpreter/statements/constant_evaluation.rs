@@ -163,7 +163,7 @@ pub(in crate::interpreter) fn eval_fetch_class_constant(
             .is_some_and(|(owner, constant)| context.class_constant_cell(&owner, constant.name()).is_some())
     };
     let marks = !evaluated && context.in_constant_expression();
-    if marks && !context.begin_class_constant_evaluation(holder, name) {
+    if marks && !context.begin_constant_expression_fetch(holder, name) {
         return eval_throw_self_referencing_constant(written, name, context, values);
     }
     let result = if is_case {
@@ -172,7 +172,7 @@ pub(in crate::interpreter) fn eval_fetch_class_constant(
         eval_class_constant_value(holder, name, context, values)
     };
     if marks {
-        context.end_class_constant_evaluation(holder, name);
+        context.end_constant_expression_fetch(holder, name);
     }
     result
 }

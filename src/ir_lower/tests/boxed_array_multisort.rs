@@ -27,16 +27,18 @@ sortPropertySlots(new MultisortPropertySlots());
             crate::codegen::platform::Target::parse(name).unwrap(),
         );
         let function = module.functions.iter().find(|function| function.name == "sortPropertySlots").unwrap();
-        let (call_index, call) = function.instructions.iter().enumerate().find(|(_, inst)| matches!(inst.immediate,
-            Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::ArrayMultisort)))
-            | Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { target: RuntimeFnId::ArrayMultisort, .. }))
-        )).unwrap();
+        // 8a068d8fbd: a property operand takes the `__elephc_array_multisort` helper (the native
+        // sorter is kept for two integer lists), which receives the marker and the list of
+        // reference cells of both operands.
+        let (call_index, call) = function.instructions.iter().enumerate().find(|(_, inst)| {
+            inst.op == crate::ir::Op::Call && matches!(inst.immediate, Some(Immediate::Data(data))
+                if module.data.function_names.get(data.as_raw() as usize)
+                    .is_some_and(|name| name == "__elephc_array_multisort"))
+        }).unwrap();
         assert_eq!(call.operands.len(), 2, "{name}");
-        for value in &call.operands {
-            let load = function.instructions.iter().find(|inst| inst.result == Some(*value)).unwrap();
-            assert_eq!(load.op, crate::ir::Op::LoadLocal, "{name}: property mutation passes a stabilized local");
-            assert!(matches!(load.immediate, Some(Immediate::LocalSlot(_))), "{name}: backend resolves a writable slot");
-        }
+        let references = function.instructions.iter().filter(|inst|
+            inst.op == crate::ir::Op::InvokerRefArg).count();
+        assert_eq!(references, 2, "{name}: both property operands are passed as reference cells");
         let property_writes = function.instructions[call_index + 1..]
             .iter()
             .filter(|inst| inst.op == Op::PropSet)
@@ -86,7 +88,7 @@ sortWidenedTwice('return null; // ' . $argc);
     for value in &call.operands {
         let load = function.instructions.iter().find(|inst| inst.result == Some(*value)).unwrap();
         assert_eq!(load.op, crate::ir::Op::LoadLocal, "{name}");
-        assert!(matches!(load.result_php_type, crate::types::PhpType::Array(_)), "{name}");
+        assert!(matches!(*load.result_php_type, crate::types::PhpType::Array(_)), "{name}");
         let Some(Immediate::LocalSlot(slot)) = load.immediate else { panic!("receiver slot"); };
         assert_eq!(function.locals[slot.as_raw() as usize].php_type.codegen_repr(), crate::types::PhpType::Mixed);
         slots.push(slot);

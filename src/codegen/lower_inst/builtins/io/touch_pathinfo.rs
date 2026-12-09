@@ -118,6 +118,25 @@ pub(super) fn lower_touch_args_aarch64(
             ctx.emitter.instruction("mov x5, #0");                              // mark both timestamp fields as explicit
             abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
         }
+        TouchTimeShape::Tagged => {
+            abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
+            push_touch_time_operand(ctx, inst.operands.get(1).copied())?;
+            push_touch_time_operand(ctx, inst.operands.get(2).copied())?;
+            let keep = ctx.next_label("touch_atime_given");
+            let now = ctx.next_label("touch_mtime_given");
+            abi::emit_pop_reg_pair(ctx.emitter, "x4", "x10");
+            abi::emit_pop_reg_pair(ctx.emitter, "x3", "x11");
+            ctx.emitter.instruction("cmp x10, #8");                             // is atime null?
+            ctx.emitter.instruction(&format!("b.ne {}", keep));                 // no: keep the explicit atime
+            ctx.emitter.instruction("mov x4, x3");                              // a null atime defaults to the mtime
+            ctx.emitter.label(&keep);
+            ctx.emitter.instruction("mov x5, #0");                              // both fields explicit
+            ctx.emitter.instruction("cmp x11, #8");                             // is mtime null?
+            ctx.emitter.instruction(&format!("b.ne {}", now));                  // no
+            ctx.emitter.instruction(&format!("mov x5, #{}", TOUCH_BOTH_NOW));   // a null mtime means the current time for both
+            ctx.emitter.label(&now);
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+        }
         TouchTimeShape::ExplicitBoth => {
             let mtime = expect_operand(inst, 1)?;
             let atime = expect_operand(inst, 2)?;
@@ -154,6 +173,25 @@ pub(super) fn lower_touch_args_x86_64(
             ctx.emitter.instruction("mov rcx, 0");                              // mark both timestamp fields as explicit
             abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
         }
+        TouchTimeShape::Tagged => {
+            abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
+            push_touch_time_operand(ctx, inst.operands.get(1).copied())?;
+            push_touch_time_operand(ctx, inst.operands.get(2).copied())?;
+            let keep = ctx.next_label("touch_atime_given");
+            let now = ctx.next_label("touch_mtime_given");
+            abi::emit_pop_reg_pair(ctx.emitter, "rsi", "r10");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "r11");
+            ctx.emitter.instruction("cmp r10, 8");                              // is atime null?
+            ctx.emitter.instruction(&format!("jne {}", keep));                  // no: keep the explicit atime
+            ctx.emitter.instruction("mov rsi, rdi");                            // a null atime defaults to the mtime
+            ctx.emitter.label(&keep);
+            ctx.emitter.instruction("mov rcx, 0");                              // both fields explicit
+            ctx.emitter.instruction("cmp r11, 8");                              // is mtime null?
+            ctx.emitter.instruction(&format!("jne {}", now));                   // no
+            ctx.emitter.instruction(&format!("mov rcx, {}", TOUCH_BOTH_NOW));   // a null mtime means the current time for both
+            ctx.emitter.label(&now);
+            abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
+        }
         TouchTimeShape::ExplicitBoth => {
             let mtime = expect_operand(inst, 1)?;
             let atime = expect_operand(inst, 2)?;
@@ -172,8 +210,59 @@ pub(super) fn lower_touch_args_x86_64(
     Ok(())
 }
 
+/// Pushes one optional `touch()` timestamp as a (payload, tag) pair: the tag register holds the
+/// null tag for an absent operand, a `null` literal, or a tagged scalar that is null at run time.
+fn push_touch_time_operand(ctx: &mut FunctionContext<'_>, value: Option<ValueId>) -> Result<()> {
+    let ty = match value {
+        Some(value) => Some(ctx.value_php_type(value)?.codegen_repr()),
+        None => None,
+    };
+    match (value, ty) {
+        (Some(value), Some(PhpType::TaggedScalar)) => {
+            ctx.load_value_to_result(value)?;
+        }
+        (Some(value), Some(PhpType::Mixed | PhpType::Union(_))) => {
+            // A boxed value (a variable that may hold null): the integer payload and a null tag
+            // computed from the box's runtime tag.
+            let int_reg = abi::int_result_reg(ctx.emitter);
+            crate::codegen::lower_inst::call_operands::load_value_to_first_int_arg(ctx, value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+            abi::emit_push_reg(ctx.emitter, int_reg);
+            crate::codegen::lower_inst::predicates::emit_mixed_tag_eq(ctx, value, 8)?;
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("lsl x1, x0, #3");                  // null tag (8) when the box held null, int tag (0) otherwise
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("mov rdx, rax");                    // copy the null predicate into the tag register
+                    ctx.emitter.instruction("shl rdx, 3");                      // null tag (8) when the box held null, int tag (0) otherwise
+                }
+            }
+            abi::emit_pop_reg(ctx.emitter, int_reg);
+        }
+        (Some(value), Some(ty)) if ty != PhpType::Void => {
+            require_int(ctx.load_value_to_result(value)?.codegen_repr(), "touch timestamp")?;
+            crate::codegen_support::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
+        }
+        _ => crate::codegen_support::sentinels::emit_tagged_scalar_null(ctx.emitter),
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => abi::emit_push_reg_pair(ctx.emitter, "x0", "x1"),
+        Arch::X86_64 => abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx"),
+    }
+    Ok(())
+}
+
 /// Classifies optional `touch()` timestamp operands after EIR type checking.
 pub(super) fn touch_time_shape(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<TouchTimeShape> {
+    for index in 1..inst.operands.len().min(3) {
+        if matches!(
+            ctx.value_php_type(expect_operand(inst, index)?)?.codegen_repr(),
+            PhpType::TaggedScalar | PhpType::Mixed | PhpType::Union(_)
+        ) {
+            return Ok(TouchTimeShape::Tagged);
+        }
+    }
     match inst.operands.len() {
         1 => Ok(TouchTimeShape::BothNow),
         2 if is_nullish_value(ctx, expect_operand(inst, 1)?)? => Ok(TouchTimeShape::BothNow),

@@ -47,6 +47,25 @@ pub(super) fn lower_positional_spread_args_with_signature(
         return None;
     }
 
+    // A variadic-only callee whose collector is `iterable` takes a keyed source as a HASH tail
+    // (`collect(...$args)` forwarding a relay's own `...$args`). This path slices the source as an
+    // indexed array, which reads a hash's buckets as slots, so the generic tail builder (it
+    // spreads each source by its runtime shape) lowers that call instead.
+    // An untyped collector is the same: `count_args(...$values)` over a declared `array` that
+    // holds `[5 => 1, 9 => 2]`, or a list a by-reference unpack promoted to a hash, crashed here.
+    if regular_param_count == 0
+        && (super::variadic_args::variadic_param_is_iterable(sig)
+            || variadic_param_is_untyped(sig))
+        && !super::variadic_args::variadic_param_is_by_ref(sig)
+        && indexed_spread_source_type(ctx, inner).is_some_and(|ty| match &ty {
+            PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,
+            PhpType::Iterable | PhpType::Mixed | PhpType::Union(_) => true,
+            _ => false,
+        })
+    {
+        return None;
+    }
+
     // PHP checks parameter types at the callee, after every argument (the spread source
     // included) was evaluated: the prefix stays boxed and is checked once the spread is read.
     // A call through a callable alias (`$f = 'take'; $f($v, ...$rows)`) has no checker record
@@ -74,7 +93,16 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
     let prefix_object_checks = super::call_arg_coercion::finish_deferred_object_param_checks(ctx);
 
-    let known_spread_type = indexed_spread_source_type(ctx, inner);
+    // A hash-typed variable spread ahead of a variadic reads like a gradual source: its string
+    // keys name parameters, which an indexed reading would drop (`k(...$hash)` into
+    // `k($a, ...$v)` reached codegen with one operand for two parameters).
+    let known_spread_type = indexed_spread_source_type(ctx, inner).or_else(|| {
+        let ExprKind::Variable(name) = &inner.kind else { return None };
+        (sig.variadic.is_some()
+            && regular_param_count > 0
+            && matches!(ctx.local_type(name).codegen_repr(), PhpType::AssocArray { .. }))
+        .then_some(PhpType::Mixed)
+    });
     let converts = spread_scalar_element(sig, spread_idx, regular_param_count)
         .is_some_and(|element| proven_scalar_hash(ctx, inner, &element));
     if known_spread_type.is_none()
@@ -83,16 +111,72 @@ pub(super) fn lower_positional_spread_args_with_signature(
     {
         return None;
     }
-    let (spread, known_spread_type) =
+    let (spread, known_spread_type, may_carry_names) =
         match lower_converted_hash_values(ctx, sig, inner, spread_idx, regular_param_count) {
-            Some((spread, list)) => (spread, Some(list)),
+            Some((spread, list)) => (spread, Some(list), false),
             None => {
+                // An `array<T>` with a concrete element type was inferred from a list and has
+                // integer keys. `array<mixed>` is what a bare `array` DECLARATION types as, and
+                // that value may be a hash at run time: `function f(array $args) { return new
+                // $c(...$args); }` handed a `['b' => 'n']` bound nothing by name. So it takes the
+                // named probe like any gradual source.
+                let may_carry_names = !matches!(
+                    &known_spread_type,
+                    Some(PhpType::Array(element)) if element.codegen_repr() != PhpType::Mixed
+                );
                 let spread = lower_expr(ctx, inner);
                 match convert_int_keyed_hash_spread(
                     ctx, sig, spread, inner.span, spread_idx, regular_param_count,
                 ) {
-                    Some((values, list)) => (values, Some(list)),
-                    None => (spread, known_spread_type),
+                    Some((values, list)) => (values, Some(list), false),
+                    // No checker record: an object source (a generator, an `iterable` the checker
+                    // left untyped) unpacks the values it yields, so it is read as that array
+                    // before the unbox that would take it for array storage.
+                    None if known_spread_type.is_none() => {
+                        let source_type = ctx.builder.value_php_type(spread.value).codegen_repr();
+                        if matches!(source_type, PhpType::Object(_) | PhpType::Iterable) {
+                            let list = super::indexed_array_literals::iterable_spread_source_to_array(
+                                ctx, spread, true, args[spread_idx].span,
+                            );
+                            (list, None, may_carry_names)
+                        } else {
+                            (spread, None, may_carry_names)
+                        }
+                    }
+                    None => {
+                        // A `callable` source is a DESCRIPTOR, not an array. Boxing it hands the
+                        // element reads to the gradual path, which rebuilds slot 0 (the bound
+                        // receiver) and slot 1 (the bare method name) from the descriptor.
+                        // An `iterable` is a bare list-or-hash pointer; boxing it records which.
+                        // A source that may carry names AND is already a hash is boxed too: the
+                        // narrowing below lists a typed hash through `array_values()`, which
+                        // would throw away the string keys the per-parameter name probes read
+                        // (`ReflectionAttribute::newInstance()`'s `new $this->__name(...$this->__args)`).
+                        let callable_source = matches!(known_spread_type, Some(PhpType::Callable));
+                        let iterable_source = matches!(known_spread_type, Some(PhpType::Iterable));
+                        let keyed_hash_source = may_carry_names
+                            && ctx.builder.value_type(spread.value) == IrType::Heap(IrHeapKind::Hash);
+                        // An `iterable` is an array or a Traversable (a generator): both unpack as
+                        // the values they yield, so it becomes that array here rather than a boxed
+                        // cell the array narrowing below would read a generator object through.
+                        let spread = if iterable_source {
+                            super::indexed_array_literals::iterable_spread_source_to_array(
+                                ctx, spread, true, args[spread_idx].span,
+                            )
+                        } else {
+                            spread
+                        };
+                        let spread = if callable_source || keyed_hash_source {
+                            ctx.box_value_as_mixed(spread, PhpType::Mixed, Some(args[spread_idx].span))
+                        } else {
+                            spread
+                        };
+                        let spread = narrow_gradual_indexed_spread_source(
+                            ctx, spread, args[spread_idx].span, None,
+                        );
+                        let spread_type = ctx.builder.value_php_type(spread.value);
+                        (spread, Some(spread_type), may_carry_names)
+                    }
                 }
             }
         };
@@ -147,6 +231,26 @@ pub(super) fn lower_positional_spread_args_with_signature(
     for param_idx in first_spread_param_idx..regular_param_count {
         let element_idx = param_idx - first_spread_param_idx;
         let default = sig.defaults.get(param_idx).and_then(|default| default.as_ref());
+        // Unpacking is decided PER KEY at runtime: a string key names a parameter, an integer key
+        // fills the next position, in the same array. This module is chosen whenever the source's
+        // type is `array`/`mixed` -- which a function declared `: array` satisfies whatever keys
+        // it returns -- so reading positionally ONLY dropped every name the source carried.
+        //
+        // MEASURED: `new Target(...namedArgs())`, where `namedArgs(): array` returns
+        // `['name' => 'fromCall', 'description' => 'desc']`, left both parameters at their
+        // defaults while php bound both. That is `ReflectionAttribute::newInstance()`'s
+        // `new $this->__name(...$this->__args)`, so every `#[AsCommand(name: 'x')]` was
+        // constructed empty and Symfony's console reported
+        // `AsCommand::__construct(): Argument #1 ($name) must be of type string, array given`.
+        //
+        // The element builders ask for the name first and fall back to the position, so a packed
+        // list still reads exactly as it did.
+        // Only pay for the named probe when the source COULD carry names. A packed `array<T>`
+        // cannot, and asking anyway added an `array_key_exists` call and a ternary to every spread
+        // parameter in the program -- 26 MB of extra assembly on the Symfony build.
+        let param_name = may_carry_names
+            .then(|| sig.params.get(param_idx).map(|(name, _)| name.as_str()))
+            .flatten();
         // PHP binds the supplied parameters before it evaluates an omitted default, so the
         // values read so far (the prefix and the unpacked elements) are checked, and rooted,
         // before a default that can throw (`int $n = 1 % 0`) may run.
@@ -161,16 +265,16 @@ pub(super) fn lower_positional_spread_args_with_signature(
                 spread_element_expr_for_ir(
                     &spread_expr,
                     element_idx,
-                    None,
-                    false,
+                    param_name,
+                    may_carry_names,
                     args[spread_idx].span,
                 )
             } else {
                 spread_element_or_default_expr_for_ir(
                     &spread_expr,
                     element_idx,
-                    None,
-                    false,
+                    param_name,
+                    may_carry_names,
                     default.clone(),
                     args[spread_idx].span,
                 )
@@ -179,8 +283,8 @@ pub(super) fn lower_positional_spread_args_with_signature(
             spread_element_expr_for_ir(
                 &spread_expr,
                 element_idx,
-                None,
-                false,
+                param_name,
+                may_carry_names,
                 args[spread_idx].span,
             )
         };
@@ -253,6 +357,13 @@ fn check_bound_operands_before_default(
         let lowered = lowered_value_from_id(ctx, operands[index]);
         operands[index] = root_evaluated_call_argument(ctx, lowered, span).value;
     }
+}
+
+/// Whether the variadic collector takes any value (`...$xs`, `mixed ...$xs`), so no element
+/// coercion stands between the source and the generic tail builder.
+fn variadic_param_is_untyped(sig: &FunctionSig) -> bool {
+    crate::types::call_args::variadic_element_type(sig)
+        .is_some_and(|element| element.codegen_repr() == PhpType::Mixed)
 }
 
 /// Counts a staged unpack using its actual storage representation, not its PHP array hint.
@@ -490,18 +601,66 @@ fn lower_positional_spread_tail(
     span: crate::span::Span,
 ) -> LoweredValue {
     let source = lower_expr(ctx, spread);
+    // A source that may hold a hash binds its string keys by name: the unpack walk rejects a
+    // positional entry after a named one, which a plain slice would carry into the collector.
+    if offset == 0
+        && super::variadic_args::variadic_param_is_iterable(sig)
+        && matches!(
+            ctx.builder.value_php_type(source.value).codegen_repr(),
+            PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Mixed | PhpType::Union(_)
+        )
+    {
+        return super::variadic_args::lower_unpack_walk_variadic_tail(
+            ctx,
+            vec![(span, super::indexed_array_literals::SpreadItem::Spread(source))],
+            span,
+        );
+    }
     let offset = emit_i64_at_span(ctx, offset as i64, span);
     let target = crate::ir::RuntimeFnId::ArraySlice;
-    ctx.emit_value(
+    // The slice copies the SOURCE's slot layout. A gradual source (a declared `: array` return,
+    // `array<mixed>` after the merge) holds boxed slots that the slice cannot narrow into a typed
+    // variadic's raw ones, so it keeps the source layout and the parameter coercion converts it.
+    let expected = variadic_array_type(sig);
+    let source_ty = ctx.builder.value_php_type(source.value).codegen_repr();
+    let gradual_into_typed = match (&source_ty, expected.codegen_repr()) {
+        (PhpType::Array(source_elem), PhpType::Array(expected_elem))
+            if source_elem.codegen_repr() == PhpType::Mixed
+                && expected_elem.codegen_repr() != PhpType::Mixed =>
+        {
+            Some(*expected_elem)
+        }
+        _ => None,
+    };
+    let result_ty = if gradual_into_typed.is_some() { source_ty.clone() } else { expected.clone() };
+    let sliced = ctx.emit_value(
         Op::RuntimeCall,
         vec![source.value, offset.value],
         Some(Immediate::RuntimeCall(
             crate::ir::RuntimeCallTarget::Function(target),
         )),
-        variadic_array_type(sig),
+        result_ty,
         target.effects(),
         Some(span),
-    )
+    );
+    let Some(element) = gradual_into_typed else {
+        return sliced;
+    };
+    // Boxed slots read as raw ones under the variadic's element type (heap addresses for an
+    // `int ...$values`), so each is narrowed to that type as it moves into the collector.
+    let collector = ctx.emit_value(
+        Op::ArrayNew,
+        Vec::new(),
+        Some(Immediate::Capacity(0)),
+        expected,
+        Op::ArrayNew.default_effects(),
+        Some(span),
+    );
+    super::indexed_array_literals::lower_indexed_array_spread_into_array(
+        ctx, collector, sliced, Some(&element), span,
+    );
+    // The spread helper narrows the slice through `array_values` and releases it itself.
+    collector
 }
 
 /// Builds `array_slice($spread, $offset)` for the values beyond regular parameters.
@@ -555,6 +714,7 @@ fn coerce_spread_variadic_array(
     let expected = variadic_array_type(sig);
     let actual = ctx.builder.value_php_type(tail.value).codegen_repr();
     let needs_mixed = matches!(expected.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+        && !matches!(&actual, PhpType::AssocArray { .. })
         && !matches!(actual, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed);
     if !needs_mixed {
         return tail;
@@ -635,6 +795,59 @@ pub(super) fn single_trailing_indexed_spread_arg(
     Some(*spread_idx)
 }
 
+/// Walks each Traversable spread source (`f(...gen())`) into an array before the call binds it.
+///
+/// A source object is no array: the positional tail slices its boxed object and binds nothing.
+/// The array-literal spread already walks a Traversable in php's way (a string key is kept, an
+/// integer key renumbered), so the source is read through `[...$source]` into a hidden temporary
+/// and the call spreads that array, which every array path binds by name and position. The walk
+/// happens ahead of the arguments before it, so only literal and variable prefixes qualify.
+pub(super) fn materialize_traversable_spreads(
+    ctx: &mut LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Option<Vec<Expr>> {
+    let mut rewritten: Option<Vec<Expr>> = None;
+    for index in 0..args.len() {
+        let ExprKind::Spread(inner) = &args[index].kind else { continue };
+        // A literal whose positional entry follows a name is no static expansion: it is read
+        // like a variable, and the call's runtime unpack walk throws php's Error for it.
+        let rejected_literal = elephc_chopper::syntax::call_args::validate_static_unpack_order(
+            std::slice::from_ref(&args[index]),
+        ).is_err();
+        if !rejected_literal && (indexed_spread_source_type(ctx, inner).is_some()
+            || !matches!(array_literal_element_type_for_ir(ctx, inner).codegen_repr(), PhpType::Object(_)))
+            || !args[..index].iter().all(|arg| matches!(arg.kind,
+                ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::StringLiteral(_)
+                | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::Variable(_)))
+        {
+            continue;
+        }
+        let span = args[index].span;
+        let literal = Expr::new(ExprKind::ArrayLiteral(vec![
+            Expr::new(ExprKind::Spread(inner.clone()), span),
+        ]), span);
+        let array = lower_expr(ctx, &literal);
+        let array_type = ctx.builder.value_php_type(array.value);
+        let temp = ctx.declare_hidden_temp(array_type.clone());
+        store_value_into_temp(ctx, &temp, array_type, array, span);
+        if rejected_literal {
+            // php evaluates the literal's entries, then throws when the call unpacks it. The
+            // code after this point is unreachable but still has to be well-formed.
+            let error = Expr::new(ExprKind::NewObject {
+                class_name: Name::unqualified("Error"),
+                args: vec![Expr::new(ExprKind::StringLiteral(
+                    "Cannot use positional argument after named argument during unpacking".to_string(),
+                ), span)],
+            }, span);
+            lower_expr(ctx, &Expr::new(ExprKind::Throw(Box::new(error)), span));
+        }
+        rewritten.get_or_insert_with(|| args.to_vec())[index] = Expr::new(
+            ExprKind::Spread(Box::new(Expr::new(ExprKind::Variable(temp), span))), span,
+        );
+    }
+    rewritten
+}
+
 /// Returns the indexed-array source type for spread-only EIR lowering.
 pub(super) fn indexed_spread_source_type(
     ctx: &LoweringContext<'_, '_>,
@@ -648,12 +861,35 @@ pub(super) fn indexed_spread_source_type(
         ExprKind::ArrayAccess { .. } | ExprKind::ErrorSuppress(_) => {
             spread_source_storage_type_for_ir(ctx, expr)
         }
+        // A property read is GRADUAL for this decision. The syntactic fallback below cannot see a
+        // declared property type, so `...$this->controller` used to leave the spread path
+        // entirely and lower as a single operand -- a hard `OperandCountMismatch` at compile
+        // time. Treating it as gradual routes it through `__rt_mixed_spread_array`, which passes
+        // a real array through, rebuilds a callable descriptor's two elements, and answers null
+        // for anything else so the length guard raises PHP's own unpack error.
+        ExprKind::PropertyAccess { .. }
+        | ExprKind::NullsafePropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. } => PhpType::Mixed,
         ExprKind::FunctionCall { name, args } => int_keyed_hash_values_type(ctx, name.as_str(), args)
             .unwrap_or_else(|| array_literal_element_type_for_ir(ctx, expr)),
         _ => array_literal_element_type_for_ir(ctx, expr),
     }
     .codegen_repr();
-    if matches!(ty, PhpType::Array(_)) {
+    // `Callable` joins the gradual shapes: its slot holds a descriptor, and a descriptor built
+    // from PHP's `[$object, 'method']` syntax rebuilds both elements on demand (see
+    // `lower_mixed_callable_slot_or_array_get`). The caller boxes it so those reads take the
+    // gradual path.
+    // `Iterable` too: a variadic parameter that received a named argument is typed so (its
+    // storage may be a list or a hash). Left out, `new $class(...$args)` over it took the generic
+    // runtime-container path, which bound no named key and returned no object.
+    if matches!(
+        ty,
+        PhpType::Array(_)
+            | PhpType::Mixed
+            | PhpType::Union(_)
+            | PhpType::Callable
+            | PhpType::Iterable
+    ) {
         Some(ty)
     } else {
         None

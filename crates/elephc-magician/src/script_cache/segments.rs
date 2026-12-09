@@ -58,7 +58,7 @@ impl ScriptSegment {
 pub(crate) fn segment_script(bytes: &[u8], mode: ParseMode) -> Vec<ScriptSegment> {
     let parsed = match mode {
         ParseMode::Fresh => parse_script(bytes).map(Arc::new),
-        ParseMode::Memoized => parse_script_cached(bytes),
+        ParseMode::Memoized => parse_script_cached(bytes).map_err(|diagnostic| diagnostic.error()),
     };
     vec![match parsed {
         Ok(program) => ScriptSegment::Code(program),
@@ -68,7 +68,16 @@ pub(crate) fn segment_script(bytes: &[u8], mode: ParseMode) -> Vec<ScriptSegment
 
 /// Parses a whole PHP file, which starts in HTML mode, into one program.
 pub(crate) fn parse_script(bytes: &[u8]) -> Result<EvalProgram, EvalParseError> {
-    parser::parse_tokens(tokenize_script(bytes)?, bytes.len())
+    parser::parse_tokens_tracked(tokenize_script(bytes)?, bytes.len()).map_err(|diagnostic| diagnostic.error())
+}
+
+/// Whether `byte` may follow `<?php` for the tag to open code: the Zend scanner accepts a
+/// space, a tab, or a line break, and nothing else, not the other Unicode spaces.
+///
+/// `crate::lexer::php_tags` opens tags by the same rule, so a file and an `eval()` string agree
+/// on where code starts.
+pub(crate) fn is_open_tag_separator(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 #[cfg(test)]

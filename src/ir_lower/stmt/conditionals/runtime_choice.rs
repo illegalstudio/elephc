@@ -47,8 +47,8 @@ pub(in crate::ir_lower::stmt) fn lower_runtime_choice(
     let alternate_reachable = !ctx.builder.insertion_block_is_terminated();
     if alternate_reachable { record_if_arm_exit(ctx, &mut arms); }
     else {
-        ctx.restore_borrowed_element_ref_locals(HashSet::new());
-        ctx.restore_reference_marker_array_locals(HashSet::new());
+        ctx.restore_borrowed_element_ref_locals(HashSet::default());
+        ctx.restore_reference_marker_array_locals(HashSet::default());
     }
     if selected_reachable {
         ctx.merge_borrowed_element_ref_locals(&selected_borrowed);

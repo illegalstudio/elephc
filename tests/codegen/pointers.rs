@@ -466,6 +466,36 @@ free($buf);
     assert_eq!(out, "5:GET /");
 }
 
+/// Tests `ptr_read_string` accepts a length bound only inside a top-level `if`: the slot is typed
+/// `int|null` or Mixed (as the web request bootstrap's `$__elephc_body_len` is) and the backend
+/// refused it ("ptr_read_string length PHP type TaggedScalar") instead of converting it.
+/// elephc-only builtin; the oracle is the `substr` result php -n prints for the same bytes: "HTTP|4".
+#[test]
+fn test_ptr_read_string_length_bound_in_a_top_level_branch() {
+    let out = compile_and_run(
+        r#"<?php
+extern function malloc(int $size): ptr;
+extern function free(ptr $p): void;
+
+$buf = malloc(4);
+ptr_write8($buf, 72);
+ptr_write8(ptr_offset($buf, 1), 84);
+ptr_write8(ptr_offset($buf, 2), 84);
+ptr_write8(ptr_offset($buf, 3), 80);
+if ($argc > 0) {
+    $n = strlen("HTTP");
+    $s = "";
+    if ($n > 0) {
+        $s = ptr_read_string($buf, $n);
+    }
+    echo $s, "|", strlen($s);
+}
+free($buf);
+"#,
+    );
+    assert_eq!(out, "HTTP|4");
+}
+
 /// Tests `ptr_read_string` reads a sequence of bytes written incrementally via `ptr_write8` into a malloc buffer.
 #[test]
 fn test_ptr_read_string_from_malloc_block() {

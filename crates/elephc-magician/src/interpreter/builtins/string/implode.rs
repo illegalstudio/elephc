@@ -7,6 +7,14 @@
 //! Key details:
 //! - Direct and evaluated-argument dispatch stay in this leaf.
 //! - Both overloads report PHP's catchable argument TypeErrors.
+//! - `join` is php's documented ALIAS of `implode` and shares this implementation. It had an AOT
+//!   contract and no eval binding, which is the `memory_get_usage()` failure shape one step
+//!   removed: `join()` worked in compiled code and was an uncatchable
+//!   `call to undefined function join()` inside an eval fragment. It is called from
+//!   `twig/src/Extension/CoreExtension.php` and `var-dumper/Dumper/HtmlDumper.php`, both of
+//!   which a served request loads.
+//! - An object element joins through its `__toString()`, as in any string context (Doctrine's
+//!   `Expr\Select` parts joined as empty strings under a plain byte conversion).
 
 eval_builtin! {
     contract: "implode",

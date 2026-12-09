@@ -327,6 +327,24 @@ fn test_html_entity_decode() {
     assert_eq!(out, "<b>hi</b>");
 }
 
+/// Verifies `html_entity_decode()` honours `$flags` (quote handling, doctype) and `$encoding`
+/// and decodes numeric and named references past the five the native helper knew.
+#[test]
+fn test_html_entity_decode_honours_flags_and_encoding() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "&quot;a&quot; &#039;b&#39; &#x27; &apos; &amp;quot; &euro; &eacute; &hellip; & &&amp; &#34;";
+foreach ([ENT_NOQUOTES, ENT_COMPAT, ENT_QUOTES, ENT_QUOTES | ENT_HTML5, ENT_QUOTES | ENT_XML1, ENT_QUOTES | ENT_XHTML] as $f) {
+    echo $f, ": ", html_entity_decode($s, $f), "\n";
+}
+echo bin2hex(html_entity_decode("&euro;&eacute;&#8364;&amp;", ENT_QUOTES, "ISO-8859-1")), "\n";
+echo html_entity_decode("&eacute;", ENT_QUOTES, "UTF-8"), "\n";
+"#,
+    );
+    let expected = "0: &quot;a&quot; &#039;b&#39; &#x27; &apos; &quot; € é … & && &#34;\n2: \"a\" &#039;b&#39; &#x27; &apos; &quot; € é … & && \"\n3: \"a\" 'b' ' &apos; &quot; € é … & && \"\n51: \"a\" 'b' ' ' &quot; € é … & && \"\n19: \"a\" 'b' ' ' &quot; &euro; &eacute; &hellip; & && \"\n35: \"a\" 'b' ' ' &quot; € é … & && \"\n266575726f3be92623383336343b26\né\n";
+    assert_eq!(out, expected);
+}
+
 /// Verifies a roundtrip: `html_entity_decode(htmlspecialchars(...))` recovers the original string.
 #[test]
 fn test_htmlspecialchars_roundtrip() {
@@ -355,6 +373,22 @@ fn test_urldecode() {
 fn test_rawurlencode() {
     let out = compile_and_run(r#"<?php echo rawurlencode("hello world");"#);
     assert_eq!(out, "hello%20world");
+}
+
+/// Verifies the compatibility query builder handles nested arrays, custom separators, and RFC3986.
+#[test]
+fn test_http_build_query_nested_rfc3986() {
+    let out = compile_and_run(
+        r#"<?php
+echo http_build_query(
+    ["a" => "hello world", "nested" => ["x" => "a/b"]],
+    "",
+    ";",
+    PHP_QUERY_RFC3986,
+);
+"#,
+    );
+    assert_eq!(out, "a=hello%20world;nested%5Bx%5D=a%2Fb");
 }
 
 /// Verifies `rawurldecode()` decodes `%XX` sequences without touching `+` (leaves it as `+`).
@@ -400,6 +434,33 @@ foreach ($inputs as $i) { echo enc($i), "\n"; }"#,
         out,
         "a42-b.c_d%7Ee+f|a42-b.c_d~e%20f\n0123456789|0123456789\nAZaz|AZaz\n-_.%7E+|-_.~%20\n\
 h%C3%A9llo+w%C3%B6rld|h%C3%A9llo%20w%C3%B6rld\n%E2%82%AC%2F%3F%26%3D%2B%25%23|%E2%82%AC%2F%3F%26%3D%2B%25%23\n|\n"
+    );
+}
+
+/// `urlencode()`/`rawurlencode()` pass ASCII digits through, as php does.
+///
+/// Both runtime helpers used to test A-Z first with a "below 'A' -> check punctuation" branch,
+/// and every digit sits below 'A', so the 0-9 test after it was unreachable and `"42"` came back
+/// as `"%34%32"` on every target. The digit range is now tested first. The inputs derive from
+/// `$argc` so the calls reach the runtime helpers: a literal argument is folded at compile time
+/// by Rust code that was always right, which is how this survived the literal-only tests.
+/// Expected output is php 8.5's.
+#[test]
+fn test_urlencode_and_rawurlencode_pass_digits_through() {
+    let out = compile_and_run(
+        r#"<?php
+$n = $argc > 0 ? "42" : "";
+$m = $argc > 0 ? "a1b2 9-_.~Z" : "";
+echo urlencode($n), ":";
+echo urlencode($m), ":";
+echo rawurlencode($n), ":";
+echo rawurlencode($m), ":";
+echo urlencode("42"), ":", rawurlencode("a1b2"), ":";
+echo http_build_query(["page" => $argc > 0 ? 10 : 1, "b" => [2, 3]]);"#,
+    );
+    assert_eq!(
+        out,
+        "42:a1b2+9-_.%7EZ:42:a1b2%209-_.~Z:42:a1b2:page=10&b%5B0%5D=2&b%5B1%5D=3"
     );
 }
 
@@ -840,6 +901,47 @@ fn test_htmlspecialchars_ent_flags() {
     );
 }
 
+/// Verifies `htmlspecialchars()`'s fourth parameter, `$double_encode`, on both backends.
+///
+/// `true` re-encodes every `&`; `false` keeps each character reference the doctype considers
+/// valid: HTML 4.01 names (case-sensitive, no `&apos;`), `&#…;`/`&#x…;` up to U+10FFFF, and under
+/// `ENT_XML1` only the five XML names. Laravel's `e()` passes the flag positionally on every Blade
+/// `{{ }}`, and the four-argument call stopped EIR lowering (and fataled inside `eval()`).
+///
+/// Reference value captured from php 8.5.10.
+#[test]
+fn test_htmlspecialchars_double_encode_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function e($value, $doubleEncode = true) {
+    return htmlspecialchars($value ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8', $doubleEncode);
+}
+$s = "&apos; &nbsp; &foo; &#39; &#x27; &#xZZ; &#1114111; &#1114112; &# &#; &amp &AMP; &Eacute; <b>\"q\"</b> 'x' &";
+echo e($s), "\n";
+echo e($s, false), "\n";
+echo htmlspecialchars("&apos; &amp; &nbsp;", ENT_QUOTES | ENT_XML1, 'UTF-8', false), "\n";
+echo htmlspecialchars("&apos; &nbsp;", ENT_QUOTES | ENT_XHTML, 'UTF-8', false), "\n";
+echo eval('return htmlspecialchars("&nbsp; &foo; <i>", ENT_QUOTES, "UTF-8", false);'), "\n";
+echo eval('return htmlspecialchars("&nbsp; <i>", ENT_QUOTES, "UTF-8", true);'), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "&amp;apos; &amp;nbsp; &amp;foo; &amp;#39; &amp;#x27; &amp;#xZZ; &amp;#1114111; ",
+            "&amp;#1114112; &amp;# &amp;#; &amp;amp &amp;AMP; &amp;Eacute; ",
+            "&lt;b&gt;&quot;q&quot;&lt;/b&gt; &#039;x&#039; &amp;\n",
+            "&amp;apos; &nbsp; &amp;foo; &#39; &#x27; &amp;#xZZ; &#1114111; &amp;#1114112; ",
+            "&amp;# &amp;#; &amp;amp &amp;AMP; &Eacute; &lt;b&gt;&quot;q&quot;&lt;/b&gt; ",
+            "&#039;x&#039; &amp;\n",
+            "&apos; &amp; &amp;nbsp;\n",
+            "&apos; &nbsp;\n",
+            "&nbsp; &amp;foo; &lt;i&gt;\n",
+            "&amp;nbsp; &lt;i&gt;\n",
+        )
+    );
+}
+
 /// Regression: an uncoercible (array) subject must be reported against the builtin that was
 /// actually called. `htmlentities()` previously reported "htmlspecialchars string coercion ..."
 /// from the shared `lower_html_escape` emitter; the checker now refuses the array first, in
@@ -950,6 +1052,100 @@ echo strlen($u), "|", substr($u, 0, 4), "|", substr($u, -4);
 "#,
     );
     assert_eq!(out, "60000|A A |A A ");
+}
+
+/// Verifies `preg_quote()` escapes exactly php's PCRE metacharacter set.
+///
+/// The expected text is what `php -n` prints for the same input. Note the two bytes that are
+/// deliberately NOT escaped here: `/` is a metacharacter only when it is the delimiter, and `~`
+/// never is.
+#[test]
+fn test_preg_quote() {
+    let out = compile_and_run(
+        r#"<?php echo preg_quote("a.b\\c+d*e?f[g^h]i\$j(k)l{m}n=o!p>q<r|s:t-u#v/w~x");"#,
+    );
+    assert_eq!(
+        out,
+        r#"a\.b\\c\+d\*e\?f\[g\^h\]i\$j\(k\)l\{m\}n\=o\!p\>q\<r\|s\:t\-u\#v/w~x"#
+    );
+}
+
+/// Verifies the optional delimiter is escaped on top of the metacharacter set, and that only its
+/// FIRST byte participates -- php escapes `a` and not `b` when handed the delimiter `"ab"`.
+#[test]
+fn test_preg_quote_delimiter() {
+    let out = compile_and_run(
+        r#"<?php echo preg_quote("a/b", "/"), "|", preg_quote("a~b", "~"), "|",
+             preg_quote("a.b", "ab"), "|", preg_quote("a.b", "."), "|", preg_quote("////", "/");"#,
+    );
+    assert_eq!(out, r#"a\/b|a\~b|\a\.b|a\.b|\/\/\/\/"#);
+}
+
+/// Verifies an omitted, null, and empty delimiter all behave identically, which is why the
+/// runtime carries no separate presence flag.
+#[test]
+fn test_preg_quote_absent_null_and_empty_delimiter_agree() {
+    let out = compile_and_run(
+        r#"<?php echo preg_quote("a.b"), "|", preg_quote("a.b", null), "|", preg_quote("a.b", "");"#,
+    );
+    assert_eq!(out, r#"a\.b|a\.b|a\.b"#);
+}
+
+/// Verifies NUL is spelled as the four-character sequence `\000`, php's one escape that is not
+/// simply a backslash-prefixed byte.
+#[test]
+fn test_preg_quote_nul_becomes_four_characters() {
+    let out = compile_and_run(
+        r#"<?php echo bin2hex(preg_quote("a\0b")), "|", bin2hex(preg_quote("\0"));"#,
+    );
+    assert_eq!(out, "615c30303062|5c303030");
+}
+
+/// Verifies an empty subject and a subject with nothing to escape pass through untouched.
+#[test]
+fn test_preg_quote_empty_and_plain() {
+    let out = compile_and_run(
+        r#"<?php echo "|", preg_quote(""), "|", preg_quote("no specials here"), "|";"#,
+    );
+    assert_eq!(out, "||no specials here|");
+}
+
+/// Verifies `preg_quote()` resolves through case-insensitive and namespaced call forms.
+#[test]
+fn test_preg_quote_case_insensitive_and_namespaced() {
+    let out = compile_and_run(r#"<?php echo Preg_Quote("A.B"), "|", \preg_quote("C*D");"#);
+    assert_eq!(out, "A\\.B|C\\*D");
+}
+
+/// Sweeps every byte `1..=255` and pins the digest `php -n` produces for the same sweep.
+///
+/// A per-character assertion would restate the implementation; a digest of the whole sweep
+/// fails on any single wrong byte and cannot be satisfied by copying the escape table.
+#[test]
+fn test_preg_quote_matches_php_over_every_byte() {
+    let out = compile_and_run(
+        r#"<?php
+$sweep = "";
+for ($i = 1; $i < 256; $i++) {
+    $sweep .= chr($i);
+}
+$quoted = preg_quote($sweep);
+echo strlen($quoted), "|", md5($quoted);"#,
+    );
+    assert_eq!(out, "276|b80e12d7dd7f7bc4f2d22ae99551b95f");
+}
+
+/// Verifies a result whose worst-case 4x expansion exceeds the 64 KiB concat scratch buffer
+/// keeps every escape intact through the bounded heap fallback.
+#[test]
+fn test_preg_quote_result_larger_than_concat_scratch() {
+    let out = compile_and_run(
+        r#"<?php
+$big = str_repeat("a.b/", 20000);
+$quoted = preg_quote($big, "/");
+echo strlen($quoted), "|", md5($quoted);"#,
+    );
+    assert_eq!(out, "120000|64aa0923eb317d6813d6f05b097b9187");
 }
 
 /// Verifies `quotemeta()` escapes every php-src metacharacter and leaves other bytes alone.
@@ -1223,6 +1419,38 @@ echo strtr("aXbXc", ["X"=>"","b"=>"BB"]);
     assert_eq!(out, "bar baz|hello all, I said hi|Xc|xx|aBBc");
 }
 
+/// Verifies pair values use PHP's runtime string coercion when the hash stores boxed values.
+#[test]
+fn test_strtr_replacement_pairs_coerce_mixed_values() {
+    let out = compile_and_run(
+        r#"<?php
+$pairs = ["int" => 7, "string" => "ok", "null" => null, "bool" => true];
+echo strtr("int|string|null|bool", $pairs);
+"#,
+    );
+    assert_eq!(out, "7|ok||1");
+}
+
+/// Verifies a statically typed pair array of ints, floats, bools and objects spells each value as
+/// php does, and that an object's `__toString()` runs once per pair, not once per match.
+#[test]
+fn test_strtr_replacement_pairs_coerce_typed_values_once() {
+    let out = compile_and_run(
+        r#"<?php
+class S { function __toString(): string { echo "[ts]"; return "OBJ"; } }
+echo strtr("a-b", ["a" => 5, "b" => 6]), "\n";
+echo strtr("a-b", ["a" => 1.5, "b" => 2.5]), "\n";
+echo strtr("a-b", ["a" => true, "b" => false]), "\n";
+function f(array $p) { return strtr("a-a-a", $p); }
+echo f(["a" => 7]), "\n";
+echo f(["a" => new S]), "\n";
+$p = ["x" => new S];
+echo strtr("xxx", $p), "\n";
+"#,
+    );
+    assert_eq!(out, "5-6\n1.5-2.5\n1-\n7-7-7\n[ts]OBJ-OBJ-OBJ\n[ts]OBJOBJOBJ\n");
+}
+
 /// Verifies `strtr()` skips keys longer than the subject, matches numeric-string and integer
 /// keys through their decimal spelling, and returns the subject for an empty pair list.
 #[test]
@@ -1486,6 +1714,133 @@ echo strip_tags("a\0b<c>");
         out,
         "Hello World|plain|ab|ab|hello|1 < 2|<p>Hello World</p>|<BR/>hi</br>|<p class=\"x\">Hi</p>|<p>Hello World</p>|plain|x|y|z|<p>A</p>B|ab"
     );
+}
+
+/// Verifies every `ctype_*` predicate answers per byte what php answers, compiled and through eval.
+///
+/// php asks libc, and darwin classifies bytes above 0x7f as Latin-1 where glibc classifies none,
+/// so the expected population depends on the host: these are php 8.5.10's numbers on each.
+#[test]
+fn test_ctype_byte_classes_match_php() {
+    let expected = if cfg!(target_os = "macos") {
+        "alnum 127 alpha 117 cntrl 66 digit 10 graph 188 lower 59 print 190 punct 39 space 7 upper 56 xdigit 22 "
+    } else {
+        "alnum 62 alpha 52 cntrl 33 digit 10 graph 94 lower 26 print 95 punct 32 space 6 upper 26 xdigit 22 "
+    };
+    let body = r#"
+$checks = ['alnum' => fn($c) => ctype_alnum($c), 'alpha' => fn($c) => ctype_alpha($c), 'cntrl' => fn($c) => ctype_cntrl($c),
+    'digit' => fn($c) => ctype_digit($c), 'graph' => fn($c) => ctype_graph($c), 'lower' => fn($c) => ctype_lower($c),
+    'print' => fn($c) => ctype_print($c), 'punct' => fn($c) => ctype_punct($c), 'space' => fn($c) => ctype_space($c),
+    'upper' => fn($c) => ctype_upper($c), 'xdigit' => fn($c) => ctype_xdigit($c)];
+foreach ($checks as $n => $f) {
+    $count = 0;
+    for ($i = 0; $i < 256; $i++) {
+        if ($f(chr($i))) {
+            $count++;
+        }
+    }
+    echo $n, ' ', $count, ' ';
+}
+"#;
+    assert_eq!(compile_and_run(&format!("<?php {body}")), expected);
+    assert_eq!(compile_and_run(&format!("<?php eval(<<<'CODE'\n{body}\nCODE);")), expected);
+}
+
+/// Verifies direct calls read the same table, and that an empty string fails every predicate.
+#[test]
+fn test_ctype_direct_calls() {
+    let out = compile_and_run(
+        r#"<?php
+echo (int) ctype_upper('AB'), (int) ctype_upper('Ab'), (int) ctype_lower('ab'), (int) ctype_lower('aB');
+echo (int) ctype_punct('!?'), (int) ctype_punct('!a'), (int) ctype_xdigit('fF0'), (int) ctype_xdigit('g');
+echo (int) ctype_cntrl("\n\t"), (int) ctype_cntrl('a'), (int) ctype_graph('a!'), (int) ctype_graph('a b');
+echo (int) ctype_print('a b'), (int) ctype_print("a\n"), (int) ctype_upper(''), (int) ctype_print('');"#,
+    );
+    assert_eq!(out, "1010101010101000");
+}
+
+/// Verifies `htmlspecialchars(..., double_encode: false)` keeps a numeric reference by the
+/// doctype rule only under `ENT_DISALLOWED`, as php does (measured against `php -n` 8.5.10).
+#[test]
+fn test_htmlspecialchars_keeps_numeric_references_by_disallowed_rule() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([16, 16 | 128, 48, 48 | 128, 32 | 128, 128] as $flags) {
+    foreach (['&#1;', '&#xD;', '&#x9F;', '&#xFFFE;', '&#xD800;', '&#x110000;'] as $ref) {
+        echo $flags, ' ', htmlspecialchars($ref, $flags, 'UTF-8', false), "\n";
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "16 &#1;\n16 &#xD;\n16 &#x9F;\n16 &#xFFFE;\n16 &#xD800;\n16 &amp;#x110000;\n\
+         144 &amp;#1;\n144 &#xD;\n144 &#x9F;\n144 &amp;#xFFFE;\n144 &amp;#xD800;\n144 &amp;#x110000;\n\
+         48 &#1;\n48 &#xD;\n48 &#x9F;\n48 &#xFFFE;\n48 &#xD800;\n48 &amp;#x110000;\n\
+         176 &amp;#1;\n176 &amp;#xD;\n176 &amp;#x9F;\n176 &amp;#xFFFE;\n176 &#xD800;\n176 &amp;#x110000;\n\
+         160 &amp;#1;\n160 &#xD;\n160 &#x9F;\n160 &amp;#xFFFE;\n160 &amp;#xD800;\n160 &amp;#x110000;\n\
+         128 &#1;\n128 &#xD;\n128 &#x9F;\n128 &#xFFFE;\n128 &#xD800;\n128 &amp;#x110000;\n"
+    );
+}
+
+/// `strtr()` over a pairs array whose values are boxed Mixed cells must unwrap each cell before
+/// coercing it (the x86_64 helper unboxed the tag instead of the cell and faulted).
+#[test]
+fn test_strtr_pairs_array_param_with_mixed_values() {
+    let out = compile_and_run(
+        r#"<?php
+function f(array $pairs) { return strtr("a %l b", $pairs); }
+echo f(['%l' => 12]), "|", f(['%l' => "x", 'a' => 1.5]);
+"#,
+    );
+    assert_eq!(out, "a 12 b|1.5 x b");
+}
+
+/// A reading `$mixed[$i]` past the end of a boxed string reports `Uninitialized string offset`
+/// and answers an empty string, as php does.
+#[test]
+fn test_mixed_string_offset_read_past_end_warns() {
+    let out = compile_and_run_capture(
+        r#"<?php
+function f(mixed $m) { return $m[10]; }
+var_dump(f("abc"));
+"#,
+    );
+    assert_eq!(out.stdout, "string(0) \"\"\n");
+    assert!(out.stderr.contains("Uninitialized string offset 10"), "{}", out.stderr);
+}
+
+/// Object projections must keep a string property's length, pair `(array)` keys with the values
+/// of the same property row, and list an enum's `name` first.
+#[test]
+fn test_object_projections_keep_string_lengths_and_row_pairing() {
+    let out = compile_and_run(
+        r#"<?php
+enum Suit: string { case Hearts = 'H'; }
+class P { private $a = 1; public $b = 2; function __debugInfo() { return ['x' => $this->b]; } }
+class A { public ?string $s = "abc"; public mixed $m = "xy"; }
+echo json_encode((array) Suit::Hearts), "\n";
+$arr = (array) new P;
+echo count($arr), ":", json_encode(array_values($arr)), "\n";
+echo json_encode(get_object_vars(new A)), "\n";
+"#,
+    );
+    assert_eq!(out, "{\"name\":\"Hearts\",\"value\":\"H\"}\n2:[1,2]\n{\"s\":\"abc\",\"m\":\"xy\"}\n");
+}
+
+/// Applying many search elements to a large subject must release every heap-backed intermediate.
+#[test]
+fn test_str_replace_array_search_releases_intermediates() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$page = str_repeat("a&b<c>d\"e'f", 2000);
+for ($i = 0; $i < 3; $i++) {
+    $r = str_replace(['&','<','>','"',"'"], ['&amp;','&lt;','&gt;','&quot;','&#039;'], $page);
+}
+echo md5($r);
+"#,
+    );
+    assert_eq!(out.stdout, "a09fdf07ab970955bb02798f8e5a10c1");
 }
 
 /// Verifies the loop-invariant gzip length hoist and a mutated-subject fallback.

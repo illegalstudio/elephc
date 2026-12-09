@@ -129,6 +129,43 @@ array(2) {
     );
 }
 
+/// Verifies `array_combine()` accepts gradual keys and associative values while retaining its
+/// runtime array type check.
+#[test]
+fn test_array_combine_generic_layouts_and_runtime_guards() {
+    let out = compile_and_run(
+        r#"<?php
+function maybeKeys(bool $available): array|false {
+    return $available ? ["left", "right"] : false;
+}
+$values = ["first" => 10, "second" => 20];
+$combined = array_combine(maybeKeys(true), $values);
+echo $combined["left"], ",", $combined["right"], "|";
+try {
+    array_combine(maybeKeys(false), $values);
+} catch (TypeError) {
+    echo "type";
+}
+"#,
+    );
+    assert_eq!(out, "10,20|type");
+}
+
+/// Verifies `array_combine()` rejects arrays with different cardinalities using `ValueError`.
+#[test]
+fn test_array_combine_mismatched_lengths_throw_value_error() {
+    let out = compile_and_run(
+        r#"<?php
+try {
+    array_combine(["only"], [1, 2]);
+} catch (ValueError) {
+    echo "length";
+}
+"#,
+    );
+    assert_eq!(out, "length");
+}
+
 /// Tests `array_flip($array)` — inverts values-to-keys on `[10, 20, 30]`, producing a map
 /// with 3 entries. Verifies count only.
 #[test]
@@ -971,6 +1008,34 @@ echo fill($argc + 9);
         );
         fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// The caller stores `rax` back into the receiver slot after an append, so the x86_64 inline
+/// path must return the receiver there exactly as the slow helper does. Without it a literal
+/// such as `[$w, $v]` in a loop stored the appended value over its own array slot and crashed.
+#[test]
+fn test_array_push_int_inline_fast_path_returns_the_receiver_on_x86_64() {
+    let source = "<?php\nfunction pair(int $v, int $w): int { $p = [$w, $v]; return $p[0]; }\necho pair($argc + 2, 4);\n";
+    let dir = make_cli_test_dir("elephc_array_push_int_inline_x86");
+    let path = dir.join("main.php");
+    fs::write(&path, source).unwrap();
+    let mut cmd = elephc_cli_command(&dir);
+    cmd.args(["--emit-asm", "--target", "linux-x86_64"]);
+    let output = cmd.arg(&path).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let asm = fs::read_to_string(path.with_extension("s")).unwrap();
+    let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+    let exits: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("jmp ") && line.contains("array_push_int_done"))
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!exits.is_empty(), "no inline append exit emitted\n{asm}");
+    for jump in exits {
+        assert_eq!(lines[jump - 1], "mov rax, rdi", "the inline append must leave the receiver in rax");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// `array_sum` takes the packed int fast path and falls back for overflow, hash and float arrays.

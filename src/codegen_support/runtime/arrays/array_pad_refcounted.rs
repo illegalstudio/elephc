@@ -14,6 +14,44 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+/// Appends the pad value `[sp, #40]` times to the destination at `[sp, #48]`: the first copy through
+/// `__rt_array_push_refcounted` (which stamps the value_type from the payload's heap kind), the
+/// rest as one `__rt_array_fill_run`. `side` keeps the two inlined copies' labels apart.
+fn emit_pad_run(emitter: &mut Emitter, side: &str) {
+    let skip = format!("__rt_array_pad_ref_run_{side}_done");
+    emitter.instruction("ldr x4, [sp, #40]");                                   // pad element count
+    emitter.instruction(&format!("cbz x4, {skip}"));                            // nothing to pad
+    emitter.instruction("ldr x0, [sp, #48]");                                   // destination array pointer
+    emitter.instruction("ldr x1, [sp, #16]");                                   // borrowed pad payload
+    emitter.instruction("bl __rt_array_push_refcounted");                       // append the first retained pad copy and stamp the value_type
+    emitter.instruction("ldr x1, [sp, #40]");                                   // pad element count
+    emitter.instruction("sub x1, x1, #1");                                      // the copies left after the first
+    emitter.instruction("ldr x2, [sp, #16]");                                   // borrowed pad payload
+    emitter.instruction("mov x3, #1");                                          // retain one reference per slot
+    emitter.instruction("bl __rt_array_fill_run");                              // append the remaining retained copies
+    emitter.instruction("str x0, [sp, #48]");                                   // persist the destination pointer
+    emitter.label(&skip);
+}
+
+/// x86_64 twin of `emit_pad_run`: the pad count is `[rbp - 56]`, the destination `[rbp - 48]` and
+/// the borrowed pad payload `[rbp - 24]`.
+fn emit_pad_run_x86(emitter: &mut Emitter, side: &str) {
+    let skip = format!("__rt_array_pad_ref_run_{side}_done_x86");
+    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // nothing to pad
+    emitter.instruction(&format!("jle {skip}"));                                // skip the run
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // the padded destination indexed array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the borrowed pad payload
+    emitter.instruction("call __rt_array_push_refcounted");                     // append the first retained pad copy, which stamps the value_type
+    emitter.instruction("mov rdi, rax");                                        // the destination after the first append
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // the pad count
+    emitter.instruction("sub rsi, 1");                                          // the copies left after the first
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // the borrowed pad payload
+    emitter.instruction("mov ecx, 1");                                          // retain one reference per slot
+    emitter.instruction("call __rt_array_fill_run");                            // append the remaining retained copies
+    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // persist the destination pointer
+    emitter.label(&skip);
+}
+
 /// Emits the `__rt_array_pad_refcounted` runtime helper.
 /// Input: x0 = array pointer, x1 = size (negative = pad left), x2 = borrowed pad payload.
 /// Output: x0 = pointer to new padded array.
@@ -69,19 +107,7 @@ pub fn emit_array_pad_refcounted(emitter: &mut Emitter) {
     // -- pad left when requested --
     emitter.instruction("ldr x4, [sp, #32]");                                   // reload pad-left flag
     emitter.instruction("cbz x4, __rt_array_pad_ref_copy_source");              // skip left padding when caller requested right padding
-    emitter.instruction("mov x7, #0");                                          // initialize left-pad loop index
-    emitter.label("__rt_array_pad_ref_fill_left");
-    emitter.instruction("ldr x6, [sp, #40]");                                   // reload pad element count
-    emitter.instruction("cmp x7, x6");                                          // compare loop index with pad count
-    emitter.instruction("b.ge __rt_array_pad_ref_copy_source");                 // stop left-padding after inserting every pad element
-    emitter.instruction("ldr x1, [sp, #16]");                                   // reload borrowed pad payload
-    emitter.instruction("str x7, [sp, #56]");                                   // preserve left-pad loop index across helper calls
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload destination array pointer
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append retained pad payload to the destination array
-    emitter.instruction("str x0, [sp, #48]");                                   // persist destination pointer after possible growth
-    emitter.instruction("ldr x7, [sp, #56]");                                   // restore left-pad loop index after helper calls
-    emitter.instruction("add x7, x7, #1");                                      // increment left-pad loop index
-    emitter.instruction("b __rt_array_pad_ref_fill_left");                      // continue left-padding
+    emit_pad_run(emitter, "left");
 
     // -- copy source payloads into destination --
     emitter.label("__rt_array_pad_ref_copy_source");
@@ -105,19 +131,7 @@ pub fn emit_array_pad_refcounted(emitter: &mut Emitter) {
     emitter.label("__rt_array_pad_ref_fill_right");
     emitter.instruction("ldr x4, [sp, #32]");                                   // reload pad-left flag
     emitter.instruction("cbnz x4, __rt_array_pad_ref_done");                    // skip right-padding when caller already padded on the left
-    emitter.instruction("mov x7, #0");                                          // initialize right-pad loop index
-    emitter.label("__rt_array_pad_ref_fill_right_loop");
-    emitter.instruction("ldr x6, [sp, #40]");                                   // reload pad element count
-    emitter.instruction("cmp x7, x6");                                          // compare loop index with pad count
-    emitter.instruction("b.ge __rt_array_pad_ref_done");                        // finish after inserting every right-pad element
-    emitter.instruction("ldr x1, [sp, #16]");                                   // reload borrowed pad payload
-    emitter.instruction("str x7, [sp, #56]");                                   // preserve right-pad loop index across helper calls
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload destination array pointer
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append retained pad payload to the destination array
-    emitter.instruction("str x0, [sp, #48]");                                   // persist destination pointer after possible growth
-    emitter.instruction("ldr x7, [sp, #56]");                                   // restore right-pad loop index after helper calls
-    emitter.instruction("add x7, x7, #1");                                      // increment right-pad loop index
-    emitter.instruction("b __rt_array_pad_ref_fill_right_loop");                // continue right-padding
+    emit_pad_run(emitter, "right");
 
     emitter.label("__rt_array_pad_ref_done");
     emitter.instruction("ldr x0, [sp, #48]");                                   // reload destination array pointer
@@ -172,20 +186,7 @@ fn emit_array_pad_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the pad-left flag before branching between the left-padding and right-padding layouts
     emitter.instruction("test r10, r10");                                       // check whether the requested target size asked for left-padding
     emitter.instruction("jz __rt_array_pad_ref_copy_source_x86");               // skip the leading pad loop when the caller requested right-padding
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // reuse the pad-left flag spill slot as the leading pad-loop index
-
-    emitter.label("__rt_array_pad_ref_fill_left_x86");
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the leading pad-loop index before testing whether every pad slot has been filled
-    emitter.instruction("cmp rcx, QWORD PTR [rbp - 56]");                       // compare the leading pad-loop index against the computed pad-count value
-    emitter.instruction("jge __rt_array_pad_ref_copy_source_x86");              // stop left-padding once every required pad payload has been appended
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the padded destination indexed-array pointer before appending the retained pad payload
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // reload the borrowed pad payload into the second x86_64 append helper argument register
-    emitter.instruction("call __rt_array_push_refcounted");                     // append the retained pad payload into the padded destination indexed array
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // persist the possibly-grown padded destination indexed-array pointer after the append helper returns
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the leading pad-loop index after helper calls clobbered caller-saved registers
-    emitter.instruction("add rcx, 1");                                          // advance the leading pad-loop index after appending one retained pad payload
-    emitter.instruction("mov QWORD PTR [rbp - 40], rcx");                       // persist the updated leading pad-loop index across the next append helper call
-    emitter.instruction("jmp __rt_array_pad_ref_fill_left_x86");                // continue filling the leading pad prefix until the required pad count is exhausted
+    emit_pad_run_x86(emitter, "left");
 
     emitter.label("__rt_array_pad_ref_copy_source_x86");
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // reset the reused loop-index spill slot before copying source payloads into the padded destination array
@@ -209,20 +210,7 @@ fn emit_array_pad_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the signed requested target size before deciding whether trailing padding is still required
     emitter.instruction("cmp r10, 0");                                          // detect the negative-target-size case, which already consumed every required pad payload on the left
     emitter.instruction("jl __rt_array_pad_ref_done_x86");                      // skip the trailing pad loop when the caller requested left-padding
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // reset the reused loop-index spill slot before appending trailing pad payloads
-
-    emitter.label("__rt_array_pad_ref_fill_right_loop_x86");
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the trailing pad-loop index before testing whether every required pad slot has been filled
-    emitter.instruction("cmp rcx, QWORD PTR [rbp - 56]");                       // compare the trailing pad-loop index against the computed pad-count value
-    emitter.instruction("jge __rt_array_pad_ref_done_x86");                     // finish once every required trailing pad payload has been appended
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the padded destination indexed-array pointer before appending the retained pad payload
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // reload the borrowed pad payload into the second x86_64 append helper argument register
-    emitter.instruction("call __rt_array_push_refcounted");                     // append the retained trailing pad payload into the padded destination indexed array
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // persist the possibly-grown padded destination indexed-array pointer after the append helper returns
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the trailing pad-loop index after helper calls clobbered caller-saved registers
-    emitter.instruction("add rcx, 1");                                          // advance the trailing pad-loop index after appending one retained pad payload
-    emitter.instruction("mov QWORD PTR [rbp - 40], rcx");                       // persist the updated trailing pad-loop index across the next append helper call
-    emitter.instruction("jmp __rt_array_pad_ref_fill_right_loop_x86");          // continue appending trailing refcounted pad payloads until the pad-count requirement is exhausted
+    emit_pad_run_x86(emitter, "right");
 
     emitter.label("__rt_array_pad_ref_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the padded destination indexed-array pointer in the standard x86_64 integer result register

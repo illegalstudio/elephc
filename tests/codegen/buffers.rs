@@ -280,6 +280,175 @@ echo $store->values[0], "|", $store->values[1];
     assert_eq!(out, "42|7");
 }
 
+/// A buffer held by an untyped property (a boxed Mixed) reads and writes every scalar element
+/// shape through the Mixed element paths.
+#[test]
+fn test_buffer_in_untyped_property_serves_every_scalar_element_shape() {
+    let out = compile_and_run(
+        r#"<?php
+class S { public $v; public $f; public $b; public $n; public $u; }
+$s = new S();
+$s->v = buffer_new<int>(2);
+$s->v[0] = 42; $s->v[1] = 7; $s->v[1] += 5;
+echo $s->v[0], "|", $s->v[1], "\n";
+$s->f = buffer_new<float>(2);
+$s->f[0] = 1.5; $s->f[1] = 2;
+echo $s->f[0], "|", $s->f[1], "\n";
+$s->b = buffer_new<bool>(2);
+$s->b[1] = true;
+var_dump($s->b[0], $s->b[1]);
+$s->n = buffer_new<i8>(2);
+$s->n[0] = -5; $s->n[1] = 300;
+echo $s->n[0], "|", $s->n[1], "\n";
+$s->u = buffer_new<u16>(1);
+$s->u[0] = 65535;
+echo $s->u[0], "\n";
+"#,
+    );
+    assert_eq!(out, "42|12\n1.5|2\nbool(false)\nbool(true)\n-5|44\n65535\n");
+}
+
+/// A packed-record buffer held by an untyped property resolves `->field` by name at run time:
+/// int, float and narrow fields read and write through the shared record, and an unknown field
+/// reads null.
+#[test]
+fn test_buffer_packed_records_read_and_write_fields_through_a_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+packed class Thing {
+    public int $id;
+    public float $w;
+    public u8 $flag;
+}
+class MapData { public $things; }
+buffer<Thing> $things = buffer_new<Thing>(5);
+for ($i = 0; $i < 5; $i = $i + 1) {
+    $things[$i]->id = $i * 10;
+    $things[$i]->w = $i + 0.5;
+    $things[$i]->flag = $i;
+}
+$map = new MapData();
+$map->things = $things;
+$sum = 0;
+for ($i = 0; $i < 5; $i = $i + 1) { $sum = $sum + $map->things[$i]->id; }
+echo $sum, "|", $map->things[3]->w, "|", $map->things[4]->flag, "\n";
+$map->things[2]->id = 77;
+$map->things[2]->flag = 300;
+echo $things[2]->id, "|", $things[2]->flag, "\n";
+"#,
+    );
+    assert_eq!(out, "100|3.5|4\n77|44\n");
+}
+
+/// A field the record does not declare is refused as the typed record refuses it at compile time
+/// (`Undefined packed field: Thing::nope`), on a read and on a write, with a literal or a
+/// run-time name; a run-time name that is declared writes the field.
+#[test]
+fn test_buffer_packed_record_unknown_fields_raise_and_runtime_names_write() {
+    let out = compile_and_run(
+        r#"<?php
+packed class Thing {
+    public int $id;
+    public float $w;
+}
+class MapData { public $things; }
+buffer<Thing> $things = buffer_new<Thing>(3);
+$map = new MapData();
+$map->things = $things;
+function t($n, $f) {
+    try { $f(); echo $n, ": ok\n"; }
+    catch (\Throwable $e) { echo $n, ": ", get_class($e), " ", $e->getMessage(), "\n"; }
+}
+t("read", function() use ($map) { echo $map->things[1]->nope; });
+t("write", function() use ($map) { $map->things[1]->nope = 5; });
+t("runtime write", function() use ($map) { $n = "id"; $map->things[1]->$n = 41; echo $map->things[1]->id, "\n"; });
+t("runtime unknown", function() use ($map) { $n = "zzz"; $map->things[1]->$n = 41; });
+t("runtime float", function() use ($map) { $n = "w"; $map->things[2]->$n = 2.5; echo $map->things[2]->w, "\n"; });
+echo $things[1]->id, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "read: Error Undefined packed field: Thing::nope\n\
+         write: Error Undefined packed field: Thing::nope\n\
+         41\nruntime write: ok\n\
+         runtime unknown: Error Undefined packed field: Thing::zzz\n\
+         2.5\nruntime float: ok\n\
+         41\n"
+    );
+}
+
+/// A buffer boxed in a Mixed has its own tag, so no consumer reads it as an int: the type
+/// queries answer like the typed buffer, and every use that needs a PHP value raises an Error.
+#[test]
+fn test_buffer_in_mixed_is_never_an_int_for_value_consumers() {
+    let out = compile_and_run(
+        r#"<?php
+class S { public $v; }
+$s = new S();
+$s->v = buffer_new<int>(3);
+$s->v[0] = 5;
+function t($n, $f) {
+    try { $r = $f(); echo $n, ": "; var_dump($r); }
+    catch (\Throwable $e) { echo $n, ": ", get_class($e), "\n"; }
+}
+t("gettype", fn() => gettype($GLOBALS['s']->v));
+t("get_debug_type", fn() => get_debug_type($GLOBALS['s']->v));
+t("is_int", fn() => is_int($GLOBALS['s']->v));
+t("is_array", fn() => is_array($GLOBALS['s']->v));
+t("is_null", fn() => is_null($GLOBALS['s']->v));
+t("empty", fn() => empty($GLOBALS['s']->v));
+t("===", fn() => $GLOBALS['s']->v === 1);
+t("!== null", fn() => $GLOBALS['s']->v !== null);
+t("same", fn() => $GLOBALS['s']->v === $GLOBALS['s']->v);
+t("(bool)", fn() => (bool)$GLOBALS['s']->v);
+t("not", fn() => !$GLOBALS['s']->v);
+t("ternary", fn() => $GLOBALS['s']->v ? "y" : "n");
+t("match", fn() => match ($GLOBALS['s']->v) { 1 => "one", default => "other" });
+t("json", fn() => json_encode($GLOBALS['s']->v));
+t("json nested", fn() => json_encode([1, $GLOBALS['s']->v]));
+t("serialize nested", fn() => serialize([1, $GLOBALS['s']->v]));
+t("var_dump nested", function() { ob_start(); try { var_dump([1, $GLOBALS['s']->v]); } finally { ob_end_clean(); } return 0; });
+t("print_r nested", function() { ob_start(); try { print_r([1, $GLOBALS['s']->v]); } finally { ob_end_clean(); } return 0; });
+t("==", fn() => $GLOBALS['s']->v == 1);
+t("+", fn() => $GLOBALS['s']->v + 1);
+t("int", fn() => (int)$GLOBALS['s']->v);
+t("string", fn() => (string)$GLOBALS['s']->v);
+t("serialize", fn() => serialize($GLOBALS['s']->v));
+t("key", function() { $a = []; $a[$GLOBALS['s']->v] = 1; return $a; });
+t("elem", fn() => $GLOBALS['s']->v[0]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "gettype: string(6) \"buffer\"\n\
+         get_debug_type: string(6) \"buffer\"\n\
+         is_int: bool(false)\n\
+         is_array: bool(false)\n\
+         is_null: bool(false)\n\
+         empty: bool(false)\n\
+         ===: bool(false)\n\
+         !== null: bool(true)\n\
+         same: bool(true)\n\
+         (bool): bool(true)\n\
+         not: bool(false)\n\
+         ternary: string(1) \"y\"\n\
+         match: string(5) \"other\"\n\
+         json: string(4) \"null\"\n\
+         json nested: string(8) \"[1,null]\"\n\
+         serialize nested: Error\n\
+         var_dump nested: Error\n\
+         print_r nested: Error\n\
+         ==: Error\n\
+         +: Error\n\
+         int: Error\n\
+         string: Error\n\
+         serialize: Error\n\
+         key: Error\n\
+         elem: int(5)\n"
+    );
+}
+
 /// Verifies a method loop can write whole buffer elements through `$this` with a runtime index.
 #[test]
 fn test_buffer_property_method_loop_writes_elements() {
@@ -1270,7 +1439,7 @@ echo ptr_is_null($slots[0]->node) ? "null" : "set";
 /// stored as a typed C pointer, is checked alongside to pin that it keeps compiling too.
 #[test]
 fn test_packed_and_extern_fields_point_to_builtin_enum() {
-    let out = compile_and_run(
+    let out = compile_and_run_with_php_version(
         r#"<?php
 packed class Slot { public ptr<SortDirection> $dir; public int $id; }
 extern class Holder { public ptr<SortDirection> $dir; }
@@ -1279,6 +1448,7 @@ $slots[0]->id = 3;
 echo ptr_is_null($slots[0]->dir) ? "null" : "set", "|", $slots[0]->id, "|";
 echo ptr_sizeof("Slot"), "|", ptr_sizeof("Holder");
 "#,
+        elephc::php_version::PhpVersion::Php86,
     );
     assert_eq!(out, "null|3|16|8");
 }

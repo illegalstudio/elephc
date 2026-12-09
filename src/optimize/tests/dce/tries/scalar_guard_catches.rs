@@ -26,7 +26,7 @@ try { pure($null); } catch (TypeError $e) { echo 'caught'; }
     let program = crate::parser::parse(&tokens).unwrap();
     let checked = crate::types::check(&program).unwrap();
     assert!(!checked.scalar_guard_arg_sites.is_empty(), "the checker records the guarded argument");
-    let keeps_catch = |sites: &std::collections::HashSet<crate::span::Span>| {
+    let keeps_catch = |sites: &crate::fast_hash::FastSet<crate::span::Span>| {
         let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
             &program, &checked.functions, &checked.classes, &checked.interfaces, sites,
         );
@@ -90,7 +90,7 @@ echo $value;
     let program = crate::parser::parse(&tokens).unwrap();
     let checked = crate::types::check(&program).unwrap();
     assert_eq!(checked.scalar_guard_arg_sites.len(), 3, "the checker records each stored value");
-    let guarded_tries = |sites: &std::collections::HashSet<crate::span::Span>| {
+    let guarded_tries = |sites: &crate::fast_hash::FastSet<crate::span::Span>| {
         let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
             &program, &checked.functions, &checked.classes, &checked.interfaces, sites,
         );

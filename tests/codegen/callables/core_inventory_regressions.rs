@@ -12,6 +12,7 @@ use crate::support::*;
 /// Eval resource type registration and close events are visible to both inventory consumers.
 #[test]
 fn test_core_inventory_regression_eval_resource_close_and_filter_type() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 $source = '$stream = fopen("php://memory", "w+");
 $filter = stream_filter_append($stream, "string.toupper", STREAM_FILTER_WRITE);
@@ -46,6 +47,7 @@ echo ':', $categorized['user']['INVENTORY_NESTED']['items'][0];
 /// Native flat/categorized inventories observe constants and functions declared by eval.
 #[test]
 fn test_core_inventory_regression_eval_declarations_visible_to_aot() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 $before = get_defined_constants();
 $source = 'define("INVENTORY_LIVE", 42); function inventory_live_function(): int { return 7; }' . ' // ' . $argc;
@@ -65,6 +67,7 @@ echo ':', $categorized['user']['INVENTORY_LIVE'];
 /// Eval sees native streams and a returned inventory alias shares native close state.
 #[test]
 fn test_core_inventory_regression_resources_shared_with_eval() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 $file = fopen('/dev/null', 'r');
 $id = get_resource_id($file);
@@ -83,6 +86,7 @@ echo count(get_resources('stream'));
 /// Opaque eval fragments read AOT user-declared scalar constants under PHP's name rules.
 #[test]
 fn test_core_inventory_regression_eval_sees_aot_user_scalar_constants() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 const USER_INT = -7;
 const USER_TEXT = 'seeded';
@@ -104,6 +108,7 @@ eval($source);
 /// Opaque eval fragments read nested AOT user array constants and get an independent copy.
 #[test]
 fn test_core_inventory_regression_eval_sees_aot_user_array_constants() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 const USER_LIST = [1, 2];
 const USER_TABLE = ['items' => [3, 'four'], 'nullable' => null, '42' => true];
@@ -125,6 +130,7 @@ echo ':', USER_LIST[1];
 /// resource-typed names are reported under `Core`, never under the seeded `user` category.
 #[test]
 fn test_core_inventory_regression_eval_constant_categories() {
+    let _eval = with_eval();
     let out = compile_and_run_capture(r#"<?php
 const USER_ONE = 1;
 $source = 'define("EVAL_TWO", 2);
@@ -157,6 +163,7 @@ echo ':', $after['user']['USER_ONE'], ':', count($after['user']);
 /// name must stay undefined, because the fragment itself runs in the global namespace.
 #[test]
 fn test_core_inventory_regression_eval_sees_namespaced_aot_user_constants() {
+    let _eval = with_eval();
     let out = compile_and_run(r#"<?php
 namespace Demo\Values;
 
@@ -187,6 +194,7 @@ echo ':', \Demo\Values\ANSWER;
 /// rather than re-appended per eval dispatch or per inventory call.
 #[test]
 fn test_core_inventory_regression_eval_user_constant_reads_are_heap_clean() {
+    let _eval = with_eval();
     let out = compile_and_run_with_heap_debug(r#"<?php
 const HEAP_LIST = [1, 2, 3];
 const HEAP_TABLE = ['items' => [4, 5], 'name' => 'seeded'];

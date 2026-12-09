@@ -35,6 +35,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("sub sp, sp, #48");                             // frame: [sp]=ts, [sp+8]=tm ptr, [sp+16]=hash ptr
             emitter.instruction("stp x29, x30, [sp, #32]");                     // save frame pointer and return address
             emitter.instruction("add x29, sp, #32");                            // set the frame pointer
+
             emitter.label("__rt_getdate_have");
             emitter.instruction("str x0, [sp, #0]");                            // save the timestamp (also the [0] entry value); the lowering resolves "now"
             emitter.instruction("bl __rt_tz_init_utc");                         // default the timezone to UTC on first use (PHP-compatible) unless already set
@@ -175,6 +176,7 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("push rbp");                                    // frame: [rbp-8]=ts, [rbp-16]=tm ptr, [rbp-24]=hash ptr
             emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
             emitter.instruction("sub rsp, 32");                                 // reserve the local slots (16-aligned)
+
             emitter.label("__rt_getdate_have_x86");
             emitter.instruction("mov QWORD PTR [rbp - 8], rax");                // save the timestamp (also the [0] entry); the lowering resolves "now"
             emitter.instruction("call __rt_tz_init_utc");                       // default the timezone to UTC on first use (PHP-compatible) unless already set

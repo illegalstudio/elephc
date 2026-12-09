@@ -51,7 +51,7 @@ pub fn transcribe(program: &Program) -> String {
 pub fn transcribe_split(program: &Program, aggregator: &str) -> String {
     let mut helpers = String::new();
     let mut calls = String::new();
-    let mut used: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut used: crate::fast_hash::FastMap<String, usize> = crate::fast_hash::FastMap::default();
 
     // A prelude's top level is not necessarily all declarations: the web prelude's bootstrap
     // (superglobal population, session auto-start) is executable, and it must keep its POSITION
@@ -180,8 +180,10 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
             trait_uses,
             is_abstract,
             is_readonly_class,
+            doc_comment,
         } => {
             assert!(trait_uses.is_empty(), "trait uses are not modelled");
+            assert!(doc_comment.is_none(), "doc comments are not modelled");
             assert!(!is_readonly_class, "readonly classes are not modelled");
             let mut out = format!("{}class({})", pad(depth), lit(name));
             if *is_final {
@@ -660,6 +662,16 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             expr(index, depth),
             expr(value, depth)
         ),
+        StmtKind::PropertyRefAssign {
+            object,
+            property,
+            source,
+        } => format!(
+            "s_prop_ref_assign({}, {}, {})",
+            expr(object, depth),
+            lit(property),
+            expr(source, depth)
+        ),
         StmtKind::Global { vars } => format!(
             "s_global({})",
             lit(&vars.join(","))
@@ -908,13 +920,13 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             value_by_ref,
             body,
         } => {
-            assert!(!value_by_ref, "by-ref foreach is not modelled");
             let key = match key_var {
                 Some(name) => format!("Some({})", lit(name)),
                 None => "None".to_string(),
             };
             format!(
-                "s_foreach({}, {}, {}, {})",
+                "{}({}, {}, {}, {})",
+                if *value_by_ref { "s_foreach_by_ref" } else { "s_foreach" },
                 expr(array, depth),
                 key,
                 lit(value_var),
@@ -956,11 +968,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
                 cases
             )
         }
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "Stmt::new(StmtKind::NestedArrayAssign {{ target: {}, value: {} }}, Span::dummy())",
-            expr(target, depth),
-            expr(value, depth)
-        ),
         other => panic!("transcribe: unmodelled statement {:?}", other),
     }
 }
@@ -978,6 +985,7 @@ fn expr_vec(items: &[Expr], depth: usize) -> String {
 fn expr(value: &Expr, depth: usize) -> String {
     match &value.kind {
         ExprKind::Null => "e_null()".to_string(),
+        ExprKind::ArrayReference(source) => format!("e_ref({})", expr(source, depth)),
         ExprKind::This => "e_this()".to_string(),
         ExprKind::BoolLiteral(flag) => format!("e_bool({})", flag),
         ExprKind::IntLiteral(number) => format!("e_int({})", number),
@@ -1566,10 +1574,12 @@ class Demo implements Iterator {
     const MODE = 2;
     private int $handle;
     private $target;
+    private $alias;
     private static array $items = [];
     public function __construct(int $handle) {
         $this->handle = $handle;
         $this->target = null;
+        $this->alias = &$this->target;
     }
     public static function collect(): void {
         self::$items[] = 1;
@@ -1625,6 +1635,7 @@ function demo_match($value) {
             ".private_prop(\"handle\"",
             ".private_untyped_prop(\"target\"",
             ".private()",
+            "s_prop_ref_assign(e_this(), \"alias\", e_this_prop(\"target\"))",
             "s_prop_assign(e_this()",
             "s_throw(e_new(\"DemoException\"",
             "e_null_coalesce",

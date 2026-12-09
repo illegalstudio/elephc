@@ -37,7 +37,16 @@ pub(super) fn stage_native_function_invoker_args(
             (None, EvalByRefBindingMode::WarnByValue { .. }) => None,
             (None, EvalByRefBindingMode::RequireTarget) => return Err(EvalStatus::RuntimeFatal),
         };
-        if let Some(raw_ref_kind) = native_function_raw_ref_kind(function.param_type(param_index)) {
+        // A physically boxed reference parameter takes the boxed Mixed marker below whatever its
+        // declared type is (see `stage_native_function_shared_ref_arg`).
+        let physically_boxed = function.param_boxed_ref(param_index)
+            && !function.param_tagged_scalar_ref(param_index);
+        let raw_ref_kind = if physically_boxed {
+            None
+        } else {
+            native_function_raw_ref_kind(function.param_type(param_index))
+        };
+        if let Some(raw_ref_kind) = raw_ref_kind {
             match raw_ref_kind {
                 NativeFunctionRawRefKind::Scalar { tag } => {
                     let original = values.raw_value_word(bound_arg.value)?;

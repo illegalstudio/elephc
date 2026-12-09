@@ -61,6 +61,12 @@ pub(crate) fn eir_function_name(fragment: &str, strict_php: bool) -> String {
     )
 }
 
+/// Returns whether `name` is an internal function compiled from a literal eval fragment, either
+/// form above.
+pub(crate) fn is_eir_fragment_function_name(name: &str) -> bool {
+    name.starts_with(EIR_AOT_FUNCTION_PREFIX)
+}
+
 /// Returns a deterministic internal function name for a profiled scope-aware eval fragment.
 pub(crate) fn eir_scope_function_name(fragment: &str, strict_php: bool) -> String {
     format!(
@@ -102,6 +108,10 @@ where
     let Some(program) = parse_literal_fragment(fragment, strict_php) else {
         return parse_error_plan();
     };
+    // No call site is known, but the optimizer the plan runs through accepts no `MagicConstant`:
+    // lower them against a neutral path. The plan only decides what the fragment needs, so the
+    // placeholder text of `__FILE__`/`__DIR__` never reaches the program.
+    let program = crate::magic_constants::substitute_file_and_scope_constants(program, Path::new(""));
     plan_parsed_literal_fragment_with_static_and_method_calls(
         fragment,
         strict_php,
@@ -171,6 +181,16 @@ where
     F: Fn(&str, &[Expr]) -> bool,
     M: Fn(&StaticReceiver, &str, &[Expr]) -> bool,
 {
+    // A fragment with an include in VALUE position runs through the bridge. The resolver never
+    // expanded it -- the fragment is parsed here, long after resolution -- and the optimizer
+    // passes the AOT plan runs over it treat an unexpanded value include as unreachable, so
+    // `eval('function f($p) { return include $p; }')` crashed the compiler.
+    if crate::ast_usage::collect(&program).value_include {
+        return EvalAotPlan {
+            fallback_reason: Some(EvalAotFallbackReason::IncludeOrRequire),
+            ..parse_error_plan()
+        };
+    }
     let mut scope_access = collect_scope_accesses(&program);
     scope_access.reads = collect_scope_reads_before_writes(&program);
     let quiet_reads = scope_access
@@ -178,7 +198,10 @@ where
         .difference(&scope_access.warning_reads)
         .cloned()
         .collect();
-    let folded_program = fold_static_builtin_calls_in_program(program.clone(), strict_php);
+    let folded_program = with_implicit_eval_return(fold_static_builtin_calls_in_program(
+        program.clone(),
+        strict_php,
+    ));
     let support = EirStaticCallPredicates {
         function: &static_call_supported,
         static_method: &static_method_supported,
@@ -242,6 +265,28 @@ where
         fallback_reason: (!is_fully_static_no_bridge && !has_scope_eir)
             .then(|| classify_fallback_reason(&program)),
     }
+}
+
+/// Gives an AOT eval fragment PHP's implicit `null` result on every fallthrough path.
+fn with_implicit_eval_return(mut program: Program) -> Program {
+    let span = program
+        .last()
+        .map(|statement| statement.span)
+        .unwrap_or_else(Span::dummy);
+    program.push(Stmt::new(
+        StmtKind::Return(Some(Expr::new(ExprKind::Null, span))),
+        span,
+    ));
+    // The empty span set is the CORRECT value here, not a shortcut: `binding_decision_spans`
+    // protects statements the CHECKER already filed a local-binding decision against, and an
+    // eval fragment is planned straight from its parse — no checker has run over it yet, so
+    // there is no decision for DCE's tail-sinking clone to duplicate. The branch-boxed store
+    // sites are empty for the same reason: they are also checker output.
+    crate::optimize::eliminate_dead_code(
+        program,
+        crate::fast_hash::FastSet::default(),
+        crate::fast_hash::FastSet::default(),
+    )
 }
 
 #[cfg(test)]

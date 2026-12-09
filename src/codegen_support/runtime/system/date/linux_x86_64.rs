@@ -65,6 +65,7 @@ pub(super) fn emit_date_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the format-string pointer so the main loop can reload it without depending on caller-saved registers
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save the format-string length so the loop bound survives helper calls
     emitter.instruction("mov QWORD PTR [rbp - 72], r10");                       // save the UTC-vs-local decomposition flag across the libc calls below
+
     emitter.label("__rt_date_have_time_linux_x86_64");
     emitter.instruction("call __rt_tz_init_utc");                               // default the timezone to UTC once the timestamp is resolved (PHP-compatible) unless set
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the Unix timestamp (the lowering always supplies a real one, -1 included)

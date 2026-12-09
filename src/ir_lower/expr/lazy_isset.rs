@@ -10,6 +10,91 @@
 use super::*;
 
 /// Lowers `isset()` as a lazy language construct instead of an eager builtin call.
+/// Reports whether an operand is a pure property/dim WALK, with no call anywhere inside it.
+///
+/// PHP fixes the quiet fetch at COMPILE time: the mode propagates down property and dim fetch
+/// nodes and is never applied to a call, so `f($o) ?? 'D'` and `$o->getT() ?? 'D'` raise where
+/// `$o->t ?? 'D'` answers. Deciding it on the shape of the operand is therefore not an
+/// approximation of PHP's rule, it IS the rule -- and it means the compiled side needs no
+/// barrier at call sites, because an operand containing a call is simply never wrapped.
+///
+/// Deliberately conservative: an index expression is walked too, so `isset($o->a[f()])` is left
+/// alone rather than run with the mode held across `f()`. Refusing to go quiet is always safe;
+/// going quiet where PHP would not is what silently swallows a real error.
+pub(super) fn expr_is_quiet_fetch_chain(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(_) | ExprKind::This => true,
+        ExprKind::PropertyAccess { object, .. } => expr_is_quiet_fetch_chain(object),
+        // `$o->$name` / `$o->{'n'}`: the name is walked like an index.
+        ExprKind::DynamicPropertyAccess { object, property } => {
+            expr_is_quiet_fetch_chain(object) && expr_is_quiet_fetch_chain(property)
+        }
+        ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::ArrayAccess { array, index } => {
+            expr_is_quiet_fetch_chain(array) && expr_is_quiet_fetch_chain(index)
+        }
+        ExprKind::IntLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) => true,
+        _ => false,
+    }
+}
+
+/// Reports whether a quiet-fetch chain reads an instance or static property anywhere in it.
+fn expr_chain_fetches_a_property(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::ArrayAccess { array, index } => {
+            expr_chain_fetches_a_property(array) || expr_chain_fetches_a_property(index)
+        }
+        _ => false,
+    }
+}
+
+/// Emits one side of the compiled quiet-fetch scope.
+pub(in crate::ir_lower) fn emit_quiet_property_fetch(ctx: &mut LoweringContext<'_, '_>, enter: bool, span: Span) {
+    ctx.emit_void(
+        Op::RuntimeCall,
+        Vec::new(),
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::EvalQuietPropertyFetch { enter },
+        )),
+        effects_lookup::runtime_effects(),
+        Some(span),
+    );
+}
+
+/// Lowers one `isset`/`empty`/`??` operand inside PHP's quiet property fetch.
+///
+/// Compiled code reaching an EVAL-OWNED object's property goes through the bridge, which raises
+/// for an uninitialized typed property unless the mode is on; the interpreter sets the mode
+/// around its own operands and this is the same door for the compiled side, sharing one
+/// thread-local depth so a chain that crosses between them sees one mode. Without it,
+/// `empty($this->p[$k])` compiled over an eval-declared class raised where the identical source
+/// interpreted answered -- the Symfony stop, `CheckCircularReferencesPass::$checkedLazyNodes`.
+///
+/// Only a pure property/dim walk is wrapped, which is what keeps "the mode does not cross a
+/// call" true without a barrier at every compiled call site.
+pub(super) fn lower_operand_in_quiet_property_fetch<F>(
+    ctx: &mut LoweringContext<'_, '_>,
+    operand: &Expr,
+    lower_operand: F,
+) -> LoweredValue
+where
+    F: FnOnce(&mut LoweringContext<'_, '_>) -> LoweredValue,
+{
+    // The mode only changes what a PROPERTY fetch does; a chain of variables and dims
+    // (`isset($x)`, `$a['k'] ?? null`) reads nothing the bridge could refuse, and wrapping it
+    // cost two bridge crossings per evaluation -- about 2,000 per Symfony request.
+    if !expr_is_quiet_fetch_chain(operand) || !expr_chain_fetches_a_property(operand) {
+        return lower_operand(ctx);
+    }
+    emit_quiet_property_fetch(ctx, true, operand.span);
+    let value = lower_operand(ctx);
+    emit_quiet_property_fetch(ctx, false, operand.span);
+    value
+}
+
 pub(super) fn lower_lazy_isset(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -31,7 +116,8 @@ pub(super) fn lower_lazy_isset(
     let merge = ctx.builder.create_named_block("isset.lazy_merge", Vec::new());
     for (idx, arg) in args.iter().enumerate() {
         ctx.begin_quiet_undefined_reads(arg);
-        let checked = lower_lazy_isset_operand(ctx, arg).unwrap_or_else(|| {
+        let checked = lower_operand_in_quiet_property_fetch(ctx, arg, |ctx| {
+        lower_lazy_isset_operand(ctx, arg).unwrap_or_else(|| {
             // `isset()` never emits undefined-offset warnings, so eager array
             // operands must be lowered with the silent read variants.
             let value = if let ExprKind::ArrayAccess { array, index } = &arg.kind {
@@ -40,6 +126,7 @@ pub(super) fn lower_lazy_isset(
                 lower_expr(ctx, arg)
             };
             emit_builtin_call_value(ctx, name, vec![value.value], PhpType::Int, arg.span, None)
+        })
         });
         ctx.end_quiet_undefined_reads();
         let then_target = if idx + 1 == args.len() {
@@ -75,7 +162,27 @@ pub(super) fn lower_lazy_isset_operand(
     ctx: &mut LoweringContext<'_, '_>,
     arg: &Expr,
 ) -> Option<LoweredValue> {
+    // A packed or extern record field is read in place: it is never missing or uninitialized, so
+    // the plain read answers.
+    if let ExprKind::PropertyAccess { object, .. } = &arg.kind {
+        if super::assoc_array_literals::record_class_of_expr(ctx, object).is_some() {
+            return None;
+        }
+    }
     match &arg.kind {
+        // No syntactic gate on the receiver. A pre-lowering guess types every user call `int`
+        // (`infer_expr_type_syntactic`), so `isset(f()['k'])` used to be refused here and fall
+        // through to the read-then-test path in `lower_lazy_isset`. That path RELEASES the
+        // call's temporary array as soon as the element is read, and the backend's `isset`
+        // lowering then re-probes the read's producer (`source_instruction`), calling
+        // `__rt_hash_get` on storage already freed — a present key answered `false`. Symfony's
+        // `isset(static::getProvidedTypes()[$prefix])` is exactly that shape, and it took down
+        // every env-var placeholder in the prod container.
+        //
+        // `lower_native_isset_offset_probe` dispatches on the receiver's REAL lowered IR type
+        // instead of on the shape of its expression, and its final arm is the same
+        // read-then-test for receivers no native probe fits — with the receiver evaluated once
+        // and kept, so nothing re-reads it after the release.
         ExprKind::ArrayAccess { array, index } => {
             if array_access_expr_satisfies_array_access(ctx, array) {
                 if matches!(array.kind, ExprKind::Variable(_)) {
@@ -86,7 +193,9 @@ pub(super) fn lower_lazy_isset_operand(
                     if let Some(slot) = owner { register_owned_call_operand(ctx, slot, arg.span); }
                     let value = if array_access_expr_satisfies_array_access(ctx, array) {
                         let ty = array_cast_source::array_cast_source_type_for_ir(ctx, array);
-                        let object = lower_expr(ctx, array);
+                        // `isset()` reads the container quietly too: an uninitialized typed
+                        // property is not set.
+                        let object = lower_subscript_receiver_silently(ctx, array);
                         native_dimension_probes::lower(ctx, object, &ty, &key,
                             elephc_builtin_contract::ObjectDimension::Isset, arg)
                     } else { lower_native_isset_offset_probe(ctx, array, &key, arg) };
@@ -95,12 +204,31 @@ pub(super) fn lower_lazy_isset_operand(
                     return Some(value);
                 }
                 let ty = array_cast_source::array_cast_source_type_for_ir(ctx, array);
-                let object = lower_expr(ctx, array);
+                let object = lower_subscript_receiver_silently(ctx, array);
                 return Some(native_dimension_probes::lower(ctx, object, &ty, index,
                     elephc_builtin_contract::ObjectDimension::Isset, arg));
             }
             if !array_access_expr_supports_native_isset_probe(ctx, array) {
-                return native_xml_empty::lower(ctx, "isset", arg, arg);
+                // Only a program with SimpleXML has a selection to answer here. Every other
+                // opaque receiver (`mixed $map` holding a `WeakMap` or any `ArrayAccess`) falls to
+                // the runtime-typed probe below, which asks `offsetExists`; returning the XML
+                // `None` sent it down the eager read, calling `offsetGet` and throwing for a
+                // missing key.
+                if let Some(value) = native_xml_empty::lower(ctx, "isset", arg, arg) {
+                    return Some(value);
+                }
+                // A bare `object` receiver has no boxed form for that probe; it keeps the
+                // ordinary lowering.
+                // A receiver whose real type is a native array (`isset(self::TABLE[$k])`, a
+                // class constant the syntactic guess cannot type) takes the native probe too:
+                // the eager read-then-test releases the temporary table before the backend's
+                // `isset` re-probes the read's producer, so a present key answered `false`.
+                if !matches!(
+                    array_cast_source::array_cast_source_type_for_ir(ctx, array).codegen_repr(),
+                    PhpType::Mixed | PhpType::Union(_) | PhpType::Array(_) | PhpType::AssocArray { .. }
+                ) {
+                    return None;
+                }
             }
             Some(lower_native_isset_offset_probe(ctx, array, index, arg))
         }
@@ -115,7 +243,7 @@ pub(super) fn lower_lazy_isset_operand(
             if !property_probe_needs_runtime_name_form(ctx, object) {
                 return None;
             }
-            let object = lower_expr(ctx, object);
+            let object = lower_subscript_receiver_silently(ctx, object);
             let probed = lower_property_isset_probe_from_value(ctx, object, property, arg);
             Some(probe_value_is_set(ctx, probed, arg))
         }
@@ -131,6 +259,12 @@ pub(super) fn lower_lazy_isset_operand(
         ExprKind::NullsafeDynamicPropertyAccess { .. } => {
             let probed = nullsafe_chain::lower_with_missing_warning(ctx, arg, false)?;
             Some(probe_value_is_set(ctx, probed, arg))
+        }
+        // No class `static::` can be bound to declares the name: php's constant `false`.
+        ExprKind::StaticPropertyAccess { receiver, property }
+            if late_bound_static_property_is_absent(ctx, receiver, property) =>
+        {
+            Some(lower_bool_literal(ctx, false, arg))
         }
         // A typed static property starts uninitialized and `isset()` must answer false there
         // rather than take the ordinary read, whose backend guard is fatal.
@@ -148,6 +282,15 @@ pub(super) fn lower_lazy_isset_operand(
             Some(lower_bool_literal(ctx, false, arg))
         }
         _ => None,
+    }
+}
+
+/// Whether a property chain's receiver reads through an array element (`$list[$k]->a->b`).
+pub(super) fn object_chain_reads_an_element(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::ArrayAccess { .. } => true,
+        ExprKind::PropertyAccess { object, .. } => object_chain_reads_an_element(object),
+        _ => false,
     }
 }
 
@@ -195,6 +338,11 @@ pub(super) fn lower_lazy_empty(
 pub(super) fn lower_lazy_empty_without_native(
     ctx: &mut LoweringContext<'_, '_>, name: &str, args: &[Expr], expr: &Expr,
 ) -> Option<LoweredValue> {
+    if let ExprKind::PropertyAccess { object, .. } = &args[0].kind {
+        if super::assoc_array_literals::record_class_of_expr(ctx, object).is_some() {
+            return None;
+        }
+    }
     if let ExprKind::ArrayAccess { array, index } = &args[0].kind {
         // The receiver is read ONCE and judged by the type it lowers to. `$this`, a property
         // and a call or `new` result only get that type by being lowered (#1448), and even a
@@ -207,7 +355,13 @@ pub(super) fn lower_lazy_empty_without_native(
             || receiver_is_computed_value(array)
             || receiver_is_typed_once_lowered(array)
         {
-            let receiver = lower_subscript_receiver_silently(ctx, array);
+            // The receiver read is part of the quiet fetch: `empty($o->lazy[$k])` over an
+            // eval-owned `$o` reads `lazy` through the bridge, which raises for an uninitialized
+            // typed property unless the mode is on. Only the receiver read is wrapped; the
+            // `offsetExists`/`offsetGet` calls below run outside it, as php runs them.
+            let receiver = lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
+                lower_subscript_receiver_silently(ctx, array)
+            });
             let receiver_type = ctx.builder.value_php_type(receiver.value);
             if type_satisfies_array_access_for_ir(ctx, &receiver_type) {
                 let nullable = value_is_nullable(ctx, receiver.value);
@@ -233,13 +387,22 @@ pub(super) fn lower_lazy_empty_without_native(
             release_evaluated_once(ctx, Some(temp_name), args[0].span);
             return Some(result);
         }
-        let value = lower_array_access_with_missing_warning(ctx, array, index, &args[0], false);
+        // `empty($this->p[$k])` is the Symfony stop's exact shape, and its property read is one
+        // level BELOW the operand root, so the mode has to wrap the whole walk rather than the
+        // outermost node.
+        let value = lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
+            lower_array_access_with_missing_warning(ctx, array, index, &args[0], false)
+        });
         return Some(lower_empty_of_probed_value(ctx, value, name, expr));
     }
     // A typed static property that is still uninitialized is EMPTY in PHP, and reading it the
     // ordinary way to find that out is fatal — the same reason `isset()` and `??` need the
     // slot probe. Uninitialized answers true without the read.
     if let ExprKind::StaticPropertyAccess { receiver, property } = &args[0].kind {
+        // A name no bindable class declares is php's EMPTY, without the read that raises.
+        if late_bound_static_property_is_absent(ctx, receiver, property) {
+            return Some(lower_bool_literal(ctx, true, &args[0]));
+        }
         if static_property_can_be_uninitialized(ctx, receiver, property) {
             return Some(lower_initialized_static_property_empty(
                 ctx, receiver, property, name, &args[0],
@@ -251,28 +414,64 @@ pub(super) fn lower_lazy_empty_without_native(
     // slot is a declared one worth probing — the same decision `isset()` makes, reused rather than
     // re-derived so the two constructs cannot drift on which properties they consider declared.
     if let ExprKind::PropertyAccess { object, property } = &args[0].kind {
-        match property_isset_action(ctx, object, property, &args[0]) {
-            Some(IssetPropertyAction::Initialized) => {
+        // The element may not exist: `empty($mappings[$name]->type)` is quiet at every link, and
+        // the probe answers for a null receiver where a slot read would dereference it.
+        if object_chain_reads_an_element(object) {
+            let probed = lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
+                lower_quiet_element_property(ctx, object, property, &args[0])
+            });
+            return Some(lower_empty_of_probed_value(ctx, probed, name, expr));
+        }
+        // A property this scope cannot reach on a class without `__isset`: `isset()` answers
+        // false, so `empty()` answers true -- without the read, which would touch a slot the
+        // scope has no right to (`empty($o->private)` from outside crashed once the checker
+        // stopped refusing it).
+        if matches!(
+            property_isset_action(ctx, object, property, &args[0]),
+            Some(IssetPropertyAction::AlwaysFalse)
+        ) {
+            // The receiver expression still runs, as PHP evaluates it before the probe.
+            let receiver = lower_member_receiver(ctx, object, &args[0]);
+            crate::ir_lower::ownership::release_if_owned(ctx, receiver, Some(args[0].span));
+            return Some(emit_bool_literal(ctx, true, Some(args[0].span)));
+        }
+        // An opaque receiver (`mixed`, a union, a bare `object`) has no class to name a slot in:
+        // `property_isset_action` answers "initialized" for it, and that ladder would run the
+        // ordinary read -- `__get` for a class without `__isset`. The runtime-name form below is
+        // mode-aware (`__isset` alone, then the value), and quiet for an uninitialized slot.
+        if !property_probe_needs_runtime_name_form(ctx, object) && matches!(
+            property_isset_action(ctx, object, property, &args[0]),
+            Some(IssetPropertyAction::Initialized)
+        ) {
+            // `empty()` is a quiet fetch in php: an uninitialized typed property is empty, never
+            // an error. A receiver owned by an eval context is read through the bridge, which
+            // only stays quiet inside the mode.
+            return Some(lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
                 let object = lower_member_receiver(ctx, object, &args[0]);
-                return Some(lower_initialized_property_empty(
-                    ctx, object, property, name, &args[0],
-                ));
-            }
-            // A class with neither a declared slot nor a dynamic hash can never hold the
-            // name, so `empty()` answers true without reading (and without a warning). The
-            // receiver expression still runs, as PHP evaluates it before the probe.
-            Some(IssetPropertyAction::AlwaysFalse) => {
-                let receiver = lower_member_receiver(ctx, object, &args[0]);
-                crate::ir_lower::ownership::release_if_owned(ctx, receiver, Some(args[0].span));
-                return Some(lower_bool_literal(ctx, true, expr));
-            }
-            _ => {}
+                lower_initialized_property_empty(ctx, object, property, name, &args[0])
+            }));
         }
         // Same reason as `isset()`: php's `empty()` is a silent probe, so an inaccessible or
-        // never-created name answers `true` instead of raising.
+        // never-created name answers `true` instead of raising. Unlike `isset()` it needs the
+        // VALUE: php asks `__isset` and then `__get`, which is the `??` fetch (`Coalesce`).
         if property_probe_needs_runtime_name_form(ctx, object) {
-            let object = lower_expr(ctx, object);
-            let probed = lower_property_empty_probe_from_value(ctx, object, property, &args[0]);
+            // The fetch is quiet in php, so an eval-owned receiver's uninitialized typed property
+            // must read as empty here too: the bridge raises for it unless the mode is on.
+            let probed = lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
+                let object = lower_subscript_receiver_silently(ctx, object);
+                lower_property_empty_probe_from_value(ctx, object, property, &args[0])
+            });
+            return Some(lower_empty_of_probed_value(ctx, probed, name, expr));
+        }
+        // A class answering undeclared names from its dynamic hash (stdClass, a class allowing
+        // dynamic properties): `empty()` is a silent fetch there too, never `Undefined property`.
+        if super::native_isset::property_probe_is_silent_hash_fetch(ctx, object, property, &args[0]) {
+            // The fetch is quiet in php, so an eval-owned receiver's uninitialized typed property
+            // must read as empty here too: the bridge raises for it unless the mode is on.
+            let probed = lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
+                let object = lower_subscript_receiver_silently(ctx, object);
+                lower_property_empty_probe_from_value(ctx, object, property, &args[0])
+            });
             return Some(lower_empty_of_probed_value(ctx, probed, name, expr));
         }
         // A class with `__get` but no `__isset`: php finds no property and never calls
@@ -286,8 +485,9 @@ pub(super) fn lower_lazy_empty_without_native(
         }
     }
     if let ExprKind::DynamicPropertyAccess { object, property } = &args[0].kind {
-        let probed =
-            lower_dynamic_property_fetch(ctx, object, property, PropertyFetchMode::Empty, &args[0]);
+        let probed = lower_operand_in_quiet_property_fetch(ctx, &args[0], |ctx| {
+            lower_dynamic_property_fetch(ctx, object, property, PropertyFetchMode::Empty, &args[0])
+        });
         return Some(lower_empty_of_probed_value(ctx, probed, name, expr));
     }
     // A `?->` operand is a nullsafe CHAIN. Its segments only learn they are in a silent probe
@@ -308,7 +508,7 @@ pub(super) fn lower_lazy_empty_without_native(
     let ty = materialized_expr_type_for_merge(ctx, &args[0]);
     let may_have_handler = crate::types::object_operators::operator_class(&ty).is_some()
         || (matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_))
-            && ctx.classes.keys().any(|name| elephc_builtin_contract::lookup_class(name).is_some_and(|class| class.operators.is_some())));
+            && ctx.program_has_operator_classes());
     if ordinary_value && may_have_handler {
         let value = lower_expr(ctx, &args[0]);
         return Some(lower_empty_of_probed_value(ctx, value, name, expr));
@@ -540,6 +740,9 @@ fn lower_empty_through_exists_then_get(
     let merge = ctx.builder.create_named_block("empty.merge", Vec::new());
 
     // `__isset(prop)` decides whether the property is considered set at all.
+    // The probe is declared `bool`, but a call through a property receiver can come back as a
+    // boxed `Mixed` (`empty($this->inner['k'])` dispatches `offsetExists()` that way), and a
+    // branch condition must be a canonical bool.
     let exists = lower_expr(ctx, exists_call);
     let exists = ctx.truthy_consuming(exists, Some(expr.span));
     ctx.builder.terminate(Terminator::CondBr {
@@ -623,6 +826,12 @@ pub(super) fn lazy_empty_magic_property_calls(
                 },
                 arg.span,
             );
+            // Without `__get` a true `__isset` answer has nothing to read: php tests a null value.
+            let get = if property_existence_magic_class(ctx, object, property, "__get").is_some() {
+                get
+            } else {
+                Expr::new(ExprKind::Null, arg.span)
+            };
             Some((exists, get))
         }
         ExprKind::NullsafePropertyAccess { object, property } => {
@@ -644,6 +853,11 @@ pub(super) fn lazy_empty_magic_property_calls(
                 },
                 arg.span,
             );
+            let get = if property_existence_magic_class(ctx, object, property, "__get").is_some() {
+                get
+            } else {
+                Expr::new(ExprKind::Null, arg.span)
+            };
             Some((exists, get))
         }
         _ => None,

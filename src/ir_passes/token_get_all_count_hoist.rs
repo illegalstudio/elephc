@@ -14,7 +14,7 @@
 //! - User calls, memory/GC observers, generators, fibers, and dynamic eval disqualify the
 //!   function because moving the allocation/parse changes observable memory timing.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::ir::{
     BlockId, DataPool, Function, Immediate, InstId, LocalSlotId, Op, PassOrigin,
@@ -53,6 +53,10 @@ impl IrPass for TokenGetAllCountHoist {
             || super::local_scope::has_dynamic_eval(function)
             || !function_is_isolated(function, data)
         {
+            return false;
+        }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
             return false;
         }
         let dominance = compute_dominance(function);
@@ -364,7 +368,7 @@ fn temp_slots(
     end: usize,
     source_slot: Option<LocalSlotId>,
 ) -> HashSet<LocalSlotId> {
-    let mut slots = HashSet::new();
+    let mut slots = HashSet::default();
     for &id in &block.instructions[start..end] {
         let Some(inst) = function.instruction(id) else {
             continue;

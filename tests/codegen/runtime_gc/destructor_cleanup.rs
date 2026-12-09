@@ -415,3 +415,28 @@ echo 'end|';
     assert_eq!(destructors, ["aot", "dynamic", "eval"], "{}", out.stdout);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A mixed-typed owned temporary receiver passes through the FFI CData guard. The guard must
+/// MOVE that reference into its hidden slot instead of acquiring a second one: with the extra
+/// owner, the discarded fluent receiver never reached `__destruct` at the end of its statement,
+/// and Symfony's `ServicesConfigurator::set(...)->args(...)` chain never flushed the definition
+/// of its last service (`secrets.local_vault`).
+///
+/// The fixture keeps an array argument because that is the shape that reaches the guard's
+/// dynamic dispatch on a mixed receiver; the argument array itself still leaks on that path
+/// (tracked separately), so this test pins the destructor ordering, not a clean heap.
+#[test]
+fn test_cdata_guard_moves_an_owned_mixed_receiver_to_its_destructor() {
+    let out = compile_and_run(r#"<?php
+class GuardedFluentReceiver {
+    public function __construct(private string $id) {}
+    public function __destruct() { echo 'D', $this->id, ';'; }
+    public function args(array $arguments): static { return $this; }
+}
+function guardedMixedReceiver(): mixed { return new GuardedFluentReceiver('x'); }
+class_exists('FFI');
+guardedMixedReceiver()->args([]);
+echo 'after;';
+"#);
+    assert_eq!(out, "Dx;after;");
+}

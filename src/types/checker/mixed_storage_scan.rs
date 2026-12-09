@@ -26,7 +26,8 @@
 //!   "have we crossed an eval yet" flag cannot see an eval BELOW the `unset` it has to veto),
 //!   and because it runs in BOTH modes — the collect above is not gated on `--strict-locals`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileWarning;
 use crate::names::Name;
@@ -843,7 +844,11 @@ fn type_guard_subject(condition: &Expr) -> Option<(&str, PhpType)> {
                 "is_string" => PhpType::Str,
                 "is_bool" => PhpType::Bool,
                 "is_null" => PhpType::Void,
-                "is_callable" => PhpType::Callable,
+                // `is_callable` narrows to `callable|string`, not to the descriptor-shaped
+                // `Callable`: PHP accepts a function-name string, and `GuardTarget::AnyCallable`
+                // says so. Answering `Callable` here made `$a = 1; if (is_callable($a)) { $a = "x"; }`
+                // warn that `--strict-locals` would reject it while strict compiled it clean.
+                "is_callable" => PhpType::Union(vec![PhpType::Callable, PhpType::Str]),
                 // `is_array` narrows to the element-agnostic array FAMILY, which has no single
                 // `PhpType`. `Mixed` is what `GuardTarget::AnyArray::fallback_type` yields, and
                 // `narrow_to` reaches for that fallback whenever the guarded name is not ALREADY
@@ -938,7 +943,7 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
         }
         StmtKind::ArrayAssign { array, index, value } => {
             disqualify(facts, array);
-            if matches!(value.kind, ExprKind::Reference(_)) {
+            if matches!(value.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
                 facts.reference_entry_receivers.insert(array.clone());
             }
             collect_expr(checker, index, depth, facts);
@@ -1021,13 +1026,34 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
             collect_expr(checker, index, depth, facts);
             collect_expr(checker, value, depth, facts);
         }
+        StmtKind::PropertyRefAssign { object, property: _, source } => {
+            collect_expr(checker, object, depth, facts);
+            collect_expr(checker, source, depth, facts);
+        }
+        StmtKind::StaticPropertyElementRefAssign { receiver: _, property: _, index, source } => {
+            collect_expr(checker, index, depth, facts);
+            collect_expr(checker, source, depth, facts);
+        }
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver: _,
+            property,
+            index,
+            append: _,
+            value,
+        } => {
+            collect_expr(checker, property, depth, facts);
+            if let Some(index) = index {
+                collect_expr(checker, index, depth, facts);
+            }
+            collect_expr(checker, value, depth, facts);
+        }
         // Straight-line groupings: the statements inside run exactly when the group does.
         StmtKind::Synthetic(body) | StmtKind::NamespaceBlock { name: _, body } => {
             collect_block(checker, body, depth, facts)
         }
         // Conditional groups. The checker raises its depth for the whole statement, condition
         // included, so this does the same.
-        StmtKind::IncludeOnceGuard { label: _, body } => {
+        StmtKind::IncludeOnceGuard { body, .. } => {
             collect_block(checker, body, depth + 1, facts)
         }
         StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
@@ -1112,6 +1138,7 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
         | StmtKind::PackedClassDecl { .. }
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
+        | StmtKind::ClassLikeActivate { .. }
         | StmtKind::ExternGlobalDecl { .. }
         // Leaves: no sub-statements and no sub-expressions.
         | StmtKind::Break(_)
@@ -1365,6 +1392,13 @@ fn collect_expr(checker: &Checker, expr: &Expr, depth: u32, facts: &mut Facts) {
                 collect_expr(checker, object, depth, facts);
             }
         }
+        ExprKind::ArrayReference(inner) => collect_expr(checker, inner, depth, facts),
+        ExprKind::DynamicStaticPropertyAccess { receiver: _, property } => {
+            collect_expr(checker, property, depth, facts)
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, name: _ } => {
+            collect_expr(checker, receiver, depth, facts)
+        }
         // Leaves. A plain `Variable` is a READ, which never disqualifies.
         ExprKind::Variable(_)
         | ExprKind::StringLiteral(_)
@@ -1460,15 +1494,7 @@ fn disqualify_named_method_arguments(checker: &Checker, method: &str, facts: &mu
     if args.is_empty() {
         return;
     }
-    let method_key = crate::names::php_symbol_key(method);
-    let sigs: Vec<&crate::types::FunctionSig> = checker
-        .classes
-        .values()
-        .flat_map(|class| {
-            class.methods.get(&method_key).into_iter()
-                .chain(class.static_methods.get(&method_key))
-        })
-        .collect();
+    let sigs = checker.named_method_sigs(method);
     if sigs.is_empty() {
         disqualify_call_arguments(facts, args);
         return;
@@ -1492,6 +1518,53 @@ fn disqualify_named_method_arguments(checker: &Checker, method: &str, facts: &mu
         } else {
             disqualify_root(facts, arg);
         }
+    }
+}
+
+impl Checker {
+    /// Every class method (instance or static, case-insensitive) named `method`.
+    ///
+    /// The mixed-storage scan asks this for every method call it walks, in every body, on every
+    /// round; filtering the whole class table each time made it the top cost of the Symfony Demo
+    /// check (call sites times methods). The (class, method) pairs are indexed per class table,
+    /// and the signatures are read fresh, because the method pass rewrites them.
+    pub(crate) fn named_method_sigs(&self, method: &str) -> Vec<&crate::types::FunctionSig> {
+        let mut index = self.named_methods.borrow_mut();
+        if index.0 != self.classes.len() {
+            #[cfg(test)]
+            crate::types::checker::NAMED_METHOD_TABLE_SCANS.with(|count| count.set(count.get() + 1));
+            let mut by_name: crate::fast_hash::FastMap<String, Vec<(String, String, bool)>> =
+                crate::fast_hash::FastMap::default();
+            for (class_name, class) in &self.classes {
+                for key in class.methods.keys() {
+                    by_name
+                        .entry(key.to_ascii_lowercase())
+                        .or_default()
+                        .push((class_name.clone(), key.clone(), false));
+                }
+                for key in class.static_methods.keys() {
+                    by_name
+                        .entry(key.to_ascii_lowercase())
+                        .or_default()
+                        .push((class_name.clone(), key.clone(), true));
+                }
+            }
+            *index = (self.classes.len(), by_name);
+        }
+        let Some(entries) = index.1.get(&method.to_ascii_lowercase()) else {
+            return Vec::new();
+        };
+        entries
+            .iter()
+            .filter_map(|(class_name, key, is_static)| {
+                let class = self.classes.get(class_name)?;
+                if *is_static {
+                    class.static_methods.get(key)
+                } else {
+                    class.methods.get(key)
+                }
+            })
+            .collect()
     }
 }
 

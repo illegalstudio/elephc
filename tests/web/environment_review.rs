@@ -33,7 +33,7 @@ class ReviewApplication implements Elephc\Web\WorkerApplication {{
 Elephc\Web\Worker::register(new ReviewApplication());
 "#);
     let binary = compile_web_with_flags(&dir.0, &source, "app",
-        &["--web-lifecycle=application", "--no-ir-opt"]);
+        &["--web-lifecycle=application", "--no-ir-opt", "--with-eval"]);
     let addr = format!("127.0.0.1:{}", free_port());
     let _server = environment_server(&binary, &addr, false);
     for _ in 0..2 {

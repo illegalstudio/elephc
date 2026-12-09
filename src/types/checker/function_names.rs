@@ -8,7 +8,7 @@
 //! - Publication/removal updates names; signature value edits keep the same index key.
 //! - Lookup returns a name, never a cached signature or divergence verdict.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 use crate::names::php_symbol_key;
 use crate::types::{ExternFunctionSig, FunctionSig};
 use super::{Checker, FnDecl};

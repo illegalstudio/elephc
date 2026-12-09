@@ -24,6 +24,13 @@ pub(super) fn push_builtin_spl_metadata_methods(
                 methods.push((name.to_string(), method_key));
             }
         }
+        // A program whose `$message` slot is a boxed `mixed` resets a wrongly typed unserialized
+        // message in `__wakeup()`, which `unserialize` reaches through the vtable.
+        if matches!(name, "Exception" | "Error")
+            && crate::codegen_support::throwable_layout::message_slot_is_boxed()
+        {
+            methods.push((name.to_string(), php_method_key("__wakeup")));
+        }
         current = module
             .class_infos
             .get(name)
@@ -40,7 +47,7 @@ pub(super) fn push_builtin_spl_interface_metadata_methods(
     let Some(class_info) = module.class_infos.get(class_name) else {
         return;
     };
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut stack = class_info
         .interfaces
         .iter()
@@ -69,8 +76,12 @@ pub(super) fn push_builtin_spl_interface_metadata_methods(
 /// Returns methods needed even when user code does not call them directly.
 pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'static [&'static str] {
     match class_name {
+        // Every Throwable can be stringified through a dynamic `__toString()` dispatch (an
+        // `echo $e` on a boxed value), and those slots used to stay empty.
+        "Exception" | "Error" => &["__toString", "getTraceAsString"],
         "EmptyIterator" => &["current", "key", "next", "rewind", "valid"],
         "ArrayIterator" => &[
+            "__elephcFollow",
             "__elephc_offset_index",
             "__elephc_fetch_for_write",
             "current",
@@ -84,7 +95,13 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
             "offsetSet",
             "offsetUnset",
             "count",
+            "getFlags",
+            "setFlags",
+            "__serialize",
+            "__unserialize",
         ],
+        // `$o[] = $v` reaches `append()` through the vtable; it was kept only while `offsetSet()`
+        // called it, and an emptied slot made the first push jump to address 0.
         "ArrayObject" => &[
             "__elephc_offset_index",
             "__elephc_fetch_for_write",
@@ -94,6 +111,11 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
             "offsetGet",
             "offsetSet",
             "offsetUnset",
+            "append",
+            "getArrayCopy",
+            "exchangeArray",
+            "__serialize",
+            "__unserialize",
         ],
         "SplFixedArray" => &[
             "getIterator",
@@ -199,7 +221,7 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
         "SplHeap" => &["current", "key", "next", "rewind", "valid", "count"],
         "SplMaxHeap" | "SplMinHeap" => &["compare"],
         "SplPriorityQueue" => &["current", "key", "next", "rewind", "valid", "count"],
-        "SplObjectStorage" => &[
+        "SplObjectStorage" | "WeakMap" => &[
             "current",
             "key",
             "next",
@@ -225,6 +247,7 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
             "valid",
             "getInnerIterator",
         ],
+        "RecursiveTreeIterator" => &["current", "key", "setPrefixPart"],
         "SplFileInfo" => &["__toString"],
         "SplFileObject" => &[
             "current",
@@ -244,4 +267,3 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
         _ => &[],
     }
 }
-

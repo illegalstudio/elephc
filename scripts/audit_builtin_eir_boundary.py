@@ -52,6 +52,10 @@ COMPILER_TRANSFORM_NAMES = {"func_get_arg", "func_get_args", "func_num_args"}
 # arm and a stable `RuntimeFnId` spelling, but they are not part of any builtin's inventory.
 COMPILER_INTERNAL_RUNTIME_FNS = {
     "AbsInt",
+    # Selected by expression lowering, not by a builtin: the boxed operand check of `%`, `<<`
+    # and `>>`, and the array `...` spread over a runtime-promoted list.
+    "MixedArithOperands",
+    "MixedSpreadArray",
     "Base64EncodedLen",
     "StrposInt",
     "StrstrLen",

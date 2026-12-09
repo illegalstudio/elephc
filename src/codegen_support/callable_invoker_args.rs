@@ -18,6 +18,26 @@ use crate::types::PhpType;
 /// Internal boxed-Mixed tag used only inside descriptor-invoker argument arrays.
 pub(crate) const INVOKER_ARG_REF_CELL_TAG: i64 = 11;
 
+/// Heap-kind word bit of a tag-11 box whose address the marker borrows instead of owning.
+///
+/// A by-reference PARAMETER holds whatever address its caller bound: a heap cell, but also the
+/// payload inside a Mixed box or the element of an array. Those are not allocations, so they have
+/// no refcount to retain or release, and the caller keeps them alive for the whole call anyway.
+/// Byte 1 of the word is free on a Mixed box; only arrays pack a value type there.
+pub(crate) const INVOKER_BORROWED_REF_MARKER_BIT: u32 = 8;
+
+/// Internal boxed-Mixed tag for an array element that owns a share of a global ref-cell.
+///
+/// Unlike tag 11, releasing this marker decrements the ref-cell itself. The cell keeps the
+/// referenced web superglobal alive after an array containing the alias escapes its function.
+pub(crate) const ARRAY_GLOBAL_REF_CELL_TAG: i64 = 12;
+
+/// Internal boxed-Mixed tag for an array element that owns a share of a local ref-cell.
+///
+/// The marker retains the promoted heap cell when it is created and releases that share when the
+/// containing array is destroyed, so the alias remains valid after its declaring frame returns.
+pub(crate) const ARRAY_LOCAL_REF_CELL_TAG: i64 = 13;
+
 /// Internal source layout for inline nullable integers, matching tagged-scalar property metadata.
 pub(crate) const INVOKER_ARG_TAGGED_SCALAR_SOURCE: i64 = 12;
 
@@ -120,6 +140,104 @@ pub(crate) fn emit_clone_runtime_mixed_invoker_arg_as_mixed(
     emit_clone_assoc_array_for_invoker(dest_reg, emitter);
     emit_box_invoker_arg_clone_as_mixed(dest_reg, &assoc_ty, emitter);
 
+    emitter.label(&done_label);
+}
+
+/// Clones and boxes a statically `Array(Mixed)` callback argument container by its heap kind.
+///
+/// A generic `array` local can be promoted to a hash at runtime (`$r[$mixedKey] = ...` with a
+/// string key goes through `__rt_array_set_mixed_key`), so its static type does not say which
+/// layout the pointer holds. Cloning a hash as a packed array read its entries as packed slots
+/// and the invoker then crashed. The heap kind picks the clone and the boxed Mixed tag; the
+/// named-argument normalizer then sees the hash exactly as it does for a literal.
+///
+/// With `share_sole_temporary` the caller promises the container is an owned temporary of the
+/// call. A packed Mixed array nothing else references (refcount 1, value tag Mixed) is then
+/// boxed by retaining it instead of cloning it: the invoker only reads the argument boxes, the
+/// caller's own release after the call drops its share, and no other owner can observe the
+/// array. Anything shared keeps the clone.
+pub(crate) fn emit_clone_mixed_array_or_hash_for_invoker(
+    dest_reg: &str,
+    emitter: &mut Emitter,
+    next_label: &mut dyn FnMut(&str) -> String,
+    share_sole_temporary: bool,
+) {
+    let hash_label = next_label("invoker_arg_kind_hash");
+    let done_label = next_label("invoker_arg_kind_done");
+    let clone_label = next_label("invoker_arg_kind_clone");
+    let indexed_ty = PhpType::Array(Box::new(PhpType::Mixed));
+    let assoc_ty = PhpType::AssocArray {
+        key: Box::new(PhpType::Mixed),
+        value: Box::new(PhpType::Mixed),
+    };
+    let result_reg = abi::int_result_reg(emitter);
+
+    abi::emit_push_reg(emitter, dest_reg);                                      // preserve the argument container while its heap kind is probed
+    if result_reg != dest_reg {
+        emitter.instruction(&format!("mov {}, {}", result_reg, dest_reg));      // pass the container to the heap-kind probe
+    }
+    abi::emit_call_label(emitter, "__rt_heap_kind");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, #3");                                  // is the container a promoted associative hash?
+            emitter.instruction(&format!("b.eq {}", hash_label));               // hashes keep their named keys
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rax, 3");                                  // is the container a promoted associative hash?
+            emitter.instruction(&format!("je {}", hash_label));                 // hashes keep their named keys
+        }
+    }
+    if share_sole_temporary {
+        let probe = abi::secondary_scratch_reg(emitter).to_string();
+        let kind = abi::tertiary_scratch_reg(emitter);
+        abi::emit_load_temporary_stack_slot(emitter, dest_reg, 0);
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("ldr w{}, [{}, #-12]", &probe[1..], dest_reg)); // load the container refcount
+                emitter.instruction(&format!("cmp w{}, #1", &probe[1..]));      // is the call's temporary the only owner?
+                emitter.instruction(&format!("b.ne {}", clone_label));          // a shared container keeps the clone
+                emitter.instruction(&format!("ldr {}, [{}, #-8]", kind, dest_reg)); // load the heap kind word with the packed value_type tag
+                emitter.instruction(&format!("ubfx {}, {}, #8, #7", kind, kind)); // isolate the packed value_type tag
+                emitter.instruction(&format!("cmp {}, #7", kind));              // does the array already hold boxed Mixed slots?
+                emitter.instruction(&format!("b.ne {}", clone_label));          // other layouts need the converting clone
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("cmp DWORD PTR [{} - 12], 1", dest_reg)); // is the call's temporary the only owner?
+                emitter.instruction(&format!("jne {}", clone_label));           // a shared container keeps the clone
+                emitter.instruction(&format!("mov {}, QWORD PTR [{} - 8]", kind, dest_reg)); // load the heap kind word with the packed value_type tag
+                emitter.instruction(&format!("shr {}, 8", kind));               // move the packed value_type tag into the low bits
+                emitter.instruction(&format!("and {}, 0x7f", kind));            // isolate the packed value_type tag
+                emitter.instruction(&format!("cmp {}, 7", kind));               // does the array already hold boxed Mixed slots?
+                emitter.instruction(&format!("jne {}", clone_label));           // other layouts need the converting clone
+            }
+        }
+        abi::emit_release_temporary_stack(emitter, 16);                         // discard the preserved pointer: the array is shared, not cloned
+        let tag_reg = abi::secondary_scratch_reg(emitter);
+        let zero_reg = abi::tertiary_scratch_reg(emitter);
+        abi::emit_load_int_immediate(
+            emitter,
+            tag_reg,
+            value_boxing::runtime_value_tag(&indexed_ty) as i64,
+        );
+        abi::emit_load_int_immediate(emitter, zero_reg, 0);
+        value_boxing::emit_box_runtime_payload_as_mixed(emitter, tag_reg, dest_reg, zero_reg); // boxing retains the array for the invoker
+        if result_reg != dest_reg {
+            emitter.instruction(&format!("mov {}, {}", dest_reg, result_reg));  // hand the boxed container to the invoker ABI register
+        }
+        abi::emit_jump(emitter, &done_label);
+        emitter.label(&clone_label);
+    }
+    abi::emit_load_temporary_stack_slot(emitter, dest_reg, 0);
+    abi::emit_release_temporary_stack(emitter, 16);                             // discard the preserved pointer once it is reloaded for cloning
+    emit_clone_indexed_array_for_invoker(dest_reg, &PhpType::Mixed, emitter);
+    emit_box_invoker_arg_clone_as_mixed(dest_reg, &indexed_ty, emitter);
+    abi::emit_jump(emitter, &done_label);
+
+    emitter.label(&hash_label);
+    abi::emit_load_temporary_stack_slot(emitter, dest_reg, 0);
+    abi::emit_release_temporary_stack(emitter, 16);                             // discard the preserved pointer once it is reloaded for cloning
+    emit_clone_assoc_array_for_invoker_with_value_type(dest_reg, &PhpType::Mixed, emitter);
+    emit_box_invoker_arg_clone_as_mixed(dest_reg, &assoc_ty, emitter);
     emitter.label(&done_label);
 }
 
@@ -273,18 +391,11 @@ pub(crate) fn emit_call_user_func_array_invalid_mixed_args_abort(
     );
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("mov x0, #2");                                  // write the descriptor argument-shape diagnostic to stderr
-            abi::emit_symbol_address(emitter, "x1", &message_label);
-            emitter.instruction(&format!("mov x2, #{}", message_len));          // pass the descriptor argument-shape diagnostic byte length to write()
-            emitter.syscall(4);
+            abi::emit_fatal_write(emitter, &message_label, message_len);
             abi::emit_exit(emitter, 1);
         }
         Arch::X86_64 => {
-            emitter.instruction("mov edi, 2");                                  // write the descriptor argument-shape diagnostic to stderr
-            abi::emit_symbol_address(emitter, "rsi", &message_label);
-            emitter.instruction(&format!("mov edx, {}", message_len));          // pass the descriptor argument-shape diagnostic byte length to write()
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
-            emitter.instruction("syscall");                                     // emit the descriptor argument-shape diagnostic
+            abi::emit_fatal_write(emitter, &message_label, message_len);
             abi::emit_exit(emitter, 1);
         }
     }

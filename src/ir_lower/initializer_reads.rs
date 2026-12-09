@@ -26,7 +26,7 @@
 //!   lowering restores the outer registry on drop.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::ir_lower::context::LoweringContext;
 use crate::parser::ast::{ArrayEntry, BinOp, CastType, Expr, ExprKind, MagicConstant, StaticReceiver};
@@ -36,11 +36,11 @@ thread_local! {
     /// Parameter defaults of the closure literals lowered so far in the current program.
     static CLOSURE_DEFAULTS: RefCell<Option<Vec<(Expr, bool)>>> = const { RefCell::new(None) };
     /// Trait-collision defaults of the program's class and trait statements, by name.
-    static TRAIT_COLLISION_DEFAULTS: RefCell<HashMap<String, Vec<crate::types::TraitCollisionDefault>>> = RefCell::new(HashMap::new());
+    static TRAIT_COLLISION_DEFAULTS: RefCell<HashMap<String, Vec<crate::types::TraitCollisionDefault>>> = RefCell::new(HashMap::default());
     /// How the program's class-likes are bound (see `crate::types::ClassBindingFacts`).
     static CLASS_BINDING: RefCell<crate::types::ClassBindingFacts> = RefCell::new(crate::types::ClassBindingFacts::default());
     /// Each trait's own constants in declaration order, by trait name.
-    static TRAIT_CONSTANTS: RefCell<HashMap<String, Vec<(String, Expr)>>> = RefCell::new(HashMap::new());
+    static TRAIT_CONSTANTS: RefCell<HashMap<String, Vec<(String, Expr)>>> = RefCell::new(HashMap::default());
 }
 
 /// Publishes each trait's own constants (`names` gives the declaration order) for the current
@@ -85,7 +85,7 @@ pub(crate) fn install(check_result: &crate::types::CheckResult) -> ClosureDefaul
     let previous_collisions =
         TRAIT_COLLISION_DEFAULTS.with(|slot| slot.replace(check_result.trait_collision_defaults.clone()));
     let previous_binding = CLASS_BINDING.with(|slot| slot.replace(check_result.class_binding.clone()));
-    let previous_trait_constants = TRAIT_CONSTANTS.with(|slot| slot.replace(HashMap::new()));
+    let previous_trait_constants = TRAIT_CONSTANTS.with(|slot| slot.replace(HashMap::default()));
     ClosureDefaultScope { previous, previous_collisions, previous_trait_constants, previous_binding }
 }
 
@@ -477,9 +477,9 @@ pub(crate) fn visit_constant_reads(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
 /// Class and interface tables a dynamic-call default is resolved against.
 pub(crate) struct ConstantTables<'a> {
     /// Classes by name.
-    pub(crate) classes: &'a std::collections::HashMap<String, crate::types::ClassInfo>,
+    pub(crate) classes: &'a crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
     /// Interfaces by name.
-    pub(crate) interfaces: &'a std::collections::HashMap<String, crate::types::InterfaceInfo>,
+    pub(crate) interfaces: &'a crate::fast_hash::FastMap<String, crate::types::InterfaceInfo>,
 }
 
 /// Reports whether a default evaluated in `scope` (the class `self::` names, if any) reads a
@@ -556,7 +556,7 @@ fn lookup_constant_value(
         current = class.parent.clone();
     }
     interfaces.push(receiver.to_string());
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = crate::fast_hash::FastSet::default();
     while let Some(interface_name) = interfaces.pop() {
         if !visited.insert(interface_name.clone()) {
             continue;

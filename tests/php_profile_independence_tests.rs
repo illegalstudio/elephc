@@ -213,11 +213,10 @@ fn compile_and_run(dir: &Path, source: &str, profile: &str, case: &str) -> Strin
     command.env("XDG_CACHE_HOME", dir.join("cache-root"));
     command.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     managed_pcre2_support::configure_host_managed_pcre2(&mut command, dir);
-    let compile = command
+    command
         .args(["--php-version", profile, "prog.php"])
-        .current_dir(dir)
-        .output()
-        .expect("failed to spawn elephc");
+        .current_dir(dir);
+    let compile = crate::output_with_requested_eval(&mut command).expect("failed to spawn elephc");
     assert!(
         compile.status.success(),
         "case `{case}` failed to compile at --php-version {profile}:\n{}",
@@ -259,6 +258,11 @@ fn table_predicts_independent(source: &str) -> bool {
 /// and blew CI's 60-second per-test cap — 20 seconds of real work per case does not become
 /// acceptable by being summed.
 fn check_case(name: &str) {
+    // These two cases are the interpreter boundary itself: their eval fragment reads the version
+    // surface, which only the linked interpreter answers, so the build is asked for it.
+    let _eval = ["eval_reads_the_version_surface", "eval_calls_phpversion"]
+        .contains(&name)
+        .then(crate::with_eval);
     let case = CORPUS
         .iter()
         .find(|candidate| candidate.name == name)

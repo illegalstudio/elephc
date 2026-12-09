@@ -22,7 +22,7 @@
 //! - Dynamic eval observes the PHP frame without explicit slot operands, so its
 //!   functions keep all scalar stores.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     DataPool, Function, Immediate, InstId, LocalKind, LocalSlotId, Op, Ownership, Value,
@@ -74,7 +74,7 @@ impl IrPass for DeadStore {
 /// pass does not model.
 fn eligible_slots(function: &Function, data: &DataPool) -> HashSet<LocalSlotId> {
     if super::local_scope::has_dynamic_eval(function) {
-        return HashSet::new();
+        return HashSet::default();
     }
     let mut eligible: HashSet<LocalSlotId> = function
         .locals
@@ -168,6 +168,7 @@ fn exclude_address_escaping_slots(function: &Function, eligible: &mut HashSet<Lo
     }
 }
 
+
 /// Returns the local slots named by an instruction immediate, covering both the
 /// single-slot and slot-pair (ref-cell) immediate shapes.
 fn immediate_slots(immediate: Option<&Immediate>) -> Vec<LocalSlotId> {
@@ -234,7 +235,7 @@ fn compute_slot_live_in(
     let mut live_in: HashMap<crate::ir::BlockId, HashSet<LocalSlotId>> = function
         .blocks
         .iter()
-        .map(|block| (block.id, HashSet::new()))
+        .map(|block| (block.id, HashSet::default()))
         .collect();
 
     let handled = function_has_handler(function);
@@ -278,7 +279,7 @@ fn block_live_out(
     eligible: &HashSet<LocalSlotId>,
     handled: bool,
 ) -> HashSet<LocalSlotId> {
-    let mut live = HashSet::new();
+    let mut live = HashSet::default();
     if let Some(term) = block.terminator.as_ref() {
         if handled && matches!(term, crate::ir::Terminator::Throw { .. }) {
             live.extend(eligible.iter().copied());
@@ -296,6 +297,142 @@ fn block_live_out(
 /// immediately after the store, so the value is overwritten or the function
 /// exits before any read.
 fn collect_dead_stores(function: &Function, eligible: &HashSet<LocalSlotId>) -> Vec<InstId> {
+    // Dense bit sets cost words per block; a function too large for them keeps the set walk.
+    let words = eligible.len().div_ceil(64);
+    if function.blocks.len().saturating_mul(words) <= BIT_LIVENESS_WORD_LIMIT {
+        return collect_dead_stores_with_bits(function, eligible);
+    }
+    collect_dead_stores_with_sets(function, eligible)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Instructions the bit-set liveness inspected, for the complexity test.
+    pub(crate) static LIVENESS_INSTRUCTION_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Largest `blocks x words` product liveness keeps as bit sets (about 160 MB).
+const BIT_LIVENESS_WORD_LIMIT: usize = 20_000_000;
+
+/// Dead stores through per-block gen/kill summaries over dense bit sets.
+///
+/// The same dataflow as [`collect_dead_stores_with_sets`]: a block's live-in is
+/// `gen | (live_out & !kill)`, built once from one backward walk instead of re-walking the
+/// block's instructions and rebuilding hash sets on every sweep of the fixed point, which made a
+/// long container factory (thousands of blocks and slots) quadratic in the optimizer's profile.
+fn collect_dead_stores_with_bits(function: &Function, eligible: &HashSet<LocalSlotId>) -> Vec<InstId> {
+    let mut slots: Vec<LocalSlotId> = eligible.iter().copied().collect();
+    slots.sort_by_key(|slot| slot.as_raw());
+    let index: HashMap<LocalSlotId, usize> =
+        slots.iter().enumerate().map(|(position, slot)| (*slot, position)).collect();
+    let words = slots.len().div_ceil(64);
+    let mut all = vec![u64::MAX; words];
+    if let Some(last) = all.last_mut() {
+        let used = slots.len() - (words - 1) * 64;
+        if used < 64 {
+            *last = (1u64 << used) - 1;
+        }
+    }
+    let handled = function_has_handler(function);
+    let max_block = function.blocks.iter().map(|block| block.id.as_raw() as usize).max().unwrap_or(0);
+    let mut position = vec![usize::MAX; max_block + 1];
+    for (at, block) in function.blocks.iter().enumerate() {
+        position[block.id.as_raw() as usize] = at;
+    }
+    // Per block: the slots live on entry whatever follows (`gen`) and the slots the block
+    // overwrites before any read (`kill`).
+    let mut gens = vec![vec![0u64; words]; function.blocks.len()];
+    let mut kills = vec![vec![0u64; words]; function.blocks.len()];
+    for (at, block) in function.blocks.iter().enumerate() {
+        let (gen, kill) = (&mut gens[at], &mut kills[at]);
+        for &inst_id in block.instructions.iter().rev() {
+            #[cfg(test)]
+            LIVENESS_INSTRUCTION_VISITS.with(|visits| visits.set(visits.get() + 1));
+            if handled && instruction_may_reach_a_handler(function, inst_id) {
+                for (word, all_word) in gen.iter_mut().zip(&all) {
+                    *word |= all_word;
+                }
+                continue;
+            }
+            match instruction_slot(function, inst_id, eligible) {
+                Some((Op::StoreLocal, slot)) => {
+                    let bit = index[&slot];
+                    gen[bit / 64] &= !(1u64 << (bit % 64));
+                    kill[bit / 64] |= 1u64 << (bit % 64);
+                }
+                Some((Op::LoadLocal, slot)) => {
+                    let bit = index[&slot];
+                    gen[bit / 64] |= 1u64 << (bit % 64);
+                }
+                _ => {}
+            }
+        }
+    }
+    let live_out = |block: &crate::ir::BasicBlock, live_in: &[Vec<u64>]| -> Vec<u64> {
+        let mut out = vec![0u64; words];
+        if let Some(term) = block.terminator.as_ref() {
+            if handled && matches!(term, crate::ir::Terminator::Throw { .. }) {
+                out.copy_from_slice(&all);
+            }
+            for succ in successors(term) {
+                if let Some(&at) = position.get(succ.as_raw() as usize).filter(|at| **at != usize::MAX) {
+                    for (word, succ_word) in out.iter_mut().zip(&live_in[at]) {
+                        *word |= succ_word;
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mut live_in = vec![vec![0u64; words]; function.blocks.len()];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (at, block) in function.blocks.iter().enumerate().rev() {
+            let out = live_out(block, &live_in);
+            for word in 0..words {
+                let entry = gens[at][word] | (out[word] & !kills[at][word]);
+                if entry != live_in[at][word] {
+                    live_in[at][word] = entry;
+                    changed = true;
+                }
+            }
+        }
+    }
+    let mut dead = Vec::new();
+    for block in &function.blocks {
+        let mut live = live_out(block, &live_in);
+        for &inst_id in block.instructions.iter().rev() {
+            #[cfg(test)]
+            LIVENESS_INSTRUCTION_VISITS.with(|visits| visits.set(visits.get() + 1));
+            if handled && instruction_may_reach_a_handler(function, inst_id) {
+                for (word, all_word) in live.iter_mut().zip(&all) {
+                    *word |= all_word;
+                }
+                continue;
+            }
+            match instruction_slot(function, inst_id, eligible) {
+                Some((Op::StoreLocal, slot)) => {
+                    let bit = index[&slot];
+                    let is_live = live[bit / 64] & (1u64 << (bit % 64)) != 0;
+                    if !is_live && store_value_is_non_heap(function, inst_id) {
+                        dead.push(inst_id);
+                    }
+                    live[bit / 64] &= !(1u64 << (bit % 64));
+                }
+                Some((Op::LoadLocal, slot)) => {
+                    let bit = index[&slot];
+                    live[bit / 64] |= 1u64 << (bit % 64);
+                }
+                _ => {}
+            }
+        }
+    }
+    dead
+}
+
+/// Dead stores through hash-set liveness, kept for functions too large for dense bit sets.
+fn collect_dead_stores_with_sets(function: &Function, eligible: &HashSet<LocalSlotId>) -> Vec<InstId> {
     let live_in = compute_slot_live_in(function, eligible);
     let handled = function_has_handler(function);
     let mut dead = Vec::new();

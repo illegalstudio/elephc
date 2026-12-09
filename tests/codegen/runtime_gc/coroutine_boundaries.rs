@@ -128,6 +128,30 @@ __attribute__((noinline)) void boundary_poison_stack(void) {
     assert_eq!(out, "resumed|done");
 }
 
+/// Nested includes keep one activation each inside the including function's frame. Spaced tighter
+/// than a record, the inner record's visitor word was the outer record's previous link, and the
+/// collector jumped through it.
+#[test]
+fn test_gc_coroutine_boundary_skips_nested_include_activations() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+function run(): void { include_once 'outer.php'; }
+$fiber = new Fiber('run');
+$fiber->start(); gc_collect_cycles(); $fiber->resume(); unset($fiber);
+echo 'done';
+"#,
+            ),
+            ("outer.php", "<?php include_once 'inner.php'; $trace = debug_backtrace();"),
+            ("inner.php", "<?php Fiber::suspend(); echo 'resumed|';"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "resumed|done");
+}
+
 /// Both exceptional suspension exits notify the monitoring callback with the same coroutine.
 #[test]
 fn test_gc_coroutine_boundary_unparks_rejected_forced_suspension() {
@@ -155,6 +179,50 @@ void boundary_install_unpark(void) { elephc_instr_unpark_fn = boundary_unpark; }
 long boundary_unpark_count(void) { return count; }
 "#);
     assert_eq!(out, "caught|2");
+}
+
+/// A suspended generator or fiber is the only holder of self-referencing objects, through an
+/// object local, an array local and a by-reference alias: a collection while they are suspended
+/// must free none of them, and the cycles are freed once the coroutines are gone. The expected
+/// output is php 8.5's own.
+#[test]
+fn test_gc_suspended_frame_owner_tables_keep_live_cycles() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class Node { public $next; public $tag; function __construct($tag) { $this->tag = $tag; } }
+function holder() {
+    $a = new Node('a');
+    $a->next = $a;
+    $list = [new Node('l')];
+    $list[0]->next = $list[0];
+    $r = new Node('r');
+    $r->next = $r;
+    $alias = &$r;
+    $box = $argc ?? null;
+    yield 1;
+    echo $a->next->tag, $list[0]->next->tag, $alias->next->tag, "\n";
+    yield 2;
+}
+$g = holder();
+$g->current();
+echo gc_collect_cycles() >= 0 ? "collected\n" : "?\n";
+$g->next();
+echo $g->current(), "\n";
+$f = new Fiber(function () {
+    $n = new Node('f');
+    $n->next = $n;
+    $ref = &$n;
+    Fiber::suspend();
+    echo $ref->next->tag, "\n";
+});
+$f->start();
+gc_collect_cycles();
+$f->resume();
+unset($g, $f);
+echo gc_collect_cycles() > 0 ? "freed\n" : "none\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "collected\nalr\n2\nf\nfreed\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 

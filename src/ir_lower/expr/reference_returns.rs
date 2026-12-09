@@ -77,6 +77,22 @@ pub(super) fn retire_previous_reference_binding(
     }
 }
 
+/// Whether the call being lowered transfers a reference cell: its own signature says so, or it is
+/// the call of an enclosing reference assignment whose caller already resolved it as by-reference.
+///
+/// A receiver whose value is boxed (a promoted local, a nullable class) is dispatched without a
+/// signature of its own, yet its declared class fixed the return mode before lowering started.
+fn returns_by_reference(ctx: &LoweringContext<'_, '_>, signature: Option<&FunctionSig>) -> bool {
+    signature.map_or_else(
+        || {
+            ctx.reference_call_context
+                .as_ref()
+                .is_some_and(|context| context.depth == ctx.expression_depth && context.resolved_by_ref)
+        },
+        |signature| signature.by_ref_return,
+    )
+}
+
 /// Publishes the lease slot an ordinary by-value reference return will adopt into.
 ///
 /// Called before the call's argument evaluation so the record nests OUTSIDE every root the
@@ -89,7 +105,7 @@ pub(super) fn begin_reference_return_call(
     signature: Option<&FunctionSig>,
     span: Span,
 ) -> Option<ReferenceReturnValueStaging> {
-    if !signature.is_some_and(|signature| signature.by_ref_return) {
+    if !returns_by_reference(ctx, signature) {
         return None;
     }
     if ctx
@@ -129,7 +145,7 @@ pub(super) fn finish_reference_return_call(
     staging: Option<&ReferenceReturnValueStaging>,
     span: Span,
 ) -> LoweredValue {
-    if !signature.is_some_and(|signature| signature.by_ref_return) {
+    if !returns_by_reference(ctx, signature) {
         return call;
     }
     let php_type = ctx.builder.value_php_type(call.value);

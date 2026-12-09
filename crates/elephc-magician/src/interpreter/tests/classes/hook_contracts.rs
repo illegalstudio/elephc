@@ -11,6 +11,7 @@
 
 use super::super::super::*;
 use super::super::support::*;
+use crate::errors::EvalParseError;
 
 /// Verifies get-only property hooks throw Error on writes outside a set accessor.
 #[test]

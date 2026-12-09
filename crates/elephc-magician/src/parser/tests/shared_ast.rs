@@ -187,7 +187,8 @@ fn chopper_ast_handles_long_eval_fragments() {
 fn chopper_ast_lowers_supported_eval_fragments() {
     let strict = parse_fragment(b"declare(strict_types=1);").unwrap();
     assert!(strict.strict_types());
-    assert!(strict.statements().is_empty());
+    // The directive reaches the interpreter as a statement: the coercion gate reads it there.
+    assert_eq!(strict.statements(), &[crate::eval_ir::EvalStmt::DeclareStrictTypes(true)]);
 
     for source in [
         "$value = 3; echo $value, 5; return ($value + 1) * 2;",
@@ -296,8 +297,7 @@ fn chopper_accepts_trailing_commas_in_runtime_lists() {
 #[test]
 fn chopper_rejects_invalid_runtime_fragments() {
     for source in [
-        "while ($a) break 1;",
-        "for ($i = 0, $j = 0; $i < 3; $i = $i + 1) {}",
+        "while ($a) { break $a; }",
         "try { echo 1; } catch (Exception) echo 2;",
         "function sample($x = f()) {}",
         "enum();",
@@ -311,12 +311,25 @@ fn chopper_rejects_invalid_runtime_fragments() {
         "function sample() { const NESTED = 1; }",
         "if (true) { const NESTED = 1; }",
         "$f = function () { const NESTED = 1; };",
-        "declare(ticks=1); return 8;",
-        "declare(strict_types=1, ticks=1); return 8;",
         "declare(strict_types=1) { return 8; }",
     ] {
         assert!(parse_fragment(source.as_bytes()).is_err(), "{source}");
     }
+    // php -n 8.5 accepts several directives in one declare (`declare(strict_types=1, ticks=1);`
+    // runs and returns), so the grammar keeps all of them: one statement per directive.
+    let program = parse_fragment(b"declare(strict_types=1, ticks=1); return 8;")
+        .expect("a declare with several directives parses");
+    assert!(matches!(
+        program.statements(),
+        [EvalStmt::DeclareStrictTypes(true), EvalStmt::DeclareTicks { every: 1, body: None }, ..]
+    ));
+    let nested = parse_fragment(b"declare(ticks=2, encoding='UTF-8') { return 8; }")
+        .expect("a block declare with several directives parses");
+    assert!(matches!(
+        nested.statements(),
+        [EvalStmt::DeclareTicks { every: 2, body: Some(inner) }]
+            if matches!(inner.as_slice(), [EvalStmt::DeclareDirective { body: Some(_), .. }])
+    ));
     for source in ["{}", "return 1 +;", "<?php return 1;"] {
         assert!(parse_fragment(source.as_bytes()).is_err(), "{source}");
     }
@@ -429,5 +442,7 @@ fn chopper_scans_tagless_eval_with_runtime_token_boundaries() {
             "{source}"
         );
     }
-    assert_eq!(tokenize("return $città;"), Err(EvalParseError::UnexpectedToken));
+    // php runs `$città = 1;`: every byte from 0x80 up belongs to a name, a variable's included
+    // (the branch's `non_ascii_identifiers_scan_as_one_name` pins the same rule in the lexer).
+    assert_eq!(tokenize("return $città;").unwrap()[1].kind(), &TokenKind::DollarIdent("città".into()));
 }

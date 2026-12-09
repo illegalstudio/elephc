@@ -127,7 +127,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
     managed_pcre2_support::configure_host_managed_pcre2(&mut cmd, dir);
     cmd.current_dir(dir);
     cmd.arg(&php);
-    let output = cmd.output().expect("failed to spawn elephc");
+    let output = crate::output_with_requested_eval(&mut cmd).expect("failed to spawn elephc");
     let diagnostics = elephc_diagnostics(&String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
@@ -184,6 +184,7 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
 /// exact program printed `1,2,3,5,6,7` and `resource(0) of type (stream)`.
 #[test]
 fn eval_resources_are_numbered_consecutively_from_five() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $a = fopen("php://memory", "r");
@@ -201,6 +202,76 @@ var_dump($a);
         "elephc_eval_rid_eval_only",
         source,
         "5,6,7,8,9,10\nresource(5) of type (stream)\n",
+    );
+}
+
+/// Verifies a context created first inside `eval()` takes id 4 and the default context is bound
+/// by the next stream, as in php (`php -n`: `4 6`, then the host's next fopen is 7).
+#[test]
+fn a_context_created_first_in_eval_precedes_the_default_context() {
+    let _eval = crate::with_eval();
+    let source = r#"<?php
+eval('$c = stream_context_create([]); $f = fopen("php://memory", "r"); echo get_resource_id($c), " ", get_resource_id($f), "\n";');
+$g = fopen("php://memory", "r");
+echo get_resource_id($g), "\n";
+"#;
+    assert_program_output("elephc_eval_rid_context_first", source, "4 6\n7\n");
+}
+
+/// Verifies `stream_context_get_default()` inside `eval()` is the host's default context: the same
+/// id and the same options, whichever side sets them (`php -n` 8.5.6 output).
+#[test]
+fn the_eval_default_context_is_the_host_default_context() {
+    let _eval = crate::with_eval();
+    let source = r#"<?php
+$c = stream_context_create([]);
+eval('
+$d = stream_context_get_default();
+echo get_resource_id($d), " ", get_resource_type($d), "\n";
+var_dump(stream_context_get_options($d));
+stream_context_set_default(["http" => ["timeout" => 3.5]]);
+stream_context_set_option($d, "http", "method", "POST");
+echo json_encode(stream_context_get_options(stream_context_get_default())), "\n";
+$f = fopen("php://memory", "r");
+echo get_resource_id($f), "\n";
+');
+$h = stream_context_get_default();
+echo get_resource_id($h), " ", json_encode(stream_context_get_options($h)), "\n";
+echo json_encode(stream_context_get_options(stream_context_get_default())), "\n";
+stream_context_set_default(["ftp" => ["x" => 1]]);
+eval('echo json_encode(stream_context_get_options(stream_context_get_default())), "\n"; echo count(get_resources("stream-context")), "\n";');
+"#;
+    assert_program_output(
+        "elephc_eval_rid_default_context",
+        source,
+        "5 stream-context\narray(0) {\n}\n{\"http\":{\"timeout\":3.5,\"method\":\"POST\"}}\n6\n5 {\"http\":{\"timeout\":3.5,\"method\":\"POST\"}}\n{\"http\":{\"timeout\":3.5,\"method\":\"POST\"}}\n{\"http\":{\"timeout\":3.5,\"method\":\"POST\"},\"ftp\":{\"x\":1}}\n2\n",
+    );
+}
+
+/// Verifies a context the compiled program created keeps its options when eval reads or edits
+/// it, and the host sees what eval wrote (`php -n` 8.5.6 output).
+#[test]
+fn eval_reads_and_edits_the_options_of_a_host_context() {
+    let _eval = crate::with_eval();
+    let source = r#"<?php
+$c = stream_context_create(["http" => ["method" => "GET"]]);
+$empty = stream_context_create();
+eval('
+echo json_encode(stream_context_get_options($c)), "\n";
+stream_context_set_option($c, "http", "timeout", 2);
+stream_context_set_option($c, "ftp", "x", 1);
+echo json_encode(stream_context_get_options($c)), "\n";
+echo json_encode(stream_context_get_options($empty)), "\n";
+stream_context_set_option($empty, "ssl", "verify_peer", false);
+');
+echo json_encode(stream_context_get_options($c)), "\n";
+echo json_encode(stream_context_get_options($empty)), "\n";
+echo json_encode(stream_context_get_options(stream_context_get_default())), "\n";
+"#;
+    assert_program_output(
+        "elephc_eval_rid_host_context_options",
+        source,
+        "{\"http\":{\"method\":\"GET\"}}\n{\"http\":{\"method\":\"GET\",\"timeout\":2},\"ftp\":{\"x\":1}}\n[]\n{\"http\":{\"method\":\"GET\",\"timeout\":2},\"ftp\":{\"x\":1}}\n{\"ssl\":{\"verify_peer\":false}}\n[]\n",
     );
 }
 
@@ -236,6 +307,7 @@ var_dump($a);
 /// `5 / 5,6 / 6` here and pass both single-sided tests above.
 #[test]
 fn host_and_eval_resources_draw_from_one_shared_counter() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 $h1 = fopen("php://memory", "r");
 echo "h1=", get_resource_id($h1), "\n";
@@ -263,6 +335,7 @@ echo "h2=", get_resource_id($h2), "\n";
 /// is distinct and creation-ordered.
 #[test]
 fn eval_streams_never_alias_a_host_descriptor() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 $h1 = fopen("first.txt", "r");
 echo "h1=", get_resource_id($h1), "\n";
@@ -291,6 +364,7 @@ echo "h1again=", get_resource_id($h1), "\n";
 /// seen again — PHP 8.5.6 prints `5,7` for this program, not `5,6`.
 #[test]
 fn a_closed_eval_stream_does_not_release_its_id() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $a = fopen("php://memory", "r");
@@ -312,6 +386,7 @@ echo get_resource_id($a), ",", get_resource_id($c), "\n";
 /// this test is what keeps them that way.
 #[test]
 fn eval_resource_ids_are_stable_across_runs_of_one_binary() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $a = fopen("php://memory", "r");
@@ -375,6 +450,7 @@ eval('echo "closed-strval:" . strval($r) . "\n";');
 /// empty string here while concatenation already worked.
 #[test]
 fn the_eval_interpreter_renders_a_host_resource_in_every_string_context() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 $r = fopen("first.txt", "r");
 $srcs = explode("@@", 'echo "concat:" . $r . "\n";@@echo "cast:" . (string) $r . "\n";@@echo "strval:" . strval($r) . "\n";@@echo "print:"; print $r; echo "\n";');
@@ -404,6 +480,7 @@ foreach ($after as $s) {
 /// is the first id in the request either way.
 #[test]
 fn an_eval_created_resource_renders_in_every_string_context() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $r = fopen("first.txt", "r");
@@ -435,6 +512,7 @@ echo "print:"; print $r; echo "\n";
 /// merely offset. The pair pins that the counter is intact, not just shifted back.
 #[test]
 fn eval_hash_init_consumes_no_resource_id() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $h = hash_init("md5");
@@ -458,6 +536,7 @@ echo get_resource_id($x), ",", get_resource_id($y), "\n";
 /// implementation that made `hash_init()` fail outright would also consume no id.
 #[test]
 fn eval_hashing_does_not_shift_host_resource_ids() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 $f0 = fopen("php://memory", "r");
 echo get_resource_id($f0), "\n";
@@ -485,6 +564,7 @@ echo get_resource_id($f1), "\n";
 /// cannot be made to match by degrading the contexts into a single shared one.
 #[test]
 fn eval_hash_copy_and_repeated_hash_init_consume_no_resource_ids() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $a = hash_init("md5");
@@ -520,6 +600,7 @@ echo get_resource_id($y), "\n";
 /// handle keeps id 5, and the next `fopen()` inside the same `eval()` still gets 6.
 #[test]
 fn an_eval_created_resource_reports_the_type_unknown_once_closed() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 eval('
 $r = fopen("first.txt", "r");
@@ -557,6 +638,7 @@ var_dump($n);
 /// literal `eval('var_dump($r);')` is AOT-compiled and would only re-test the native fix.
 #[test]
 fn the_eval_interpreter_reports_a_closed_host_resource_as_unknown() {
+    let _eval = crate::with_eval();
     let source = r#"<?php
 $r = fopen("first.txt", "r");
 $probe = explode("@@", 'var_dump($r);@@var_dump(get_resource_type($r));');

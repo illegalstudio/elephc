@@ -311,3 +311,23 @@ fn opaque_eval(body: &str) -> String {
     let quoted = body.replace('\\', "\\\\").replace('\'', "\\'");
     format!("<?php\neval('{quoted}' . ' // ' . $argc);\n")
 }
+
+/// `array_flip($m[1])` over a `preg_match_all()` output that a later `preg_match()` reuses
+/// (symfony/polyfill-mbstring's `mb_trim_invalid_utf8()`): the checker saw the argument as a
+/// gradual value while the backend held a typed list, and the build was refused with "array_flip
+/// result PHP type Mixed for value element PHP type Str". Expected output from php 8.5.
+#[test]
+fn test_array_flip_of_a_capture_group_list_that_a_later_match_reuses() {
+    let out = compile_and_run(r#"<?php
+function t(string $s, ?string $c): int {
+    preg_match_all('/(.)/s', $c ?? "ab", $m);
+    $trimmed = array_flip($m[1]);
+    if (preg_match('/(.)/s', $s, $m)) {
+        return count($trimmed) + strlen($m[1]);
+    }
+    return count($trimmed);
+}
+echo t("zz", null), "\n";
+"#);
+    assert_eq!(out, "3\n");
+}

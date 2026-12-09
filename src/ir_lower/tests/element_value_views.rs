@@ -263,13 +263,20 @@ function merged(bool $flag): array {
 "#;
     for target_name in TARGETS {
         with_function(source, target_name, "merged", |function| {
-            for push in function.instructions.iter().filter(|i| i.op == Op::ArrayPush) {
+            // The final `return [$coalesced, $matched, $beside]` reads three variables that the
+            // loop may never have assigned; php answers a warning and null for each, so those
+            // reads are boxed (`var.merge`) and its literal is an `array<mixed>`. The merged
+            // arms the test is about are the literals built as `array<int>`.
+            for push in function.instructions.iter().filter(|i| i.op == Op::ArrayPush
+                && matches!(&function.value(i.operands[0]).unwrap().php_type,
+                    PhpType::Array(element) if element.codegen_repr() == PhpType::Int))
+            {
                 let operand = &function.value(push.operands[1]).unwrap().php_type;
                 assert!(matches!(operand, PhpType::Int | PhpType::Array(_)),
                     "{target_name}: a merged literal item must be the checked int, got {operand:?}");
             }
             for literal in function.instructions.iter().filter(|i| i.op == Op::ArrayNew) {
-                assert!(!matches!(&literal.result_php_type,
+                assert!(!matches!(&*literal.result_php_type,
                     PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed),
                     "{target_name}: no literal may be built with boxed elements");
             }

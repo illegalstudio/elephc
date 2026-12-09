@@ -8,7 +8,7 @@
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 use super::super::data::DIRNAME_LEVELS_MSG;
 
@@ -51,12 +51,7 @@ pub fn emit_dirname_levels(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the repeated dirname result in x1/x2
 
     emitter.label("__rt_dirname_levels_fail");
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_dirname_levels_msg"); // load the dirname levels fatal diagnostic text
-    emitter.instruction(&format!("mov x2, #{}", DIRNAME_LEVELS_MSG.len()));     // pass the exact dirname levels diagnostic length to write()
-    emitter.instruction("mov x0, #2");                                          // write dirname diagnostics to stderr
-    emitter.syscall(4);
-    emitter.instruction("mov x0, #1");                                          // use a failing process exit status for invalid dirname levels
-    emitter.syscall(1);
+    abi::emit_fatal_write_and_exit(emitter, "_dirname_levels_msg", DIRNAME_LEVELS_MSG.len(), 1);
 }
 
 /// Emits the x86_64 Linux variant of `__rt_dirname_levels`.
@@ -91,12 +86,5 @@ fn emit_dirname_levels_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the repeated dirname result in rax/rdx
 
     emitter.label("__rt_dirname_levels_fail_x86");
-    crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_dirname_levels_msg"); // load the dirname levels fatal diagnostic text
-    emitter.instruction(&format!("mov edx, {}", DIRNAME_LEVELS_MSG.len()));     // pass the exact dirname levels diagnostic length to write()
-    emitter.instruction("mov edi, 2");                                          // write dirname diagnostics to stderr
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 writes the diagnostic bytes
-    emitter.instruction("syscall");                                             // emit the invalid dirname levels diagnostic
-    emitter.instruction("mov edi, 1");                                          // use a failing process exit status for invalid dirname levels
-    emitter.instruction("mov eax, 231");                                        // Linux x86_64 syscall 231 exits the process group
-    emitter.instruction("syscall");                                             // terminate after the fatal dirname diagnostic
+    abi::emit_fatal_write_and_exit(emitter, "_dirname_levels_msg", DIRNAME_LEVELS_MSG.len(), 1);
 }

@@ -55,7 +55,7 @@ impl ReturnBoundaryFacts {
                 declared_callable,
                 declared_object,
                 declared_result,
-                stable_parameters: TypeEnv::new(),
+                stable_parameters: TypeEnv::default(),
                 stable_object_parameters: Vec::new(),
             });
         }
@@ -263,7 +263,7 @@ fn object_hint(hint: &TypeExpr) -> bool {
 
 /// Collects contracts using the same free-function and method keys as the summary tables.
 pub(super) fn collect_return_boundaries(stmts: &[Stmt]) -> HashMap<String, Rc<ReturnBoundaryFacts>> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::FunctionDecl { name, params, return_type, body, .. } => {

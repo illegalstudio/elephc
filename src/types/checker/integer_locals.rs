@@ -38,7 +38,7 @@
 //! - A checked `int|float` alone does not qualify: a declaration or a branch join of a real
 //!   float produces it too, and the append would refuse a float PHP stores.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::names::php_symbol_key;
 use crate::parser::ast::{BinOp, CastType, Expr, ExprKind, Stmt, StmtKind, TypeExpr};
@@ -114,7 +114,7 @@ pub(super) fn find(
         collect_value_assignment_stmt(stmt, &mut writes);
     }
     if writes.unbind_all || writes.runtime_include {
-        return HashSet::new();
+        return HashSet::default();
     }
     let mut excluded: HashSet<&str> = writes.references.iter().copied()
         .chain(writes.taken_references.iter().copied())
@@ -123,11 +123,11 @@ pub(super) fn find(
         .chain(writes.shared_bindings.iter().copied())
         .chain(ref_params.iter().map(String::as_str))
         .collect();
-    let mut call_writes = HashSet::new();
+    let mut call_writes = HashSet::default();
     for call in &writes.calls {
         match checker.boolean_operand_local_writes(call) {
             Some(written) => call_writes.extend(written),
-            None => return HashSet::new(),
+            None => return HashSet::default(),
         }
     }
     excluded.extend(call_writes.iter().map(String::as_str));
@@ -136,10 +136,10 @@ pub(super) fn find(
     let written: HashSet<&str> = excluded.iter().copied()
         .chain(writes.values.iter().map(|(name, _)| *name))
         .collect();
-    let mut int_foreach_values = HashMap::new();
+    let mut int_foreach_values = HashMap::default();
     count_int_foreach_values(body, incoming, &written, &mut int_foreach_values);
-    let mut opaque_bindings: HashMap<&str, usize> = HashMap::new();
-    let mut stores: HashMap<&str, Vec<&Expr>> = HashMap::new();
+    let mut opaque_bindings: HashMap<&str, usize> = HashMap::default();
+    let mut stores: HashMap<&str, Vec<&Expr>> = HashMap::default();
     for (name, value) in &writes.values {
         match value {
             AssignedValue::Expr(expr) => stores.entry(name).or_default().push(expr),
@@ -343,7 +343,7 @@ pub(super) fn loop_integer_appends(
             .is_some_and(|current| checker.is_declared_int_array_local(name, current)))
         .map(|(name, _)| name.as_str())
         .collect();
-    let mut appends = HashSet::new();
+    let mut appends = HashSet::default();
     if declared.is_empty() {
         return appends;
     }
@@ -382,7 +382,7 @@ fn collect_integer_appends(
 /// only learns a declaration once the body check reaches it, which the loop-storage fixed
 /// point may run before.
 pub(super) fn converting_typed_locals(body: &[Stmt]) -> HashSet<String> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     visit_nested_stmts(body, &mut |stmt| {
         if let StmtKind::TypedAssign { type_expr, name, .. } = &stmt.kind {
             if *type_expr != TypeExpr::Int {

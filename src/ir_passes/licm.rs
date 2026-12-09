@@ -52,7 +52,7 @@
 //!   dominance/loop reasoning over that graph cannot justify hoisting (the same
 //!   restriction CSE and branch simplification use).
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{BlockId, DataPool, Function, Immediate, InstId, Op, Ownership, ValueDef, ValueId};
 
@@ -73,7 +73,7 @@ impl IrPass for Licm {
     /// Hoists loop-invariant pure computations and whitelisted mbstring reads into
     /// loop preheaders, returning true on any change.
     fn run(&self, function: &mut Function, data: &mut DataPool) -> bool {
-        if has_exception_handlers(function) {
+        if has_exception_handlers(function) || !super::cfg::may_have_cycle(function) {
             return false;
         }
         let dominance = compute_dominance(function);
@@ -132,7 +132,7 @@ fn find_hoistable(
         let dominates_latches = loop_ref.latches.iter().all(|&latch| dominance.dominates(block, latch));
         (block, dominates_latches)
     }).collect();
-    let mut hoistable: HashSet<InstId> = HashSet::new();
+    let mut hoistable: HashSet<InstId> = HashSet::default();
     let mut ordered = Vec::new();
     loop {
         let mut added = false;
@@ -166,7 +166,7 @@ fn find_hoistable(
                 if is_rematerializable_dependency(inst) && !dominates_latches {
                     continue;
                 }
-                let mut materializations = HashSet::new();
+                let mut materializations = HashSet::default();
                 let ready = inst.operands.iter().all(|&op| {
                     operand_available(
                         function,
@@ -358,7 +358,7 @@ pub(super) fn move_instruction(
 /// Builds the map from each value to the block that currently defines it (block
 /// parameters and instruction results).
 pub(super) fn build_def_block(function: &Function) -> HashMap<ValueId, BlockId> {
-    let mut map: HashMap<ValueId, BlockId> = HashMap::new();
+    let mut map: HashMap<ValueId, BlockId> = HashMap::default();
     for block in &function.blocks {
         for &param in &block.params {
             map.insert(param, block.id);

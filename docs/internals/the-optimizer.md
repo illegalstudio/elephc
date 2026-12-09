@@ -1089,7 +1089,7 @@ The AST analysis is intentionally syntax-bounded. After lowering, a second
 target-independent fixed point uses checked EIR types and the complete class
 table to refine direct calls, virtual calls, and property reads. This gives the
 EIR optimizer the same safety distinctions without asking the AST pass to
-reconstruct checker state. A runtime `eval` bridge invalidates closed-world
+reconstruct checker state. A runtime `eval` bridge invalidates whole-program
 subclass expansion in both layers; exact fixed constructions and statically
 bound final/private targets remain eligible for refinement.
 
@@ -1230,7 +1230,7 @@ It now recognizes a useful subset of call expressions precisely, but it still do
 
 - unknown function or method calls
 - runtime-computed method names, mixed receivers, eval-defined classes, and
-  instance targets outside the checked closed-world hierarchy
+  instance targets outside the checked hierarchy
 - object creation
 - runtime-computed property names when hooks/dynamic storage may intervene, and
   array offsets whose presence cannot be proven

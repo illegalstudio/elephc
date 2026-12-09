@@ -21,6 +21,8 @@ use crate::interpreter::{
 };
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 
+mod aot_memo;
+pub(crate) use aot_memo::reset_existence_memo;
 mod collection_calls;
 mod construction_raw;
 mod lifecycle_scalars;
@@ -74,6 +76,11 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         self.call_instance_operator(object, method, args)
     }
 
+    /// Moves the generated runtime's realpath cache epoch.
+    fn filesystem_paths_changed(&mut self) {
+        unsafe { super::externs::__rt_realpath_cache_invalidate() };
+    }
+
     /// Marks the canonical cell and native inventory closed after Magician released its handle.
     fn resource_closed(&mut self, resource: RuntimeCellHandle) -> Result<(), EvalStatus> {
         unsafe { __elephc_eval_resource_state(resource.as_ptr(), -1); }
@@ -86,8 +93,15 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         Ok(())
     }
 
-    /// Hands a default-path diagnostic to the host's `error_get_last()` record.
-    fn record_last_error(&mut self, level: i64, message: &str, file: &str, line: i64) -> Result<(), EvalStatus> {
+    /// Writes the native record the compiled program's `error_get_last()` reads for a
+    /// diagnostic that took the default path.
+    fn record_last_error(
+        &mut self,
+        level: i64,
+        message: &str,
+        file: &str,
+        line: i64,
+    ) -> Result<(), EvalStatus> {
         unsafe {
             __elephc_eval_record_last_error(
                 level,
@@ -105,6 +119,17 @@ impl RuntimeValueOps for ElephcRuntimeOps {
     fn runtime_backtrace_entry(&mut self, index: usize, options: i64) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
         let cell = unsafe { __elephc_eval_backtrace_entry(index as u64, options) };
         Ok((!cell.is_null()).then(|| RuntimeCellHandle::from_raw(cell)))
+    }
+
+    /// Reads the options of the host's one default stream context.
+    fn runtime_context_options(&mut self, payload: i64) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+        let cell = unsafe { __elephc_eval_context_options(payload) };
+        Ok((!cell.is_null()).then(|| RuntimeCellHandle::from_raw(cell)))
+    }
+
+    /// Replaces the options of the host's one default stream context.
+    fn runtime_set_context_options(&mut self, payload: i64, options: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+        Ok(unsafe { __elephc_eval_context_set_options(payload, options.as_ptr()) } != 0)
     }
 
     /// Uses the same filtered and ownership-safe inventory as native get_resources().
@@ -274,6 +299,18 @@ impl RuntimeValueOps for ElephcRuntimeOps {
     impl_construction_raw_ops!();
     impl_lifecycle_scalar_ops!();
     impl_numeric_string_ops!();
+
+    /// Reads the compiled runtime's heap counters so eval reports the program's real heap.
+    fn memory_usage_bytes(&mut self, peak: bool, real_usage: bool) -> Result<i64, EvalStatus> {
+        let flag = i64::from(real_usage);
+        Ok(unsafe {
+            if peak {
+                __elephc_eval_memory_get_peak_usage(flag)
+            } else {
+                __elephc_eval_memory_get_usage(flag)
+            }
+        })
+    }
 
     /// Retains the original boxed handler stored in the compiled runtime's PCNTL table.
     fn pcntl_aot_signal_handler(

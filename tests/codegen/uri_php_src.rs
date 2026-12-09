@@ -91,7 +91,10 @@ fn test_uri_php_src_bundle() {
             .case
             .heap_size
             .expect("OOM case carries a memory_limit");
-        let output = compile_and_run_capture_with_heap_size(&prepared.source, heap_size);
+        // php-src's run-tests passes `fatal_error_backtraces=0`, so these phpts expect the
+        // fatal without php 8.5's `Stack trace:` block.
+        let ini = [("fatal_error_backtraces".to_string(), "0".to_string())];
+        let output = compile_and_run_capture_with_ini_and_heap_size(&prepared.source, &ini, heap_size);
         if output.success {
             failures.push(format!(
                 "{}: expected a heap-exhaustion fatal, but the program exited successfully:\n{}",

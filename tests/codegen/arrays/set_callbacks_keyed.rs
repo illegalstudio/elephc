@@ -108,3 +108,26 @@ echo $b - $a, "|", $c - $b, "|", $d - $c, "|", live() - $d, "\n";
          0|0|0|0\n"
     );
 }
+
+/// A first-class `array_udiff_uassoc(...)` / `array_uintersect_uassoc(...)` callable keeps BOTH
+/// comparators. The callable ABI truncated these two signatures to three operands (the two-array
+/// form of their one-comparator siblings), dropping the key comparator: the descriptor wrapper
+/// then called the backend with three args and the build failed with
+/// `array_udiff_uassoc expected 4 args, got 3`.
+#[test]
+fn test_two_comparator_set_operations_as_first_class_callables() {
+    let out = compile_and_run(
+        r#"<?php
+$a = ["a" => "green", "b" => "brown", "c" => "blue"];
+$b = ["a" => "GREEN", "b" => "brown", "C" => "blue"];
+$ci = fn($x, $y) => strcasecmp((string) $x, (string) $y);
+$cmp = fn($x, $y) => $x <=> $y;
+$diff = array_udiff_uassoc(...);
+$intersect = array_uintersect_uassoc(...);
+echo "udiff ", json_encode($diff($a, $b, $ci, $ci)), "\n";
+echo "uintersect ", json_encode($intersect($a, $b, $ci, $cmp)), "\n";
+"#,
+    );
+    // `php -n` 8.5.10 prints exactly this.
+    assert_eq!(out, "udiff []\nuintersect {\"a\":\"green\",\"b\":\"brown\"}\n");
+}

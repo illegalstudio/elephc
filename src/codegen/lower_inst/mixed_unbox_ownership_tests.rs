@@ -20,7 +20,7 @@ fn mixed_object_unbox_respects_borrowed_ownership_on_every_target() {
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         for ownership in [Ownership::Borrowed, Ownership::Owned, Ownership::MaybeOwned] {
             let target = Target::parse(name).unwrap();
-            let module = Module::new(target);
+            let module = crate::ir::Module::new(target);
             let mut function = crate::codegen::shared_helper::helper_function("unbox_owner", PhpType::Void);
             {
                 let entry = function.entry;

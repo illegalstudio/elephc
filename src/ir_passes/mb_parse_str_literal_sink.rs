@@ -14,7 +14,7 @@
 //! - The parse call, its query guard/acquire scaffolding, and the dead cell loads are retired
 //!   together. The parse result itself becomes `true`, matching PHP 8.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::ir::{
     BlockId, DataPool, Function, Immediate, InstId, Instruction, IrHeapKind, IrType, Op, Ownership,
@@ -74,7 +74,7 @@ fn direct_target(inst: &Instruction) -> Option<RuntimeFnId> {
 
 /// Parses the conservative literal query subset accepted by this fold.
 fn parse_simple_query(query: &[u8]) -> Option<HashMap<Vec<u8>, Vec<u8>>> {
-    let mut entries = HashMap::new();
+    let mut entries = HashMap::default();
     for pair in query.split(|&byte| byte == b'&') {
         if pair.is_empty() {
             return None;
@@ -190,10 +190,10 @@ fn fold(function: &mut Function, data: &mut DataPool, call_id: InstId) -> bool {
             return false;
         };
         read.op = Op::MixedBox;
-        read.operands = vec![literal];
+        read.operands = vec![literal].into();
         read.immediate = None;
         read.result_type = IrType::Heap(IrHeapKind::Mixed);
-        read.result_php_type = PhpType::Mixed;
+        read.result_php_type = (PhpType::Mixed).into();
         read.result_ownership = Ownership::Owned;
         read.effects = Op::MixedBox.default_effects();
         if let Some(value) = function.value_mut(result) {
@@ -212,7 +212,7 @@ fn fold(function: &mut Function, data: &mut DataPool, call_id: InstId) -> bool {
         call.operands.clear();
         call.immediate = Some(Immediate::Bool(true));
         call.result_type = IrType::I64;
-        call.result_php_type = PhpType::Bool;
+        call.result_php_type = (PhpType::Bool).into();
         call.result_ownership = Ownership::NonHeap;
         call.effects = Op::ConstBool.default_effects();
     }

@@ -75,6 +75,7 @@ pub(crate) fn bind_declared_scalar_local(
                 also_release: Vec::new(),
                 diagnostic_span: span,
                 complete: true,
+                framed: None,
             },
         );
         // `int` and `float` yield the converted scalar; `string` and `bool` convert the

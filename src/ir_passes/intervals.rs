@@ -12,7 +12,7 @@
 //!   Poletto-Sarkar): a value is conservatively considered live across any hole
 //!   between its definition and its last use.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::ir::{BlockId, Function, InstId, IrType, ValueDef, ValueId};
 use crate::ir_passes::cfg::reverse_postorder;
@@ -63,9 +63,9 @@ struct LinearNumbering {
 /// definitions precede their dominated uses on the linear axis.
 fn number_positions(func: &Function) -> LinearNumbering {
     let order = reverse_postorder(func);
-    let mut block_start = HashMap::new();
-    let mut block_end = HashMap::new();
-    let mut inst_pos = HashMap::new();
+    let mut block_start = HashMap::default();
+    let mut block_end = HashMap::default();
+    let mut inst_pos = HashMap::default();
     let mut pos = 0u32;
 
     for &block_id in &order {
@@ -97,8 +97,8 @@ fn number_positions(func: &Function) -> LinearNumbering {
 pub fn build_intervals(func: &Function, liveness: &LivenessInfo) -> Vec<LiveInterval> {
     let numbering = number_positions(func);
 
-    let mut starts: HashMap<ValueId, u32> = HashMap::new();
-    let mut ends: HashMap<ValueId, u32> = HashMap::new();
+    let mut starts: HashMap<ValueId, u32> = HashMap::default();
+    let mut ends: HashMap<ValueId, u32> = HashMap::default();
 
     // Seed each value with its definition position. Values defined in blocks
     // unreachable from entry have no position and are skipped entirely.
@@ -114,7 +114,7 @@ pub fn build_intervals(func: &Function, liveness: &LivenessInfo) -> Vec<LiveInte
         }
     }
 
-    let mut weights: HashMap<ValueId, u32> = HashMap::new();
+    let mut weights: HashMap<ValueId, u32> = HashMap::default();
     let mut clobbers: Vec<u32> = Vec::new();
 
     let extend = |value: ValueId, position: u32, ends: &mut HashMap<ValueId, u32>| {
@@ -124,6 +124,16 @@ pub fn build_intervals(func: &Function, liveness: &LivenessInfo) -> Vec<LiveInte
             }
         }
     };
+
+    // Operands a callable value captured, keyed by every value that carries that callable. A
+    // callback consumer (`usort($a, $o->cmp(...))`, `usort($a, [$o, 'cmp'])`) may bind the
+    // callable statically: codegen then walks back from its callback operand to the literal that
+    // built it -- through `Acquire` or a local it was stored in -- and reads the captured receiver
+    // THERE, at the consumer. That read is a use the operand lists do not show, so without it the
+    // receiver's slot was handed to a later value and `usort` ran the comparator with the
+    // descriptor, or another object, as `$this`.
+    let hidden = HiddenReads::new(func);
+    let last_position = numbering.block_end.values().copied().max().unwrap_or(0);
 
     for &block_id in &numbering.order {
         let block = func.block(block_id).expect("ordered block exists");
@@ -140,6 +150,15 @@ pub fn build_intervals(func: &Function, liveness: &LivenessInfo) -> Vec<LiveInte
             for operand in &inst.operands {
                 extend(*operand, position, &mut ends);
                 *weights.entry(*operand).or_insert(0) += 1;
+            }
+            for value in hidden.of(func, inst) {
+                // A use placed before the definition is reached through a back edge: the value
+                // has to survive the whole loop, so keep it to the end.
+                let reach = match starts.get(&value) {
+                    Some(start) if *start > position => last_position,
+                    _ => position,
+                };
+                extend(value, reach, &mut ends);
             }
             if !instruction_is_volatile_safe(func, inst) {
                 clobbers.push(position);
@@ -179,6 +198,115 @@ pub fn build_intervals(func: &Function, liveness: &LivenessInfo) -> Vec<LiveInte
         .collect();
     intervals.sort_by_key(|iv| (iv.start, iv.value.as_raw()));
     intervals
+}
+
+/// Every value an instruction re-reads from its producer although it is not an operand.
+///
+/// This is the single source of truth for that kind of hidden read: codegen locates the producer
+/// it walks back to through it (and debug-asserts membership, see `static_callback_name_operand`),
+/// and [`build_intervals`] extends each listed value's live range to the reading instruction. A
+/// walk-back added in codegen without being listed here reads a slot that may already belong to
+/// another value. The one kind is the receivers a callable literal captured, read where a
+/// callback consumer (`usort` and friends) binds the callable statically. The long-term fix is an
+/// explicit operand on the consuming instruction, which makes the generic liveness see the use.
+pub(crate) struct HiddenReads {
+    captures: HashMap<ValueId, Vec<ValueId>>,
+}
+
+impl HiddenReads {
+    /// Analyses `func` once; [`HiddenReads::of`] is then cheap per instruction.
+    pub(crate) fn new(func: &Function) -> Self {
+        Self { captures: callable_captures(func) }
+    }
+
+    /// The values `inst` reads from their producers besides its operands.
+    pub(crate) fn of(&self, _func: &Function, inst: &crate::ir::Instruction) -> Vec<ValueId> {
+        let mut reads = Vec::new();
+        for operand in &inst.operands {
+            if let Some(captured) = self.captures.get(operand) {
+                reads.extend(captured.iter().copied());
+            }
+        }
+        reads
+    }
+
+    /// The operands a callable carrier captured: what a static callback binding reads at its consumer.
+    pub(crate) fn captured_by(&self, carrier: ValueId) -> &[ValueId] {
+        self.captures.get(&carrier).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+/// Maps every value that carries a callable to the operands that callable captured (see the
+/// `captures` comment in [`build_intervals`]): a `FirstClassCallableNew` result, a two-slot
+/// `[$object, 'method']` literal, an `Acquire` of a carrier, and any load of a local a carrier was
+/// stored into. Locals are tracked function-wide, as a union over every store, because the
+/// consumer can sit in another block than the literal; over-approximating only keeps a receiver
+/// alive longer. The flow through locals is iterated to a fixed point.
+fn callable_captures(func: &Function) -> HashMap<ValueId, Vec<ValueId>> {
+    use crate::ir::{Immediate, LocalSlotId, Op};
+    let mut captures: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    let mut slot_captures: HashMap<LocalSlotId, Vec<ValueId>> = HashMap::default();
+    let merge = |into: &mut Vec<ValueId>, from: &[ValueId]| {
+        let before = into.len();
+        for value in from {
+            if !into.contains(value) {
+                into.push(*value);
+            }
+        }
+        into.len() != before
+    };
+    loop {
+        let mut changed = false;
+        for inst in &func.instructions {
+            match inst.op {
+                Op::FirstClassCallableNew => {
+                    if let (Some(result), false) = (inst.result, inst.operands.is_empty()) {
+                        changed |= merge(captures.entry(result).or_default(), &inst.operands);
+                    }
+                }
+                // Wider literals are not callables, so their elements keep their own ranges.
+                Op::ArrayNew => {
+                    if let (Some(result), Some(Immediate::Capacity(2))) = (inst.result, &inst.immediate) {
+                        captures.entry(result).or_default();
+                    }
+                }
+                Op::ArrayPush => {
+                    if let (Some(array), Some(value)) = (inst.operands.first(), inst.operands.get(1)) {
+                        if let Some(captured) = captures.get_mut(array) {
+                            changed |= merge(captured, &[*value]);
+                        }
+                    }
+                }
+                Op::Acquire => {
+                    if let (Some(result), Some(source)) = (inst.result, inst.operands.first()) {
+                        if let Some(captured) = captures.get(source).cloned() {
+                            changed |= merge(captures.entry(result).or_default(), &captured);
+                        }
+                    }
+                }
+                Op::StoreLocal => {
+                    if let (Some(Immediate::LocalSlot(slot)), Some(value)) =
+                        (&inst.immediate, inst.operands.first())
+                    {
+                        if let Some(captured) = captures.get(value).cloned() {
+                            changed |= merge(slot_captures.entry(*slot).or_default(), &captured);
+                        }
+                    }
+                }
+                Op::LoadLocal => {
+                    if let (Some(result), Some(Immediate::LocalSlot(slot))) = (inst.result, &inst.immediate) {
+                        if let Some(captured) = slot_captures.get(slot).cloned() {
+                            changed |= merge(captures.entry(result).or_default(), &captured);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            return captures;
+        }
+    }
 }
 
 /// Returns true when no clobber position lies in the closed range

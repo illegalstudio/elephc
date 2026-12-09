@@ -11,6 +11,40 @@ use super::*;
 
 /// Emits x86_64 value predicates, raw handles, and cast wrappers.
 pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
+    // See the AArch64 twin: interpreted `$compiledClosure->bindTo($obj)`.
+    label_c_global(emitter, "__elephc_eval_value_closure_bind");
+    emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
+    emitter.instruction("sub rsp, 32");                                         // reserve operand slots, keeping 16-byte alignment
+    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // keep the boxed new-$this operand
+    emitter.instruction("mov rax, rdi");                                        // boxed closure into mixed_unbox input
+    emitter.instruction("call __rt_mixed_unbox");                               // expose the closure descriptor payload
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // keep the source descriptor pointer
+    emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // default: no receiver to bind
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed new-$this operand
+    emitter.instruction("test rax, rax");                                       // a missing operand binds no receiver
+    emitter.instruction("jz __elephc_eval_value_closure_bind_go");              // keep the default receiver
+    emitter.instruction("call __rt_mixed_unbox");                               // expose the receiver's tag and payload
+    emitter.instruction("cmp rax, 6");                                          // only an object can become $this
+    emitter.instruction("jne __elephc_eval_value_closure_bind_go");             // null or a scalar keeps the captures as they are
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // record the receiver object pointer
+    emitter.label("__elephc_eval_value_closure_bind_go");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // source descriptor for the bind helper
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // receiver object pointer or null
+    emitter.instruction("call __rt_closure_bind");                              // copy the descriptor with the new $this
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the fresh descriptor's construction reference
+    emitter.instruction("mov rdi, rax");                                        // the fresh descriptor is the callable payload
+    emitter.instruction("mov rax, 10");                                         // runtime tag 10 = callable descriptor
+    emitter.instruction("xor esi, esi");                                        // callables carry no high payload word (rsi = value_hi)
+    emitter.instruction("call __rt_mixed_from_value");                          // box the bound callable (the box takes its own reference)
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the box across the release
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the fresh descriptor
+    emitter.instruction("call __rt_callable_descriptor_release");               // the box now owns the only reference
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the boxed bound closure
+    emitter.instruction("mov rsp, rbp");                                        // release the operand slots
+    emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
+    emitter.instruction("ret");                                                 // return the boxed bound closure to Rust
+
     label_c_global(emitter, "__elephc_eval_value_is_array_like");
     emitter.instruction("push rbp");                                            // preserve linkage and align the borrowed dereference call
     emitter.instruction("mov rax, rdi");                                        // adapt the C value argument to the native Mixed convention
@@ -56,6 +90,10 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rax, {}", INVOKER_ARG_REF_CELL_TAG));     // runtime tag 11 marks descriptor-invoker by-reference args
     emitter.instruction(&format!("mov rsi, {}", EVAL_RUNTIME_TAG_MIXED));       // source tag 7 tells invoker fallback paths the slot stores Mixed
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the marker cell and return it to Rust
+
+    label_c_global(emitter, "__elephc_eval_value_invoker_borrowed_ref_cell");
+    emitter.instruction(&format!("mov rsi, {}", EVAL_RUNTIME_TAG_MIXED));       // source tag 7 tells invoker fallback paths the slot stores Mixed
+    emitter.instruction("jmp __rt_invoker_borrowed_ref_marker");                // box a marker that owns no share of the staged cell
 
     label_c_global(emitter, "__elephc_eval_value_invoker_raw_ref_cell");
     emitter.instruction(&format!("mov rax, {}", INVOKER_ARG_REF_CELL_TAG));     // runtime tag 11 marks descriptor-invoker by-reference args
@@ -294,7 +332,13 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the C integer payload in rdi and return
 
     label_c_global(emitter, "__elephc_eval_value_resource");
-    emitter.instruction("mov eax, 9");                                          // runtime tag 9 = resource, with C id already in rdi
+    emitter.instruction("test esi, esi");                                       // rsi = 0 for a stream-context, which php numbers before the default one
+    emitter.instruction("jz __elephc_eval_value_resource_boxed");               // a user context does not bind the default context
+    emitter.instruction("push rbp");                                            // realign the stack to 16 bytes for the call, as the sibling cast wrappers do
+    emitter.instruction("call __rt_default_context_ensure");                    // php binds its default context's id before the first stream resource of a run
+    emitter.instruction("pop rbp");                                             // restore the Rust caller's frame pointer before the tail jump
+    emitter.label("__elephc_eval_value_resource_boxed");
+    emitter.instruction("mov eax, 9");                                      // runtime tag 9 = resource, with C id already in rdi
     emitter.instruction("xor esi, esi");                                        // resource payloads do not use a high word
     emitter.instruction("jmp __rt_mixed_from_value");                           // box the resource payload and return to Rust
 

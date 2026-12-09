@@ -29,7 +29,6 @@ use crate::codegen::callable_descriptor;
 use crate::codegen::platform::Arch;
 use crate::codegen::{
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
-    emit_write_literal_stderr,
 };
 use crate::codegen_support::DeferredExternCallbackTrampoline;
 use crate::ir::{
@@ -395,7 +394,7 @@ fn emit_branch_if_unboxed_tag(ctx: &mut FunctionContext<'_>, tag: u8, label: &st
 }
 
 /// Writes the fatal diagnostic for an array or object passed to a `?string` extern parameter
-/// to stderr and exits with status 1.
+/// where display_errors says and exits with status 1.
 fn emit_nullable_cstr_arg_type_fatal(
     ctx: &mut FunctionContext<'_>,
     param: &ExternParamDecl,
@@ -407,8 +406,7 @@ fn emit_nullable_cstr_arg_type_fatal(
         param.name
     );
     let (label, len) = ctx.data.add_string(message.as_bytes());
-    emit_write_literal_stderr(ctx.emitter, &label, len);
-    abi::emit_exit(ctx.emitter, 1);
+    abi::emit_fatal_write_and_exit(ctx.emitter, &label, len, 1);
 }
 
 /// Materializes a constant string callback as a direct C function pointer.

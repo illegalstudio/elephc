@@ -105,10 +105,11 @@ enum Id {
      */
     public function values($value) { return ["wrong"]; }
 }
-Id::A->values(7);
+echo implode(",", Id::A->values(7));
 "#;
+    // `@return array<T>` names `T` only inside a container, so the written (absent) return type
+    // stays what php reads, and the program runs as php runs it.
     for flags in [&[][..], &["--strict-php"][..]] {
-        let error = compile_cli_file_with_flags_expect_failure(source, flags);
-        assert!(error.contains("array<int>") && error.contains("array<string>"), "{error}");
+        assert_eq!(compile_cli_file_and_run_with_flags(source, flags), "wrong");
     }
 }

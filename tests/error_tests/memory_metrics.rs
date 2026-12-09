@@ -27,9 +27,12 @@ fn test_memory_metrics_arity_errors() {
 /// The real_usage flag rejects arrays and uses its canonical PHP parameter name.
 #[test]
 fn test_memory_metrics_flag_errors() {
-    for call in ["memory_get_usage([])", "memory_get_peak_usage(real_usage: [])", "memory_get_usage(real: true)"] {
+    for call in ["memory_get_usage([])", "memory_get_peak_usage(real_usage: [])"] {
         assert!(check_source(&format!("<?php {call};")).is_err(), "{call}");
     }
+    // php -n throws `Error: Unknown named parameter $real` when the call runs, so an unknown
+    // named argument compiles (commit 600ed45b19).
+    expect_php_accepts("<?php memory_get_usage(real: true);", "Builtin 'memory_get_usage' has no parameter $real");
 }
 
 /// Strict PHP retains the standard APIs and hides the two allocation-counter extensions.

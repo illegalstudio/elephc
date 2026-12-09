@@ -8,7 +8,7 @@
 //! - Uses the shared call planner for named and unpacked argument binding.
 //! - Unresolved callees stay conservative; known value parameters preserve receiver facts.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 use crate::names::php_symbol_key;
 use crate::parser::ast::{CallableTarget, Expr, ExprKind, StaticReceiver};
 use crate::types::{FunctionSig, PhpType};
@@ -16,7 +16,7 @@ use super::{class_key, DomReceiver, Parameter};
 
 /// Builds a reference-only signature from the source declaration's visible parameters.
 pub(super) fn signature(params: &[Parameter], variadic: Option<&str>, variadic_by_ref: bool) -> FunctionSig {
-    let mut sig = FunctionSig {
+    let mut sig = FunctionSig { decl_line: 0,
         params: params.iter().map(|(name, _, _, _)| (name.clone(), PhpType::Mixed)).collect(),
         param_type_exprs: vec![None; params.len()], param_attributes: vec![Vec::new(); params.len()],
         defaults: params.iter().map(|(_, _, default, _)| default.clone()).collect(),
@@ -36,7 +36,7 @@ pub(super) fn signature(params: &[Parameter], variadic: Option<&str>, variadic_b
 impl DomReceiver {
     /// Finds a method signature through known inheritance without assuming unknown methods are pure.
     fn method_signature(&self, mut class: String, method: &str) -> Option<FunctionSig> {
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
             if !visited.insert(class.clone()) { return None; }
             if let Some(sig) = self.declarations.methods.get(&(class.clone(), php_symbol_key(method))) { return Some(sig.clone()); }

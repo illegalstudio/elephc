@@ -11,7 +11,7 @@
 //!   against real behavior rather than against another list.
 
 use elephc_builtin_contract::{
-    classes, eval_class_support, BackendSupport, ClassKind, ClassRoute,
+    classes, eval_class_support, BackendSupport, ClassKind, ClassRoute, PhpVersion,
 };
 
 use crate::support::*;
@@ -102,7 +102,11 @@ fn test_checker_provided_classes_exist_natively_and_in_eval_per_catalog() {
     for (index, class) in probed.iter().enumerate() {
         let native = native_bits.as_bytes()[index] == b'1';
         let in_eval = eval_bits.as_bytes()[index] == b'1';
-        let native_expected = class.target_support.is_none_or(|targets| targets.contains(&target_name));
+        // A class php adds after the default compile profile (`SortDirection` is 8.6) is not
+        // declared: php -n 8.5 answers false for it too.
+        let in_profile = class.since.is_none_or(|since| since <= PhpVersion::default());
+        let native_expected = in_profile
+            && class.target_support.is_none_or(|targets| targets.contains(&target_name));
         let eval_expected = native_expected
             && matches!(eval_class_support(class), BackendSupport::Implemented(_));
         if native != native_expected {

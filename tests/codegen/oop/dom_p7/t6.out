@@ -1,0 +1,4 @@
+<g f="n" s="2"><p d="x" onclick="y"></p><p></p></g>
+<r a="1"><g f="n" s="2"><p d="x" onclick="y"></p><p></p></g></r>
+<g f="n"><p d="x"></p></g>
+<r xmlns="http://www.w3.org/2000/svg" a="1"><g f="n"><p d="x"></p></g></r>

@@ -134,6 +134,13 @@ fn emit_callable_selector(
     let nested = abi::nested_call_reg(ctx.emitter);
     abi::store_at_offset(ctx.emitter, nested, saved_nested_offset);
     ctx.store_result_value(helper_value())?;
+    // The body is a function of its own: the invalid-callback helper names its reason only for the
+    // function the site was recorded in.
+    super::set_callback_validation_site(
+        &ctx,
+        helper_value(),
+        key.string_type_error.or(key.invalid_type_error).map(CallableConversionError::message),
+    );
     emit_inline_mixed_callable_descriptor_value(
         &mut ctx,
         helper_value(),
@@ -146,6 +153,10 @@ fn emit_callable_selector(
             scoped: false,
             fresh_closure: key.fresh_closure,
         },
+        // A shared selector is only requested by sites whose profile is the compilation's and
+        // that carry no inaccessible-method wording of their own (`emit_..._impl`).
+        crate::strict_php::is_enabled(),
+        None,
     )?;
     abi::load_at_offset(ctx.emitter, nested, saved_nested_offset);
     abi::emit_frame_restore(ctx.emitter, frame_size);
@@ -153,40 +164,63 @@ fn emit_callable_selector(
     Ok(())
 }
 
-/// Returns whether two instance targets bind the same method body for the same receiver class.
-pub(super) fn same_instance_target(
-    left: &RuntimeArrayInstanceMethodTarget,
-    right: &RuntimeArrayInstanceMethodTarget,
-) -> bool {
-    left.class_id == right.class_id
-        && left.method_key == right.method_key
-        && left.impl_class == right.impl_class
-}
-
 /// Keeps the static cases only the lexical scope can bind.
 pub(super) fn scope_only_static_cases(
     ctx: &mut FunctionContext<'_>,
     candidate_names: Option<&[String]>,
-) -> Vec<callable_dispatch::RuntimeStaticMethodCallableCase> {
-    let public = runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, false);
-    runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, true)
-        .into_iter()
-        .filter(|case| {
-            !public.iter().any(|existing| existing.case.php_name == case.case.php_name)
-        })
-        .collect()
+) -> std::sync::Arc<Vec<callable_dispatch::RuntimeStaticMethodCallableCase>> {
+    // Without a candidate-name filter the answer depends on the scope alone: one list per scope.
+    let inventory = candidate_names.is_none().then(|| ctx.shared.scope_inventory(ctx.lexical_class()));
+    if let Some(found) = inventory.as_ref().and_then(|inventory| inventory.only_statics.get()) {
+        return found.clone();
+    }
+    let only = if candidate_names.is_none() {
+        std::sync::Arc::new(build_scope_only_static_cases(ctx))
+    } else {
+        let public = runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, false);
+        let public_names = public
+            .iter()
+            .map(|existing| &existing.case.php_name)
+            .collect::<crate::fast_hash::FastSet<_>>();
+        std::sync::Arc::new(
+            runtime_static_method_descriptor_cases_with_scope(ctx, candidate_names, true)
+                .iter()
+                .filter(|case| !public_names.contains(&case.case.php_name))
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+    };
+    if let Some(inventory) = inventory {
+        let _ = inventory.only_statics.set(only.clone());
+    }
+    only
 }
 
 /// Returns the instance targets only the lexical scope can bind (non-public methods and the
 /// private shadows of child methods), leaving out every target the public inventory has.
 pub(super) fn scope_only_instance_targets(
     ctx: &FunctionContext<'_>,
-) -> Vec<RuntimeArrayInstanceMethodTarget> {
-    let public_instance = runtime_array_instance_method_targets_with_scope(ctx, false);
-    runtime_array_instance_method_targets_with_scope(ctx, true)
-        .into_iter()
-        .filter(|target| !public_instance.iter().any(|public| same_instance_target(public, target)))
-        .collect()
+) -> std::sync::Arc<Vec<RuntimeArrayInstanceMethodTarget>> {
+    let inventory = ctx.shared.scope_inventory(ctx.lexical_class());
+    inventory
+        .only_instance
+        .get_or_init(|| {
+            let public_instance = runtime_array_instance_method_targets_with_scope(ctx, false);
+            let public_keys = public_instance
+                .iter()
+                .map(|target| (target.class_id, &*target.method_key, &*target.impl_class))
+                .collect::<crate::fast_hash::FastSet<_>>();
+            std::sync::Arc::new(
+                runtime_array_instance_method_targets_with_scope(ctx, true)
+                    .iter()
+                    .filter(|target| {
+                        !public_keys.contains(&(target.class_id, &*target.method_key, &*target.impl_class))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .clone()
 }
 
 /// Tries the methods only the lexical scope can bind, jumping to `done_label` on a match and
@@ -203,14 +237,14 @@ pub(super) fn emit_scope_extras(
     let instance_targets = scope_only_instance_targets(ctx);
     let invokable_targets = instance_targets
         .iter()
-        .filter(|target| target.method_key == "__invoke")
+        .filter(|target| &*target.method_key == "__invoke")
         .cloned()
         .collect::<Vec<_>>();
     let static_cases = scope_only_static_cases(ctx, None);
     let candidate_names = ctx.runtime_callable_candidates(callable);
     let string_cases = scope_only_static_cases(ctx, candidate_names.as_deref())
-        .into_iter()
-        .map(|case| case.case)
+        .iter()
+        .map(|case| case.case.clone())
         .collect::<Vec<_>>();
     if instance_targets.is_empty() && static_cases.is_empty() && string_cases.is_empty() {
         return Ok(());
@@ -284,6 +318,7 @@ pub(super) fn emit_scope_extras(
 
     if let Some(label) = &array_label {
         ctx.emitter.label(label);
+        emit_branch_unless_callable_array_pair(ctx, &CallableArraySource::BoxedArray(callable), &public_label)?;
         emit_mixed_callable_array_selector_slots_with_error(
             ctx, &CallableArraySource::BoxedArray(callable), policy.invalid_type_error,
         )?;
@@ -314,7 +349,8 @@ pub(super) fn emit_scope_extras(
         ctx.emitter.label(&static_label);
         let static_origin = (policy.retain_existing_descriptor && !policy.fresh_closure)
             .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY);
-        for case in &static_cases {
+        emit_object_receiver_static_selection(ctx, &static_cases, static_origin, &static_selected_label)?;
+        for case in static_cases.iter() {
             let next_label = ctx.next_label("scope_callable_array_static_next");
             emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
             // An owned result selects the static descriptor variant that records the array.

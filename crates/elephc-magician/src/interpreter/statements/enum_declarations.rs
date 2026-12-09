@@ -42,7 +42,9 @@ pub(in crate::interpreter) fn execute_enum_decl_stmt(
     let enum_decl = expand_eval_enum_traits(enum_decl, context)?;
     let enum_decl = &enum_decl;
     validate_eval_enum_decl(enum_decl, context, values)?;
+    let declaration_file = eval_declaration_source_file(context);
     if context.define_enum(enum_decl.clone()) {
+        context.set_class_source_file(enum_decl.name(), declaration_file);
         Ok(())
     } else {
         Err(EvalStatus::RuntimeFatal)
@@ -139,7 +141,7 @@ pub(super) fn insert_eval_enum_synthetic_method_names(
 /// Validates enum metadata before it is inserted into the dynamic context.
 pub(super) fn validate_eval_enum_decl(
     enum_decl: &EvalEnum,
-    context: &ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     validate_eval_enum_attribute_targets(enum_decl)?;
@@ -149,11 +151,11 @@ pub(super) fn validate_eval_enum_decl(
     let enum_class = enum_decl.as_class_metadata();
     validate_eval_class_modifiers(&enum_class, context, values)?;
     validate_eval_enum_interfaces(enum_decl, &enum_class, context, values)?;
-    validate_declared_class_builtin_interface_members(&enum_class, context)?;
+    validate_declared_class_builtin_interface_members(&enum_class, context, values)?;
     validate_declared_class_aot_interface_members(&enum_class, context, values)?;
-    validate_concrete_class_builtin_interface_requirements(&enum_class, context)?;
+    validate_concrete_class_builtin_interface_requirements(&enum_class, context, values)?;
     validate_concrete_class_aot_interface_requirements(&enum_class, context, values, true)?;
-    validate_concrete_class_requirements(&enum_class, context)
+    validate_concrete_class_requirements(&enum_class, context, values)
 }
 
 /// Validates PHP's special enum interface rules for one eval enum declaration.
@@ -171,7 +173,7 @@ pub(super) fn validate_eval_enum_interfaces(
             return Err(EvalStatus::RuntimeFatal);
         }
     }
-    validate_eval_class_does_not_implement_throwable_interfaces(enum_class, context)?;
+    validate_eval_class_does_not_implement_throwable_interfaces(enum_class, context, values)?;
     if enum_decl.backing_type().is_none()
         && pending_class_interface_names(enum_class, context)
             .iter()
@@ -307,6 +309,15 @@ pub(super) fn initialize_eval_enum_case(
 }
 
 /// Evaluates a class-like constant or property initializer with PHP magic and class scope.
+///
+/// Constant initializers, property defaults, and enum case values are php's "compile-time
+/// constant" positions: `self::`/`parent::` resolve to the DECLARING class regardless of which
+/// subclass triggered evaluation, and `static::` has no meaning at all (php refuses it as an
+/// uncatchable compile error). Pushing the class scope here -- not just the magic-constant scope
+/// -- is what lets `resolve_eval_static_class_name`'s `self`/`parent` arms see the right class,
+/// since `current_class_scope()` is populated only by a live METHOD call frame. The
+/// compile-time-constant depth counter is what lets `static::` be refused instead of silently
+/// falling back to the `self::` answer.
 pub(super) fn eval_class_like_member_default(
     owner_name: &str,
     trait_origin: Option<&str>,
@@ -320,9 +331,11 @@ pub(super) fn eval_class_like_member_default(
     // A constant expression in a class member resolves `self::`/`parent::` against, and is
     // granted the visibility of, the declaring class.
     context.push_class_scope(owner_name.to_string());
+    context.push_compile_time_constant_context();
     context.enter_constant_expression();
     let result = eval_expr(default, context, scope, values);
     context.leave_constant_expression();
+    context.pop_compile_time_constant_context();
     context.pop_class_scope();
     context.pop_magic_scope();
     result
@@ -349,6 +362,15 @@ pub(super) fn initialize_eval_static_properties(
         } else {
             None
         };
+        if crate::eval_trace::enabled() {
+            eprintln!(
+                "[elephc-eval-trace] phase=static_property_seed class={:?} property={:?} has_default={} seeded={}",
+                class.name(),
+                property.name(),
+                property.default().is_some(),
+                value.is_some(),
+            );
+        }
         if let Some(value) = value {
             store_static_property_value(class.name(), property.name(), value, context, values)?;
         }

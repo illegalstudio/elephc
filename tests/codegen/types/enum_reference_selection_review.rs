@@ -152,12 +152,12 @@ fn test_enum_reference_selection_review_boxed_copies_no_ir_opt() {
     without_ir_opt(test_enum_reference_selection_review_boxed_copies);
 }
 
-/// Only the two deliberately warmed enum singleton allocations remain after cleanup.
+/// Nothing remains after cleanup: the enum case singletons are retired at shutdown.
 fn assert_enum_owners(out: &ProgramOutput, expected: &str) {
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, expected);
     let summary = out.stderr.lines().next().expect("heap summary");
-    for field in ["live_blocks=2", "live_bytes=80"] {
+    for field in ["live_blocks=0", "live_bytes=0"] {
         assert!(summary.split_whitespace().any(|part| part == field), "{}", out.stderr);
     }
 }

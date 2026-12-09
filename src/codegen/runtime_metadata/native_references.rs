@@ -20,6 +20,41 @@ fn descriptor_symbol(class_id: u64, slot: u32, is_static: bool) -> String {
     format!("_native_reference_declaration_{class_id}_{slot}_{storage}")
 }
 
+/// The `(class id, slot, is_static)` declarations each native validator callback coerces, by the
+/// callback's name. Memoized: the metadata is written after the bodies were released, and
+/// `precompute_body_facts` asks first.
+pub(in crate::codegen) fn validator_declarations(module: &Module, name: &str) -> Vec<(u64, u32, bool)> {
+    module
+        .scan_memo("native_references::validator_declarations", || {
+            let mut declarations: BTreeMap<String, Vec<(u64, u32, bool)>> = BTreeMap::new();
+            for function in module
+                .functions
+                .iter()
+                .filter(|function| function.flags.is_native_reference_validator)
+            {
+                declarations.insert(
+                    function.name.clone(),
+                    function
+                        .instructions
+                        .iter()
+                        .filter_map(|inst| match &inst.immediate {
+                            Some(Immediate::RuntimeCall(RuntimeCallTarget::ReferencePropertyCoerce {
+                                class_id,
+                                slot,
+                                is_static,
+                            })) => Some((*class_id, *slot, *is_static)),
+                            _ => None,
+                        })
+                        .collect(),
+                );
+            }
+            declarations
+        })
+        .get(name)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// Emits only selected native callback metadata, rejecting entries with a PHP argument ABI.
 pub(in crate::codegen) fn emit_native_reference_metadata(module: &Module) -> Result<String> {
     if !module.required_runtime_features.native_reference_validation { return Ok(String::new()); }
@@ -37,11 +72,7 @@ pub(in crate::codegen) fn emit_native_reference_metadata(module: &Module) -> Res
         {
             return Err(CodegenIrError::invalid_module("native reference callback has a PHP calling convention"));
         }
-        let declarations = function.instructions.iter().filter_map(|inst| match &inst.immediate {
-            Some(Immediate::RuntimeCall(RuntimeCallTarget::ReferencePropertyCoerce { class_id, slot, is_static })) =>
-                Some((*class_id, *slot, *is_static)),
-            _ => None,
-        }).collect::<Vec<_>>();
+        let declarations = validator_declarations(module, &function.name);
         let [declaration] = declarations.as_slice() else {
             return Err(CodegenIrError::invalid_module("native reference callback must identify exactly one declaration"));
         };

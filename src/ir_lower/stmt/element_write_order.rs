@@ -206,6 +206,7 @@ fn expr_any(expr: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         | ExprKind::Print(inner)
         | ExprKind::Spread(inner)
         | ExprKind::Reference(inner)
+        | ExprKind::ArrayReference(inner)
         | ExprKind::YieldFrom(inner)
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::PtrCast { expr: inner, .. }
@@ -244,6 +245,8 @@ fn expr_any(expr: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
         | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
             expr_any(object, pred) || expr_any(property, pred)
         }
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => expr_any(property, pred),
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => expr_any(receiver, pred),
         // `$obj->m(...)` creates a first-class callable: the method is not called, but the
         // object expression IS evaluated (a constructor or call there can write the receiver).
         ExprKind::FirstClassCallable(CallableTarget::Method { object, .. }) => expr_any(object, pred),

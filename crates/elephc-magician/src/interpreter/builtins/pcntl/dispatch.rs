@@ -75,7 +75,7 @@ pub(in crate::interpreter) fn eval_pcntl_values_result(
         .map(|value| EvaluatedCallArg {
             evaluation_owner: None,
             name: None,
-            value,
+            value: value.borrowed(),
             ref_target: None,
         })
         .collect::<Vec<_>>();

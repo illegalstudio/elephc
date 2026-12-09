@@ -32,7 +32,7 @@
 //!   silently corrupting a callee, so the same class of bug cannot lie dormant there. Both
 //!   aarch64 targets passed the curl fixture this audit was written for.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::codegen_support::platform::Target;
 use crate::codegen_support::runtime_features::RuntimeFeatures;
@@ -53,7 +53,7 @@ const ALLOWED_MISALIGNED_CALLS: &[(&str, &str)] = &[
     //    8 bytes off. Every callee here is hand-written assembly that touches only integer
     //    registers, so nothing observes it. The fix is a `sub rsp, 8` / `add rsp, 8` pair
     //    around each call, which is why these are cheap but not free: several are hot leaves.
-    ("__rt_hash_key_hash", "frameless: calls __rt_hash_fnv1a, integer-only assembly"),
+    ("__rt_hash_key_hash", "frameless: calls __rt_hash_bytes, integer-only assembly"),
     ("__rt_hash_key_eq", "frameless: calls __rt_str_eq, integer-only assembly"),
     ("__rt_mixed_is_empty", "frameless: calls __rt_mixed_unbox, integer-only assembly"),
     ("__rt_ftoa_repr", "frameless: calls __rt_float_window, an integer-only leaf"),
@@ -290,6 +290,9 @@ fn walk(
         match mnemonic {
             "push" | "pushfq" => work.push((index + 1, offset - 8)),
             "pop" | "popfq" => work.push((index + 1, offset + 8)),
+            // `leave` is `mov rsp, rbp` followed by `pop rbp`, so it restores the offset the
+            // frame was opened at. Without it the walk carries the frame past every epilogue
+            // written this way and reports the helper as reaching a line at two offsets.
             "leave" => work.push((index + 1, 0)),
             "ret" | "hlt" | "ud2" | "iret" => {}
             "call" => {
@@ -413,7 +416,7 @@ fn is_register(operand: &str) -> bool {
 /// arrangement as "the walk lost track". A conflict WITHIN a single walk still means exactly
 /// that, and is reported.
 fn analyze(function: &Function) -> Analysis {
-    let mut labels: HashMap<&str, usize> = HashMap::new();
+    let mut labels: HashMap<&str, usize> = HashMap::default();
     for (index, (_, text)) in function.body.iter().enumerate() {
         if let Some(name) = label_of(text) {
             labels.insert(name, index);
@@ -430,7 +433,7 @@ fn analyze(function: &Function) -> Analysis {
         return Analysis { unanalyzable: None, misaligned: Vec::new() };
     }
 
-    let mut visited: HashMap<usize, i64> = HashMap::new();
+    let mut visited: HashMap<usize, i64> = HashMap::default();
     let mut misaligned: Vec<(usize, String, i64)> = Vec::new();
     let mut entry = labels.get(function.name.as_str()).copied();
     // Only the exported entry can be a synthetic `ret` target; secondary entries are `call`ed.
@@ -445,7 +448,7 @@ fn analyze(function: &Function) -> Analysis {
 
     loop {
         let Some(start) = entry else { break };
-        let mut seen: HashMap<usize, i64> = HashMap::new();
+        let mut seen: HashMap<usize, i64> = HashMap::default();
         if let Some(reason) =
             walk(&function.body, &labels, start, entry_residue, &mut seen, &mut misaligned)
         {
@@ -568,10 +571,10 @@ fn entry_residue_selects_the_correct_call_boundary() {
         body.extend(["call callee", "ud2"]);
         let body: Vec<(usize, String)> =
             body.into_iter().map(str::to_string).enumerate().collect();
-        let labels: HashMap<&str, usize> = HashMap::from([("fixture", 0)]);
+        let labels: HashMap<&str, usize> = HashMap::from_iter([("fixture", 0)]);
         for residue in [0, 8] {
             let mut misaligned = Vec::new();
-            let reason = walk(&body, &labels, 0, residue, &mut HashMap::new(), &mut misaligned);
+            let reason = walk(&body, &labels, 0, residue, &mut HashMap::default(), &mut misaligned);
             assert!(reason.is_none(), "{prologue:?}/{residue}: {reason:?}");
             assert_eq!(misaligned.is_empty(), residue == aligned_residue, "{prologue:?}/{residue}");
         }
@@ -662,8 +665,8 @@ fn runtime_asm(features: RuntimeFeatures) -> String {
 /// Audits both feature profiles and returns, per helper name, whether it was seen at all,
 /// whether it violated, and whether it was unanalyzable.
 fn audit() -> (HashMap<String, Vec<(usize, String, i64)>>, HashMap<String, String>, Vec<String>) {
-    let mut violations: HashMap<String, Vec<(usize, String, i64)>> = HashMap::new();
-    let mut unanalyzable: HashMap<String, String> = HashMap::new();
+    let mut violations: HashMap<String, Vec<(usize, String, i64)>> = HashMap::default();
+    let mut unanalyzable: HashMap<String, String> = HashMap::default();
     let mut seen: Vec<String> = Vec::new();
     for features in [RuntimeFeatures::none(), RuntimeFeatures::all()] {
         let asm = runtime_asm(features);
@@ -837,7 +840,7 @@ fn library_c_entries_are_sysv_aligned() {
     ] {
         let asm = fixture_library_asm(emitter, apm);
         for function in functions_of(&asm) {
-            let mut labels: HashMap<&str, usize> = HashMap::new();
+            let mut labels: HashMap<&str, usize> = HashMap::default();
             for (index, (_, text)) in function.body.iter().enumerate() {
                 if let Some(name) = label_of(text) {
                     labels.insert(name, index);
@@ -850,7 +853,7 @@ fn library_c_entries_are_sysv_aligned() {
                 if entry == body {
                     shims += 1;
                 }
-                let mut walked = HashMap::new();
+                let mut walked = HashMap::default();
                 let failure =
                     walk(&function.body, &labels, start, 8, &mut walked, &mut misaligned);
                 assert!(failure.is_none(), "{flavour} {entry}: {failure:?}");

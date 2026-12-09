@@ -8,6 +8,7 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
+use super::super::by_ref_outputs;
 
 /// Dispatches a directory handle to libc/glob runtime helpers or userspace wrappers.
 pub(super) fn lower_directory_handle_dispatch(
@@ -125,81 +126,74 @@ pub(super) fn lower_stream_socket_accept_timeout(
     Ok(())
 }
 
-/// Stores `_accept_peer_*` into a local string slot while preserving the result.
+/// Stores `_accept_peer_*` into the `$peer_name` output variable while preserving the result.
 pub(super) fn store_accept_peer_name(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
-    let Some(slot) = source_load_local_slot(ctx, value)? else {
+    let Some(slot) = by_ref_outputs::output_local_slot(ctx, value)? else {
         return Err(CodegenIrError::unsupported(
             "stream_socket_accept peer_name output for non-local arguments",
         ));
     };
-    let offset = ctx.local_offset(slot)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_push_reg(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_accept_peer_ptr");
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the accepted peer address pointer
-            abi::emit_symbol_address(ctx.emitter, "x9", "_accept_peer_len");
-            ctx.emitter.instruction("ldr x11, [x9]");                           // load the accepted peer address byte length
-            abi::store_at_offset(ctx.emitter, "x10", offset);
-            abi::store_at_offset(ctx.emitter, "x11", offset - 8);
-            abi::emit_pop_reg(ctx.emitter, "x0");
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg(ctx.emitter, "rax");
-            abi::emit_symbol_address(ctx.emitter, "r9", "_accept_peer_ptr");
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load the accepted peer address pointer
-            abi::emit_symbol_address(ctx.emitter, "r9", "_accept_peer_len");
-            ctx.emitter.instruction("mov r11, QWORD PTR [r9]");                 // load the accepted peer address byte length
-            abi::store_at_offset(ctx.emitter, "r10", offset);
-            abi::store_at_offset(ctx.emitter, "r11", offset - 8);
-            abi::emit_pop_reg(ctx.emitter, "rax");
-        }
-    }
-    Ok(())
+    store_stashed_string_output(ctx, slot, "_accept_peer_ptr", "_accept_peer_len")
 }
 
-/// Stores `stream_socket_recvfrom`'s sender address into a local output slot.
+/// Stores `stream_socket_recvfrom`'s sender address into its `$address` output variable.
 pub(super) fn store_recvfrom_address(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
-    let Some(slot) = source_load_local_slot(ctx, value)? else {
+    let Some(slot) = by_ref_outputs::output_local_slot(ctx, value)? else {
         return Err(CodegenIrError::unsupported(
             "stream_socket_recvfrom address output for non-local arguments",
         ));
     };
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_push_reg(ctx.emitter, "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_recvfrom_addr_ptr");
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the stashed sender-address pointer
-            abi::emit_symbol_address(ctx.emitter, "x9", "_recvfrom_addr_len");
-            ctx.emitter.instruction("ldr x11, [x9]");                           // load the stashed sender-address byte length
-            store_string_output_to_local(ctx, slot, "x10", "x11")?;
-            abi::emit_pop_reg(ctx.emitter, "x0");
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg(ctx.emitter, "rax");
-            abi::emit_symbol_address(ctx.emitter, "r9", "_recvfrom_addr_ptr");
-            ctx.emitter.instruction("mov r10, QWORD PTR [r9]");                 // load the stashed sender-address pointer
-            abi::emit_symbol_address(ctx.emitter, "r9", "_recvfrom_addr_len");
-            ctx.emitter.instruction("mov r11, QWORD PTR [r9]");                 // load the stashed sender-address byte length
-            store_string_output_to_local(ctx, slot, "r10", "r11")?;
-            abi::emit_pop_reg(ctx.emitter, "rax");
-        }
-    }
-    Ok(())
+    store_stashed_string_output(ctx, slot, "_recvfrom_addr_ptr", "_recvfrom_addr_len")
 }
 
-/// Stores local `$errno` and `$errstr` outputs for `fsockopen`.
-pub(super) fn store_fsockopen_error_outputs(
+/// Copies the string a socket runtime helper stashed in two data words into an output variable.
+///
+/// The result register (the call's own return value) survives the store.
+fn store_stashed_string_output(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    ptr_symbol: &str,
+    len_symbol: &str,
+) -> Result<()> {
+    let (symbol_reg, ptr_reg, len_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10", "x11"),
+        Arch::X86_64 => ("r9", "r10", "r11"),
+    };
+    abi::emit_symbol_address(ctx.emitter, symbol_reg, ptr_symbol);
+    abi::emit_load_from_address(ctx.emitter, ptr_reg, symbol_reg, 0);   // load the stashed string pointer
+    abi::emit_symbol_address(ctx.emitter, symbol_reg, len_symbol);
+    abi::emit_load_from_address(ctx.emitter, len_reg, symbol_reg, 0);   // load the stashed string byte length
+    by_ref_outputs::store_string_output(ctx, slot, ptr_reg, len_reg, &[])
+}
+
+/// Stores the local `$error_code` and `$error_message` outputs of a socket-connect builtin.
+///
+/// Shared by `fsockopen`/`pfsockopen` (out-parameters at operands 2 and 3) and by
+/// `stream_socket_client` (operands 1 and 2), because PHP gives all three the same pair of
+/// by-reference outputs with the same meaning. The indices are parameters rather than baked in
+/// precisely so the two signatures can share one implementation.
+///
+/// Both outputs are written on EVERY outcome, which is what PHP does: `0` and the empty string
+/// when the connection succeeded, the error code and its text when it did not. Writing only the
+/// failure case would leave a caller's `$errno` undefined after a successful connect, and PHP
+/// programs read it unconditionally.
+///
+/// Called with the connection result still live in the canonical result register (`x0`/`rax`),
+/// which it preserves across the stores; `__rt_stash_connect_host` returns its `fd` argument
+/// precisely so `stream_socket_client` can call this straight afterwards.
+pub(super) fn store_socket_error_outputs(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    error_code_operand: usize,
+    error_message_operand: usize,
 ) -> Result<()> {
-    let errno_slot = if inst.operands.len() >= 3 {
-        source_load_local_slot(ctx, expect_operand(inst, 2)?)?
+    let errno_slot = if inst.operands.len() > error_code_operand {
+        by_ref_outputs::output_local_slot(ctx, expect_operand(inst, error_code_operand)?)?
     } else {
         None
     };
-    let errstr_slot = if inst.operands.len() >= 4 {
-        source_load_local_slot(ctx, expect_operand(inst, 3)?)?
+    let errstr_slot = if inst.operands.len() > error_message_operand {
+        by_ref_outputs::output_local_slot(ctx, expect_operand(inst, error_message_operand)?)?
     } else {
         None
     };
@@ -223,18 +217,10 @@ pub(super) fn store_fsockopen_error_outputs(
             ctx.emitter.instruction(&format!("mov x12, #{}", msg_len));         // failure error-message byte length
             ctx.emitter.instruction("csel x11, x11, x12, ge");                  // choose the error-message length for the outcome
             if let Some(slot) = errstr_slot {
-                let preserve_errno = errno_slot.is_some()
-                    && ctx.local_php_type(slot)?.codegen_repr() == PhpType::Mixed;
-                if preserve_errno {
-                    abi::emit_push_reg(ctx.emitter, "x9");
-                }
-                store_string_output_to_local(ctx, slot, "x10", "x11")?;
-                if preserve_errno {
-                    abi::emit_pop_reg(ctx.emitter, "x9");
-                }
+                by_ref_outputs::store_string_output(ctx, slot, "x10", "x11", &["x9"])?;
             }
             if let Some(slot) = errno_slot {
-                store_int_output_to_local(ctx, slot, "x9")?;
+                by_ref_outputs::store_int_output(ctx, slot, "x9", &[])?;
             }
             abi::emit_pop_reg(ctx.emitter, "x0");
         }
@@ -251,74 +237,13 @@ pub(super) fn store_fsockopen_error_outputs(
             ctx.emitter.instruction("mov rcx, 0");                              // success error-message length is zero without clobbering compare flags
             ctx.emitter.instruction("cmovge r11, rcx");                         // choose the error-message length for the outcome
             if let Some(slot) = errstr_slot {
-                let preserve_errno = errno_slot.is_some()
-                    && ctx.local_php_type(slot)?.codegen_repr() == PhpType::Mixed;
-                if preserve_errno {
-                    abi::emit_push_reg(ctx.emitter, "r9");
-                }
-                store_string_output_to_local(ctx, slot, "r10", "r11")?;
-                if preserve_errno {
-                    abi::emit_pop_reg(ctx.emitter, "r9");
-                }
+                by_ref_outputs::store_string_output(ctx, slot, "r10", "r11", &["r9"])?;
             }
             if let Some(slot) = errno_slot {
-                store_int_output_to_local(ctx, slot, "r9")?;
+                by_ref_outputs::store_int_output(ctx, slot, "r9", &[])?;
             }
             abi::emit_pop_reg(ctx.emitter, "rax");
         }
     }
     Ok(())
 }
-
-/// Stores an integer output into a local slot, boxing it when the slot is `Mixed`.
-pub(super) fn store_int_output_to_local(
-    ctx: &mut FunctionContext<'_>,
-    slot: LocalSlotId,
-    value_reg: &str,
-) -> Result<()> {
-    let offset = ctx.local_offset(slot)?;
-    if ctx.local_php_type(slot)?.codegen_repr() == PhpType::Mixed {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("mov x0, {}", value_reg));     // move the error code into the canonical integer result register
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("mov rax, {}", value_reg));    // move the error code into the canonical integer result register
-            }
-        }
-        emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
-        abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
-        return Ok(());
-    }
-    abi::store_at_offset_scratch(ctx.emitter, value_reg, offset, "x13");
-    Ok(())
-}
-
-/// Stores a string output into a local slot, boxing it when the slot is `Mixed`.
-pub(super) fn store_string_output_to_local(
-    ctx: &mut FunctionContext<'_>,
-    slot: LocalSlotId,
-    ptr_reg: &str,
-    len_reg: &str,
-) -> Result<()> {
-    let offset = ctx.local_offset(slot)?;
-    if ctx.local_php_type(slot)?.codegen_repr() == PhpType::Mixed {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("mov x1, {}", ptr_reg));       // move the error-message pointer into the canonical string result register
-                ctx.emitter.instruction(&format!("mov x2, {}", len_reg));       // move the error-message length into the canonical string result register
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("mov rax, {}", ptr_reg));      // move the error-message pointer into the canonical string result register
-                ctx.emitter.instruction(&format!("mov rdx, {}", len_reg));      // move the error-message length into the canonical string result register
-            }
-        }
-        emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
-        abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
-        return Ok(());
-    }
-    abi::store_at_offset_scratch(ctx.emitter, ptr_reg, offset, "x13");
-    abi::store_at_offset_scratch(ctx.emitter, len_reg, offset - 8, "x13");
-    Ok(())
-}
-

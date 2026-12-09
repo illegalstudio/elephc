@@ -14,7 +14,7 @@
 //!   condition still evaluates the length once before the first body iteration.
 //! - Exception-handler functions are skipped, matching LICM's implicit-edge conservatism.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::ir::{
     DataPool, Function, Immediate, InstId, Instruction, LocalKind, LocalSlotId, Op,
@@ -44,6 +44,10 @@ impl IrPass for CountHoist {
             || function.flags.is_fiber_wrapper
             || super::local_scope::has_dynamic_eval(function)
         {
+            return false;
+        }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
             return false;
         }
         let dominance = compute_dominance(function);
@@ -153,7 +157,7 @@ pub(super) fn slot_is_loop_invariant(
     }) {
         return false;
     }
-    let mut loads = HashSet::new();
+    let mut loads = HashSet::default();
     for &block_id in &loop_ref.blocks {
         let Some(block) = function.block(block_id) else {
             return false;

@@ -256,11 +256,21 @@ fn narrow_nullable_write_receiver(
         cond: is_null.value, then_target: null, then_args: Vec::new(),
         else_target: present, else_args: Vec::new(),
     });
+    // A boxed receiver with no known class words its null Error with its other refusals, in the
+    // one block that reject_unwritable_receiver ends in.
+    let rejection = (class.is_none()
+        && ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed
+        && !matches!(property, WritePropertyName::Literal(name) if name.starts_with("__elephc_")))
+        .then(|| ctx.builder.create_named_block("property.write.non_object", Vec::new()));
     ctx.builder.position_at_end(null);
-    lower_receiver_type_error(ctx, property, verb, "null", span);
+    if let Some(rejection) = rejection {
+        ctx.builder.terminate(Terminator::Br { target: rejection, args: Vec::new() });
+    } else {
+        lower_receiver_type_error(ctx, property, verb, "null", span);
+    }
     ctx.builder.position_at_end(present);
     let Some(class) = class else {
-        reject_unwritable_receiver(ctx, value, property, verb, span);
+        reject_unwritable_receiver(ctx, value, property, verb, span, rejection);
         return value;
     };
     if ctx.interfaces.contains_key(class.trim_start_matches('\\')) {
@@ -343,7 +353,7 @@ fn guard_mixed_write_hop_name(
 /// silence. Internal `__elephc_` names are compiler-owned and keep the backend's own handling.
 fn reject_unwritable_receiver(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: WritePropertyName<'_>,
-    verb: &str, span: Span,
+    verb: &str, span: Span, rejection: Option<crate::ir::BlockId>,
 ) {
     if matches!(property, WritePropertyName::Literal(name) if name.starts_with("__elephc_")) {
         return;
@@ -352,61 +362,54 @@ fn reject_unwritable_receiver(
         Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Object)), PhpType::Bool,
         Op::TypePredicate.default_effects(), Some(span));
     let object = ctx.builder.create_named_block("property.write.object", Vec::new());
-    let scalar = ctx.builder.create_named_block("property.write.non_object", Vec::new());
+    let scalar = rejection.unwrap_or_else(||
+        ctx.builder.create_named_block("property.write.non_object", Vec::new()));
     let accepted = ctx.builder.create_named_block("property.write.receiver", Vec::new());
     ctx.builder.terminate(Terminator::CondBr {
         cond: is_object.value, then_target: object, then_args: Vec::new(),
         else_target: scalar, else_args: Vec::new(),
     });
-    ctx.builder.position_at_end(scalar);
-    for (predicate, name) in [
-        (crate::ir::PhpTypePredicate::Bool, "bool"), (crate::ir::PhpTypePredicate::Int, "int"),
-        (crate::ir::PhpTypePredicate::Float, "float"), (crate::ir::PhpTypePredicate::String, "string"),
-        (crate::ir::PhpTypePredicate::Array, "array"), (crate::ir::PhpTypePredicate::Resource, "resource"),
-    ] {
-        let test = ctx.emit_value(Op::TypePredicate, vec![value.value],
-            Some(Immediate::TypePredicate(predicate)), PhpType::Bool,
-            Op::TypePredicate.default_effects(), Some(span));
-        let matched = ctx.builder.create_named_block("property.write.non_object.type", Vec::new());
-        let next = ctx.builder.create_named_block("property.write.non_object.next", Vec::new());
-        ctx.builder.terminate(Terminator::CondBr {
-            cond: test.value, then_target: matched, then_args: Vec::new(),
-            else_target: next, else_args: Vec::new(),
-        });
-        ctx.builder.position_at_end(matched);
-        if name == "bool" {
-            // PHP names the boolean by its value: `on true`, `on false`.
-            let truthy = ctx.emit_value(Op::IsTruthy, vec![value.value], None, PhpType::Bool,
-                Op::IsTruthy.default_effects(), Some(span));
-            let true_arm = ctx.builder.create_named_block("property.write.non_object.true", Vec::new());
-            let false_arm = ctx.builder.create_named_block("property.write.non_object.false", Vec::new());
-            ctx.builder.terminate(Terminator::CondBr {
-                cond: truthy.value, then_target: true_arm, then_args: Vec::new(),
-                else_target: false_arm, else_args: Vec::new(),
-            });
-            ctx.builder.position_at_end(true_arm);
-            lower_receiver_type_error(ctx, property, verb, "true", span);
-            ctx.builder.position_at_end(false_arm);
-            lower_receiver_type_error(ctx, property, verb, "false", span);
-        } else {
-            lower_receiver_type_error(ctx, property, verb, name, span);
-        }
-        ctx.builder.position_at_end(next);
-    }
-    // A runtime tag no predicate names keeps whatever the backend answers for it.
-    ctx.builder.terminate(Terminator::Br { target: accepted, args: Vec::new() });
     ctx.builder.position_at_end(object);
     let data = ctx.intern_class_name("Closure");
     let closure = ctx.emit_value(Op::InstanceOf, vec![value.value], Some(Immediate::Data(data)),
         PhpType::Bool, Op::InstanceOf.default_effects(), Some(span));
-    let rejected_closure = ctx.builder.create_named_block("property.write.closure", Vec::new());
     ctx.builder.terminate(Terminator::CondBr {
-        cond: closure.value, then_target: rejected_closure, then_args: Vec::new(),
+        cond: closure.value, then_target: scalar, then_args: Vec::new(),
         else_target: accepted, else_args: Vec::new(),
     });
-    ctx.builder.position_at_end(rejected_closure);
-    lower_property_name_error(ctx, property, "Cannot create dynamic property Closure::$", "", span);
+    // A Closure is classified with the non-objects: the shared message helper names both.
+    ctx.builder.position_at_end(scalar);
+    lower_receiver_rejection(ctx, value, property, verb, span);
+    ctx.builder.terminate(Terminator::Br { target: accepted, args: Vec::new() });
     ctx.builder.position_at_end(accepted);
+}
+
+/// Calls the module's one refusal helper, which throws PHP's Error for this receiver.
+///
+/// The helper returns for a receiver the backend's own ladders handle, which falls through. Only
+/// the call is per site; the classification of receiver kinds and the Error are shared, and the
+/// Error reports the calling statement's line like every outlined write helper.
+fn lower_receiver_rejection(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: WritePropertyName<'_>,
+    verb: &str, span: Span,
+) {
+    let receiver = ctx.emit_value(Op::Borrow, vec![value.value], None, PhpType::Mixed,
+        Op::Borrow.default_effects(), Some(span));
+    ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
+    let name = match property {
+        WritePropertyName::Literal(name) =>
+            lower_expr(ctx, &Expr::new(ExprKind::StringLiteral(name.to_string()), span)),
+        WritePropertyName::Runtime(name) => {
+            let view = ctx.emit_value(Op::Borrow, vec![name.value], None, PhpType::Str,
+                Op::Borrow.default_effects(), Some(span));
+            ctx.builder.set_value_ownership(view.value, Ownership::Borrowed);
+            view
+        }
+    };
+    let verb = lower_expr(ctx, &Expr::new(ExprKind::StringLiteral(verb.to_string()), span));
+    let callee = ctx.intern_function_name(crate::ir_lower::write_receiver_message::NAME);
+    ctx.emit_void(Op::Call, vec![receiver.value, name.value, verb.value],
+        Some(Immediate::Data(callee)), Op::Call.default_effects(), Some(span));
 }
 
 /// Raises `Attempt to <verb> property "p" on <receiver type>` for a literal or runtime name.

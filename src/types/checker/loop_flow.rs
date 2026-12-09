@@ -9,7 +9,7 @@
 //! - Edge snapshots retain physical storage even when a read has a narrower guard view.
 
 use crate::types::TypeEnv;
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use super::inference::{ConditionalFlow, FlowSnapshot};
 use super::Checker;
@@ -42,7 +42,7 @@ impl Checker {
         if !entry_is_exit { self.exclude_target_entry_exit(&mut flow); }
         self.break_continue_depth += 1;
         self.loop_flow_frames.push(LoopFlowFrame { depth: self.break_continue_depth,
-            flow, breaks: Vec::new(), continues: Vec::new(), normal: None, rebound: HashSet::new(), is_loop, backedge_can_exit });
+            flow, breaks: Vec::new(), continues: Vec::new(), normal: None, rebound: HashSet::default(), is_loop, backedge_can_exit });
     }
 
     /// Records a validated loop exit before enclosing guards restore their local views.
