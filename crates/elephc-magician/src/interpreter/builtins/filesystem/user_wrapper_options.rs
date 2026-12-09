@@ -32,19 +32,15 @@ pub(in crate::interpreter) fn eval_user_wrapper_stream_set_option_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    let option = values.int(option)?;
-    let arg1 = values.int(arg1)?;
-    let arg2 = values.int(arg2)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        &info.class_name,
-        &stream_set_option,
-        info.object,
-        positional_args(vec![option, arg1, arg2]),
-        context,
-        values,
+    let result = eval_dynamic_method_with_staged_values(
+        &declaring_class, &info.class_name, &stream_set_option, info.object, context, values,
+        |values, owners| {
+            let option = owners.stage(values.int(option)?);
+            let arg1 = owners.stage(values.int(arg1)?);
+            let arg2 = owners.stage(values.int(arg2)?);
+            Ok(positional_args(vec![option, arg1, arg2]))
+        },
     )?;
-    let ok = values.truthy(result)?;
-    values.release(result)?;
+    let ok = consume_eval_truthiness(result, values)?;
     values.bool_value(ok).map(Some)
 }
