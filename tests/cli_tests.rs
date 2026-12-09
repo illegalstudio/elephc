@@ -449,6 +449,16 @@ fn build_requires_exactly_one_source() {
     usage_error(&["check", "a.php", "b.php"], "exactly one source file");
 }
 
+/// `--with-ffi` is accepted end to end and reaches source validation unchanged.
+#[test]
+fn with_ffi_is_accepted_before_source_validation() {
+    let output = run(&["build", "--with-ffi", "missing-ffi-source-for-cli-test.php"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.contains("Error reading"), "{err}");
+    assert!(!err.contains("Unknown capability"), "{err}");
+}
+
 /// Unknown long and short flags are rejected, not treated as source files.
 #[test]
 fn unknown_build_flags_are_rejected() {

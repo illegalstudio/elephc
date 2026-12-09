@@ -68,13 +68,13 @@
 //!   leaf helpers (`__rt_vd_seen_*`, `__rt_vd_obj_desc`, `__rt_vd_obj_count`)
 //!   make no calls at all and touch caller-saved scratch only.
 
-use elephc_memoir::values::incomplete_object::{CLASS_ID, PROPERTY_HASH};
+use elephc_memoir::values::incomplete_object::{self, CLASS_ID};
 use super::super::objects::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
 use crate::codegen_support::sentinels::emit_resolve_tagged_scalar_property_tag;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use elephc_memoir::hash_layout::{self, HeaderField};
-use elephc_memoir::values::property_descriptor::{self, Field};
+use elephc_memoir::values::{object_storage, property_descriptor::{self, Field}};
 
 /// Materializes the uninitialized-typed-property sentinel into an AArch64 register.
 ///
@@ -108,7 +108,7 @@ pub fn emit_vd_obj_desc(emitter: &mut Emitter) {
         emitter.instruction("mov r10, QWORD PTR [r10]");                        // load the number of registered class ids
         emitter.instruction("cmp r9, r10");                                     // is the class id within the descriptor table?
         emitter.instruction("jae __rt_vd_obj_desc_missing_x86");                // out-of-range ids fall back to the empty descriptor
-        abi::emit_local_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");        // resolve the per-class descriptor pointer table
+        abi::emit_local_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");  // resolve the per-class descriptor pointer table
         emitter.instruction("mov rax, QWORD PTR [r11 + r9 * 8]");               // load this class's var_dump descriptor
         emitter.instruction("test rax, rax");                                   // a runtime class id may leave a null descriptor slot
         emitter.instruction("jz __rt_vd_obj_desc_missing_x86");                 // fall back to the empty descriptor
@@ -127,12 +127,12 @@ pub fn emit_vd_obj_desc(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
     emitter.instruction("cmp x9, x10");                                         // is the class id within the descriptor table?
     emitter.instruction("b.hs __rt_vd_obj_desc_missing");                       // out-of-range ids fall back to the empty descriptor
-    abi::emit_local_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");            // resolve the per-class descriptor pointer table
+    abi::emit_local_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");      // resolve the per-class descriptor pointer table
     emitter.instruction("ldr x0, [x11, x9, lsl #3]");                           // load this class's var_dump descriptor
     emitter.instruction("cbz x0, __rt_vd_obj_desc_missing");                    // a runtime class id may leave a null descriptor slot
     emitter.instruction("ret");                                                 // return to caller
     emitter.label("__rt_vd_obj_desc_missing");
-    abi::emit_local_symbol_address(emitter, "x0", "_class_vd_desc_missing");          // fall back to the zero-property descriptor
+    abi::emit_local_symbol_address(emitter, "x0", "_class_vd_desc_missing");    // fall back to the zero-property descriptor
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -162,11 +162,11 @@ pub fn emit_vd_obj_count(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
     emitter.instruction(&format!("cmn x9, #{}", -CLASS_ID));                    // class id -2 marks an incomplete object
     emitter.instruction("b.eq __rt_vd_obj_count_incomplete");                   // count the synthetic name plus opaque properties
-    abi::emit_local_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
+    abi::emit_local_symbol_address(emitter, "x10", "_class_gc_desc_count");     // resolve the class-id table extent
     emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
     emitter.instruction("cmp x9, x10");                                         // is the class id within the descriptor table?
     emitter.instruction("b.hs __rt_vd_obj_count_none");                         // an unknown class reports zero properties
-    abi::emit_local_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");            // resolve the per-class descriptor pointer table
+    abi::emit_local_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");      // resolve the per-class descriptor pointer table
     emitter.instruction("ldr x2, [x11, x9, lsl #3]");                           // load this class's var_dump descriptor
     emitter.instruction("cbz x2, __rt_vd_obj_count_none");                      // a runtime class id may leave a null descriptor slot
     property_descriptor::emit_load_count(emitter, "x3", "x2");                // load the declared property count
@@ -201,7 +201,7 @@ pub fn emit_vd_obj_count(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     emitter.label("__rt_vd_obj_count_incomplete");
-    emitter.instruction(&format!("ldr x9, [x1, #{PROPERTY_HASH}]"));            // opaque property hash
+    incomplete_object::emit_load_property_hash(emitter, "x9", "x1");
     emitter.instruction("cbz x9, __rt_vd_obj_count_incomplete_one");            // no properties still has the synthetic name
     hash_layout::emit_load_header_field(emitter, "x0", "x9", HeaderField::Count);
     emitter.instruction("add x0, x0, #1");                                      // plus __PHP_Incomplete_Class_Name
@@ -224,11 +224,11 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rdi");
     emitter.instruction(&format!("cmp r9, {CLASS_ID}"));                        // class id -2 marks an incomplete object
     emitter.instruction("je __rt_vd_obj_count_incomplete_x86");                 // count the synthetic name plus opaque properties
-    abi::emit_local_symbol_address(emitter, "r10", "_class_gc_desc_count");           // resolve the class-id table extent
+    abi::emit_local_symbol_address(emitter, "r10", "_class_gc_desc_count");     // resolve the class-id table extent
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the number of registered class ids
     emitter.instruction("cmp r9, r10");                                         // is the class id within the descriptor table?
     emitter.instruction("jae __rt_vd_obj_count_none_x86");                      // an unknown class reports zero properties
-    abi::emit_local_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");            // resolve the per-class descriptor pointer table
+    abi::emit_local_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");      // resolve the per-class descriptor pointer table
     emitter.instruction("mov rsi, QWORD PTR [r11 + r9 * 8]");                   // load this class's var_dump descriptor
     emitter.instruction("test rsi, rsi");                                       // a runtime class id may leave a null descriptor slot
     emitter.instruction("jz __rt_vd_obj_count_none_x86");                       // report an empty body instead of dereferencing null
@@ -263,7 +263,7 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the initialized property count in rax
 
     emitter.label("__rt_vd_obj_count_incomplete_x86");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {PROPERTY_HASH}]")); // opaque property hash
+    incomplete_object::emit_load_property_hash(emitter, "rax", "rdi");
     emitter.instruction("test rax, rax");                                       // no properties?
     emitter.instruction("jz __rt_vd_obj_count_incomplete_one_x86");             // the synthetic name row still exists
     hash_layout::emit_load_header_field(emitter, "rax", "rax", HeaderField::Count);
@@ -327,6 +327,34 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     // -- class name from the shared class-id → (name ptr, name len) table --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the object pointer
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x9");
+    abi::emit_symbol_address(emitter, "x12", "_ffi_cdata_class_id");            // resolve the FFI CData class id
+    emitter.instruction("ldr x12, [x12]");                                      // load the FFI CData class id (or -1)
+    emitter.instruction("cmp x9, x12");                                         // is this object an FFI CData?
+    emitter.instruction("b.eq __rt_vd_open_obj_cdata");                         // render the CData type name
+    abi::emit_symbol_address(emitter, "x12", "_ffi_ctype_class_id");            // resolve the FFI CType class id
+    emitter.instruction("ldr x12, [x12]");                                      // load the FFI CType class id (or -1)
+    emitter.instruction("cmp x9, x12");                                         // is this object an FFI CType?
+    emitter.instruction("b.eq __rt_vd_open_obj_ctype");                         // render the CType type name
+    emitter.instruction("b __rt_vd_open_obj_regular");                          // ordinary classes keep their name
+    emitter.label("__rt_vd_open_obj_cdata");
+    abi::emit_symbol_address(emitter, "x12", "_ffi_cdata_type_name_offset");    // resolve the CData type-name slot offset
+    emitter.instruction("ldr x12, [x12]");                                      // load the slot offset (0 without FFI)
+    emitter.instruction("cbz x12, __rt_vd_open_obj_regular");                   // no FFI surface: ordinary name
+    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the object pointer
+    object_storage::emit_slot_address(emitter, "x11", "x11", "x12");
+    object_storage::emit_load_slot_low(emitter, "x1", "x11");
+    object_storage::emit_load_slot_high(emitter, "x2", "x11");
+    emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CData:<type>`
+    emitter.label("__rt_vd_open_obj_ctype");
+    abi::emit_symbol_address(emitter, "x12", "_ffi_ctype_type_name_offset");    // resolve the CType type-name slot offset
+    emitter.instruction("ldr x12, [x12]");                                      // load the slot offset (0 without FFI)
+    emitter.instruction("cbz x12, __rt_vd_open_obj_regular");                   // no FFI surface: ordinary name
+    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the object pointer
+    object_storage::emit_slot_address(emitter, "x11", "x11", "x12");
+    object_storage::emit_load_slot_low(emitter, "x1", "x11");
+    object_storage::emit_load_slot_high(emitter, "x2", "x11");
+    emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CType:<type>`
+    emitter.label("__rt_vd_open_obj_regular");
     emitter.instruction(&format!("cmn x9, #{}", -CLASS_ID));                    // class id -2 marks an incomplete object
     emitter.instruction("b.eq __rt_vd_open_obj_incomplete");                    // render the synthetic internal class name
     elephc_memoir::values::class_metadata::emit_load_local_class_name_count(emitter, "x10"); // load the number of named class ids
@@ -341,7 +369,7 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // a zero-length write emits nothing
     emitter.instruction("b __rt_vd_open_obj_name");                             // write the empty name slot
     emitter.label("__rt_vd_open_obj_incomplete");
-    abi::emit_local_symbol_address(emitter, "x1", "_incomplete_class_name");          // __PHP_Incomplete_Class
+    abi::emit_local_symbol_address(emitter, "x1", "_incomplete_class_name");    // __PHP_Incomplete_Class
     emitter.instruction("mov x2, #22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name");
     emitter.instruction("bl __rt_vd_write");                                    // write the class name
@@ -409,6 +437,36 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the object pointer
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r9");
+    abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_class_id");            // resolve the FFI CData class id
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the FFI CData class id (or -1)
+    emitter.instruction("cmp r9, r10");                                         // is this object an FFI CData?
+    emitter.instruction("je __rt_vd_open_obj_cdata_x86");                       // render the CData type name
+    abi::emit_symbol_address(emitter, "r10", "_ffi_ctype_class_id");            // resolve the FFI CType class id
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the FFI CType class id (or -1)
+    emitter.instruction("cmp r9, r10");                                         // is this object an FFI CType?
+    emitter.instruction("je __rt_vd_open_obj_ctype_x86");                       // render the CType type name
+    emitter.instruction("jmp __rt_vd_open_obj_regular_x86");                    // ordinary classes keep their name
+    emitter.label("__rt_vd_open_obj_cdata_x86");
+    abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_type_name_offset");    // resolve the CData type-name slot offset
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the slot offset (0 without FFI)
+    emitter.instruction("test r10, r10");                                       // is there a type-name slot?
+    emitter.instruction("je __rt_vd_open_obj_regular_x86");                     // no FFI surface: ordinary name
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    object_storage::emit_slot_address(emitter, "r11", "r11", "r10");
+    object_storage::emit_load_slot_low(emitter, "rsi", "r11");
+    object_storage::emit_load_slot_high(emitter, "rdx", "r11");
+    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CData:<type>`
+    emitter.label("__rt_vd_open_obj_ctype_x86");
+    abi::emit_symbol_address(emitter, "r10", "_ffi_ctype_type_name_offset");    // resolve the CType type-name slot offset
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the slot offset (0 without FFI)
+    emitter.instruction("test r10, r10");                                       // is there a type-name slot?
+    emitter.instruction("je __rt_vd_open_obj_regular_x86");                     // no FFI surface: ordinary name
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    object_storage::emit_slot_address(emitter, "r11", "r11", "r10");
+    object_storage::emit_load_slot_low(emitter, "rsi", "r11");
+    object_storage::emit_load_slot_high(emitter, "rdx", "r11");
+    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CType:<type>`
+    emitter.label("__rt_vd_open_obj_regular_x86");
     emitter.instruction(&format!("cmp r9, {CLASS_ID}"));                        // class id -2 marks an incomplete object
     emitter.instruction("je __rt_vd_open_obj_incomplete_x86");                  // render the synthetic internal class name
     elephc_memoir::values::class_metadata::emit_load_local_class_name_count(emitter, "r10"); // load the number of named class ids
@@ -423,7 +481,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor rdx, rdx");                                        // a zero-length write emits nothing
     emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write the empty name slot
     emitter.label("__rt_vd_open_obj_incomplete_x86");
-    abi::emit_local_symbol_address(emitter, "rsi", "_incomplete_class_name");         // __PHP_Incomplete_Class
+    abi::emit_local_symbol_address(emitter, "rsi", "_incomplete_class_name");   // __PHP_Incomplete_Class
     emitter.instruction("mov edx, 22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name_x86");
     emitter.instruction("call __rt_vd_write");                                  // write the class name

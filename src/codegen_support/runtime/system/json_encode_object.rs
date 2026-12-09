@@ -291,14 +291,12 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.instruction("add x0, sp, #128");                                    // address of the output-buffer descriptor
     emitter.instruction("bl __rt_strbuf_sync");                                 // publish the scratch offset for nested value encoders
 
-    // Load property value from the object instance.
-    // Property slot offset = 8 + prop_index * 16
+    // Load the declared property slot selected by its runtime index.
     emitter.instruction("ldr x16, [sp, #48]");                                  // reload the property runtime slot index
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the receiver object pointer
-    emitter.instruction("mov x9, #16");                                         // each property slot occupies 16 bytes
-    emitter.instruction("mul x9, x16, x9");                                     // compute the property slot byte offset within the instance
-    emitter.instruction("add x9, x9, #8");                                      // skip the leading class_id field at offset 0
-    emitter.instruction("add x9, x0, x9");                                      // resolve the absolute address of the property slot
+    elephc_memoir::values::object_storage::emit_indexed_slot_address(
+        emitter, "x9", "x0", "x16",
+    );
     emitter.instruction("ldr x17, [sp, #56]");                                  // recover the payload tag and reference-storage flag
     emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_direct_payload", JSON_REFERENCE_PROPERTY_FLAG.trailing_zeros())); // ordinary properties already point at their payload words
     elephc_memoir::values::object_storage::emit_load_slot_low(emitter, "x9", "x9");
@@ -676,7 +674,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rdi, [rbp - 128]");                                // address of the output-buffer descriptor
     emitter.instruction("call __rt_strbuf_sync");                               // publish the scratch offset for nested value encoders
 
-    // Load property value from the object instance (slot offset = 8 + prop_index * 16).
+    // Load the declared property slot selected by its runtime index.
     emitter.instruction("mov r8, QWORD PTR [rbp - 56]");                        // reload the property runtime slot index
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the receiver object pointer
     elephc_memoir::values::object_storage::emit_indexed_slot_address(

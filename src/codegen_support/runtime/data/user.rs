@@ -221,6 +221,7 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".p2align 3\n");
     super::instanceof::emit_instanceof_target_lookup_data(&mut out, &sorted_interfaces, &sorted_classes);
     emit_class_name_lookup_data(&mut out, max_class_id, &class_name_by_id);
+    emit_ffi_dump_name_data(&mut out, classes);
     super::throwable_previous::emit_previous_slots(&mut out, max_class_id, &class_info_by_id);
     emit_class_native_xml_table(&mut out, max_class_id, &class_name_by_id, classes);
     let weak_map_retire = classes.get("WeakMap")
@@ -332,6 +333,21 @@ pub(crate) fn emit_runtime_data_user(
         for class_id in 0..=max_class_id {
             if class_info_by_id.contains_key(&class_id) {
                 out.push_str(&format!("    .quad _class_interfaces_{}\n", class_id));
+            } else {
+                out.push_str("    .quad _class_interfaces_missing\n");
+            }
+        }
+    }
+
+    // PHP-visible interface metadata. FFI\CData keeps its ArrayAccess/Countable/Iterator
+    // interfaces for the compiler's own dispatch, but php-src uses internal handlers there:
+    // `instanceof` and reflection must not see them. The full `_class_interfaces` tables above
+    // stay authoritative for count/foreach/offset dispatch.
+    out.push_str(".globl _class_php_interface_ptrs\n_class_php_interface_ptrs:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            if class_info_by_id.contains_key(&class_id) {
+                out.push_str(&format!("    .quad _class_php_interfaces_{}\n", class_id));
             } else {
                 out.push_str("    .quad _class_interfaces_missing\n");
             }
@@ -1124,6 +1140,26 @@ pub(crate) fn emit_runtime_data_user(
     }
 
     out.push_str(".p2align 3\n");
+    out.push_str(".globl _user_wrapper_context_ptrs\n_user_wrapper_context_ptrs:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            let has_setter = class_info_by_id
+                .get(&class_id)
+                .is_some_and(|class_info| class_has_public_set_method(class_info));
+            if has_setter {
+                out.push_str(&format!(
+                    "    .quad {}\n",
+                    crate::names::function_symbol(&format!(
+                        "__elephc_user_wrapper_context_{class_id}"
+                    ))
+                ));
+            } else {
+                out.push_str("    .quad 0\n");
+            }
+        }
+    }
+
+    out.push_str(".p2align 3\n");
     out.push_str(".globl _user_filter_vtable_ptrs\n_user_filter_vtable_ptrs:\n");
     if let Some(max_class_id) = max_class_id {
         for class_id in 0..=max_class_id {
@@ -1411,6 +1447,29 @@ pub(crate) fn emit_runtime_data_user(
             ));
         }
 
+        let visible_interfaces: Vec<&String> = class_info
+            .interfaces
+            .iter()
+            .filter(|interface_name| {
+                elephc_builtin_contract::interface_is_php_visible(class_name, interface_name)
+            })
+            .collect();
+        out.push_str(&format!(
+            ".globl _class_php_interfaces_{}\n_class_php_interfaces_{}:\n",
+            class_info.class_id, class_info.class_id
+        ));
+        out.push_str(&format!("    .quad {}\n", visible_interfaces.len()));
+        for interface_name in visible_interfaces {
+            let interface_info = interfaces
+                .get(interface_name)
+                .expect("codegen bug: missing interface metadata for class");
+            out.push_str(&format!("    .quad {}\n", interface_info.interface_id));
+            out.push_str(&format!(
+                "    .quad _class_interface_impl_{}_{}\n",
+                class_info.class_id, interface_info.interface_id
+            ));
+        }
+
         for interface_name in &class_info.interfaces {
             let interface_info = interfaces
                 .get(interface_name)
@@ -1632,7 +1691,7 @@ pub(crate) fn emit_runtime_data_user(
                 .property_offsets
                 .get(*prop_name)
                 .copied()
-                .unwrap_or(8 + prop_index * 16);
+                .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(*prop_index));
             let mut tag = serialized_property_payload_tag(prop_ty);
             if class_info.property_slot_is_reference(*prop_index, prop_name) {
                 tag = tag.with_serialized_reference();
@@ -1894,7 +1953,7 @@ pub(crate) fn emit_runtime_data_user(
             }
         }
 
-        emit_class_callable_methods(&mut out, class_info);
+        emit_class_callable_methods(&mut out, class_name, class_info);
         emit_user_wrapper_vtable(&mut out, class_info, classes)?;
         emit_user_filter_vtable(&mut out, class_info, classes)?;
     }
@@ -2074,6 +2133,45 @@ fn emit_class_name_lookup_data(
         }
     }
     out.push_str("    .p2align 3\n");
+}
+
+/// Emits the two globals the var_dump header uses to display `FFI\CData` as
+/// `FFI\CData:<C type>`: the CData class id and the byte offset of its hidden
+/// `__elephc_type_name` string slot. A program without FFI gets `(-1, 0)`, so the
+/// header's compare can never match a real class id.
+fn emit_ffi_dump_name_data(out: &mut String, classes: &HashMap<String, ClassInfo>) {
+    emit_one_ffi_dump_name(out, classes, "FFI\\CData", "_ffi_cdata");
+    emit_one_ffi_dump_name(out, classes, "FFI\\CType", "_ffi_ctype");
+}
+
+/// Publishes the diagnostic class id and its optional hidden type-name slot.
+fn emit_one_ffi_dump_name(
+    out: &mut String,
+    classes: &HashMap<String, ClassInfo>,
+    class_name: &str,
+    symbol_prefix: &str,
+) {
+    let mut class_id: i64 = -1;
+    let mut offset: u64 = 0;
+    if let Some((_, info)) = classes
+        .iter()
+        .find(|(name, _)| name.trim_start_matches('\\').eq_ignore_ascii_case(class_name))
+    {
+        class_id = info.class_id as i64;
+        if let Some(index) = info
+            .properties
+            .iter()
+            .position(|(name, _)| name == "__elephc_type_name")
+        {
+            offset = elephc_memoir::layout::object_declared_slot_offset(index) as u64;
+        }
+    }
+    out.push_str(&format!(".globl {symbol_prefix}_class_id\n{symbol_prefix}_class_id:\n"));
+    out.push_str(&format!("    .quad {}\n", class_id));
+    out.push_str(&format!(
+        ".globl {symbol_prefix}_type_name_offset\n{symbol_prefix}_type_name_offset:\n"
+    ));
+    out.push_str(&format!("    .quad {}\n", offset));
 }
 
 /// Emits a compact `(name_ptr, name_len)` table for runtime class-like name probes.
@@ -2831,6 +2929,9 @@ fn emit_eval_reflection_class_interface_lookup_data(
     let mut index = 0usize;
     for (class_name, class_info) in sorted_classes {
         for interface_name in &class_info.interfaces {
+            if !elephc_builtin_contract::interface_is_php_visible(class_name, interface_name) {
+                continue;
+            }
             push_eval_reflection_class_interface_row(
                 out,
                 &mut entries,
@@ -3408,6 +3509,18 @@ fn user_wrapper_boxed_result_mask(class_info: &ClassInfo) -> u64 {
     mask
 }
 
+/// Returns true when the class declares a PUBLIC `__set` (the engine's wrapper-context
+/// property write reaches it before `stream_open`).
+fn class_has_public_set_method(class_info: &ClassInfo) -> bool {
+    class_info.methods.keys().any(|method| {
+        php_symbol_key(method) == "__set"
+            && class_info
+                .method_visibilities
+                .get(method)
+                .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+    })
+}
+
 /// Returns true when the class declares a PUBLIC `__call` (PHP's dynamic-call fallback).
 fn class_has_public_call_method(class_info: &ClassInfo) -> bool {
     class_info.methods.keys().any(|method| {
@@ -3591,7 +3704,7 @@ fn user_wrapper_discarded_return_releaser(signature: &FunctionSig) -> &'static s
 /// Emits the per-class callable-method name table and count for __invoke support.
 /// Only public instance methods are included. Each method name is emitted as an
 /// ASCII label; the table is indexed by class_id at runtime.
-fn emit_class_callable_methods(out: &mut String, class_info: &ClassInfo) {
+fn emit_class_callable_methods(out: &mut String, class_name: &str, class_info: &ClassInfo) {
     let mut public_methods: Vec<&String> = class_info
         .methods
         .keys()
@@ -3600,6 +3713,8 @@ fn emit_class_callable_methods(out: &mut String, class_info: &ClassInfo) {
                 .method_visibilities
                 .get(*method_name)
                 .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+                && elephc_builtin_contract::lookup_class(class_name)
+                    .is_none_or(|class| class.method_is_php_visible(method_name))
         })
         .collect();
     public_methods.sort();
@@ -3848,6 +3963,16 @@ fn is_hosted_extension_class(class_info: &ClassInfo) -> bool {
     })
 }
 
+/// Returns whether a class is PHP's dynamic `FFI\CData` surface.
+///
+/// `FFI\CData` is compiler-internal (the prelude declares it), but its fields, array length,
+/// union members, and pointee type are known only at run time. Unlike the synthetic SPL
+/// containers, whose debug bodies build keys the walkers cannot decode, its `__debugInfo()`
+/// returns ordinary PHP values, so the run-time fetch is the only correct path.
+fn is_ffi_cdata_class(class_name: &str) -> bool {
+    class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+}
+
 /// Returns the `_class_debuginfo_ptrs` entry for a class: the `__debugInfo()` symbol the
 /// var_dump / print_r walkers call at run time, or `"0"` when they should keep walking the
 /// descriptor rows.
@@ -3896,7 +4021,9 @@ fn runtime_debug_info_entry(
     if let Some(owner) = datetime_debug_info_owner(class_name, classes) {
         return Ok((method_symbol(&owner, &key), false));
     }
-    if (class_info.is_internal && !hosted) || var_dump_debug_info_projection(class_info).is_some() {
+    if (class_info.is_internal && !hosted && !is_ffi_cdata_class(class_name))
+        || var_dump_debug_info_projection(class_info).is_some()
+    {
         return none;
     }
     let Some(impl_class) = class_info.method_impl_classes.get(&key) else {
@@ -3906,6 +4033,7 @@ fn runtime_debug_info_entry(
         owner.is_internal
             && !is_hosted_extension_class(owner)
             && !is_intl_runtime_debug_info_class(impl_class)
+            && !is_ffi_cdata_class(impl_class)
     }) {
         return none;
     }
@@ -4217,7 +4345,7 @@ fn var_dump_descriptor_rows(
                         .property_offsets
                         .get(&prop_name)
                         .copied()
-                        .unwrap_or(8 + layout_index * 16),
+                        .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(layout_index)),
                     tag: prop_value_tag(metadata, &prop_name, prop_ty, layout_index),
                     type_name: var_dump_property_type_name(prop_ty),
                 })
@@ -4255,7 +4383,7 @@ fn var_dump_descriptor_rows(
                     .property_offsets
                     .get(prop_name)
                     .copied()
-                    .unwrap_or(8 + layout_index * 16),
+                    .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(layout_index)),
                 tag: prop_value_tag(metadata, prop_name, prop_ty, layout_index),
                 type_name: var_dump_property_type_name(prop_ty),
             })
@@ -4485,7 +4613,7 @@ fn enum_case_property_offset(class_info: &ClassInfo, property_name: &str) -> i64
                 .property_offsets
                 .get(prop_name)
                 .copied()
-                .unwrap_or(8 + layout_index * 16) as i64
+                .unwrap_or(elephc_memoir::layout::object_declared_slot_offset(layout_index)) as i64
         })
         .unwrap_or(-1)
 }

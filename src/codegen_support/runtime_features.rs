@@ -91,6 +91,9 @@ pub struct RuntimeFeatures {
     /// `_munmap` still imported, binary unchanged at 52 064 bytes. Both arms have to go for the
     /// helper to become unreferenced and collectable.
     pub generator: bool,
+    /// True when the program uses `FFI`: selects the output writer that honors the
+    /// replaceable `zend_write` hook owned by the `elephc_ffi` bridge.
+    pub ffi: bool,
     /// True when the program can hold a `popen()` pipe resource, i.e. when its EIR calls
     /// `RuntimeFnId::Popen` — the only producer of resource kind 3.
     ///
@@ -172,6 +175,7 @@ impl RuntimeFeatures {
             | ((self.sodium as u64) << 20)
             | ((self.pgsql_legacy_resources as u64) << 21)
             | ((self.process_resource as u64) << 22)
+            | ((self.ffi as u64) << 23)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -200,6 +204,7 @@ impl RuntimeFeatures {
             filter: false,
             addcslashes: false,
             user_stream_wrapper: false,
+            ffi: false,
         }
     }
 
@@ -230,6 +235,7 @@ impl RuntimeFeatures {
             filter: true,
             addcslashes: true,
             user_stream_wrapper: true,
+            ffi: true,
         }
     }
 }
@@ -1418,6 +1424,17 @@ mod tests {
             eval_bridge: true, ..features
         });
         assert_eq!(combined.iter().filter(|entry| **entry == LinkRequirement::Bridge("elephc_reference")).count(), 1);
+    }
+
+    /// The FFI and process-resource runtimes each select a distinct cache entry.
+    #[test]
+    fn test_ffi_and_process_resource_use_distinct_runtime_cache_bits() {
+        let process = RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() };
+        let ffi = RuntimeFeatures { ffi: true, ..RuntimeFeatures::none() };
+        let combined = RuntimeFeatures { ffi: true, ..process };
+        assert_eq!(process.cache_key_bits(), 1 << 22);
+        assert_eq!(ffi.cache_key_bits(), 1 << 23);
+        assert_eq!(combined.cache_key_bits(), process.cache_key_bits() | ffi.cache_key_bits());
     }
 
     /// Verifies eval plus regex requests PCRE2 and both eval bridge archives.

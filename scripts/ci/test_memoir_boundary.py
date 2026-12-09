@@ -901,9 +901,26 @@ for symbol in [
             "src/codegen/web/application/shutdown.rs": "abi::emit_drain_static_owner(",
             "src/codegen/lower_inst/objects/property_stores.rs": "symbol_owners::emit_publish_address_owner(",
             "crates/elephc-magician/src/interpreter/scope_cells.rs": "finish_eval_owner_batch(",
+            "crates/elephc-magician/src/context/runtime_state.rs": "with_runtime_owners(&records",
+            "crates/elephc-magician/src/interpreter/builtins/registry/callable/native_descriptor.rs":
+                "with_mutable_runtime_owners(&mut inventory, |(staged, pending)|",
         }.items():
             with self.subTest(path=path):
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
+
+    def test_cdata_debug_info_keeps_try_record_in_memoir(self):
+        """Reject direct try offsets even when the shared helpers are still called."""
+        path = "src/codegen_support/runtime/objects/debug_info.rs"
+        contract = MIGRATED_SOURCE_CONTRACTS[path]
+        source = """
+            activation_records::emit_save_frame_try_prefix(emitter, result, HANDLER);
+            TryRecord::Frame(FrameOffset::new(HANDLER)).emit_publish_and_address_buffer(emitter);
+            activation_records::emit_restore_frame_try_prefix(emitter, result, HANDLER);
+        """
+        self.assertEqual(audit_migrated_source_contract(path, source, contract), [])
+        raw = source + "abi::load_at_offset(emitter, result, HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET);"
+        self.assertEqual([finding.code for finding in audit_migrated_source_contract(path, raw, contract)],
+                         ["consumer-policy"])
 
     def test_web_stream_state_reset_is_guarded(self):
         """Keep bounded stream-table geometry and clearing inside Memoir."""

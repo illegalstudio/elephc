@@ -57,15 +57,15 @@ fn stage_native_descriptor_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<BoundNativeFunctionArgs, EvalStatus> {
-    let mut staged = BoundNativeFunctionArgs {
+    let staged = BoundNativeFunctionArgs {
         evaluation_owners: evaluated_args.iter().filter_map(|arg| arg.evaluation_owner.clone()).collect(),
         values: Vec::with_capacity(evaluated_args.len()),
         ref_slots: Vec::new(),
         named_keys: Vec::with_capacity(evaluated_args.len()),
     };
     let mut binding = DescriptorBindingState::new(signature.regular_param_count);
-    let mut pending = std::collections::VecDeque::from(evaluated_args);
-    let prepared = with_mutable_runtime_owners(&mut staged, |staged| {
+    let mut inventory = (staged, std::collections::VecDeque::from(evaluated_args));
+    let prepared = with_mutable_runtime_owners(&mut inventory, |(staged, pending)| {
         while let Some(argument) = pending.front().cloned() {
             let parameter_index = binding.parameter_index(signature, argument.name.as_deref());
             let parameter = parameter_index.and_then(|index| signature.parameters.get(index));
@@ -140,13 +140,19 @@ fn stage_native_descriptor_args(
             staged.named_keys.push(argument.name);
             staged.values.push(marker);
             if let Some(slot) = slot { staged.ref_slots.push(slot); }
-            if coerced_is_temporary {
-                release_expr_result(coerced_owner.take(), context, values)?;
-            }
-            release_expr_result(argument.value, context, values)?;
+            let original = RuntimeOwnerSlot::new(argument.value);
+            with_runtime_owners(&original, || {
+                let released = if coerced_is_temporary {
+                    release_expr_result(coerced_owner.take(), context, values)
+                } else {
+                    Ok(())
+                };
+                released.and(release_expr_result(original.take(), context, values))
+            })?;
         }
         Ok(())
     });
+    let (staged, pending) = inventory;
     match prepared {
         Ok(()) => Ok(staged),
         Err(status) => abort_native_descriptor_staging(status, staged, pending, context, values),

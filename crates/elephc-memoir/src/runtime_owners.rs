@@ -10,7 +10,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     hash::Hash,
 };
@@ -468,6 +468,15 @@ impl<T: RuntimeOwners> RuntimeOwners for Vec<T> {
     }
 }
 
+impl<T: RuntimeOwners> RuntimeOwners for VecDeque<T> {
+    /// Walks the live slots in queue order while the consuming activation is suspended.
+    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
+        let (first, second) = self.as_slices();
+        first.visit_owned_slots(visit);
+        second.visit_owned_slots(visit);
+    }
+}
+
 impl<T: RuntimeOwners + ?Sized> RuntimeOwners for &T {
     /// Forwards a borrowed inventory while preserving every original slot identity.
     fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
@@ -770,8 +779,12 @@ impl<K: Eq + Hash, M> RuntimeOwnerRecordMap<K, M> {
     }
 
     /// Detaches every owner and metadata record before callback-sensitive teardown.
-    pub fn take_all(&mut self) -> Vec<(RuntimeCellHandle, M)> {
-        self.entries.drain().map(|(_, record)| record).collect()
+    pub fn take_all(&mut self) -> RuntimeOwnerRecords<M> {
+        RuntimeOwnerRecords {
+            entries: self.entries.drain().map(|(_, (cell, metadata))| {
+                (RuntimeOwnerSlot::new(cell), Cell::new(Some(metadata)))
+            }).collect(),
+        }
     }
 }
 
@@ -788,6 +801,41 @@ impl<K, M> RuntimeOwners for RuntimeOwnerRecordMap<K, M> {
     /// Visits only the owned cell half of each record, never opaque metadata.
     fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
         for (cell, _) in self.entries.values() {
+            cell.visit_owned_slots(visit);
+        }
+    }
+}
+
+/// Detached owner records that keep outstanding cell leases visible during paired cleanup.
+pub struct RuntimeOwnerRecords<M> {
+    entries: Vec<(RuntimeOwnerSlot, Cell<Option<M>>)>,
+}
+
+impl<M> RuntimeOwnerRecords<M> {
+    /// Reports whether the detached inventory has any slots to publish.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Transfers one lease and its metadata at a time through the caller's cleanup operation.
+    pub fn retire<P>(
+        &self,
+        mut pending: P,
+        mut release: impl FnMut(RuntimeCellHandle, M, P) -> P,
+    ) -> P {
+        for (cell, metadata) in &self.entries {
+            if let Some(metadata) = metadata.take() {
+                pending = release(cell.take(), metadata, pending);
+            }
+        }
+        pending
+    }
+}
+
+impl<M> RuntimeOwners for RuntimeOwnerRecords<M> {
+    /// Publishes live cell slots while leaving the associated metadata opaque.
+    fn visit_owned_slots(&self, visit: &mut dyn FnMut(*const *mut RuntimeCell)) {
+        for (cell, _) in &self.entries {
             cell.visit_owned_slots(visit);
         }
     }
@@ -1527,16 +1575,27 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    /// Record maps keep metadata paired with its cell through teardown transfer.
+    /// Paired teardown consumes only the current cell while the remaining cells stay visible.
     #[test]
     fn memoir_transfer_owner_record_map_keeps_metadata_paired() {
-        let cell = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let first = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let second = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
         let mut owners = RuntimeOwnerRecordMap::default();
-        owners.insert("callback", cell, 41);
+        owners.insert("callback", first, 41);
+        owners.insert("other", second, 42);
         assert!(owners.contains_key(&"callback"));
         assert_eq!(owners.metadata(&"callback"), Some(&41));
-        assert_eq!(owners.take_all(), vec![(cell, 41)]);
+        let detached = owners.take_all();
         assert!(owners.is_empty());
+        let count = detached.retire(0, |cell, metadata, retired| {
+            let mut live = 0;
+            detached.visit_owned_slots(&mut |_| live += 1);
+            assert_eq!(live, 1 - retired);
+            assert_eq!(metadata, if cell == first { 41 } else { 42 });
+            retired + 1
+        });
+        assert_eq!(count, 2);
+        detached.retire((), |_, _, ()| panic!("the record was already consumed"));
     }
 
     /// Activation snapshots borrow cells while only the original transfers teardown owners.

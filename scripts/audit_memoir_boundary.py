@@ -540,6 +540,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
         "forbidden": ("active_contexts", "detached_contexts"),
     },
+    "crates/elephc-magician/src/context/runtime_state.rs": {
+        "required": ("with_runtime_owners(&records", "records.retire("),
+        "production_forbidden": ("in self.pcntl_foreign_callables.take_all()",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/registry/callable/native_descriptor.rs": {
+        "required": (
+            "with_mutable_runtime_owners(&mut inventory, |(staged, pending)|",
+            "with_runtime_owners(&original",
+        ),
+    },
     "crates/elephc-magician/src/scope.rs": {
         "required": (
             "cell: RuntimeOwnerSlot",
@@ -1167,12 +1177,18 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/strings/sprintf.rs": {
-        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(", "owned_handoff::emit_retire_optional_string("),
-        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
+        "required": (
+            "SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(",
+            "owned_handoff::emit_retire_optional_string(", "format_buffer::emit_relocate_overlapping_field_aarch64(",
+        ),
+        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]", "__rt_sprintf_overlap_backward"),
     },
     "src/codegen_support/runtime/strings/sprintf_x86_64.rs": {
-        "required": ("SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(", "owned_handoff::emit_retire_optional_string("),
-        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
+        "required": (
+            "SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(",
+            "owned_handoff::emit_retire_optional_string(", "format_buffer::emit_relocate_overlapping_field_x86_64(",
+        ),
+        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]", "__rt_sprintf_overlap_backward"),
     },
     "src/codegen_support/runtime/strings/sprintf_mixed_cast.rs": {
         "required": (
@@ -1588,6 +1604,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "wire_reference_state::emit_increment_serialize_counter(",
             "wire_reference_state::emit_decrement_serialize_counter(",
             "wire_reference_state::emit_clear(",
+            "incomplete_object::emit_load_name_ptr(",
+            "incomplete_object::emit_load_property_hash(",
         ),
         "forbidden": (
             "skip the 24-byte (3-word) array header",
@@ -2809,6 +2827,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "DynamicStorage::VALUE_PAIR",
             "DynamicStorage::STATIC_BINDING",
             "DynamicStorage::WORD",
+            "object_declared_slot_offset(",
         ),
         "forbidden": (
             "const USER_WRAPPER_METHOD_NAMES",
@@ -2817,6 +2836,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "USER_WRAPPER_SCALAR_RESULT_SLOTS",
             "comm_directive(",
         ),
+        "forbidden_regex": (r"\b8\s*\+\s*\w+\s*\*\s*16\b",),
     },
     "src/codegen_support/runtime/callables/function_exists.rs": {
         "required": (
@@ -2847,6 +2867,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "add x13, x13, #24",
             "add rdi, 24",
             'instruction("shl rcx, 4")',
+            'instruction("mul x9, x16, x9")',
             'instruction("ldr x14, [x9]")',
             'instruction("ldr x15, [x9, #8]")',
             'instruction("mov rdx, QWORD PTR [rax]")',
@@ -3201,8 +3222,31 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ("REGISTRATION_BYTES", "fn emit_cleanup(", "fn emit_retire("),
     },
     "src/codegen_support/runtime/objects/object_vars.rs": {
-        "required": ("object_storage::emit_load_declared_slot_owner_tag(", "object_storage::emit_load_trailing_word"),
+        "required": (
+            "object_storage::emit_load_declared_slot_owner_tag(", "object_storage::emit_load_trailing_word",
+            "incomplete_object::emit_load_name_ptr(", "incomplete_object::emit_load_property_hash(",
+        ),
         "forbidden": ('instruction("lsr x12, x12, #4")', 'instruction("shr r11, 4")'),
+    },
+    "src/codegen_support/runtime/objects/debug_info.rs": {
+        "required": (
+            "activation_records::emit_save_frame_try_prefix(",
+            "TryRecord::Frame(",
+            "activation_records::emit_restore_frame_try_prefix(",
+        ),
+        "production_forbidden": ("TRY_HANDLER_JMP_BUF_OFFSET", "TRY_HANDLER_DIAG_DEPTH_OFFSET"),
+    },
+    "src/codegen_support/runtime/io/var_dump_object.rs": {
+        "required": (
+            "object_storage::emit_slot_address(",
+            "object_storage::emit_load_slot_low(",
+            "object_storage::emit_load_slot_high(",
+            "incomplete_object::emit_load_property_hash(",
+        ),
+        "production_forbidden": (
+            'instruction("ldr x2, [x11, #8]")',
+            'instruction("mov rdx, QWORD PTR [r11 + 8]")',
+        ),
     },
     "src/codegen/lower_inst/objects/property_hash_fetch_for_write.rs": {
         "required": ("object_storage::emit_load_trailing_word(",),

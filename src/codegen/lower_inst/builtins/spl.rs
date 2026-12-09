@@ -214,6 +214,23 @@ pub(crate) fn lower_iterator_count(
     store_if_result(ctx, inst)
 }
 
+/// Returns the php-src class spelling when an FFI object is not a Traversable source.
+///
+/// FFI objects expose internal iteration handlers for their own `foreach` surface, but
+/// `iterator_to_array()` must raise php-src's TypeError instead of entering those handlers.
+fn ffi_iterator_source_label(name: &str) -> Option<&'static str> {
+    let name = name.trim_start_matches('\\');
+    if name.eq_ignore_ascii_case("FFI\\CData") {
+        Some("FFI\\CData")
+    } else if name.eq_ignore_ascii_case("FFI\\CType") {
+        Some("FFI\\CType")
+    } else if name.eq_ignore_ascii_case("FFI") {
+        Some("FFI")
+    } else {
+        None
+    }
+}
+
 /// Lowers `iterator_to_array()` over arrays, `iterable`, and Traversable objects.
 pub(crate) fn lower_iterator_to_array(
     ctx: &mut FunctionContext<'_>,
@@ -223,6 +240,17 @@ pub(crate) fn lower_iterator_to_array(
     let source = expect_operand(inst, 0)?;
     let preserve = inst.operands.get(1).copied();
     let source_ty = ctx.value_php_type(source)?.codegen_repr();
+    if let PhpType::Object(name) = &source_ty {
+        if let Some(label) = ffi_iterator_source_label(name) {
+            super::exceptions::emit_type_error(
+                ctx,
+                &format!(
+                    "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, {label} given"
+                ),
+            );
+            return store_if_result(ctx, inst);
+        }
+    }
 
     if let Some(preserve) = preserve {
         if let Some(preserve_keys) = static_preserve_keys_operand(ctx, preserve)? {
@@ -878,19 +906,19 @@ fn emit_to_array_loaded_mixed(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #4");                              // is the Mixed payload an indexed array?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
-            ctx.emitter.instruction("cmp x0, #5");                              // an associative array?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
-            ctx.emitter.instruction("cmp x0, #6");                              // an object (possible Traversable)?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an object
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an object
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 4");                              // is the Mixed payload an indexed array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
-            ctx.emitter.instruction("cmp rax, 5");                              // an associative array?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
-            ctx.emitter.instruction("cmp rax, 6");                              // an object (possible Traversable)?
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);
             ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an object
         }
     }
@@ -900,8 +928,8 @@ fn emit_to_array_loaded_mixed(
     );
     ctx.emitter.label(&payload_case);
     match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                  // keep the unboxed heap payload
-        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                 // keep the unboxed heap payload
+        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                 // keep the unboxed heap payload
+        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                // keep the unboxed heap payload
     }
     emit_to_array_loaded_iterable(ctx, preserve_keys)
 }
@@ -1359,10 +1387,12 @@ fn emit_to_array_loaded_traversable_object(
     ctx.emitter.instruction(&restore_receiver);                                 // restore iterator_to_array()'s receiver for Traversable probing
 
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    let ffi_error_labels = emit_ffi_iterator_probes(ctx);
     emit_branch_if_saved_receiver_implements(ctx, "Iterator", &direct_case)?;
     emit_branch_if_saved_receiver_implements(ctx, "IteratorAggregate", &aggregate_case)?;
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     abi::emit_call_label(ctx.emitter, "__rt_iterable_unsupported_kind");
+    emit_ffi_iterator_error_blocks(ctx, &ffi_error_labels);
 
     ctx.emitter.label(&direct_case);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -1379,6 +1409,60 @@ fn emit_to_array_loaded_traversable_object(
     ctx.emitter.label(&done);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     Ok(())
+}
+
+/// Emits runtime class probes for php-src's FFI `iterator_to_array()` TypeError.
+///
+/// The checked source type is widened to `iterable` before the helper in some call shapes, so
+/// the FFI class identity is only available at run time. Each returned label throws the
+/// php-src message for its class.
+fn emit_ffi_iterator_probes(ctx: &mut FunctionContext<'_>) -> Vec<(String, &'static str)> {
+    let mut labels = Vec::new();
+    for (class, label) in [
+        ("FFI", "FFI"),
+        ("FFI\\CData", "FFI\\CData"),
+        ("FFI\\CType", "FFI\\CType"),
+    ] {
+        let Some(info) = ctx.module.class_infos.get(class) else {
+            continue;
+        };
+        let target = ctx.next_label("iterator_to_array_ffi");
+        labels.push((target.clone(), label));
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("ldr x0, [sp]");                        // load the saved iterable receiver
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x1", "x0");
+                abi::emit_load_int_immediate(ctx.emitter, "x2", info.class_id as i64);
+                ctx.emitter.instruction("cmp x1, x2");                          // is this the probed FFI class?
+                ctx.emitter.instruction(&format!("b.eq {}", target));           // raise php-src's TypeError for FFI receivers
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");            // load the saved iterable receiver
+                elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "rax", "rax");
+                abi::emit_load_int_immediate(ctx.emitter, "rcx", info.class_id as i64);
+                ctx.emitter.instruction("cmp rax, rcx");                        // is this the probed FFI class?
+                ctx.emitter.instruction(&format!("je {}", target));             // raise php-src's TypeError for FFI receivers
+            }
+        }
+    }
+    labels
+}
+
+/// Emits one `iterator_to_array()` TypeError block per probed FFI class.
+fn emit_ffi_iterator_error_blocks(
+    ctx: &mut FunctionContext<'_>,
+    labels: &[(String, &'static str)],
+) {
+    for (label, name) in labels {
+        ctx.emitter.label(label);
+        abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        super::exceptions::emit_type_error(
+            ctx,
+            &format!(
+                "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, {name} given"
+            ),
+        );
+    }
 }
 
 /// Drives the Iterator protocol and appends each current value to the saved result container.
