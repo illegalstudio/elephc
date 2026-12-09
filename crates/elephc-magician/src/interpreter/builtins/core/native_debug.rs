@@ -177,15 +177,10 @@ pub(super) fn with_entry<V: RuntimeValueOps>(
 /// Streams the accumulated var_dump prefix before an observable user hook runs.
 pub(super) fn flush(
     output: &mut Vec<u8>,
-    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     if output.is_empty() { return Ok(()); }
-    let text = RuntimeOwnerSlot::new(values.string_bytes_value(output)?);
-    with_runtime_owners(&text, || {
-        let result = values.echo(text.borrowed());
-        let released = eval_release_value(context, values, text.take());
-        output.clear();
-        result.and(released)
-    })
+    let result = values.echo_bytes(output);
+    output.clear();
+    result
 }

@@ -44,8 +44,7 @@ pub(in crate::interpreter) fn eval_vprintf_result(
     super::vsprintf::with_sprintf_array_args(*array, context, values, |args, context, values| {
         let output = super::sprintf::eval_sprintf_bytes(&format, args, context, values)?;
         let len = i64::try_from(output.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
-        let output = values.string_bytes_value(&output)?;
-        with_eval_value_lease(output, context, values, |output, _, values| values.echo(output))?;
+        values.echo_bytes(&output)?;
         values.int(len)
     })
 }

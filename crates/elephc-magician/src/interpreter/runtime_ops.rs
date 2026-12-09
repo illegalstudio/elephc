@@ -1222,8 +1222,19 @@ pub trait RuntimeValueOps {
         right: RuntimeCellHandle,
     ) -> Result<i64, EvalStatus>;
 
-    /// Emits one runtime cell to stdout using PHP echo semantics.
+    /// Borrows one runtime cell while emitting it through PHP's output pipeline.
     fn echo(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus>;
+
+    /// Owns the temporary string until output callbacks finish, including when a callback throws.
+    fn echo_bytes(&mut self, bytes: &[u8]) -> Result<(), EvalStatus>
+    where
+        Self: Sized,
+    {
+        let output = self.string_bytes_value(bytes)?;
+        crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+            output, self, Self::echo, Self::release,
+        )
+    }
 
     /// Casts one runtime cell to a PHP string and copies its bytes for parsing.
     fn string_bytes(&mut self, value: RuntimeCellHandle) -> Result<Vec<u8>, EvalStatus>;

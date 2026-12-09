@@ -60,10 +60,7 @@ pub(in crate::interpreter) fn eval_var_dump_result(
             &mut output,
         )?;
     }
-    let output = values.string_bytes_value(&output)?;
-    with_eval_value_lease(output, context, values, |output, _, values| {
-        values.echo(output)
-    })?;
+    values.echo_bytes(&output)?;
     values.null()
 }
 
@@ -318,7 +315,7 @@ fn eval_var_dump_append_native_object(
     objects_seen.push(object_key);
     let result = super::native_debug::with_guard(value, context, values, |context, values| {
         eval_var_dump_append_prefix(depth, is_reference, output);
-        super::native_debug::flush(output, context, values)?;
+        super::native_debug::flush(output, values)?;
         super::native_debug::with_projection(value, context, values, |hash, context, values| {
             let len = values.array_len(hash)?;
             output.extend_from_slice(format!("object({class_name})#{object_key} ({len}) {{\n").as_bytes());

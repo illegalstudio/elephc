@@ -105,7 +105,5 @@ fn eval_ob_echo_line(
     values: &mut impl RuntimeValueOps,
     line: &str,
 ) -> Result<(), EvalStatus> {
-    let cell = values.string_bytes_value(line.as_bytes())?;
-    values.echo(cell)?;
-    values.release(cell)
+    values.echo_bytes(line.as_bytes())
 }

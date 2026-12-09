@@ -9339,6 +9339,37 @@ echo "|", stream_get_contents($stream);');
     );
 }
 
+/// Byte-oriented eval output releases its temporary cells after a reentrant output handler.
+#[test]
+fn test_eval_output_handlers_retire_temporary_byte_cells() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+function memoir_bytes_handler($bytes, $flags) {
+    gc_collect_cycles();
+    return $bytes;
+}
+ob_start("memoir_bytes_handler", 1);
+printf("%s|", "printf");
+vprintf("%s|", ["vprintf"]);
+readfile("data://text/plain,readfile|");
+$stream = fopen("php://memory", "w+");
+fwrite($stream, "fpassthru|");
+rewind($stream);
+fpassthru($stream);
+fclose($stream);
+unset($stream);
+passthru("printf passthru");
+ob_end_flush();
+' : '';
+eval($source);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "printf|vprintf|readfile|fpassthru|passthru", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Eval printf coercions preserve PHP warnings and catchable Errors for non-scalars.
 #[test]
 fn test_eval_builtin_sprintf_non_scalar_diagnostics_match_php() {

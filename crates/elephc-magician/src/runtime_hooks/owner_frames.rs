@@ -19,7 +19,7 @@ pub(crate) use elephc_memoir::runtime_owners::{
 #[cfg(not(test))]
 use std::ffi::c_void;
 use elephc_memoir::runtime_owner_frame::{
-    OwnerFrameHooks, finish_result_with_cleanup, retire_owner_batch,
+    OwnerFrameHooks, consume_runtime_cell, finish_result_with_cleanup, retire_owner_batch,
 };
 pub(crate) use elephc_memoir::runtime_owner_frame::ResultErrorPrecedence;
 #[cfg(not(test))]
@@ -93,6 +93,21 @@ pub(crate) fn finish_runtime_result<T: RuntimeOwners, E, S>(
     let hooks = None;
     // The native hooks use the live activation layout, and discard consumes the detached owner.
     unsafe { finish_result_with_cleanup(result, hooks, precedence, state, cleanup, discard) }
+}
+
+/// Runs a borrowing callback through Memoir's single-cell cleanup for this activation.
+pub(crate) fn with_consumed_runtime_cell<R, E, S>(
+    cell: RuntimeCellHandle,
+    state: &mut S,
+    consume: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<R, E>,
+    release: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<(), E>,
+) -> Result<R, E> {
+    #[cfg(not(test))]
+    let hooks = Some(OWNER_FRAME_HOOKS);
+    #[cfg(test)]
+    let hooks = None;
+    // The host hooks use the live activation layout, and release consumes the detached owner.
+    unsafe { consume_runtime_cell(cell, hooks, state, consume, release) }
 }
 
 /// Publishes an interpreted method's actual scope while its body can enter native suspension.

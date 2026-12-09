@@ -1156,6 +1156,17 @@ impl StagedRuntimeOwners {
         )
     }
 
+    /// Detaches one lease per requested identity, then the remaining leases in acquisition order.
+    pub fn take_ordered_then_remaining(
+        &self, identities: impl IntoIterator<Item = RuntimeCellHandle>,
+    ) -> RuntimeOwnerBatch {
+        let mut batch = RuntimeOwnerBatch::new(
+            identities.into_iter().filter_map(|cell| self.take_first(cell)),
+        );
+        batch.append(self.take_all());
+        batch
+    }
+
     /// Consumes every staged lease in acquisition order, retaining the first cleanup failure.
     pub fn release<E>(
         &self,
@@ -1767,6 +1778,29 @@ mod tests {
         assert_eq!(owners.get(1), None);
         assert!(owners.is_empty());
         assert!(owners.take_all().is_empty());
+    }
+
+    /// Ordered argument cleanup consumes distinct alias leases and preserves the remaining order.
+    #[test]
+    fn staged_ordered_argument_cleanup_transfers_each_lease_once() {
+        let cell = |address| RuntimeCellHandle::from_raw(address as *mut RuntimeCell);
+        let alias = cell(8usize);
+        let first_extra = cell(16usize);
+        let named = cell(24usize);
+        let last_extra = cell(32usize);
+        let missing = cell(40usize);
+        let owners = StagedRuntimeOwners::default();
+        for value in [alias, first_extra, named, alias, last_extra] {
+            owners.stage(value);
+        }
+
+        let batch = owners.take_ordered_then_remaining([
+            named.borrowed(), alias.borrowed(), alias.borrowed(), missing.borrowed(),
+        ]);
+        assert!(owners.is_empty());
+        let transferred = batch.into_iter().collect::<Vec<_>>();
+        assert!(transferred.iter().all(|cell| !cell.is_borrowed()));
+        assert_eq!(transferred, [named, alias, alias, first_extra, last_extra]);
     }
 
     /// Reentrant release callbacks can publish a second batch without leaking it.

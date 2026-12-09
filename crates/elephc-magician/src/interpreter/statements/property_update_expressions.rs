@@ -10,6 +10,9 @@
 //! - Computed values remain owned through property stores and operand cleanup.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// Executes an expression compound write after evaluating its receiver, name and RHS once.
 pub(in crate::interpreter) fn eval_property_compound_expression(
@@ -50,18 +53,9 @@ pub(super) fn eval_property_compound_assign_value(
     if let Some(result) = super::super::runtime_ops::simplexml_properties::update(
         values, object, property, op, right, false,
     )? { return Ok(result); }
-    let current = eval_write_property_get_result(object, property, context, values)?;
-    let current = if current.is_borrowed() { values.retain(current)? } else { current };
-    let result = (|| {
-        let value = eval_binary_result(op, current, right, context, values)?;
-        let value = normalize_update_storage(object, property, value, context, values)?;
-        if let Err(status) = eval_property_set_result(object, property, value, context, values) {
-            let _ = release_expr_result(value, context, values);
-            return Err(status);
-        }
-        Ok(value)
-    })();
-    finish_synthesized_method_arguments(result, vec![current], context, values)
+    eval_owned_property_update(object, property, true, context, values, |current, context, values| {
+        eval_binary_result(op, current, right, context, values)
+    })
 }
 
 /// Stores the updated property while handing the requested old or new owner to the caller.
@@ -78,21 +72,39 @@ pub(super) fn eval_property_inc_dec_value(
         ).and_then(|result| result.ok_or(EvalStatus::RuntimeFatal));
         return finish_synthesized_method_arguments(result, vec![one], context, values);
     }
+    eval_owned_property_update(object, property, prefix, context, values, |current, _, values| {
+        eval_inc_dec_value(current, increment, values)
+    })
+}
+
+/// Keeps the getter value and the computed result visible through coercion and setter reentry.
+fn eval_owned_property_update<V: RuntimeValueOps>(
+    object: RuntimeCellHandle, property: &str, return_updated: bool,
+    context: &mut ElephcEvalContext, values: &mut V,
+    compute: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let current = eval_write_property_get_result(object, property, context, values)?;
-    let current = if current.is_borrowed() { values.retain(current)? } else { current };
-    let updated = match eval_inc_dec_value(current, increment, values) {
-        Ok(updated) => updated,
-        Err(status) => return finish_synthesized_method_arguments(Err(status), vec![current], context, values),
-    };
-    let updated = match normalize_update_storage(object, property, updated, context, values) {
-        Ok(updated) => updated,
-        Err(status) => return finish_synthesized_method_arguments(Err(status), vec![current], context, values),
-    };
-    if let Err(status) = eval_property_set_result(object, property, updated, context, values) {
-        return finish_synthesized_method_arguments(Err(status), vec![current, updated], context, values);
-    }
-    let (result, retired) = if prefix { (updated, current) } else { (current, updated) };
-    finish_synthesized_method_arguments(Ok(result), vec![retired], context, values)
+    let current = RuntimeOwnerSlot::new(promote_borrowed_result(current, values)?);
+    with_runtime_owners(&current, || {
+        let updated = (|| {
+            let value = compute(current.borrowed(), context, values)?;
+            let value = normalize_update_storage(object, property, value, context, values)?;
+            finish_runtime_result(
+                Ok(value),
+                ResultErrorPrecedence::Operation,
+                &mut (&mut *context, &mut *values),
+                |(context, values)| eval_property_set_result(object, property, value, context, *values),
+                |(context, values), value| release_expr_result(value, context, *values),
+            )
+        })();
+        let previous = current.take();
+        match updated {
+            Ok(updated) if !return_updated => {
+                finish_synthesized_method_arguments(Ok(previous), [updated], context, values)
+            }
+            updated => finish_synthesized_method_arguments(updated, [previous], context, values),
+        }
+    })
 }
 
 /// Keeps plain storage and its expression result identical while hooks retain computed results.
@@ -100,14 +112,16 @@ fn normalize_update_storage(
     object: RuntimeCellHandle, property: &str, value: RuntimeCellHandle,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let normalized = (|| {
+    let source = RuntimeOwnerSlot::new(promote_borrowed_result(value, values)?);
+    let normalized = with_runtime_owners(&source, || {
+        let value = source.borrowed();
         let Some((owner, ty)) = property_dimension_guards::update_storage_contract(object, property, context, values)?
-            else { return Ok(value); };
+            else { return Ok(None); };
         if ty.is_intersection() || !ty.variants().iter().any(|variant| matches!(variant,
             EvalParameterTypeVariant::Int | EvalParameterTypeVariant::Float
                 | EvalParameterTypeVariant::Bool | EvalParameterTypeVariant::String))
             || eval_method_parameter_type_accepts_exact(&ty, value, context, values)?
-        { return Ok(value); }
+        { return Ok(None); }
         let tag = values.type_tag(value)?;
         for variant in ty.variants() {
             if matches!(variant, EvalParameterTypeVariant::Int) && tag == EVAL_TAG_FLOAT {
@@ -116,10 +130,10 @@ fn normalize_update_storage(
                     .ok_or(EvalStatus::RuntimeFatal)?;
                 if !number.is_finite() || number < i64::MIN as f64 || number >= -(i64::MIN as f64) { continue; }
                 let integer = eval_int_value(value, values)?;
-                return values.int(integer);
+                return values.int(integer).map(Some);
             }
             if let Some(coerced) = eval_method_parameter_scalar_coercion(variant, value, context, values)? {
-                return Ok(coerced);
+                return Ok(Some(coerced));
             }
         }
         let actual = match tag {
@@ -134,9 +148,11 @@ fn normalize_update_storage(
         };
         let expected = property_dimension_guards::type_label(&ty, &owner, context)?;
         eval_throw_type_error(&format!("Cannot assign {actual} to property {owner}::${property} of type {expected}"), context, values)
-    })();
+    });
+    let original = source.take();
     match normalized {
-        Ok(normalized) if normalized == value => Ok(value),
-        normalized => finish_synthesized_method_arguments(normalized, vec![value], context, values),
+        Ok(None) => Ok(original),
+        Ok(Some(normalized)) => finish_synthesized_method_arguments(Ok(normalized), [original], context, values),
+        Err(status) => finish_synthesized_method_arguments(Err(status), [original], context, values),
     }
 }

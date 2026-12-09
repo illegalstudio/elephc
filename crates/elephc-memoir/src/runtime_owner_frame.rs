@@ -10,7 +10,8 @@
 
 use crate::owner_layout::ExtendedActivation;
 use crate::runtime_owners::{
-    CleanupErrorPolicy, ReleaseOrder, RuntimeCell, RuntimeCellHandle, RuntimeOwnerBatch, RuntimeOwners,
+    CleanupErrorPolicy, ReleaseOrder, RuntimeCell, RuntimeCellHandle, RuntimeOwnerBatch,
+    RuntimeOwnerSlot, RuntimeOwners,
 };
 use std::{cell::UnsafeCell, ffi::c_void, marker::{PhantomData, PhantomPinned}, pin::Pin};
 
@@ -143,6 +144,32 @@ pub unsafe fn finish_result_with_cleanup<T: RuntimeOwners, E, S>(
         return Err(error);
     }
     Ok(output)
+}
+
+/// Keeps an input owner visible during a borrowing callback, then retires it on every outcome.
+///
+/// The callback returns an ordinary Rust result. It must root any independent runtime owners
+/// that need to survive input retirement.
+///
+/// # Safety
+/// If supplied, hooks must satisfy `with_owner_frame`. The release callback assumes
+/// responsibility for the detached cell during any further runtime calls.
+pub unsafe fn consume_runtime_cell<R, E, S>(
+    cell: RuntimeCellHandle,
+    hooks: Option<OwnerFrameHooks>,
+    state: &mut S,
+    consume: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<R, E>,
+    release: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<(), E>,
+) -> Result<R, E> {
+    let owner = RuntimeOwnerSlot::new(cell);
+    let invoke = || consume(state, owner.borrowed());
+    let result = match hooks {
+        Some(hooks) => unsafe { with_owner_frame(&owner, hooks, invoke) },
+        None => invoke(),
+    };
+    let cleanup = owner.take_optional().filter(|cell| !cell.is_borrowed())
+        .map_or(Ok(()), |cell| release(state, cell));
+    result.and_then(|value| cleanup.map(|()| value))
 }
 
 /// Publishes an inventory whose contents may change between runtime suspension points.
@@ -343,6 +370,35 @@ mod tests {
             assert_eq!(result, Err(expected));
             assert!(ACTIVE_VISITOR.get().is_none());
         }
+    }
+
+    /// An input remains visible until its callback fails and is detached before retirement.
+    #[test]
+    fn consumed_cell_is_rooted_during_callback_and_released_after_failure() {
+        let cell = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let hooks = OwnerFrameHooks {
+            enter: enter_test_frame,
+            leave: leave_test_frame,
+            visit_slot: record_test_slot,
+        };
+        let result: Result<(), &str> = unsafe {
+            consume_runtime_cell(
+                cell, Some(hooks), &mut (),
+                |_, borrowed| {
+                    assert!(borrowed.is_borrowed());
+                    assert_eq!(borrowed, cell);
+                    assert_eq!(collect_test_slots(), [8]);
+                    Err("callback")
+                },
+                |_, owned| {
+                    assert!(!owned.is_borrowed());
+                    assert_eq!(owned, cell);
+                    assert!(ACTIVE_VISITOR.get().is_none());
+                    Err("release")
+                },
+            )
+        };
+        assert_eq!(result, Err("callback"));
     }
 
     /// Operation errors still run cleanup and do not supply a result to the discard callback.

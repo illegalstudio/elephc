@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_runtime_owners,
+    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_consumed_runtime_cell, with_runtime_owners,
 };
 
 use elephc_memoir::runtime_owners::{
@@ -315,12 +315,12 @@ pub(in crate::interpreter) fn eval_condition(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let value = eval_owned_expr(expr, context, scope, values)?;
-    let owner = RuntimeOwnerSlot::new(value);
-    with_runtime_owners(&owner, || {
-        let result = values.truthy(owner.borrowed());
-        let released = eval_release_value(context, values, owner.take());
-        result.and_then(|result| released.map(|()| result))
-    })
+    with_consumed_runtime_cell(
+        value,
+        &mut (context, values),
+        |(_, values), value| values.truthy(value),
+        |(context, values), value| eval_release_value(context, *values, value),
+    )
 }
 
 /// Keeps a quiet probe's receiver alive and retires its lease on success or failure.
@@ -333,13 +333,13 @@ pub(in crate::interpreter) fn with_eval_probe_operand<V: RuntimeValueOps>(
         RuntimeCellHandle, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<bool, EvalStatus>,
 ) -> Result<bool, EvalStatus> {
-    let owner = eval_owned_expr(expr, context, scope, values)?;
-    let owner = RuntimeOwnerSlot::new(owner);
-    with_runtime_owners(&owner, || {
-        let result = probe(owner.borrowed(), context, scope, values);
-        let cleanup = eval_release_value(context, values, owner.take());
-        result.and_then(|answer| cleanup.map(|()| answer))
-    })
+    let value = eval_owned_expr(expr, context, scope, values)?;
+    with_consumed_runtime_cell(
+        value,
+        &mut (context, scope, values),
+        |(context, scope, values), value| probe(value, context, scope, *values),
+        |(context, _, values), value| eval_release_value(context, *values, value),
+    )
 }
 
 /// Runs a consumer of borrowed operands and returns its independent result after releasing leases.
