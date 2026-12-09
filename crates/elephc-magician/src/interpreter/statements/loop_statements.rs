@@ -245,47 +245,12 @@ pub(super) fn execute_foreach_array_stmt(
 ) -> Result<EvalControl, EvalStatus> {
     let len = values.array_len(array)?;
     for index in 0..len {
-        use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
-        use elephc_memoir::runtime_owners::release_staged_cells;
-
-        let key = RuntimeOwnerSlot::new(values.array_iter_key(array, index)?);
-        let value = with_runtime_owners(&key, || values.array_iter_value(array, index))?;
-        let value = RuntimeOwnerSlot::new(value);
-        let control = with_runtime_owners(&(&key, &value), || {
-            let operation = (|| {
-                if let Some(key_name) = key_name {
-                    let replaced = set_scope_cell(
-                        context,
-                        scope,
-                        key_name.to_string(),
-                        key.take(),
-                        ScopeCellOwnership::Owned,
-                        values,
-                    )?;
-                    crate::interpreter::scope_cells::retire_replaced_scope_cells(
-                        replaced, context, values,
-                    )?;
-                } else {
-                    values.release(key.take())?;
-                }
-                let replaced = set_scope_cell(
-                    context,
-                    scope,
-                    value_name.to_string(),
-                    value.take(),
-                    ScopeCellOwnership::Owned,
-                    values,
-                )?;
-                crate::interpreter::scope_cells::retire_replaced_scope_cells(
-                    replaced, context, values,
-                )?;
-                execute_statements(body, context, scope, values)
-            })();
-            let cleanup = release_staged_cells(Ok(()), [key.take(), value.take()], |cell| {
-                eval_release_value(context, values, cell)
-            });
-            operation.and_then(|control| cleanup.map(|()| control))
+        bind_foreach_item(key_name, value_name, context, scope, values, |_, values, key, value| {
+            key.publish(values.array_iter_key(array, index)?);
+            value.publish(values.array_iter_value(array, index)?);
+            Ok(())
         })?;
+        let control = execute_statements(body, context, scope, values)?;
         match control {
             EvalControl::None | EvalControl::Continue => {}
             EvalControl::Break => break,
@@ -390,48 +355,17 @@ pub(super) fn execute_foreach_iterator_stmt(
     values.release(result)?;
     loop {
         let valid = eval_method_call_result(iterator, "valid", Vec::new(), context, values)?;
-        let is_valid = values.truthy(valid)?;
-        values.release(valid)?;
-        if !is_valid {
+        if !consume_eval_truthiness(valid, values)? {
             return Ok(EvalControl::None);
         }
 
-        let value = eval_method_call_result(iterator, "current", Vec::new(), context, values)?;
-        let key = if key_name.is_some() {
-            Some(eval_method_call_result(
-                iterator,
-                "key",
-                Vec::new(),
-                context,
-                values,
-            )?)
-        } else {
-            None
-        };
-        if let Some((key_name, key)) = key_name.zip(key) {
-            let replaced = set_scope_cell(
-                context,
-                scope,
-                key_name.to_string(),
-                key,
-                ScopeCellOwnership::Owned,
-                values,
-            )?;
-            crate::interpreter::scope_cells::retire_replaced_scope_cells(
-                replaced, context, values,
-            )?;
-        }
-        let replaced = set_scope_cell(
-            context,
-            scope,
-            value_name.to_string(),
-            value,
-            ScopeCellOwnership::Owned,
-            values,
-        )?;
-        crate::interpreter::scope_cells::retire_replaced_scope_cells(
-            replaced, context, values,
-        )?;
+        bind_foreach_item(key_name, value_name, context, scope, values, |context, values, key, value| {
+            value.publish(eval_method_call_result(iterator, "current", Vec::new(), context, values)?);
+            if key_name.is_some() {
+                key.publish(eval_method_call_result(iterator, "key", Vec::new(), context, values)?);
+            }
+            Ok(())
+        })?;
 
         match execute_statements(body, context, scope, values)? {
             EvalControl::None | EvalControl::Continue => {
@@ -446,6 +380,42 @@ pub(super) fn execute_foreach_iterator_stmt(
             EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
     }
+}
+
+/// Acquires an iteration pair in source order and binds it before the body runs.
+fn bind_foreach_item<V: RuntimeValueOps>(
+    key_name: Option<&str>, value_name: &str,
+    context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope, values: &mut V,
+    acquire: impl FnOnce(
+        &mut ElephcEvalContext, &mut V, &RuntimeOwnerSlot, &RuntimeOwnerSlot,
+    ) -> Result<(), EvalStatus>,
+) -> Result<(), EvalStatus> {
+    use elephc_memoir::runtime_owners::release_staged_cells;
+
+    let key = RuntimeOwnerSlot::empty();
+    let value = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&(&key, &value), || {
+        let operation = (|| {
+            acquire(context, values, &key, &value)?;
+            if let Some(key_name) = key_name {
+                let replaced = set_scope_cell(
+                    context, scope, key_name, key.take(), ScopeCellOwnership::Owned, values,
+                )?;
+                crate::interpreter::scope_cells::retire_replaced_scope_cells(
+                    replaced, context, values,
+                )?;
+            } else if let Some(key) = key.take_optional() {
+                values.release(key)?;
+            }
+            let replaced = set_scope_cell(
+                context, scope, value_name, value.take(), ScopeCellOwnership::Owned, values,
+            )?;
+            crate::interpreter::scope_cells::retire_replaced_scope_cells(replaced, context, values)
+        })();
+        release_staged_cells(operation, [&key, &value].into_iter().map(RuntimeOwnerSlot::take), |cell| {
+            eval_release_value(context, values, cell)
+        })
+    })
 }
 
 /// Shares iterator-interface detection between foreach and iterator builtins.

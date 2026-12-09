@@ -495,9 +495,7 @@ pub fn execute_context_member_exists(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let result = eval_member_exists_result(name, &[target, member], context, values)?;
-    let exists = values.truthy(result)?;
-    values.release(result)?;
-    Ok(exists)
+    super::operands::consume_eval_truthiness(result, values)
 }
 
 /// Returns the row or its pending PHP exception to the native invocation.

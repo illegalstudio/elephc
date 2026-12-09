@@ -99,18 +99,13 @@ pub(crate) unsafe fn write_outcome(outcome: EvalOutcome, out: *mut ElephcEvalRes
 /// Transfers an outcome or drains the discarded owner and subsequent cleanup throws.
 unsafe fn publish_outcome(
     outcome: EvalOutcome, out: *mut ElephcEvalResult,
-    mut retire: impl FnMut(RuntimeCellHandle) -> Option<RuntimeCellHandle>,
+    retire: impl FnMut(RuntimeCellHandle) -> Option<RuntimeCellHandle>,
 ) -> EvalStatus {
     let (owner, kind, status) = match outcome {
         EvalOutcome::Value(owner) => (owner, EvalResultOwner::Value, EvalStatus::Ok),
         EvalOutcome::Throwable(owner) => (owner, EvalResultOwner::Throwable, EvalStatus::UncaughtThrowable),
     };
-    if let Err(mut owner) = unsafe { ElephcEvalResult::publish_owned(out, kind, owner) } {
-        // With no consumer for the result, also retire any throwable raised by its cleanup.
-        while let Some(thrown) = retire(owner) {
-            owner = thrown;
-        }
-    }
+    unsafe { ElephcEvalResult::publish_owned_or_retire(out, kind, owner, retire); }
     status
 }
 

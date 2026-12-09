@@ -5169,6 +5169,34 @@ foreach (new EvalAotForeachAggregate() as $item) {
     );
 }
 
+/// A fresh current value is retired when a reentrant Iterator key callback throws.
+#[test]
+fn test_eval_iterator_key_throw_retires_current_value() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class MemoirThrowingKeyIterator implements Iterator {
+    public function rewind(): void {}
+    public function valid(): bool { return true; }
+    public function current(): mixed { echo "current|"; return str_repeat("m", 80); }
+    public function key(): mixed { gc_collect_cycles(); throw new RuntimeException("key"); }
+    public function next(): void {}
+}
+$iter = new MemoirThrowingKeyIterator();
+$source = $argc > 0 ? '
+    try {
+        foreach ($iter as $key => $value) { echo "body|"; break; }
+    } catch (RuntimeException $error) { echo $error->getMessage(), "|"; }
+    unset($iter);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "current|key|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies value-only foreach loops inside eval iterate associative array values.
 #[test]
 fn test_eval_foreach_iterates_assoc_values() {

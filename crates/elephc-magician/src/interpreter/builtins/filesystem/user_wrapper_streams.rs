@@ -13,7 +13,7 @@
 
 use super::super::super::*;
 use super::super::collection_builder::with_collection_cells;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
 
 /// Separates wrapper selection from the public allocation of a resource cell.
 pub(super) enum UserWrapperOpen {
@@ -96,14 +96,11 @@ pub(super) fn eval_open_user_wrapper_stream(
     )?);
     with_runtime_owners(&object, || {
         let opened = (|| {
-            let args = eval_user_wrapper_stream_open_args(filename, mode, values)?;
-            let result = eval_dynamic_method_with_owned_values(
-                &declaring_class, class.name(), &stream_open, object.borrowed(), args, context, values,
+            let result = eval_dynamic_method_with_staged_values(
+                &declaring_class, class.name(), &stream_open, object.borrowed(), context, values,
+                |values, owners| eval_user_wrapper_stream_open_args(filename, mode, values, owners),
             )?;
-            with_collection_cells(values, |values, owners| {
-                let result = owners.stage(result);
-                values.truthy(result.borrowed())
-            })
+            consume_eval_truthiness(result, values)
         })();
         if matches!(opened, Ok(true)) {
             let id = context.stream_resources_mut().open_user_wrapper_stream(
@@ -294,20 +291,16 @@ pub(in crate::interpreter) fn eval_user_wrapper_url_stat_result(
     else {
         return values.bool_value(false).map(Some);
     };
-    let mut scope = ElephcEvalScope::new();
-    let object = eval_dynamic_class_new_object(&class, Vec::new(), context, &mut scope, values)?;
-    let path = values.string(path)?;
-    let flags = values.int(flags)?;
-    let result = eval_dynamic_method_with_owned_values(
-        &declaring_class,
-        class.name(),
-        &url_stat,
-        object,
-        positional_args(vec![path, flags]),
-        context,
-        values,
-    );
-    let result = finish_synthesized_method_arguments(result, vec![object], context, values)?;
+    let result = with_temporary_user_wrapper(&class, context, values, |object, context, values| {
+        eval_dynamic_method_with_staged_values(
+            &declaring_class, class.name(), &url_stat, object, context, values,
+            |values, owners| {
+                let path = owners.stage(values.string(path)?);
+                let flags = owners.stage(values.int(flags)?);
+                Ok(positional_args(vec![path, flags]))
+            },
+        )
+    })?;
     Ok(Some(result))
 }
 
@@ -474,14 +467,13 @@ fn eval_user_wrapper_seek_bool(
         return Ok(false);
     };
     let result = with_wrapper_operation(context, id, |context| {
-        let args = with_collection_cells(values, |values, owners| {
-            let offset = owners.stage(values.int(offset)?);
-            let whence = owners.stage(values.int(whence)?);
-            let _ = owners.take_all().transfer();
-            Ok(positional_args(vec![offset, whence]))
-        })?;
-        eval_dynamic_method_with_owned_values(
-            &declaring_class, &info.class_name, &stream_seek, info.object, args, context, values,
+        eval_dynamic_method_with_staged_values(
+            &declaring_class, &info.class_name, &stream_seek, info.object, context, values,
+            |values, owners| {
+                let offset = owners.stage(values.int(offset)?);
+                let whence = owners.stage(values.int(whence)?);
+                Ok(positional_args(vec![offset, whence]))
+            },
         )
     })?;
     let ok = with_collection_cells(values, |values, owners| {
@@ -499,16 +491,12 @@ fn eval_user_wrapper_stream_open_args(
     filename: &str,
     mode: &str,
     values: &mut impl RuntimeValueOps,
+    owners: &StagedRuntimeOwners,
 ) -> Result<Vec<EvaluatedCallArg>, EvalStatus> {
-    let (path, mode, options, opened_path) = with_collection_cells(values, |values, owners| {
-        let path = owners.stage(values.string(filename)?);
-        let mode = owners.stage(values.string(mode)?);
-        let options = owners.stage(values.int(0)?);
-        let opened_path = owners.stage(values.null()?);
-        // The method argument list takes the staged leases.
-        let _ = owners.take_all().transfer();
-        Ok((path, mode, options, opened_path))
-    })?;
+    let path = owners.stage(values.string(filename)?);
+    let mode = owners.stage(values.string(mode)?);
+    let options = owners.stage(values.int(0)?);
+    let opened_path = owners.stage(values.null()?);
     Ok(vec![
         EvaluatedCallArg {
             evaluation_owner: None,
@@ -535,6 +523,22 @@ fn eval_user_wrapper_stream_open_args(
             ref_target: Some(EvalReferenceTarget::Cell { cell: opened_path }),
         },
     ])
+}
+
+/// Keeps a throwaway wrapper instance live through its callback and retires it before transferring the result.
+pub(super) fn with_temporary_user_wrapper<V: RuntimeValueOps>(
+    class: &EvalClass, context: &mut ElephcEvalContext, values: &mut V,
+    invoke: impl FnOnce(
+        RuntimeCellHandle, &mut ElephcEvalContext, &mut V,
+    ) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = RuntimeOwnerSlot::new(eval_dynamic_class_new_object(
+        class, Vec::new(), context, &mut ElephcEvalScope::new(), values,
+    )?);
+    with_runtime_owners(&object, || {
+        let result = invoke(object.borrowed(), context, values);
+        finish_synthesized_method_arguments(result, [object.take()], context, values)
+    })
 }
 
 /// Returns a callable eval-declared wrapper method.
