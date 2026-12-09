@@ -4029,3 +4029,142 @@ fn test_error_strict_types_rejects_union_scalar_binding() {
         "`declare(strict_types=1)` is active in this file",
     );
 }
+
+/// A `static` local initialized on its null arm stays refused when the function can give it
+/// anything but that object: a re-entrant call between the guard and the read (`f(true)` here)
+/// would leave it `null`, and PHP reads a property of null. Only a static every write of which
+/// is `new` of one class is narrowed (elephc-vp4a).
+#[test]
+fn test_error_null_static_local_reset_elsewhere_keeps_refusal() {
+    for reset in [
+        "$c = null;",
+        "unset($c);",
+        "$c = makeNull();",
+        "$r = &$c; $r = null;",
+        "foreach ([null] as $c) {}",
+        "[$c] = [null];",
+    ] {
+        expect_error(
+            &format!(
+                "<?php
+class Conn {{ public int $n = 0; }}
+function makeNull() {{ return null; }}
+function f(bool $reset): int {{
+    static $c = null;
+    if ($c === null) {{ $c = new Conn(); }}
+    if ($reset) {{ {reset} return 0; }}
+    f(true);
+    return $c->n;
+}}
+echo f(false);
+"
+            ),
+            "Property access requires an object or typed pointer",
+        );
+    }
+}
+
+/// Guards that select the non-null arm must not join the exactly-null local: `$x !== null`,
+/// `isset($x)`, `!($x === null)` and `!is_null($x)` are all false when the local is exactly
+/// `null`, so the assignment inside never runs and the read after the `if` is a property access
+/// on null (elephc-vp4a).
+#[test]
+fn test_error_opposite_null_guards_do_not_narrow_initialization() {
+    for condition in ["$c !== null", "isset($c)", "!($c === null)", "!is_null($c)"] {
+        expect_error(
+            &format!(
+                "<?php
+class Conn {{ public int $n = 0; }}
+function f(): int {{
+    $c = null;
+    if ({condition}) {{ $c = new Conn(); }}
+    return $c->n;
+}}
+echo f();
+"
+            ),
+            "Property access requires an object or typed pointer",
+        );
+    }
+}
+
+/// The integer twin of the static object case: a static local can be reset to `null` by a
+/// re-entrant call, so the exactly-null join requires a stable binding for integers and must
+/// not keep `Int` after the guard (elephc-vp4a).
+#[test]
+fn test_error_null_static_int_local_reset_elsewhere_keeps_refusal() {
+    expect_error(
+        "<?php
+function f(bool $reset): int {
+    static $n = null;
+    if ($n === null) { $n = 40; }
+    if ($reset) { $n = null; return 0; }
+    f(true);
+    return $n;
+}
+echo f(false);
+",
+        "Function 'f' return type expects int, got null",
+    );
+}
+
+/// The exactly-null join is single-clause only: an earlier `elseif` arm can fall through with
+/// the local still null, so a later `elseif ($c === null)` must not collapse the join (elephc-vp4a).
+#[test]
+fn test_error_null_initialization_inside_elseif_chain_keeps_refusal() {
+    expect_error(
+        "<?php
+class Conn { public int $n = 0; }
+function f(bool $first): int {
+    $c = null;
+    if ($first) { } elseif ($c === null) { $c = new Conn(); }
+    return $c->n;
+}
+echo f(true);
+",
+        "Property access requires an object or typed pointer",
+    );
+}
+
+/// The opposite guards are false for a `static` local that is exactly null too, so the static
+/// class proof must not resurrect the then-branch type (elephc-vp4a).
+#[test]
+fn test_error_opposite_null_guards_do_not_narrow_static_initialization() {
+    for condition in ["$c !== null", "isset($c)", "!($c === null)", "!is_null($c)"] {
+        expect_error(
+            &format!(
+                "<?php
+class Conn {{ public int $n = 0; }}
+function f(): int {{
+    static $c = null;
+    if ({condition}) {{ $c = new Conn(); }}
+    return $c->n;
+}}
+echo f();
+"
+            ),
+            "Property access requires an object or typed pointer",
+        );
+    }
+}
+
+/// A static written by two different classes cannot keep either class: a re-entrant call can
+/// install the other one, so the exactly-null join must not narrow (elephc-vp4a).
+#[test]
+fn test_error_null_static_local_written_with_two_classes_keeps_refusal() {
+    expect_error(
+        "<?php
+class First { public int $a = 1; }
+class Second { public int $b = 2; }
+function f(bool $reset): int {
+    static $c = null;
+    if ($c === null) { $c = new First(); }
+    if ($reset) { $c = new Second(); return 0; }
+    f(true);
+    return $c->a;
+}
+echo f(false);
+",
+        "Undefined property: Second::a",
+    );
+}

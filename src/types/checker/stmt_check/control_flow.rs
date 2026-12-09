@@ -635,6 +635,10 @@ impl Checker {
                 let mut then_exit_ty: Option<PhpType> = None;
                 // The union a joined local keeps as storage while its read view narrows.
                 let mut join_storage: Option<PhpType> = None;
+                // Set when the joined local's other branch cannot add a type of its own to the
+                // join: a plain local's other branch cannot happen, while a static's later-call
+                // branch keeps the same class.
+                let mut else_adds_no_type = false;
                 let single_clause = clauses.len() == 1;
                 // An `elseif` chain without `else` joins its union-typed locals over the clause
                 // exits and the guards' complement, which is what its fall-through holds.
@@ -707,14 +711,36 @@ impl Checker {
                                 && self.local_flow_read_is_stable(&guard.var)
                                 && branch_exit.is_some_and(|ty| !self.type_contains_values(ty, original)
                                     && self.merged_assignment_type(original, ty).as_ref() == Some(original)));
-                        if (Self::narrowed_place_key_is_property(&guard.var) || nullable_initialized_local
-                            || union_storage.is_some())
+                        // `$x = null; if ($x === null) { $x = new S(); }`: the local is exactly
+                        // `null` before the test, so the test holds and the branch initializes
+                        // it. The union form above is the same idiom over `?S`; here the
+                        // complement is empty rather than `S`, and the `else` path is dead.
+                        // Only a guard that selects its null arm qualifies: `!== null` and
+                        // `isset` are false for an exactly-null local, so the assignment inside
+                        // never runs and the fact must not escape the `if`.
+                        // A `static` local's `else` path does run — a later call finds it set —
+                        // but with an `S` when every write the function makes to it is `new S`.
+                        let exact_null_initialized_local = self.null_guard_then_is_null(cond, &guard.var)
+                            && !Self::narrowed_place_key_is_property(&guard.var)
+                            && guard.then_ty == PhpType::Void
+                            && saved.iter().any(|(name, original)| name == &guard.var
+                                && matches!(original, Some(PhpType::Void)))
+                            && branch_exit.is_some_and(|ty|
+                                (*ty == PhpType::Int && self.local_flow_read_is_stable(&guard.var))
+                                    || (matches!(ty, PhpType::Object(_))
+                                        && (self.local_flow_read_is_stable(&guard.var)
+                                            || self.static_local_keeps_class(&guard.var, ty))));
+                        if (Self::narrowed_place_key_is_property(&guard.var)
+                            || nullable_initialized_local
+                            || union_storage.is_some()
+                            || exact_null_initialized_local)
                             && !self.body_cannot_fall_through(body)
                             && branch_exit.is_some_and(|ty| *ty != guard.then_ty)
                         {
                             join_key = Some(guard.var.clone());
                             then_exit_ty = branch_exit.cloned();
                             join_storage = union_storage;
+                            else_adds_no_type = exact_null_initialized_local;
                         }
                     }
                     if !self.body_cannot_fall_through(body) {
@@ -773,7 +799,7 @@ impl Checker {
                 self.callable_array_targets = joined_targets;
                 self.callable_array_target_versions = joined_target_versions;
                 if let Some(key) = &join_key {
-                    if else_falls_through {
+                    if else_falls_through && !else_adds_no_type {
                         else_exit_ty = Some(env.get(key).cloned());
                     }
                 }

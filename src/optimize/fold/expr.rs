@@ -199,6 +199,32 @@ pub(in crate::optimize) fn fold_enum_case(case: EnumCaseDecl) -> EnumCaseDecl {
     }
 }
 
+/// Folds `is_null`/`isset` over a side-effect-free scalar literal.
+///
+/// `is_null(null)` is true and `is_null(<other scalar>)` is false; `isset(null)` is false and
+/// `isset(<other scalar>)` is true. Only scalar literals fold: an array or object literal can
+/// contain a call, so evaluating it is not side-effect free.
+fn fold_null_predicate_call(name: &str, args: &[Expr]) -> Option<bool> {
+    if args.len() != 1 {
+        return None;
+    }
+    let is_null = matches!(args[0].kind, ExprKind::Null);
+    let scalar = matches!(
+        args[0].kind,
+        ExprKind::BoolLiteral(_)
+            | ExprKind::IntLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::StringLiteral(_)
+    );
+    match crate::names::php_symbol_key(name.trim_start_matches('\\')).as_str() {
+        "is_null" if is_null => Some(true),
+        "is_null" if scalar => Some(false),
+        "isset" if is_null => Some(false),
+        "isset" if scalar => Some(true),
+        _ => None,
+    }
+}
+
 /// Recursively folds constant expressions in an AST expression.
 ///
 /// Dispatches each `ExprKind` variant to the appropriate helper under `ops`,
@@ -308,6 +334,9 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
         ExprKind::PostDecrement(name) => ExprKind::PostDecrement(name),
         ExprKind::FunctionCall { name, args } => {
             let args = args.into_iter().map(fold_expr).collect::<Vec<_>>();
+            if let Some(value) = fold_null_predicate_call(name.as_str(), &args) {
+                return Expr::new(ExprKind::BoolLiteral(value), span);
+            }
             // `array_values(array_intersect($assoc, ...))` only needs the intersection's
             // VALUES. Feeding each operand's values to the intersection lets it use the
             // indexed Mixed/string path; the outer call still renumbers the sparse result

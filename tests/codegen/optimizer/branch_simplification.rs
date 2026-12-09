@@ -109,3 +109,35 @@ fn test_branch_simplification_neutralizes_unreachable_blocks() {
         optimized_main
     );
 }
+
+/// A null guard on an exactly-null local has one reachable arm. The AST fold removes it for a
+/// literal initializer, and the EIR lowering proves it from the local's `Void` type for a value
+/// returned by a function; either way the dead arm never reaches codegen, even without `--ir-opt`.
+#[test]
+fn test_null_guard_on_exactly_null_local_has_no_dead_branch() {
+    for (label, source) in [
+        (
+            "literal is_null",
+            "<?php class C { public int $n = 1; } function f(): int { $c = null; if (is_null($c)) { $c = new C(); } return $c->n; } echo f();",
+        ),
+        (
+            "literal !isset",
+            "<?php class C { public int $n = 1; } function f(): int { $c = null; if (!isset($c)) { $c = new C(); } return $c->n; } echo f();",
+        ),
+        (
+            "returned null",
+            "<?php class C { public int $n = 1; } function nullValue(): null { return null; } function f(): int { $c = nullValue(); if (is_null($c)) { $c = new C(); } return $c->n; } echo f();",
+        ),
+    ] {
+        let ir = emit_ir(source, false);
+        let f = function_ir(&ir, "f()");
+        assert!(
+            !f.contains("cond_br"),
+            "{label}: the null guard must be pruned without --ir-opt:\n{f}"
+        );
+        assert!(
+            !f.contains("if.else"),
+            "{label}: the dead arm must not be lowered:\n{f}"
+        );
+    }
+}
