@@ -92,7 +92,11 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
         result_stored = true;
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
-        emit_reflection_owner_object(ctx, class_name, &metadata)?;
+        let result = inst
+            .result
+            .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
+        emit_reflection_owner_object_saved(ctx, class_name, &metadata, result)?;
+        result_stored = true;
     }
     let result = inst
         .result

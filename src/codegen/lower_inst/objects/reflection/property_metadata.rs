@@ -97,6 +97,7 @@ pub(super) fn reflection_property_metadata(
                 is_closure: false,
                 extension: None,
                 zend_extension: None,
+                extension_name: None,
                 is_instantiable: false,
                 is_cloneable: false,
                 is_iterable: false,

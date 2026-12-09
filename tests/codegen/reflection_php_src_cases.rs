@@ -560,7 +560,6 @@ echo $m;
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_011() {
     let out = run_case(r#"<?php
 $ext = new ReflectionExtension("reflection");
@@ -656,7 +655,6 @@ var_dump(Reflection::getModifierNames(ReflectionMethod::IS_FINAL | ReflectionMet
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_019() {
     let out = run_case(r#"<?php
 $f = new ReflectionFunction("sleep");
@@ -5674,7 +5672,6 @@ dumpFuncInfo('extract');
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getextension() {
     let out = run_case(r#"<?php
 function foo () {}
@@ -5690,7 +5687,6 @@ var_dump($function->getExtension());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionfunction_getextensionname() {
     let out = run_case(r#"<?php
 function foo() {}

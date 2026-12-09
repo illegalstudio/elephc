@@ -341,6 +341,36 @@ pub(super) fn lower_reflection_function_invoke_call(
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
     let function_name = reflection_function_reflected_target(ctx, object_expr)?;
+    if method_key == "getextension" {
+        let extension = elephc_builtin_contract::lookup(function_name.trim_start_matches('\\'))
+            .map(|contract| contract.module.php_name());
+        if matches!(extension, Some("standard" | "reflection" | "ctype")) {
+            let new_extension = Expr::new(
+                ExprKind::NewObject {
+                    class_name: Name::unqualified("ReflectionExtension"),
+                    args: vec![Expr::new(
+                        ExprKind::StringLiteral(extension.unwrap_or_default().to_string()),
+                        expr.span,
+                    )],
+                },
+                expr.span,
+            );
+            return Some(lower_expr(ctx, &new_extension));
+        }
+        return Some(lower_null(ctx, expr));
+    }
+    if method_key == "getextensionname" {
+        if let Some(contract) = elephc_builtin_contract::lookup(function_name.trim_start_matches('\\')) {
+            let extension = match contract.module.php_name() {
+                "core" => "Core",
+                "reflection" => "Reflection",
+                "spl" => "SPL",
+                other => other,
+            };
+            return Some(lower_string_literal(ctx, extension, expr));
+        }
+        return Some(lower_bool_literal(ctx, false, expr));
+    }
     let Some(forwarded_args) = (match method_key.as_str() {
         "invoke" => Some(reflection_function_invoke_args(args)),
         "invokeargs" => reflection_function_invoke_args_array(ctx, args),

@@ -98,6 +98,7 @@ pub(super) fn reflection_function_metadata_for_name(
     metadata.is_deprecated = signature.deprecation.is_some();
     metadata.is_generator = function.flags.is_generator;
     metadata.returns_reference = signature.by_ref_return;
+    metadata.extension_name = reflection_builtin_extension_name(metadata.reflected_name.as_deref().unwrap_or_default());
     metadata.doc_comment = ctx
         .module
         .doc_comments
@@ -341,11 +342,24 @@ pub(super) fn reflection_builtin_function_metadata(
     metadata.required_parameter_count = required_parameter_count;
     metadata.type_metadata = type_metadata;
     metadata.is_deprecated = is_deprecated;
+    metadata.extension_name = reflection_builtin_extension_name(function_name);
     Ok(metadata)
 }
 
 pub(super) fn reflection_only_internal_function_names() -> &'static [&'static str] {
     &["extract"]
+}
+
+/// Returns the PHP extension display name backing an internal function or method.
+pub(super) fn reflection_builtin_extension_name(function_name: &str) -> Option<String> {
+    elephc_builtin_contract::lookup(function_name.trim_start_matches('\\')).map(|contract| {
+        match contract.module.php_name() {
+            "core" => "Core".to_string(),
+            "reflection" => "Reflection".to_string(),
+            "spl" => "SPL".to_string(),
+            other => other.to_string(),
+        }
+    })
 }
 
 /// Returns the canonical callable-builtin name and signature for ReflectionFunction.
@@ -551,6 +565,7 @@ pub(super) fn reflection_method_owner_metadata(
         is_closure: false,
         extension: None,
         zend_extension: None,
+        extension_name: None,
         is_instantiable: false,
         is_cloneable: false,
         is_iterable: false,

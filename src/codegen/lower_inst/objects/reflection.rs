@@ -169,6 +169,8 @@ struct ReflectionOwnerMetadata {
     extension: Option<ReflectionExtensionMetadata>,
     /// Compile-time metadata for `ReflectionZendExtension`.
     zend_extension: Option<ReflectionZendExtensionMetadata>,
+    /// PHP extension name backing an internal function or method.
+    extension_name: Option<String>,
 }
 
 /// Compile-time metadata behind one `ReflectionZendExtension` object.

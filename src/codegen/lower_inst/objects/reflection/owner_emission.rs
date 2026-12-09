@@ -92,6 +92,43 @@ pub(super) fn emit_reflection_owner_object(
     emitted
 }
 
+/// Allocates and populates a reflector, saving its pointer in the EIR result slot first.
+///
+/// Nested reflector construction (for example a parameter's declaring function) can leave the
+/// machine result register pointing at the nested object. Saving the freshly allocated owner in
+/// its EIR slot before populating metadata and reloading it afterwards keeps the caller's object.
+pub(super) fn emit_reflection_owner_object_saved(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    metadata: &ReflectionOwnerMetadata,
+    result: ValueId,
+) -> Result<()> {
+    let (class_id, property_count, uninitialized_marker_offsets) = {
+        let class_info = ctx
+            .module
+            .class_infos
+            .get(class_name)
+            .ok_or_else(|| CodegenIrError::unsupported(format!("unknown class {}", class_name)))?;
+        (
+            class_info.class_id,
+            class_info.properties.len(),
+            super::super::uninitialized_property_marker_offsets(class_info),
+        )
+    };
+    super::super::emit_object_allocation(
+        ctx,
+        class_id,
+        property_count,
+        false,
+        &uninitialized_marker_offsets,
+        &[],
+    )?;
+    ctx.store_result_value(result)?;
+    let emitted = emit_reflection_owner_metadata(ctx, class_name, metadata);
+    ctx.load_value_to_result(result)?;
+    emitted
+}
+
 /// Returns php's file/line/doc-comment metadata for one reflected declaration.
 ///
 /// Internal declarations carry no physical span, so their getters keep the empty/zero
@@ -704,6 +741,14 @@ pub(super) fn emit_reflection_owner_metadata(
             "__returns_reference",
             metadata.returns_reference,
         )?;
+        if let Some(extension_name) = metadata.extension_name.as_deref() {
+            emit_reflection_owner_string_property_by_name(
+                ctx,
+                class_name,
+                "__extension_name",
+                extension_name,
+            )?;
+        }
     }
     if matches!(
         owner_class_name.as_str(),
