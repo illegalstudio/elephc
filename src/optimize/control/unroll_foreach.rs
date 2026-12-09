@@ -744,6 +744,20 @@ fn expr_consumes_loop_variable(expr: &Expr, names: &[&str]) -> bool {
                     .is_some_and(|value| expr_consumes_loop_variable(value, names))
         }
         ExprKind::IncludeValue { path, .. } => expr_consumes_loop_variable(path, names),
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+            expr_consumes_loop_variable(receiver, names)
+        }
+        ExprKind::ArrayReference(inner) => {
+            lvalue_rooted_at_loop_variable(inner, names)
+                || expr_consumes_loop_variable(inner, names)
+        }
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            expr_consumes_loop_variable(property, names)
+                || matches!(
+                    receiver,
+                    crate::parser::ast::StaticReceiver::Dynamic(class) if expr_consumes_loop_variable(class, names)
+                )
+        }
     }
 }
 

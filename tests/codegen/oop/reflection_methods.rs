@@ -300,6 +300,161 @@ echo (new ReflectionMethod(ReflectInvokeInferredTarget::class, "join"))->invoke(
     assert_eq!(out, "AB");
 }
 
+/// Verifies reflected method names keep the case they were declared with.
+///
+/// Method tables are keyed case-insensitively, so a lookup by any spelling still finds the
+/// method, but `php -n` reports the declared spelling from every name-returning entry point:
+/// `getMethods()`, `getMethod()->getName()` and `ReflectionMethod::getName()` alike.
+#[test]
+fn test_reflection_method_names_keep_declared_case() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectCasePreservedTarget {
+    public function CamelCaseOne(): string { return "one"; }
+    public static function StaticTwo(): string { return "two"; }
+    public function lower(): string { return "l"; }
+}
+
+$class = new ReflectionClass(ReflectCasePreservedTarget::class);
+$names = [];
+foreach ($class->getMethods() as $method) {
+    $names[] = $method->getName();
+}
+sort($names);
+echo implode(",", $names) . ":";
+echo $class->getMethod("camelcaseone")->getName() . ":";
+echo $class->getMethod("CamelCaseOne")->getName() . ":";
+echo $class->getMethod("statictwo")->getName() . ":";
+echo (new ReflectionMethod(ReflectCasePreservedTarget::class, "camelcaseone"))->getName() . ":";
+echo (new ReflectionMethod(ReflectCasePreservedTarget::class, "CamelCaseOne"))->getName() . ":";
+echo $class->hasMethod("CAMELCASEONE") ? "H" : "h";
+"#,
+    );
+    assert_eq!(
+        out,
+        "CamelCaseOne,StaticTwo,lower:CamelCaseOne:CamelCaseOne:StaticTwo:CamelCaseOne:CamelCaseOne:H"
+    );
+}
+
+/// Verifies an inherited method reports the case its declaring class wrote it with.
+#[test]
+fn test_reflection_inherited_method_name_keeps_declaring_case() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectCaseParent {
+    public function InheritedOne(): string { return "p"; }
+}
+class ReflectCaseChild extends ReflectCaseParent {
+    public function OwnTwo(): string { return "c"; }
+}
+
+$class = new ReflectionClass(ReflectCaseChild::class);
+$names = [];
+foreach ($class->getMethods() as $method) {
+    $names[] = $method->getName();
+}
+sort($names);
+echo implode(",", $names) . ":";
+echo $class->getMethod("inheritedone")->getName() . ":";
+echo (new ReflectionMethod(ReflectCaseChild::class, "inheritedone"))->getDeclaringClass()->getName();
+"#,
+    );
+    assert_eq!(out, "InheritedOne,OwnTwo:InheritedOne:ReflectCaseParent");
+}
+
+/// Verifies an interface's reflected method names keep their declared case.
+#[test]
+fn test_reflection_interface_method_names_keep_declared_case() {
+    let out = compile_and_run(
+        r#"<?php
+interface ReflectCaseContract {
+    public function DoTheThing(): string;
+}
+
+$names = [];
+foreach ((new ReflectionClass(ReflectCaseContract::class))->getMethods() as $method) {
+    $names[] = $method->getName();
+}
+echo implode(",", $names) . ":";
+echo (new ReflectionClass(ReflectCaseContract::class))->getMethod("dothething")->getName();
+"#,
+    );
+    assert_eq!(out, "DoTheThing:DoTheThing");
+}
+
+/// Verifies a method a class gained from a trait keeps the trait's declared case.
+#[test]
+fn test_reflection_trait_method_names_keep_declared_case() {
+    let out = compile_and_run(
+        r#"<?php
+trait ReflectCaseHelper {
+    public function HelpMe(): string { return "h"; }
+}
+class ReflectCaseHelperUser {
+    use ReflectCaseHelper;
+}
+
+$class = new ReflectionClass(ReflectCaseHelperUser::class);
+$names = [];
+foreach ($class->getMethods() as $method) {
+    $names[] = $method->getName();
+}
+sort($names);
+echo implode(",", $names) . ":";
+echo $class->getMethod("helpme")->getName() . ":";
+echo (new ReflectionMethod(ReflectCaseHelperUser::class, "HELPME"))->getName();
+"#,
+    );
+    assert_eq!(out, "HelpMe:HelpMe:HelpMe");
+}
+
+/// Verifies `hasMethod()` stays case-insensitive when the reflector reaches it as a union.
+///
+/// A receiver the checker cannot narrow to `ReflectionClass` — `ReflectionClass|false`, the shape
+/// `ContainerBuilder::getReflectionClass()` returns — is dispatched as a boxed `Mixed` value and
+/// therefore runs the synthesized method body instead of the eval bridge that a typed receiver
+/// reaches. That body compares against the private name index, whose two producers disagree on
+/// case: the compile-time materializer stores folded keys while the eval bridge stores the
+/// declared spelling. Folding only the argument answered `false` for every method not already
+/// written in lower case, so `php -n` said `true` and the binary said `false`.
+///
+/// `hasProperty()` sits beside it because PHP's property probe *is* case-sensitive: a fix that
+/// folded both probes would report `I` here instead of `i`, and a name nothing declares still
+/// answers `g`, so neither direction can be traded for the other.
+#[test]
+fn test_reflection_has_method_is_case_insensitive_through_a_union_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectMixedProbeBase {
+    public function InheritedMixedCase(): string { return "i"; }
+}
+class ReflectMixedProbeTarget extends ReflectMixedProbeBase {
+    public $CamelProp = 1;
+    public function CamelCaseOne(): string { return "one"; }
+    public static function StaticTwo(): string { return "two"; }
+    public function lower(): string { return "l"; }
+}
+
+function reflect_mixed_probe(string $class, bool $miss): ReflectionClass|false {
+    return $miss ? false : new ReflectionClass($class);
+}
+
+$r = reflect_mixed_probe(ReflectMixedProbeTarget::class, false);
+echo $r->hasMethod("CamelCaseOne") ? "A" : "a";
+echo $r->hasMethod("camelcaseone") ? "B" : "b";
+echo $r->hasMethod("CAMELCASEONE") ? "C" : "c";
+echo $r->hasMethod("StaticTwo") ? "D" : "d";
+echo $r->hasMethod("InheritedMixedCase") ? "E" : "e";
+echo $r->hasMethod("lower") ? "F" : "f";
+echo $r->hasMethod("NotDeclared") ? "G" : "g";
+echo ":";
+echo $r->hasProperty("CamelProp") ? "H" : "h";
+echo $r->hasProperty("camelprop") ? "I" : "i";
+"#,
+    );
+    assert_eq!(out, "ABCDEFg:Hi");
+}
+
 
 /// Regression for #571: reflected method names are the DECLARED spelling, not the lookup text.
 ///
@@ -412,6 +567,135 @@ echo (new ReflectionMethod("ReflectCasingEvalDeclared", "evalmatch"))->getName()
 "#,
     );
     assert_eq!(out, "Match|Match|Match,StaticOne|Match,StaticOne|EvalMatch");
+}
+
+/// A private method declared on an ancestor, reflected through that ancestor and invoked on a
+/// descendant receiver, runs the ancestor's body: php binds a reflected method by its declaring
+/// class. The lowering used to resolve `secret` on the receiver's own class and refused the
+/// program ("method call to unknown method AppK::secret").
+///
+/// Expected output is php 8.5's for the same fixture.
+#[test]
+fn test_reflection_method_invoke_private_ancestor_method_on_descendant_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class K {
+    private int $n = 5;
+    protected function build(): string { return "built" . $this->n; }
+    private function secret(int $x): int { return $x + $this->n; }
+}
+class AppK extends K {}
+$k = new AppK();
+$m = new \ReflectionMethod($k, 'build');
+echo $m->invoke($k), "\n";
+$s = new \ReflectionMethod(K::class, 'secret');
+echo $s->invoke($k, 2), "\n";
+echo $s->invokeArgs($k, [3]), "\n";
+$own = new K();
+echo $s->invoke($own, 10), "\n";
+"#,
+    );
+    assert_eq!(out, "built5\n7\n8\n15\n");
+}
+
+/// A protected method that comes from a trait used by an abstract parent, reflected from a
+/// receiver typed as an interface or as `mixed` and invoked on that same receiver, keeps its
+/// receiver (the shape of a console command reflecting a kernel's `buildContainer()`).
+///
+/// Expected output is php 8.5's for the same fixture.
+#[test]
+fn test_reflection_method_invoke_trait_method_on_interface_and_mixed_receivers() {
+    let out = compile_and_run(
+        r#"<?php
+interface KernelInterface { public function boot(): void; }
+trait MicroKernelTrait {
+    protected function buildContainer(): string { return "container:" . $this->name; }
+    protected function withArg(int $a): string { return "arg" . $a . ":" . $this->name; }
+    public function boot(): void {}
+}
+abstract class BaseKernel implements KernelInterface {
+    use MicroKernelTrait;
+    protected string $name = "base";
+}
+class AppKernel extends BaseKernel {}
+class Holder {
+    public function __construct(private KernelInterface $k) {}
+    public function getKernel(): KernelInterface { return $this->k; }
+}
+function untyped(): mixed { return new AppKernel(); }
+$kernel = clone (new Holder(new AppKernel()))->getKernel();
+$kernel->boot();
+$method = new \ReflectionMethod($kernel, 'buildContainer');
+echo $method->invoke($kernel), "\n";
+echo $method->invokeArgs($kernel, []), "\n";
+$with = new \ReflectionMethod($kernel, 'withArg');
+echo $with->invoke($kernel, 4), "\n";
+$loose = untyped();
+$m2 = new ReflectionMethod($loose, 'buildContainer');
+echo $m2->invoke($loose), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "container:base\ncontainer:base\narg4:base\ncontainer:base\n"
+    );
+}
+
+/// `ReflectionMethod::invoke()` runs the REFLECTED class's method, not the receiver's override:
+/// `(new ReflectionMethod(P::class, 'get'))->invoke(new C())` is `P::get`. The call was a virtual
+/// `MethodCall`, so `C::get` ran. Verified against php 8.5.
+#[test]
+fn test_reflection_method_invoke_runs_the_reflected_class_not_the_override() {
+    let out = compile_and_run(
+        r#"<?php
+class P { public function get(string $n): string { return "P:$n"; } }
+class C extends P { public function get(string $n): string { return "C:$n"; } }
+class D extends C {}
+$m = new \ReflectionMethod(P::class, 'get');
+echo $m->invoke(new C(), 'r'), "\n";
+echo $m->invoke(new D(), 'd'), "\n";
+echo $m->invoke(new P(), 'p'), "\n";
+echo $m->invokeArgs(new C(), ['q']), "\n";
+$c = new \ReflectionMethod(C::class, 'get');
+echo $c->invoke(new D(), 's'), "\n";
+echo (new C())->get('v'), "\n";
+"#,
+    );
+    assert_eq!(out, "P:r\nP:d\nP:p\nP:q\nC:s\nC:v\n");
+}
+
+/// `ReflectionMethod::getClosure()` and `invoke()` reach a PRIVATE method by design (php ignores
+/// visibility for reflection since 8.1). Built from `$this` inside a trait -- Symfony's
+/// `MicroKernelTrait::loadRoutes()` calling the kernel's private `configureRoutes()` -- the target
+/// is not tracked at compile time and the synthetic body calls through `call_user_func_array()`
+/// with `ReflectionMethod` as lexical scope; the per-scope callable table left the private method
+/// unreachable from there and every console command that builds the router failed.
+#[test]
+fn test_reflection_method_closure_reaches_a_private_method_from_a_trait() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+trait MicroKernel {
+    public function loadRoutes(): string {
+        $configureRoutes = new \ReflectionMethod($this, 'configureRoutes');
+        return $configureRoutes->getClosure($this)('routes');
+    }
+    public function loadViaInvoke(): string {
+        return (new \ReflectionMethod($this, 'configureRoutes'))->invoke($this, 'invoke');
+    }
+}
+class Kernel {
+    use MicroKernel;
+    private function configureRoutes(string $what): string { return "configured $what"; }
+}
+$k = new Kernel();
+echo $k->loadRoutes(), "|", $k->loadViaInvoke(), "|";
+$name = $argc > 5 ? 'x' : 'configureRoutes';
+echo (new ReflectionMethod($k, $name))->getClosure($k)('dynamic');
+if ($argc > 5) { eval('echo 1;'); }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "configured routes|configured invoke|configured dynamic");
 }
 
 /// `getDeclaringClass()` / `getParentClass()` return complete reflectors, like php: their
@@ -528,4 +812,454 @@ heapProbe();
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "fresh:1:HeapBase:HeapBase:HeapBase:7|".repeat(3));
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Every reflector is uncloneable: `clone` throws `Error` naming the runtime class, a user
+/// subclass included, never a visibility error. Expected output is php 8.5's.
+#[test]
+fn test_reflection_objects_are_uncloneable() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public int $p = 1; public function f() {} const C = 1; }
+class MyM extends ReflectionMethod {}
+foreach ([new ReflectionMethod('A', 'f'), new ReflectionClass('A'), new ReflectionProperty('A', 'p'),
+          new ReflectionClassConstant('A', 'C'), new ReflectionFunction('strlen'), new MyM('A', 'f')] as $r) {
+    try { $c = clone $r; echo get_class($r), " cloned\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Trying to clone an uncloneable object of class ReflectionMethod\n\
+         Trying to clone an uncloneable object of class ReflectionClass\n\
+         Trying to clone an uncloneable object of class ReflectionProperty\n\
+         Trying to clone an uncloneable object of class ReflectionClassConstant\n\
+         Trying to clone an uncloneable object of class ReflectionFunction\n\
+         Trying to clone an uncloneable object of class MyM\n"
+    );
+}
+
+/// php 8.4 deprecates the one-argument `new ReflectionMethod('Class::method')` in favour of
+/// `ReflectionMethod::createFromMethodName()`, which stays silent. Expected output is php 8.5's.
+#[test]
+fn test_reflection_method_one_argument_constructor_is_deprecated() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() {} }
+set_error_handler(function ($no, $str, $file, $line) { echo "[$no] $str @$line\n"; return true; });
+$m = new ReflectionMethod('A::f');
+echo $m->getName(), "\n";
+$n = new ReflectionMethod('A', 'f');
+$o = ReflectionMethod::createFromMethodName('A::f');
+echo $o->getName(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[8192] Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead @4\n\
+         f\nf\n"
+    );
+}
+
+/// A closure bound at run time to a scope resolves its callable array from that scope: a private
+/// method of the bound class is callable on a descendant receiver, an unbound one is refused.
+/// Expected output is php 8.5's.
+#[test]
+fn test_runtime_bound_closure_resolves_callable_arrays_from_its_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class K { private function secret(int $x): int { return $x + 1; } protected function prot(): string { return "p"; } public function pub(): string { return "u"; } }
+class AppK extends K {}
+$k = new AppK();
+$scope = $argc > 5 ? 'Z' : 'K';
+$f = Closure::bind(function ($n, $a) { return call_user_func_array([$this, $n], $a); }, $k, $scope);
+echo $f('secret', [2]), $f('prot', []), $f('pub', []), "\n";
+$h = function ($n, $a) { return call_user_func_array([$this, $n], $a); };
+try { echo Closure::bind($h, $k, null)('secret', [1]); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "3pu\nTypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, cannot access private method AppK::secret()\n"
+    );
+}
+
+/// An unusable `ReflectionMethod` target is php's run-time `ReflectionException`, not a compile
+/// refusal, in the one- and two-argument forms. Expected output is php 8.5's.
+#[test]
+fn test_reflection_method_unusable_targets_throw_at_run_time() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() {} }
+set_error_handler(function ($no, $str, $file, $line) { return true; });
+foreach (['nonsense', 'A::nope', 'Nope::f', 'A::'] as $n) {
+    try { new ReflectionMethod($n); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+try { new ReflectionMethod('nonsense'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { new ReflectionMethod('A::nope'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { new ReflectionMethod('A', 'nope'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { new ReflectionMethod('Nope', 'f'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "ReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name\n\
+         ReflectionException: Method A::nope() does not exist\n\
+         ReflectionException: Class \"Nope\" does not exist\n\
+         ReflectionException: Method A::() does not exist\n\
+         ReflectionException: ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name\n\
+         ReflectionException: Method A::nope() does not exist\n\
+         ReflectionException: Method A::nope() does not exist\n\
+         ReflectionException: Class \"Nope\" does not exist\n"
+    );
+}
+
+/// A one-argument `ReflectionMethod` whose reflected method is invoked inline still raises the
+/// deprecation. Expected output is php 8.5's.
+#[test]
+fn test_reflection_method_one_argument_invoke_keeps_the_deprecation() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function f() { return 7; } }
+set_error_handler(function ($no, $str, $file, $line) { echo "[$no] $str @$line\n"; return true; });
+echo (new ReflectionMethod('A::f'))->invoke(new A), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[8192] Calling ReflectionMethod::__construct() with 1 argument is deprecated, use ReflectionMethod::createFromMethodName() instead @4\n7\n"
+    );
+}
+
+/// `is_callable([$this, $name])` inside a closure bound at run time answers from the bound scope.
+/// Expected output is php 8.5's.
+#[test]
+fn test_runtime_bound_closure_is_callable_uses_its_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class K { private function secret() { return 1; } }
+class AppK extends K {}
+$scope = $argc > 5 ? 'Z' : 'K';
+$f = Closure::bind(function ($n) { return is_callable([$this, $n]); }, new AppK, $scope);
+var_dump($f('secret'), $f('nope'));
+$g = function ($n) { return is_callable([$this, $n]); };
+var_dump(Closure::bind($g, new AppK, null)('secret'));
+"#,
+    );
+    assert_eq!(out, "bool(true)\nbool(false)\nbool(false)\n");
+}
+
+/// Every `getType()`/`getReturnType()` call hands back a new reflector, so a dropped one frees its
+/// object id, and an internal method with a tentative return type reports php's declared class.
+/// Expected output is php 8.5's.
+#[test]
+fn test_reflection_types_are_built_per_call_and_tentative_types_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function m(int $a): int { return 1; } public ?string $p = null; }
+$m = new ReflectionMethod('A', 'm');
+var_dump($m->getReturnType() === $m->getReturnType());
+$p = $m->getParameters()[0];
+var_dump($p->getType() === $p->getType());
+$rp = new ReflectionProperty('A', 'p');
+var_dump($rp->getType() === $rp->getType());
+$o = new stdClass;
+echo spl_object_id($o), "\n";
+$rm = new ReflectionMethod('ArrayObject', 'getIterator');
+var_dump($rm->hasTentativeReturnType(), $rm->hasReturnType(), $rm->getReturnType());
+echo $rm->getTentativeReturnType(), "\n";
+$rc = new ReflectionClass('ArrayObject');
+echo $rc->getMethod('getIterator')->getTentativeReturnType(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(false)\nbool(false)\n5\nbool(true)\nbool(false)\nNULL\nIterator\nIterator\n"
+    );
+}
+
+/// Enum backing types and the types of function reflectors are built when asked, each call
+/// taking a new object id. Expected output is php 8.5's.
+#[test]
+fn test_reflection_enum_and_function_types_take_object_ids_per_call() {
+    let out = compile_and_run(
+        r#"<?php
+enum E: int { case A = 1; }
+function f(int $x): ?string { return null; }
+function nid() { $a = new stdClass; return spl_object_id($a); }
+echo nid(), " ";
+$re = new ReflectionEnum('E'); echo nid(), " ";
+$rb = $re->getBackingType(); echo nid(), " ";
+$rb2 = $re->getBackingType(); echo nid(), " ";
+$rf = new ReflectionFunction('f'); echo nid(), " ";
+$t = $rf->getReturnType(); echo nid(), " ";
+$u = $rf->getReturnType(); echo nid(), " ";
+$p = $rf->getParameters()[0]; echo nid(), " ";
+$pt = $p->getType(); echo nid(), "\n";
+"#,
+    );
+    assert_eq!(out, "1 2 3 4 5 6 7 8 9\n");
+}
+
+/// Every `getParameters()` call builds new parameter objects, so a reassigned list frees the old
+/// ones. Expected output is php 8.5's.
+#[test]
+fn test_get_parameters_builds_new_objects_per_call() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $x, $y) { }
+function g() { }
+function nid() { $a = new stdClass; return spl_object_id($a); }
+echo nid(), " ";
+$rf = new ReflectionFunction('f'); echo nid(), " ";
+$ps = $rf->getParameters(); echo nid(), " ";
+$ps = $rf->getParameters(); echo nid(), " ";
+$ps = (new ReflectionFunction('g'))->getParameters(); echo nid(), " ";
+$ps = []; echo nid(), "\n";
+"#,
+    );
+    assert_eq!(out, "1 2 4 3 5 5\n");
+}
+
+/// `new ReflectionParameter(...)` takes its object id at construction (php holds no owner
+/// object) and reports php's errors. Expected output is php 8.5's.
+#[test]
+fn test_reflection_parameter_construction_takes_the_first_free_id() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $x, $y) { }
+class K { function m($a, $b = 2) { } }
+function nid() { $a = new stdClass; return spl_object_id($a); }
+echo nid(), " ";
+$p = new ReflectionParameter('f', 1); echo nid(), " ", $p->getName(), " ";
+$q = new ReflectionParameter(['K', 'm'], 'b'); echo nid(), " ", $q->getPosition(), " ";
+$r = new ReflectionParameter('f', 'x'); echo nid(), " ", $r->getPosition(), "\n";
+foreach ([['f', 5], ['f', 'zz'], ['nope', 0]] as [$fn, $pa]) {
+    try { new ReflectionParameter($fn, $pa); } catch (ReflectionException $e) { echo $e->getMessage(), "\n"; }
+}
+try { new ReflectionParameter('f', -1); } catch (ValueError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "1 2 y 3 1 4 0\nThe parameter specified by its offset could not be found\nThe parameter specified by its name could not be found\nFunction nope() does not exist\nValueError: ReflectionParameter::__construct(): Argument #2 ($param) must be greater than or equal to 0\n"
+    );
+}
+
+/// Source of a class with `methods` scope-only methods whose method owns `sites` closures that
+/// each probe three of them with `is_callable()`.
+fn many_scope_probe_sites(sites: usize, methods: usize) -> String {
+    let mut source = String::from("<?php\nclass Many {\n");
+    for i in 1..=methods {
+        source.push_str(&format!(
+            "  private function p{i}() {{ return {i}; }}\n  protected function q{i}() {{ return {i}; }}\n  public static function s{i}() {{ return {i}; }}\n"
+        ));
+    }
+    source.push_str("  public function run() { $t = 0;\n");
+    for i in 1..=sites {
+        let k = i % methods + 1;
+        source.push_str(&format!(
+            "    $f{i} = function () {{ return is_callable([$this, 'p{k}']) && is_callable([$this, 'q{k}']) && is_callable([self::class, 's{k}']); }}; if ($f{i}()) {{ $t++; }}\n"
+        ));
+    }
+    source.push_str("    return $t; }\n}\necho (new Many)->run(), \"\\n\";\n");
+    source
+}
+
+/// Assembly of `source` for `target`, written into a throwaway directory.
+fn scope_probe_assembly(source: &str, target: &str) -> String {
+    let dir = make_cli_test_dir("elephc_scope_probe_sites");
+    let path = dir.join("main.php");
+    fs::write(&path, source).unwrap();
+    let output = elephc_cli_command(&dir)
+        .args(["--emit-asm", "--emit", "staticlib", "--target", target])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
+    let assembly = fs::read_to_string(dir.join("main.s")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    assembly
+}
+
+/// The scope-only `is_callable()` probe is one shared body per class scope: every extra site adds
+/// a call and a shape check, not a copy of the method table scan, so the bodies stay one per scope
+/// and the assembly grows by a few hundred bytes per probing closure, not by tens of kilobytes.
+#[test]
+fn test_scope_is_callable_probe_is_shared_per_scope() {
+    for target in ["macos-aarch64", "linux-x86_64"] {
+        let small = scope_probe_assembly(&many_scope_probe_sites(10, 30), target);
+        let large = scope_probe_assembly(&many_scope_probe_sites(110, 30), target);
+        let bodies = |assembly: &str, kind: &str| {
+            let label = format!("_eir_shared_scope_is_callable_{kind}_");
+            assembly.lines().filter(|line| line.starts_with(&label) && line.ends_with(':')).count()
+        };
+        let calls = |assembly: &str| assembly.matches("_eir_shared_scope_is_callable_match_").count();
+        for kind in ["match", "stamp"] {
+            assert_eq!(bodies(&small, kind), 1, "{target}: one {kind} body per scope");
+            assert_eq!(bodies(&large, kind), 1, "{target}: {kind} bodies grew with the site count");
+        }
+        // Two probes per closure reach the scope probe (measured: the third needs no scope-only lookup).
+        assert_eq!(calls(&large) - calls(&small), 200, "{target}: every site calls the shared body");
+        // Before sharing, every probe expanded the method table scan inline: ~90 KB per closure.
+        let per_site = (large.len() - small.len()) / 100;
+        assert!(per_site < 40_000, "{target}: {per_site} assembly bytes per probing closure");
+    }
+}
+
+/// Source of a class with `methods` private, public and protected-static methods whose `run()`
+/// calls a runtime `[$this, 'qN']` callable array (an `array<mixed>`) at `sites` call sites.
+fn many_mixed_callable_array_sites(sites: usize, methods: usize) -> String {
+    let mut source = String::from("<?php\nclass Many {\n");
+    for i in 1..=methods {
+        source.push_str(&format!(
+            "  private function p{i}($x) {{ return $x + {i}; }}\n  public function q{i}($x) {{ return $x + {i}; }}\n  protected static function s{i}($x) {{ return $x + {i}; }}\n"
+        ));
+    }
+    source.push_str("  public function run($k) { $t = 0; $cb = [$this, 'q' . $k];\n");
+    for i in 1..=sites {
+        source.push_str(&format!("    $t += $cb($t + {i});\n"));
+    }
+    source.push_str("    return $t; }\n}\necho (new Many)->run(3), \"\\n\";\n");
+    source
+}
+
+/// A call of a runtime mixed callable array searches the scope's descriptor targets in one shared
+/// body per scope, and neither the per-scope target lists nor the descriptor wrappers of the
+/// scope's non-public static methods are rebuilt or re-emitted at each site: every extra site adds
+/// a call and the argument container, not an inventory (before, ~39 KB of assembly per site and a
+/// build time that grew with the square of the site count).
+#[test]
+fn test_mixed_callable_array_calls_share_the_scope_dispatch() {
+    for target in ["macos-aarch64", "linux-x86_64"] {
+        let small = scope_probe_assembly(&many_mixed_callable_array_sites(10, 30), target);
+        let large = scope_probe_assembly(&many_mixed_callable_array_sites(110, 30), target);
+        let count = |assembly: &str, needle: &str| assembly.matches(needle).count();
+        let bodies = |assembly: &str| {
+            assembly
+                .lines()
+                .filter(|line| line.starts_with("_eir_shared_callable_array_lookup") && line.ends_with(':'))
+                .count()
+        };
+        assert!(bodies(&small) >= 1, "{target}: the shared search body exists");
+        assert_eq!(bodies(&small), bodies(&large), "{target}: search bodies grew with the site count");
+        let wrappers = |assembly: &str| count(assembly, "static_method_descriptor_entry_done");
+        assert_eq!(
+            wrappers(&small),
+            wrappers(&large),
+            "{target}: static descriptor wrappers were emitted per site"
+        );
+        let per_site = (large.len() - small.len()) / 100;
+        // Measured 17 KB on macos-aarch64: the Mixed `+=` and argument container each site needs
+        // anyway. Before: 39 KB, of which the static wrappers of the scope were re-emitted.
+        assert!(per_site < 25_000, "{target}: {per_site} assembly bytes per callable-array call");
+    }
+}
+
+/// Source of `classes` classes, each with a private method and two runtime string-or-array
+/// callable calls (so every class scope owns a scoped shared helper), next to `funcs` functions
+/// and one class of `public_methods` public methods that every scope can see.
+fn many_scoped_string_callable_scopes(classes: usize, funcs: usize, public_methods: usize) -> String {
+    let mut source = String::from("<?php\nclass Universe {\n");
+    for i in 1..=public_methods {
+        source.push_str(&format!("  public function u{i}($x) {{ return $x + {i}; }}\n"));
+    }
+    source.push_str("}\n");
+    for i in 1..=funcs {
+        source.push_str(&format!("function fn_{i}($x) {{ return $x + {i}; }}\n"));
+    }
+    for c in 1..=classes {
+        source.push_str(&format!(
+            "class K{c} {{\n  private function p($x) {{ return $x + {c}; }}\n  public function run($k) {{ $t = 0; $cb = $k > 100 ? [$this, 'p'] : 'fn_' . $k;\n    $t += $cb($t + 1);\n    $t += $cb($t + 2);\n    return $t; }}\n}}\n"
+        ));
+    }
+    source.push_str("$t = 0;\n");
+    for c in 1..=classes {
+        source.push_str(&format!("$t += (new K{c})->run(3);\n"));
+    }
+    source.push_str("echo $t, \"\\n\";\n");
+    source
+}
+
+/// The string-name table of the open Mixed callable helpers is built and emitted once, not once
+/// per class scope: each extra scope with its own shared helper adds only the rows for the static
+/// methods that scope alone reaches, so the assembly grows by a small constant per class and
+/// does not depend on the number of declared functions (before, every scoped helper re-emitted
+/// one row per function and builtin).
+#[test]
+fn test_scoped_mixed_callable_helpers_share_the_string_name_table() {
+    for target in ["macos-aarch64", "linux-x86_64"] {
+        let per_class = |funcs: usize, public_methods: usize| {
+            let small = scope_probe_assembly(&many_scoped_string_callable_scopes(4, funcs, public_methods), target);
+            let large = scope_probe_assembly(&many_scoped_string_callable_scopes(24, funcs, public_methods), target);
+            let bodies = |assembly: &str| {
+                assembly
+                    .lines()
+                    .filter(|line| line.starts_with("_eir_shared_mixed_callable_invoke") && line.ends_with(':'))
+                    .count()
+            };
+            assert!(bodies(&large) > bodies(&small), "{target}: each scope gets a helper");
+            (large.len() - small.len()) / 20
+        };
+        let few = per_class(20, 10);
+        let many = per_class(220, 200);
+        assert!(
+            many < few + 2_000,
+            "{target}: per-class assembly grew with the function and public method count ({few} -> {many} bytes)"
+        );
+    }
+}
+
+/// String callables resolve by name through scoped helpers exactly as php does: namespaced and
+/// case-insensitive names, `\`-qualified names, public static `Class::method` strings, builtins,
+/// private methods reached through a callable array, and ArgumentCountError on a wrong arity.
+/// The expected output is php -n's.
+#[test]
+fn test_scoped_string_callables_dispatch_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+namespace App;
+
+function add($a, $b) { return $a + $b; }
+function Twice($a) { return $a * 2; }
+
+class A {
+    private function priv($x) { return "priv$x"; }
+    public static function pub($x) { return "pub$x"; }
+    public function one($k) {
+        $names = ['App\\add', 'APP\\TWICE', '\\app\\twice', 'App\\A::pub', 'abs'];
+        $cb = $k > 100 ? [$this, 'priv'] : $names[$k];
+        try { return $cb(5, 2); } catch (\Throwable $e) { return get_class($e); }
+    }
+    public function two($k) {
+        $names = ['App\\add', 'APP\\TWICE', '\\app\\twice', 'App\\A::pub', 'abs'];
+        $cb = $k > 100 ? [$this, 'priv'] : $names[$k];
+        try { return $cb(7); } catch (\Throwable $e) { return get_class($e); }
+    }
+}
+class B {
+    private function priv($x) { return "B$x"; }
+    public function one($k) {
+        $names = ['App\\add', 'app\\TWICE', 'abs'];
+        $cb = $k > 100 ? [$this, 'priv'] : $names[$k];
+        try { return $cb(1, 2); } catch (\Throwable $e) { return get_class($e); }
+    }
+    public function two($k) {
+        $names = ['App\\add', 'app\\TWICE', 'abs'];
+        $cb = $k > 100 ? [$this, 'priv'] : $names[$k];
+        try { return $cb(4); } catch (\Throwable $e) { return get_class($e); }
+    }
+}
+$a = new A; $b = new B;
+foreach ([0, 1, 2, 3, 4] as $k) { echo 'a1:', $k, '=', $a->one($k), "\n"; echo 'a2:', $k, '=', $a->two($k), "\n"; }
+foreach ([0, 1, 2] as $k) { echo 'b1:', $k, '=', $b->one($k), "\n"; echo 'b2:', $k, '=', $b->two($k), "\n"; }
+echo $a->one(101), $b->two(101), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "a1:0=7\na2:0=ArgumentCountError\na1:1=10\na2:1=14\na1:2=10\na2:2=14\na1:3=pub5\na2:3=pub7\n\
+a1:4=ArgumentCountError\na2:4=7\nb1:0=3\nb2:0=ArgumentCountError\nb1:1=2\nb2:1=8\nb1:2=ArgumentCountError\n\
+b2:2=4\npriv5B4\n"
+    );
 }

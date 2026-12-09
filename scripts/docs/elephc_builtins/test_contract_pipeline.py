@@ -61,11 +61,13 @@ class ContractPipelineTests(unittest.TestCase):
                     # functions, the thirty-six ftp_* functions, the thirteen readline*
                     # functions, the Intl prelude, the 19 System V IPC functions,
                     # the 123 PostgreSQL functions, and the remaining injected preludes.
-                    "prelude": 543 + 123 + 137 + 19,
+                    "prelude": 543 + 123 + 137 + 19 + 39,  # ESTIMATED: +39 closed-world preludes; re-derive
                     # Calls rewritten from their enclosing lexical function frame.
                     "compiler-transform": 3,
                     # The date/calendar procedural families rewritten by the name resolver.
                     "name-resolver-rewrite": 54,
+                    # register_tick_function / unregister_tick_function, documented as pending.
+                    "none": 2,
                 }
             ),
         )

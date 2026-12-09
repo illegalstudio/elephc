@@ -23,7 +23,7 @@ pub(super) fn begin_call_argument_evaluation(ctx: &mut LoweringContext<'_, '_>) 
         crate::ir_lower::context::CallArgumentEvaluationScope {
             expression_depth: ctx.expression_depth,
             owners: Vec::new(),
-            rooted_reference_value_views: std::collections::HashSet::new(),
+            rooted_reference_value_views: crate::fast_hash::FastSet::default(),
             live_property_reference_arguments: false,
             pending_property_type_guards: Vec::new(),
         },
@@ -128,7 +128,7 @@ pub(super) fn retire_scoped_ref_receiver_aliases(
     }
     register_owned_call_operand(ctx, final_owner.slot, final_owner.span);
 
-    let alias_slots: std::collections::HashSet<_> =
+    let alias_slots: crate::fast_hash::FastSet<_> =
         alias_owners.iter().map(|owner| owner.slot).collect();
     ctx.call_argument_evaluation_scopes
         .last_mut()
@@ -874,7 +874,9 @@ pub(super) fn publish_constructed_container(
     container: LoweredValue,
     span: Span,
 ) -> crate::ir::LocalSlotId {
-    let (_, owner) = root_owned_call_operand(ctx, container, span);
+    // Fresh by construction: a `??=` write whose operand is borrowed may be lowering around it.
+    let (_, owner) = ctx.with_independent_write_receiver(|ctx|
+        root_owned_call_operand(ctx, container, span));
     owner.expect("a fresh container must have a managed owner")
 }
 
@@ -979,6 +981,10 @@ pub(crate) fn root_owned_call_operand(
     ctx.store_local(&name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&name];
     register_owned_call_operand(ctx, slot, span);
+    // The operand record now owns the unwind-time release. A construction-time guard on the same
+    // temporary (an owned callback guarded while its arguments were evaluated) would release the
+    // value a second time when a throw unwinds past both records.
+    ctx.unguard_call_argument(value.value, span);
     crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     (rooted, Some(slot))
 }

@@ -7,7 +7,7 @@
 //! Key details:
 //! - Trait and enum metadata must reflect flattened declarations without losing source signatures.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::names::php_symbol_key;
 use crate::parser::ast::{ClassMethod, Program, Stmt, StmtKind};
@@ -19,7 +19,7 @@ use crate::types::{
 
 /// Collects source-declared trait names recursively, including namespace blocks.
 pub(super) fn collect_declared_trait_names(program: &Program) -> HashSet<String> {
-    let mut names = HashSet::new();
+    let mut names = HashSet::default();
     collect_declared_trait_names_into(program, &mut names);
     names
 }
@@ -43,7 +43,7 @@ fn collect_declared_trait_names_into(program: &Program, names: &mut HashSet<Stri
 pub(super) fn collect_declared_trait_methods(
     program: &Program,
 ) -> HashMap<String, HashMap<String, FunctionSig>> {
-    let mut methods = HashMap::new();
+    let mut methods = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -75,7 +75,7 @@ pub(super) fn collect_declared_trait_methods(
 
 /// Collects source-declared trait constant names recursively, including namespace blocks.
 pub(super) fn collect_declared_trait_constants(program: &Program) -> HashMap<String, HashSet<String>> {
-    let mut constants = HashMap::new();
+    let mut constants = HashMap::default();
     for stmt in program {
         match &stmt.kind {
             StmtKind::TraitDecl {
@@ -109,10 +109,10 @@ fn trait_method_reflection_sig(method: &ClassMethod) -> FunctionSig {
     let params = method
         .params
         .iter()
-        .map(|(name, type_ann, _, _)| {
+        .map(|(name, type_ann, _, is_ref)| {
             (
                 name.clone(),
-                if type_ann.is_some() {
+                if type_ann.is_some() || *is_ref {
                     PhpType::Mixed
                 } else {
                     PhpType::Int
@@ -133,7 +133,7 @@ fn trait_method_reflection_sig(method: &ClassMethod) -> FunctionSig {
     if method.variadic.is_some() {
         ref_params.push(method.variadic_by_ref);
     }
-    callable_wrapper_sig(&FunctionSig {
+    callable_wrapper_sig(&FunctionSig { decl_line: method.span.line,
         params,
         param_type_exprs: method
             .params
@@ -145,7 +145,8 @@ fn trait_method_reflection_sig(method: &ClassMethod) -> FunctionSig {
         defaults,
         return_type: PhpType::Mixed,
         declared_return: method.return_type.is_some(),
-        by_ref_return: method.by_ref_return,
+        by_ref_return: method.by_ref_return
+            && !crate::types::checker::yield_validation::body_contains_yield(&method.body),
         ref_params,
         declared_params: method
             .params

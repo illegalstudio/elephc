@@ -159,6 +159,7 @@ pub(super) fn lower_dynamic_call_user_func(
         &args[1..],
         signature.as_ref(),
         expr,
+        true,
     ))
 }
 
@@ -176,17 +177,18 @@ pub(super) fn lower_call_user_func_from_lowered_callback(
     args: &[Expr],
     sig: Option<&FunctionSig>,
     expr: &Expr,
+    warn_by_ref: bool,
 ) -> LoweredValue {
     if descriptor_callback_php_type_supported(
         &ctx.builder.value_php_type(callback.value).codegen_repr(),
     ) {
-        return lower_call_user_func_descriptor_invoke_from_value(ctx, callback, args, sig, expr, true);
+        return lower_call_user_func_descriptor_invoke_from_value(ctx, callback, args, sig, expr, warn_by_ref);
     }
     if !crate::types::call_args::has_named_args(args) && !args.iter().any(is_spread_arg) {
         return emit_rooted_expr_call(ctx, callback, None, args, PhpType::Mixed, expr.span, None);
     }
     let callback = coerce_descriptor_invoker_mixed_value(ctx, callback, expr.span);
-    lower_call_user_func_descriptor_invoke_from_value(ctx, callback, args, sig, expr, true)
+    lower_call_user_func_descriptor_invoke_from_value(ctx, callback, args, sig, expr, warn_by_ref)
 }
 
 /// Lowers dynamic `call_user_func_array()` through the descriptor-invoker EIR path.
@@ -224,7 +226,14 @@ pub(super) fn lower_dynamic_call_user_func_array(
         }
         None => lower_expr(ctx, arg_array_expr),
     };
-    Some(emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span))
+    Some(emit_callable_descriptor_invoke_as(
+        ctx,
+        callback,
+        arg_array,
+        true,
+        expr.span,
+        callback_validating_builtin(expr),
+    ))
 }
 
 /// Returns the callable signature available to descriptor-invoker argument lowering.
@@ -303,7 +312,7 @@ pub(super) fn signature_for_static_callable_binding(
 
 /// Converts an extern signature into the PHP-facing descriptor invoker signature.
 pub(super) fn function_sig_from_extern_for_descriptor(sig: &ExternFunctionSig) -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: sig.params.clone(),
         param_type_exprs: vec![None; sig.params.len()],
         param_attributes: Vec::new(),
@@ -544,7 +553,10 @@ pub(super) fn lower_call_user_func_descriptor_invoke(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let callback = lower_expr(ctx, callback_expr);
-    Some(lower_call_user_func_from_lowered_callback(ctx, callback, args, sig, expr))
+    // A direct by-reference spread call (`f(...$refs)`) is a language call: its reference markers
+    // bind, where `call_user_func*()` passes every argument by value and warns.
+    let warn_by_ref = !ctx.direct_by_ref_unpack;
+    Some(lower_call_user_func_from_lowered_callback(ctx, callback, args, sig, expr, warn_by_ref))
 }
 
 /// Emits `CallableDescriptorInvoke` for an already evaluated descriptor callback.
@@ -578,7 +590,38 @@ pub(super) fn lower_call_user_func_descriptor_invoke_from_value(
     } else {
         lower_descriptor_invoker_arg_container_for_call_user_func(ctx, args, sig, native_references, expr.span)
     };
-    emit_callable_descriptor_invoke(ctx, callback, arg_container, warn_by_ref, expr.span)
+    emit_callable_descriptor_invoke_as(
+        ctx,
+        callback,
+        arg_container,
+        warn_by_ref,
+        expr.span,
+        callback_validating_builtin(expr),
+    )
+}
+
+/// Names the callback-validating builtin a call expression is, when it is one.
+///
+/// `call_user_func()` and `call_user_func_array()` validate their callback before calling it, so
+/// an unreachable `[$object, 'method']` is a `TypeError` that names the builtin rather than the
+/// `Error` a direct `$callable()` call raises. The backend needs the name to word that message.
+pub(super) fn callback_validating_builtin(expr: &Expr) -> Option<&'static str> {
+    let ExprKind::FunctionCall { name, args } = &expr.kind else {
+        return None;
+    };
+    // The parser spells `$object->$method(...)` as `call_user_func([$object, $method], ...)` over
+    // the call's own span: that call is an ordinary dynamic method call, which binds by reference
+    // and is not the by-value builtin.
+    if args.first().is_some_and(|callback| {
+        callback.span == expr.span && matches!(callback.kind, ExprKind::ArrayLiteral(_))
+    }) {
+        return None;
+    }
+    match php_symbol_key(name.as_str().trim_start_matches('\\')).as_str() {
+        "call_user_func" => Some("call_user_func"),
+        "call_user_func_array" => Some("call_user_func_array"),
+        _ => None,
+    }
 }
 
 /// A descriptor callback already published in the unwind chain, before its arguments were lowered.
@@ -599,7 +642,27 @@ pub(super) struct RootedDescriptorCallback {
     /// Staging holding the owned result while the callback and container records retire.
     result: Option<PrepublishedCallResult>,
     /// Selection cells published outside the argument container and retired after dispatch.
-    pub(super) selection_aliases: Vec<(String, Span)>,
+    pub(super) selection_aliases: Vec<SelectionAlias>,
+}
+
+/// One passing-mode selection cell, and the write-back its by-reference edge owes after dispatch.
+pub(super) struct SelectionAlias {
+    pub(super) alias: String,
+    pub(super) span: Span,
+    /// A property or static property handed by reference is copied into the cell before the call
+    /// and assigned back from it afterwards, through the ordinary assignment (so typed-property
+    /// coercion and errors, readonly and magic setters all apply).
+    pub(super) write_back: Option<SelectionWriteBack>,
+    /// The captured passing mode: the cell exists, and is retired below, only when it is true.
+    pub(super) by_reference: LoweredValue,
+}
+
+/// The place assigned back from the selection cell, and the local flagging that the by-reference
+/// edge copied it in (an XML receiver binds its own node instead and owes nothing).
+#[derive(Clone)]
+pub(super) struct SelectionWriteBack {
+    pub(super) place: Expr,
+    pub(super) flag: String,
 }
 
 /// Publishes a descriptor invocation's result staging and then its callback.
@@ -631,6 +694,18 @@ pub(super) fn emit_callable_descriptor_invoke(
     warn_by_ref: bool,
     span: Span,
 ) -> LoweredValue {
+    emit_callable_descriptor_invoke_as(ctx, callback, arg_container, warn_by_ref, span, None)
+}
+
+/// Same, for a call that is `builtin`, whose callback validation words its own diagnostics.
+pub(super) fn emit_callable_descriptor_invoke_as(
+    ctx: &mut LoweringContext<'_, '_>,
+    callback: RootedDescriptorCallback,
+    arg_container: LoweredValue,
+    warn_by_ref: bool,
+    span: Span,
+    builtin: Option<&'static str>,
+) -> LoweredValue {
     let RootedDescriptorCallback {
         value: callback,
         owner: callback_owner,
@@ -646,14 +721,37 @@ pub(super) fn emit_callable_descriptor_invoke(
     // invocation site's `strict_types`, so publish it once the arguments are evaluated.
     super::object_construction::publish_call_strictness(ctx, span);
     let strict_types = ctx.builder.emit_const_bool(crate::source::current_strict_types());
+    // A builtin names itself in the immediate so its callback validation words its own
+    // diagnostics; any other call carries the strictness and by-reference-warning profile.
+    let immediate = match builtin {
+        Some(name) => Some(Immediate::ProfiledData {
+            data: ctx.intern_string(name),
+            strict_php: crate::strict_php::is_enabled(),
+        }),
+        None => callable_invoke_immediate(warn_by_ref),
+    };
+    // A write-back owed to a property place also runs when the callee throws: php's binding is a
+    // real reference, so what the callee wrote before it threw is already in the property.
+    let owed: Vec<(String, SelectionWriteBack)> = selection_aliases.iter()
+        .filter_map(|selection| selection.write_back.clone().map(|wb| (selection.alias.clone(), wb)))
+        .collect();
+    let unwind = (!owed.is_empty())
+        .then(|| crate::ir_lower::stmt::begin_unwind_cleanup(ctx, span));
     let result = emit_descriptor_invoker_value(
         ctx,
         Op::CallableDescriptorInvoke,
         vec![callback.value, arg_container.value, strict_types],
-        callable_invoke_immediate(warn_by_ref),
+        immediate,
         result_type,
         span,
     );
+    if let Some(unwind) = unwind {
+        crate::ir_lower::stmt::end_unwind_cleanup(ctx, unwind, span, |ctx| {
+            for (alias, wb) in &owed {
+                emit_selection_write_back(ctx, alias, wb, span);
+            }
+        });
+    }
     // Retiring the container or the callback destroys a captured object or an argument the
     // container still owns, and those destructors run PHP code that can throw into a catch in
     // this same frame. The result is already staged when they do.
@@ -663,13 +761,73 @@ pub(super) fn emit_callable_descriptor_invoke(
     } else if ctx.value_is_owning_temporary(arg_container) {
         crate::ir_lower::ownership::release_if_owned(ctx, arg_container, Some(span));
     }
-    for (alias, alias_span) in selection_aliases.into_iter().rev() {
+    for SelectionAlias { alias, span: alias_span, write_back, by_reference } in selection_aliases.into_iter().rev() {
+        // The cell was allocated on the by-reference edge only (see `descriptor_native_selections::prepare`).
+        let retire = ctx.builder.create_named_block("selection.retire", Vec::new());
+        let retired = ctx.builder.create_named_block("selection.retired", Vec::new());
+        let initial = ctx.initialized_slots_snapshot();
+        ctx.builder.terminate(Terminator::CondBr { cond: by_reference.value,
+            then_target: retire, then_args: Vec::new(), else_target: retired, else_args: Vec::new() });
+        ctx.builder.position_at_end(retire);
+        super::descriptor_native_selections::note_selection_cell_live(ctx, &alias);
+        if let Some(wb) = &write_back {
+            emit_selection_write_back(ctx, &alias, wb, alias_span);
+        }
         let slot = ctx.ref_cell_owner_slot(&alias).expect("published selection cell");
         unregister_owned_call_operand(ctx, slot, alias_span);
         ctx.release_ref_cell_owner(&alias, Some(alias_span));
+        // The alias local itself still names the cell that was just retired, and its runtime
+        // state word still says "reference-bound". Left like that, the next execution of this
+        // call site (a loop body) releases and stores through the stale cell instead of
+        // re-promoting a fresh one: free-list corruption with an object element, a leaked cell
+        // with a scalar one. `unset_local` resets the state word (as `unset($x)` does) and the
+        // zero clears the abandoned pointer, the same detach `unset` of a reference performs.
+        if let Some(alias_slot) = ctx.local_slots.get(&alias).copied() {
+            for op in [Op::UnsetLocal, Op::ZeroLocalSlot] {
+                ctx.emit_void(op, Vec::new(), Some(Immediate::LocalSlot(alias_slot)),
+                    op.default_effects(), Some(alias_span));
+            }
+        }
+        branch_to(ctx, retired);
+        ctx.builder.position_at_end(retired);
+        ctx.restore_initialized_slots(initial);
     }
     if let Some(slot) = callback_owner {
         retire_owned_call_operand(ctx, slot, span);
     }
     take_prepublished_call_result(ctx, result_staging, result, span)
+}
+
+/// Assigns a selection cell back to the place it was copied from, when the by-reference edge
+/// copied it in: `if ($flag) { <type guard>; $place = $alias; }`.
+///
+/// One routine for the normal edge and the exceptional edge of every site. The guard rejects a
+/// value the typed container the place lives in would not hold (php-src's typed-reference
+/// TypeError, as a direct by-reference call raises); the assignment then goes through the ordinary
+/// path (typed-property coercion and errors, magic setters).
+fn emit_selection_write_back(
+    ctx: &mut LoweringContext<'_, '_>, alias: &str, write_back: &SelectionWriteBack, span: Span,
+) {
+    let at = |kind| Expr::new(kind, span);
+    let flag = lower_expr(ctx, &at(ExprKind::Variable(write_back.flag.clone())));
+    let write = ctx.builder.create_named_block("selection.writeback", Vec::new());
+    let merge = ctx.builder.create_named_block("selection.writeback.done", Vec::new());
+    let initial = ctx.initialized_slots_snapshot();
+    ctx.builder.terminate(Terminator::CondBr { cond: flag.value,
+        then_target: write, then_args: Vec::new(), else_target: merge, else_args: Vec::new() });
+    ctx.builder.position_at_end(write);
+    ctx.restore_initialized_slots(initial.clone());
+    super::descriptor_native_selections::note_selection_cell_live(ctx, alias);
+    let assign = at(ExprKind::Assignment {
+        target: Box::new(write_back.place.clone()),
+        value: Box::new(at(ExprKind::Variable(alias.to_string()))),
+        result_target: None, prelude: Vec::new(), conditional_value_temp: None,
+    });
+    let done = lower_expr(ctx, &assign);
+    if ctx.value_is_owning_temporary(done) {
+        crate::ir_lower::ownership::release_if_owned(ctx, done, Some(span));
+    }
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(initial);
 }

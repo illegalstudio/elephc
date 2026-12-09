@@ -15,7 +15,7 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_for_call(
     class_name: &str,
     method_name: &str,
     context: &ElephcEvalContext,
-) -> Option<(String, EvalClassMethod)> {
+) -> Option<(String, EvalClassMethodRef)> {
     if let Some(current_class) = context.current_class_scope() {
         if eval_classes_are_related(current_class, class_name, context) {
             if let Some((declaring_class, method)) =
@@ -40,11 +40,27 @@ pub(in crate::interpreter) fn resolve_eval_static_class_name(
             .current_class_scope()
             .map(str::to_string)
             .ok_or(EvalStatus::RuntimeFatal),
-        "static" => context
-            .current_called_class_scope()
-            .or_else(|| context.current_class_scope())
-            .map(str::to_string)
-            .ok_or(EvalStatus::RuntimeFatal),
+        "static" => {
+            // php refuses `static::` inside a compile-time constant (a class constant
+            // initializer, a property default, or an enum case value) as an uncatchable zend
+            // compile error -- `"static::" is not allowed in compile-time constants` -- because
+            // there is no live call frame to bind late. `current_class_scope()` (pushed by
+            // `eval_class_like_member_default` so `self::`/`parent::` resolve there) would
+            // otherwise make `static::` silently answer the SAME class as `self::`, which is a
+            // wrong-value hole rather than a visible refusal.
+            if context.in_compile_time_constant_context() {
+                note_eval_runtime_failure(
+                    "\"static::\" is not allowed in compile-time constants",
+                    context,
+                );
+                return Err(EvalStatus::RuntimeFatal);
+            }
+            context
+                .current_called_class_scope()
+                .or_else(|| context.current_class_scope())
+                .map(str::to_string)
+                .ok_or(EvalStatus::RuntimeFatal)
+        }
         "parent" => {
             let current = context
                 .current_class_scope()
@@ -175,8 +191,22 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
     caller_scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let object = eval_dynamic_class_allocate_object(class, context, caller_scope, values)?;
+    let object = eval_dynamic_class_allocate_object(class, context, caller_scope, values).map_err(
+        |status| trace_eval_class_new_error("allocation", class.name(), None, status, context),
+    )?;
     let initialized = (|| {
+        // PHP stamps a Throwable's file, line and trace when it is created, before any
+        // constructor runs. The native `new` path does; an interpreted subclass of `Exception`
+        // came out of here with `getFile()` empty and `getLine()` 0. Every Throwable has a native
+        // root, so a class without a native parent skips the runtime `is_a` probe.
+        if context.class_native_parent_name(class.name()).is_some() {
+            crate::interpreter::expressions::initialize_native_throwable_source(
+                object, context, values,
+            )
+            .map_err(|status| {
+                trace_eval_class_new_error("throwable_source", class.name(), None, status, context)
+            })?;
+        }
         if let Some((constructor_class, constructor)) =
             context.class_method(class.name(), "__construct")
         {
@@ -201,7 +231,16 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
                 by_ref_mode,
                 context,
                 values,
-            )?;
+            )
+            .map_err(|status| {
+                trace_eval_class_new_error(
+                    "constructor",
+                    class.name(),
+                    Some(constructor.name()),
+                    status,
+                    context,
+                )
+            })?;
             eval_release_value(context, values, result)?;
         } else if !evaluated_args.is_empty() {
             if let Some(parent) = context.class_native_parent_name(class.name()) {
@@ -212,9 +251,27 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
                     by_ref_mode,
                     context,
                     values,
-                )?;
+                )
+                .map_err(|status| {
+                    trace_eval_class_new_error(
+                        "native_parent_constructor",
+                        class.name(),
+                        Some("__construct"),
+                        status,
+                        context,
+                    )
+                })?;
             } else {
-                return Err(EvalStatus::RuntimeFatal);
+                // No constructor anywhere in the hierarchy: php evaluates the arguments and
+                // ignores them. A container compiled against a newer library passes one to a
+                // class that no longer declares a constructor (Symfony's
+                // `ReflectionTypeResolver`), and refusing it killed every page that resolves a
+                // type.
+                for arg in evaluated_args {
+                    if !arg.value.is_borrowed() {
+                        eval_release_value(context, values, arg.value)?;
+                    }
+                }
             }
         } else if let Some(parent) = context.class_native_parent_name(class.name()) {
             if eval_aot_method_dispatch_metadata_in_hierarchy(
@@ -232,7 +289,16 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
                     by_ref_mode,
                     context,
                     values,
-                )?;
+                )
+                .map_err(|status| {
+                    trace_eval_class_new_error(
+                        "native_parent_constructor",
+                        class.name(),
+                        Some("__construct"),
+                        status,
+                        context,
+                    )
+                })?;
             }
         }
         Ok(())
@@ -251,6 +317,25 @@ pub(super) fn discard_failed_dynamic_object(object: RuntimeCellHandle, context: 
         context.suppress_dynamic_object_destructor(identity);
     }
     let _ = values.release(object);
+}
+
+/// Emits the eval-class construction stage that failed under opt-in runtime tracing.
+fn trace_eval_class_new_error(
+    stage: &str,
+    class_name: &str,
+    member: Option<&str>,
+    status: EvalStatus,
+    context: &ElephcEvalContext,
+) -> EvalStatus {
+    if crate::eval_trace::enabled() {
+        let call_site = context.call_site();
+        eprintln!(
+            "[elephc-eval-trace] phase=eval_class_new_error stage={stage} class={class_name:?} member={member:?} status={status:?} file={:?} line={}",
+            call_site.0,
+            call_site.2,
+        );
+    }
+    status
 }
 
 /// Creates a PHP shallow clone and invokes an eval-declared `__clone()` hook when present.
@@ -327,7 +412,24 @@ pub(crate) fn eval_object_clone_with_properties_result(
     let initialization = (|| {
         if let Some(class_name) = dynamic_class_name.as_deref() {
             context.register_dynamic_object(clone_identity, class_name);
-            context.clone_dynamic_property_aliases(identity, clone_identity);
+            for (property, value) in context.dynamic_property_values_for_clone(identity) {
+                // An array is COPIED (its elements stay shared, counted). Handing the clone the same
+                // cell made `$clone->p[] = ...` write the original's array in place, since the cell's
+                // own count says nothing about whether its payload is shared.
+                if values.is_array_like(value)? {
+                    let copy = values.copy_value(value)?;
+                    if let Some(replaced) =
+                        context.set_dynamic_property_value(clone_identity, &property, copy)
+                    {
+                        eval_release_value(context, values, replaced)?;
+                    }
+                    continue;
+                }
+                eval_store_dynamic_property_value(clone_identity, &property, value, context, values)?;
+            }
+            for object in context.clone_dynamic_property_aliases(identity, clone_identity) {
+                values.retain(object)?;
+            }
         }
         let native_cloned = super::super::runtime_ops::object_operators::clone_native_storage(values, clone)?;
         if !native_cloned {
@@ -450,13 +552,13 @@ fn eval_apply_clone_properties(
 fn eval_clone_property_reference_is_shared(target: &EvalReferenceTarget, scope: Option<&ElephcEvalScope>) -> bool {
     match target {
         EvalReferenceTarget::Variable { scope, name } => unsafe {
-            scope.as_ref().is_some_and(|scope| scope.contains_visible(name))
+            scope.live_mut().is_some_and(|scope| scope.contains_visible(name))
         },
         EvalReferenceTarget::ArrayElement {
             scope, array_name, ..
         } => unsafe {
             scope
-                .as_ref()
+                .live_mut()
                 .is_some_and(|scope| scope.contains_visible(array_name))
         },
         EvalReferenceTarget::NestedArrayElement { array_target, .. } => {
@@ -466,6 +568,7 @@ fn eval_clone_property_reference_is_shared(target: &EvalReferenceTarget, scope: 
             .iter().any(|(_, visible)| visible.as_ptr() == cell.as_ptr())),
         EvalReferenceTarget::ObjectProperty { .. }
         | EvalReferenceTarget::StaticProperty { .. }
+        | EvalReferenceTarget::StaticLocal { .. }
         | EvalReferenceTarget::InvokerSlot { .. } => true,
     }
 }
@@ -499,7 +602,7 @@ pub(super) fn eval_dynamic_native_clone_hook_is_callable(
     }))
 }
 
-/// Calls one generated/AOT method while presenting an explicit PHP class scope to the bridge.
+/// Calls one generated/AOT method while presenting an explicit PHP class scope.
 pub(super) fn eval_native_method_call_with_scope(
     scope: &str,
     called_class_scope: Option<&str>,
@@ -713,6 +816,12 @@ pub(super) fn eval_runtime_object_class_name(
 }
 
 /// Creates a backing object for an eval-declared class without running its constructor.
+///
+/// Widened from `pub(super)` to `pub(in crate::interpreter)` so `unserialize()`'s object
+/// hydration (`builtins::core::unserialize`) can reuse the exact same "allocate + seed declared
+/// defaults" primitive `ReflectionClass::newInstanceWithoutConstructor()` uses -- the two need
+/// identical behavior (U20: an unserialized object with no constructor still carries its
+/// declared property defaults for any property the payload does not mention).
 pub(in crate::interpreter) fn eval_dynamic_class_allocate_object(
     class: &EvalClass,
     context: &mut ElephcEvalContext,
@@ -745,17 +854,28 @@ fn eval_dynamic_class_allocate_object_inner(
     }
     // Instantiation initializes the class first, as php-src's object creation does.
     eval_raise_class_initialization_deprecations(class.name(), context, values)?;
-    let backing_class = context
-        .class_native_parent_name(class.name())
-        .unwrap_or_else(|| String::from("stdClass"));
-    let object = values.new_object(&backing_class)?;
+    // A class the compiled program already declares (an AOT class re-materialized by an include)
+    // backs its own object; any other eval class sits on its native parent, or on `stdClass`.
+    let declared_class_name = class.name().trim_start_matches('\\');
+    let backing_class = if values.class_exists(declared_class_name)? {
+        declared_class_name.to_string()
+    } else {
+        context
+            .class_native_parent_name(class.name())
+            .unwrap_or_else(|| String::from("stdClass"))
+    };
+    let object = values.new_object(&backing_class).map_err(|status| {
+        trace_eval_class_new_error("backing_object", class.name(), None, status, context)
+    })?;
     let initialized = (|| {
-        let identity = values.object_identity(object)?;
+        let identity = values.object_identity(object).map_err(|status| {
+            trace_eval_class_new_error("object_identity", class.name(), None, status, context)
+        })?;
         context.register_dynamic_object(identity, class.name());
         let object_class_name = class.name().to_string();
         let mut class_chain = context.class_chain(class.name());
         if class_chain.is_empty() {
-            class_chain.push(class.clone());
+            class_chain.push(std::sync::Arc::new(class.clone()));
         }
         for class in &class_chain {
             for property in class
@@ -787,7 +907,16 @@ fn eval_dynamic_class_allocate_object_inner(
                                 context,
                                 caller_scope,
                                 values,
-                            );
+                            )
+                            .map_err(|status| {
+                                trace_eval_class_new_error(
+                                    "property_default",
+                                    class.name(),
+                                    Some(property.name()),
+                                    status,
+                                    context,
+                                )
+                            });
                             context.end_deprecation_silence();
                             Some(value?)
                         }
@@ -799,12 +928,74 @@ fn eval_dynamic_class_allocate_object_inner(
                 };
                 let storage_name = eval_instance_property_storage_name(class.name(), property);
                 if let Some(value) = value {
-                    let written = eval_with_native_property_storage_scope(
-                        class.name(), &storage_name, context, values,
-                        |values| values.property_set(object, &storage_name, value),
+                    // The overlay is where reads look, and the object's own slot is where the
+                    // enumerators look: `print_r`, `var_dump`, `json_encode` and the `(array)`
+                    // cast all walk the slots. Mirroring the default there is what keeps those
+                    // agreeing with `$object->property`, instead of each enumerator learning about
+                    // a second store. TWO INDEPENDENT CONDITIONS GOVERN THAT MIRROR -- whether to
+                    // attempt it, and what a missing slot means.
+                    //
+                    // WHETHER: only a PUBLIC property is mirrored. `json_encode()` exports an
+                    // object's public properties and walks the slots to find them, and this
+                    // interpreter mangles a private storage name but leaves a protected one
+                    // plain, so a protected property in the slots is indistinguishable from a
+                    // public one and would be exported. `php -n` 8.5.6 encodes a class with a
+                    // private, a protected, a public and a dynamic property as
+                    // `{"c":"3","d":"4"}`. The readers that SHOULD see non-public properties --
+                    // reflection, `get_object_vars()` from inside the class, `print_r` -- all take
+                    // them from the class metadata plus the overlay, never from a raw slot walk,
+                    // so nothing loses sight of them.
+                    //
+                    // A MISSING SLOT: the write is BEST-EFFORT and has to be. An eval class that
+                    // extends an AOT class is backed by an instance of THAT class, whose slots
+                    // were fixed at compile time, so a property the eval class declares and its
+                    // native parent does not has no slot to receive it. Symfony's dumped container
+                    // is exactly that shape -- `App_KernelDevDebugContainer extends Container`
+                    // declaring `$targetDir`, `$parameters` and `$getService` -- and treating the
+                    // missing slot as a failure aborted the allocation and killed every
+                    // warm-container request. The overlay below still takes the value and
+                    // `$object->property` still reads it.
+                    //
+                    // A property the COMPILED parent declares is the other case that must reach
+                    // the slot, whatever its visibility: the parent's compiled methods read that
+                    // slot and nothing else. `CheckTypeDeclarationsPass extends
+                    // AbstractRecursivePass` redeclares `protected bool $skipScalars = true`, and
+                    // the compiled `AbstractRecursivePass::processValue()` kept reading the
+                    // parent's `false` -- recursing into every scalar argument until
+                    // `lint:container` died on a TypeError. The slot exists by construction, so
+                    // nothing new becomes enumerable. The compiled parent's slot is checked
+                    // FIRST: a public redeclaration of a protected parent slot
+                    // (`public int $guard = 15` over `protected int $guard`) is still a protected
+                    // slot natively, so the unscoped public write below was refused and the
+                    // parent's compiled methods kept reading the parent default.
+                    if let Some(declaring_class) = eval_native_parent_inheritable_slot_owner(
+                        class.name(),
+                        property.name(),
+                        context,
+                        values,
+                    )? {
+                        // A non-public slot is only writable from its declaring class's scope,
+                        // which is the same wrapper an interpreted `$this->p = ...` uses for such
+                        // a slot.
+                        let _ = eval_reflection_with_declaring_class_scope(
+                            &declaring_class,
+                            context,
+                            |_| values.property_set(object, &storage_name, value),
+                        );
+                    } else if property.visibility() == EvalVisibility::Public {
+                        let _ = values.property_set(object, &storage_name, value);
+                    }
+                    let stored = eval_store_dynamic_property_value(
+                        identity,
+                        &storage_name,
+                        value,
+                        context,
+                        values,
                     );
+                    // The overlay and the slot each took a reference of their own; the evaluated
+                    // default is a temporary of this loop, so its reference goes back here.
                     let released = release_expr_result(value, context, values);
-                    written.and(released)?;
+                    stored.and(released)?;
                     context.mark_dynamic_property_initialized(identity, &storage_name);
                 }
             }
@@ -816,4 +1007,28 @@ fn eval_dynamic_class_allocate_object_inner(
         return Err(status);
     }
     Ok(object)
+}
+
+/// Returns the class declaring the compiled parent's non-private slot named `property`, if any.
+///
+/// A private parent slot is the parent's own and is never the one a redeclaration replaces.
+fn eval_native_parent_inheritable_slot_owner(
+    class_name: &str,
+    property: &str,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<String>, EvalStatus> {
+    let Some(parent) = context.class_native_parent_name(class_name) else {
+        return Ok(None);
+    };
+    Ok(
+        match crate::interpreter::builtins::eval_runtime_property_access_metadata(
+            &parent, property, values,
+        )? {
+            Some((declaring_class, visibility, _)) if visibility != EvalVisibility::Private => {
+                Some(declaring_class)
+            }
+            _ => None,
+        },
+    )
 }

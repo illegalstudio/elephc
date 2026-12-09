@@ -12,8 +12,16 @@ use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::names::Name;
-use crate::syntax::parser::ast::{BinOp, CallableTarget, Expr, ExprKind, InstanceOfTarget, TypeExpr};
-use crate::syntax::parser::stmt::parse_name;
+use crate::syntax::parser::ast::{
+    ArrayEntry, BinOp, CallableTarget, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind, TypeExpr,
+};
+use crate::syntax::parser::stmt::{
+    assignment_target_append_stmt,
+    is_valid_reference_source,
+    lower_destructuring_assignment_expression,
+    parse_name,
+    try_parse_destructuring_assignment_expression_pattern,
+};
 use crate::syntax::span::Span;
 
 use super::assignment_targets::{
@@ -108,7 +116,22 @@ fn parse_expr_bp_inner(
 ) -> Result<Expr, CompileError> {
     let validating = validation_only();
     let lhs_start = *pos;
-    let mut lhs = parse_prefix(tokens, pos)?;
+    let mut lhs = if min_bp <= 7 {
+        let span = tokens
+            .get(*pos)
+            .map(|(_, metadata)| metadata.span)
+            .unwrap_or(Span::dummy());
+        match try_parse_destructuring_assignment_expression_pattern(tokens, pos, span)? {
+            Some(pattern) => {
+                let value = parse_expr_bp(tokens, pos, 6)?;
+                let span = span.merge(value.span);
+                lower_destructuring_assignment_expression(pattern, value, span)
+            }
+            None => parse_prefix(tokens, pos)?,
+        }
+    } else {
+        parse_prefix(tokens, pos)?
+    };
     // PHP needs parentheses around an increment/decrement result before a dereference:
     // `($o->p++)[0]` is valid, `$o->p++[0]` is not.
     let mut postfix_locked = false;
@@ -171,9 +194,7 @@ fn parse_expr_bp_inner(
                 }
                 let span = tokens[*pos].1.span;
                 let increment = tokens[*pos].0 == Token::PlusPlus;
-                if crate::syntax::parser::runtime_fragment() && matches!(
-                    lhs.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-                ) {
+                if crate::syntax::parser::runtime_fragment() && is_runtime_write_target(&lhs) {
                     *pos += 1;
                     lhs = super::runtime_members::property_update(lhs,
                         crate::syntax::parser::ast::RuntimeWrite::IncDec { increment, prefix: false }, span);
@@ -192,11 +213,18 @@ fn parse_expr_bp_inner(
                     continue;
                 }
                 if !validating {
+                    // Every place takes the generic update desugaring (the old/new capture the
+                    // lowering reads once): an element target so its write half is the dimension its
+                    // read converted (`$a[1.9]++` reports its deprecation once), a property so the
+                    // checked sum feeds it directly. When it declines (a call, say, which cannot be
+                    // read twice) the operator is left unconsumed so the caller reports the error it
+                    // always did.
+                    let op_span = tokens[*pos].1.span;
                     match crate::syntax::parser::expr::assignment_targets::desugar_lvalue_incdec(
                         lhs.clone(),
                         increment,
                         false,
-                        span,
+                        op_span,
                     ) {
                         Some(desugared) => {
                             *pos += 1;
@@ -204,16 +232,63 @@ fn parse_expr_bp_inner(
                             postfix_locked = true;
                             continue;
                         }
-                        // Not a target this can rewrite (a call, say, which cannot be read
-                        // twice). Leave the operator unconsumed so the caller reports it
-                        // exactly as it did before.
                         None => break,
                     }
                 }
             }
             Token::LBracket => {
                 let span = tokens[*pos].1.span;
+                // `$GLOBALS[] = v` is php's compile-time fatal: the superglobal has no append.
+                if matches!(&lhs.kind, ExprKind::Variable(name) if name == "GLOBALS")
+                    && matches!(tokens.get(*pos + 1).map(|(token, _)| token), Some(Token::RBracket))
+                {
+                    return Err(CompileError::new(span, "Cannot append to $GLOBALS"));
+                }
+                if !validating
+                    && !crate::syntax::parser::runtime_fragment()
+                    && matches!(
+                        (
+                            tokens.get(*pos + 1).map(|(token, _)| token),
+                            tokens.get(*pos + 2).map(|(token, _)| token),
+                        ),
+                        (Some(Token::RBracket), Some(Token::Assign))
+                    )
+                {
+                    *pos += 3; // consume `[] =`
+                    let rhs = parse_expr_bp(tokens, pos, 6)?;
+                    let span = span.merge(rhs.span);
+                    let mut lowerer = AssignmentExpressionLowerer::new(span);
+                    let append_target = lowerer.stabilize_non_local_target(lhs, &rhs);
+                    let result = lowerer.bind_result_value(rhs);
+                    let mut prelude = lowerer.finish();
+                    prelude.push(assignment_target_append_stmt(
+                        append_target,
+                        result.clone(),
+                        span,
+                    )?);
+                    lhs = Expr::new(
+                        ExprKind::Assignment {
+                            target: Box::new(result.clone()),
+                            value: Box::new(result),
+                            result_target: None,
+                            prelude,
+                            conditional_value_temp: None,
+                        },
+                        span,
+                    );
+                    continue;
+                }
                 *pos += 1;
+                if crate::syntax::parser::runtime_fragment() && !validating && prefix_increment.is_none()
+                    && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::RBracket))
+                {
+                    // The runtime keeps the element an append would create as written; the
+                    // consumer decides whether it is a write target or a reference source.
+                    *pos += 1;
+                    lhs = Expr::new(ExprKind::Runtime(Box::new(
+                        crate::syntax::parser::ast::RuntimeExpr::AppendSlot(lhs))), span);
+                    continue;
+                }
                 if matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::RBracket)) {
                     lhs = super::append_writes::parse_append_write(
                         lhs, tokens, pos, span, prefix_increment.is_some(),
@@ -233,6 +308,37 @@ fn parse_expr_bp_inner(
                     return Err(CompileError::new(span, "Expected ']'"));
                 }
                 *pos += 1;
+                // Rewrite the supported `$GLOBALS['name']` subset to an unforgeable variable
+                // alias. Later checker/lowering phases route that alias directly to the program's
+                // `_eir_global_name` storage instead of treating `$GLOBALS` as an ordinary array.
+                if !crate::syntax::parser::runtime_fragment()
+                    && matches!(&lhs.kind, ExprKind::Variable(name) if name == "GLOBALS")
+                {
+                    let ExprKind::StringLiteral(key) = &index.kind else {
+                        // A computed key stays `$GLOBALS[$key]` for `crate::globals_dynamic`, which
+                        // knows the closed world's names: it turns a read into a snapshot element
+                        // and a write into a dispatch over them.
+                        lhs = Expr::new(
+                            ExprKind::ArrayAccess {
+                                array: Box::new(lhs),
+                                index: Box::new(index),
+                            },
+                            span,
+                        );
+                        continue;
+                    };
+                    if !crate::syntax::globals_array::is_php_variable_name(key) {
+                        return Err(CompileError::new(
+                            span,
+                            crate::syntax::globals_array::BARE_USE_MESSAGE,
+                        ));
+                    }
+                    lhs = Expr::new(
+                        ExprKind::Variable(crate::syntax::globals_array::alias_name(key)),
+                        lhs.span,
+                    );
+                    continue;
+                }
                 lhs = Expr::new(
                     ExprKind::ArrayAccess {
                         array: Box::new(lhs),
@@ -402,9 +508,18 @@ fn parse_expr_bp_inner(
                 }
                 if *pos < tokens.len() && tokens[*pos].0 == Token::LParen {
                     *pos += 1; // consume '('
+                    if parse_first_class_callable_parens(tokens, pos)? {
+                        let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
+                        lhs = super::prefix_complex::dynamic_member_closure(lhs, member, span);
+                        continue;
+                    }
                     let dynamic_args = crate::syntax::parser::expr::parse_args(tokens, pos, span)?;
                     let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
-                    reject_named_args_in_dynamic_call(&dynamic_args, span)?;
+                    if has_named_args(&dynamic_args) {
+                        let target = Expr::new(ExprKind::ArrayLiteral(vec![lhs, member]), span);
+                        lhs = named_args_dynamic_call(target, &dynamic_args, span);
+                        continue;
+                    }
                     let mut call_args =
                         vec![Expr::new(ExprKind::ArrayLiteral(vec![lhs, member]), span)];
                     call_args.extend(dynamic_args);
@@ -416,20 +531,35 @@ fn parse_expr_bp_inner(
                         span,
                     );
                 } else {
-                    // `$class::$property` is a dynamic static-property read; `$class::CONST` is
-                    // a dynamic class-constant read. They are distinct PHP syntaxes even though
-                    // both members arrive here through the postfix loop.
+                    // `$class::$property` (Laravel's `$this->resource::$forceWrapping`): the class is
+                    // the run-time object's, so a subclass's redeclared static answers. Read it by
+                    // name through reflection, which resolves that class when the line runs.
+                    // `$class::CONST` is a dynamic class-constant read.
+                    let member_span = member.span;
                     lhs = match member.kind {
                         ExprKind::Variable(property) => Expr::new(
-                            ExprKind::StaticPropertyAccess {
-                                receiver: crate::syntax::parser::ast::StaticReceiver::Dynamic(Box::new(lhs)),
-                                property,
+                            ExprKind::MethodCall {
+                                object: Box::new(Expr::new(
+                                    ExprKind::NewObject {
+                                        class_name: crate::syntax::names::Name::from_parts(
+                                            crate::syntax::names::NameKind::FullyQualified,
+                                            vec!["ReflectionClass".to_string()],
+                                        ),
+                                        args: vec![lhs],
+                                    },
+                                    span,
+                                )),
+                                method: "getStaticPropertyValue".to_string(),
+                                args: vec![Expr::new(ExprKind::StringLiteral(property), member_span)],
                             },
                             span,
                         ),
+                        // The class is a run-time value (a class-string or an object), which
+                        // `DynamicScopedConstantAccess` resolves; `ScopedConstantAccess` names a
+                        // compile-time receiver and the checker refuses a dynamic one.
                         ExprKind::StringLiteral(name) => Expr::new(
-                            ExprKind::ScopedConstantAccess {
-                                receiver: crate::syntax::parser::ast::StaticReceiver::Dynamic(Box::new(lhs)),
+                            ExprKind::DynamicScopedConstantAccess {
+                                receiver: Box::new(lhs),
                                 name,
                             },
                             span,
@@ -461,9 +591,32 @@ fn parse_expr_bp_inner(
                                 continue;
                             }
                             *pos += 1; // consume '('
+                            if parse_first_class_callable_parens(tokens, pos)? {
+                                if nullsafe {
+                                    return Err(CompileError::new(
+                                        arrow_span,
+                                        "Cannot combine nullsafe operator with Closure creation",
+                                    ));
+                                }
+                                let arrow_span = crate::syntax::parser::expr::span_through_prev_token(
+                                    tokens, *pos, arrow_span,
+                                );
+                                lhs = super::prefix_complex::dynamic_member_closure(
+                                    lhs, property, arrow_span,
+                                );
+                                continue;
+                            }
                             let dynamic_args =
                                 crate::syntax::parser::expr::parse_args(tokens, pos, arrow_span)?;
                             let arrow_span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, arrow_span);
+                            if has_named_args(&dynamic_args) && !nullsafe {
+                                let target = Expr::new(
+                                    ExprKind::ArrayLiteral(vec![lhs, property]),
+                                    arrow_span,
+                                );
+                                lhs = named_args_dynamic_call(target, &dynamic_args, arrow_span);
+                                continue;
+                            }
                             reject_named_args_in_dynamic_call(&dynamic_args, arrow_span)?;
                             if nullsafe {
                                 lhs = Expr::new(
@@ -478,18 +631,46 @@ fn parse_expr_bp_inner(
                             }
                             // `$obj->$method(args)` reuses the runtime dynamic-dispatch path by
                             // desugaring to `call_user_func([$obj, $method], ...args)`.
-                            let mut call_args = vec![Expr::new(
+                            //
+                            // A call whose ONLY argument is a spread goes to
+                            // `call_user_func_array` instead: php binds a spread's string keys to
+                            // the parameters NAMED by them (`$this->{$method}(...['view' => 'v'])`),
+                            // which is what `call_user_func_array` does with its array, while
+                            // `call_user_func`'s variadic passes every entry positionally. Laravel's
+                            // `ViewController::callAction` is exactly `$this->{$method}(...$parameters)`.
+                            let target = Expr::new(
                                 ExprKind::ArrayLiteral(vec![lhs, property]),
                                 arrow_span,
-                            )];
-                            call_args.extend(dynamic_args);
-                            lhs = Expr::new(
-                                ExprKind::FunctionCall {
-                                    name: crate::syntax::names::Name::unqualified("call_user_func"),
-                                    args: call_args,
-                                },
-                                arrow_span,
                             );
+                            lhs = match dynamic_args.as_slice() {
+                                [only] if matches!(only.kind, ExprKind::Spread(_)) => {
+                                    let ExprKind::Spread(inner) = &only.kind else {
+                                        unreachable!("guarded by the match arm");
+                                    };
+                                    Expr::new(
+                                        ExprKind::FunctionCall {
+                                            name: crate::syntax::names::Name::unqualified(
+                                                "call_user_func_array",
+                                            ),
+                                            args: vec![target, inner.as_ref().clone()],
+                                        },
+                                        arrow_span,
+                                    )
+                                }
+                                _ => {
+                                    let mut call_args = vec![target];
+                                    call_args.extend(dynamic_args);
+                                    Expr::new(
+                                        ExprKind::FunctionCall {
+                                            name: crate::syntax::names::Name::unqualified(
+                                                "call_user_func",
+                                            ),
+                                            args: call_args,
+                                        },
+                                        arrow_span,
+                                    )
+                                }
+                            };
                             continue;
                         }
                         lhs = Expr::new(
@@ -699,11 +880,16 @@ fn parse_expr_bp_inner(
         }
 
         if let Some((op, l_bp, r_bp)) = assignment_bp(&tokens[*pos].0) {
-            if l_bp < min_bp && !is_assignment_expression_target(&lhs) {
+            // PHP binds assignment to the adjacent lvalue even when that lvalue is the operand of
+            // a tighter prefix/infix expression: `!$x = value` means `!($x = value)`. Only yield
+            // to the enclosing Pratt frame when the expression accumulated so far is not itself
+            // an assignment target.
+            let lhs_is_target = is_assignment_expression_target(&lhs);
+            if l_bp < min_bp && !lhs_is_target {
                 break;
             }
 
-            if !is_assignment_expression_target(&lhs)
+            if !lhs_is_target
                 || validating && parenthesized_expression_covers(tokens, lhs_start, *pos)
             {
                 return Err(CompileError::new(lhs.span, "Invalid assignment target"));
@@ -711,10 +897,157 @@ fn parse_expr_bp_inner(
 
             let span = tokens[*pos].1.span;
             *pos += 1;
+            if matches!(op, AssignmentOperator::Assign)
+                && matches!(
+                    tokens.get(*pos).map(|(token, _)| token),
+                    Some(Token::Ampersand)
+                )
+            {
+                if validating {
+                    // TOKEN_PARSE only needs the grammar of the reference source.
+                    *pos += 1;
+                    let source = parse_expr_bp(tokens, pos, r_bp)?;
+                    // PHP's grammar takes `variable` after the ampersand, so a literal or a
+                    // `new` expression is a syntax error, as it is for the statement form.
+                    if matches!(
+                        source.kind,
+                        ExprKind::IntLiteral(_)
+                            | ExprKind::FloatLiteral(_)
+                            | ExprKind::StringLiteral(_)
+                            | ExprKind::BoolLiteral(_)
+                            | ExprKind::Null
+                            | ExprKind::NewObject { .. }
+                            | ExprKind::NewGeneric { .. }
+                            | ExprKind::NewDynamic { .. }
+                            | ExprKind::NewDynamicObject { .. }
+                            | ExprKind::NewScopedObject { .. }
+                    ) {
+                        return Err(CompileError::new(
+                            source.span,
+                            "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                        ));
+                    }
+                    lhs = Expr::new(ExprKind::Null, span);
+                    continue;
+                }
+                // `f()[0] = &$x`: php evaluates the call, then throws, because a call result is a
+                // temporary with no storage to bind.
+                if let ExprKind::ArrayAccess { array, .. } = &lhs.kind {
+                    if matches!(
+                        &array.kind,
+                        ExprKind::FunctionCall { .. }
+                            | ExprKind::MethodCall { .. }
+                            | ExprKind::StaticMethodCall { .. }
+                            | ExprKind::NullsafeMethodCall { .. }
+                            | ExprKind::ExprCall { .. }
+                            | ExprKind::ClosureCall { .. }
+                    ) {
+                        *pos += 1;
+                        let source = parse_expr_bp(tokens, pos, r_bp)?;
+                        let span = span.merge(source.span);
+                        let error = Expr::new(
+                            ExprKind::NewObject {
+                                class_name: crate::syntax::names::Name::from_parts(
+                                    crate::syntax::names::NameKind::FullyQualified,
+                                    vec!["Error".to_string()],
+                                ),
+                                args: vec![Expr::new(
+                                    ExprKind::StringLiteral(
+                                        "Cannot assign by reference to an array dimension of an object"
+                                            .to_string(),
+                                    ),
+                                    span,
+                                )],
+                            },
+                            span,
+                        );
+                        lhs = Expr::new(
+                            ExprKind::Assignment {
+                                target: Box::new(Expr::new(ExprKind::Variable(crate::syntax::names::generated_local_name("__elephc_ref_call_dim")), span)),
+                                value: Box::new(Expr::new(ExprKind::Variable(crate::syntax::names::generated_local_name("__elephc_ref_call_dim")), span)),
+                                result_target: None,
+                                prelude: vec![
+                                    Stmt::new(StmtKind::ExprStmt((**array).clone()), span),
+                                    Stmt::new(StmtKind::Throw(error), span),
+                                ],
+                                conditional_value_temp: None,
+                            },
+                            span,
+                        );
+                        continue;
+                    }
+                }
+                if crate::syntax::parser::runtime_fragment() {
+                    *pos += 1;
+                    let source = parse_expr_bp(tokens, pos, r_bp)?;
+                    if !is_valid_reference_source(&source.kind) {
+                        return Err(CompileError::new(
+                            source.span,
+                            "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                        ));
+                    }
+                    let span = span.merge(source.span);
+                    lhs = super::runtime_members::property_update(
+                        lhs, crate::syntax::parser::ast::RuntimeWrite::BindReference(source), span);
+                    continue;
+                }
+                let ExprKind::Variable(target_name) = &lhs.kind else {
+                    return Err(CompileError::new(
+                        lhs.span,
+                        "Reference assignment expression target must be a variable",
+                    ));
+                };
+                let target_name = target_name.clone();
+                let target = lhs.clone();
+                *pos += 1;
+                let source = parse_expr_bp(tokens, pos, r_bp)?;
+                if !is_valid_reference_source(&source.kind) {
+                    return Err(CompileError::new(
+                        source.span,
+                        "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                    ));
+                }
+                let span = span.merge(source.span);
+                lhs = Expr::new(
+                    ExprKind::Assignment {
+                        target: Box::new(target.clone()),
+                        value: Box::new(target),
+                        result_target: None,
+                        prelude: vec![Stmt::new(
+                            StmtKind::RefAssign {
+                                target: target_name,
+                                source,
+                            },
+                            span,
+                        )],
+                        conditional_value_temp: None,
+                    },
+                    span,
+                );
+                continue;
+            }
             let rhs = parse_expr_bp(tokens, pos, r_bp)?;
             // Widen only the END so the span covers through the value expression;
             // the start stays on the operator token, keeping diagnostics anchored.
             let span = span.merge(rhs.span);
+            if crate::syntax::parser::runtime_fragment() && !validating && is_runtime_write_target(&lhs) {
+                let operation = match op {
+                    AssignmentOperator::Assign => crate::syntax::parser::ast::RuntimeWrite::Assign { op: None, value: rhs },
+                    AssignmentOperator::Compound(op) => {
+                        crate::syntax::parser::ast::RuntimeWrite::Assign { op: Some(op), value: rhs }
+                    }
+                    AssignmentOperator::NullCoalesce => crate::syntax::parser::ast::RuntimeWrite::NullCoalesce(rhs),
+                };
+                lhs = super::runtime_members::property_update(lhs, operation, span);
+                continue;
+            }
+            if crate::syntax::parser::runtime_fragment() && matches!(op, AssignmentOperator::NullCoalesce)
+                && !super::append_writes::is_null_append_property(&lhs)
+            {
+                lhs = super::runtime_members::property_update(
+                    lhs, crate::syntax::parser::ast::RuntimeWrite::NullCoalesce(rhs), span);
+                continue;
+            }
             if crate::syntax::parser::runtime_fragment() && matches!(
                 lhs.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
             ) {
@@ -892,6 +1225,22 @@ fn parse_expr_bp_inner(
     Ok(lhs)
 }
 
+/// Targets the runtime keeps as a source-level write: everything but a plain variable.
+pub(super) fn is_runtime_write_target(target: &Expr) -> bool {
+    matches!(
+        target.kind,
+        ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
+            | ExprKind::StaticPropertyAccess { .. } | ExprKind::ArrayAccess { .. }
+    ) || matches!(&target.kind, ExprKind::Runtime(runtime) if matches!(runtime.as_ref(),
+        crate::syntax::parser::ast::RuntimeExpr::AppendSlot(_)
+            | crate::syntax::parser::ast::RuntimeExpr::VariableVariable(_)
+            | crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                member: crate::syntax::parser::ast::RuntimeClassMember::Property(_)
+                    | crate::syntax::parser::ast::RuntimeClassMember::ComputedProperty(_),
+                ..
+            }))
+}
+
 /// Returns whether the expression at `start` begins with a numeric literal token.
 ///
 /// The AST folds predefined constants such as `PHP_INT_MAX` and `INF` into the same literal
@@ -1025,6 +1374,9 @@ fn postfix_call_applies(expr: &Expr) -> bool {
             | ExprKind::ObjectClassName { .. }
             | ExprKind::ClassConstant { .. }
             | ExprKind::ArrayLiteral(_)
+            | ExprKind::ArrayLiteralAssoc(_)
+            // `$o->m(...)()` / `strlen(...)('ab')`: php calls the Closure it just made.
+            | ExprKind::FirstClassCallable(_)
     ) {
         return true;
     }
@@ -1093,7 +1445,7 @@ fn starts_unparenthesized_arrow_function(tokens: &[SpannedToken], pos: usize) ->
 ///
 /// `Named` holds a static identifier string. `Dynamic` holds an expression
 /// inside braces (`{$expr}`) used for computed property/method names.
-enum ObjectMember {
+pub(super) enum ObjectMember {
     Named(String),
     Dynamic(Expr),
 }
@@ -1112,7 +1464,7 @@ enum ObjectMember {
 /// # Inputs
 /// - `arrow_span`: span of the `->` or `?->` token, used for error reporting
 /// - `nullsafe`: whether the operator was `?->` (changes error messages)
-fn parse_object_member(
+pub(super) fn parse_object_member(
     tokens: &[SpannedToken],
     pos: &mut usize,
     arrow_span: Span,
@@ -1164,6 +1516,48 @@ pub(super) enum AssignmentOperator {
     Assign,
     Compound(BinOp),
     NullCoalesce,
+}
+
+/// Desugars a dynamic call that carries named arguments to
+/// `call_user_func_array($target, [positional..., ...spread, 'name' => value])`.
+///
+/// The callee's parameter names are unknown at compile time, so the names cannot be matched to
+/// positions here. `call_user_func_array` binds string keys to the parameters they name at run
+/// time -- exactly php's rule for `$obj->{$m}(...$args, boolean: $b)` -- so the call is rebuilt
+/// around one ordered array literal. Callers gate it on [`has_named_args`], leaving the
+/// positional `call_user_func` desugaring untouched for every other call.
+pub(in crate::syntax::parser) fn named_args_dynamic_call(
+    target: Expr,
+    args: &[Expr],
+    span: Span,
+) -> Expr {
+    let entries = args
+        .iter()
+        .map(|arg| match &arg.kind {
+            ExprKind::NamedArg { name, value } => ArrayEntry::Keyed(
+                Expr::new(ExprKind::StringLiteral(name.clone()), arg.span),
+                value.as_ref().clone(),
+            ),
+            ExprKind::Spread(inner) => ArrayEntry::Spread(inner.as_ref().clone()),
+            _ => ArrayEntry::Value(arg.clone()),
+        })
+        .collect();
+    Expr::new(
+        ExprKind::FunctionCall {
+            name: crate::syntax::names::Name::unqualified("call_user_func_array"),
+            args: vec![
+                target,
+                Expr::new(ExprKind::ArrayLiteralMixed(entries), span),
+            ],
+        },
+        span,
+    )
+}
+
+/// Reports whether any argument of a call is a `name: value` named argument.
+pub(in crate::syntax::parser) fn has_named_args(args: &[Expr]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. }))
 }
 
 /// Rejects named arguments in a dynamic call (`$obj->$m(...)`, `$cls::$m(...)`, `C::$m(...)`).
@@ -1254,7 +1648,7 @@ fn assignment_value(target: Expr, op: AssignmentOperator, rhs: Expr, span: Span)
 ///
 /// Handles the PHP 8.0 class-name forms and the dynamic expression form:
 /// - `self`, `parent`, `static` keyword → `InstanceOfTarget::Name`
-/// - Variable or parenthesized expression → parsed as `Expr`, wrapped in
+/// - Variable, `$this`, or parenthesized expression → parsed as `Expr`, wrapped in
 ///   `InstanceOfTarget::Expr` with binding power 36 (above comparisons)
 /// - Class/interface name → resolved via `parse_name` into a qualified `Name`
 ///

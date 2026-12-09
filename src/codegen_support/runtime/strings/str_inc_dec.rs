@@ -28,9 +28,9 @@
 //! - The numeric classification is `__rt_php_num_scan`'s fully-numeric flag, so it matches
 //!   `is_numeric()` byte for byte (`" 5"` and `"5 "` are numeric, `"0x1A"` and `"1_0"` are
 //!   not, and therefore carry alphanumerically like PHP).
-//! - PHP additionally raises `E_DEPRECATED` for `++` on a non-alphanumeric string and for
-//!   `--` on a non-numeric string. elephc has no runtime deprecation channel, so only the
-//!   resulting VALUE is reproduced here.
+//! - php 8.5 raises `E_DEPRECATED` for `++` on a non-numeric string and for `--` on a
+//!   non-numeric or empty string, and an `E_WARNING` for `--` on null. Each goes through
+//!   `__rt_diag_warning`; the deprecations are gated by the `_php_incdec_diag` profile flag.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
@@ -157,6 +157,7 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the delta to tell the two empty-string rules apart
     emitter.instruction("cmp x3, #0");                                          // is this a decrement of the empty string?
     emitter.instruction("b.lt __rt_sid_empty_dec");                             // decrementing the empty string yields PHP's int(-1)
+    emit_incdec_diag(emitter, "__rt_sid_empty_inc_quiet", "_diag_incdec_inc", INC_NON_NUMERIC, 2);
     abi::emit_symbol_address(emitter, "x9", "_concat_buf");
     emitter.instruction("mov w10, #49");                                        // ASCII '1' is the whole result of incrementing the empty string
     emitter.instruction("strb w10, [x9]");                                      // materialize the one-byte result in the shared scratch buffer
@@ -166,7 +167,8 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_from_value");                            // persist the one-byte result and box it for the caller
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
     emitter.label("__rt_sid_empty_dec");
-    emitter.instruction("mov x1, #-1");                                         // decrementing the empty string yields PHP's int(-1)
+    emit_incdec_diag(emitter, "__rt_sid_empty_dec_quiet", "_diag_incdec_dec_empty", DEC_EMPTY, 2);
+    emitter.instruction("mov x1, #-1");                                       // decrementing the empty string yields PHP's int(-1)
     emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a second word
     emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
     emitter.instruction("bl __rt_mixed_from_value");                            // box the int(-1) result for the caller
@@ -176,12 +178,16 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.label("__rt_sid_alpha");
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the delta to separate the increment from the decrement rule
     emitter.instruction("cmp x3, #0");                                          // is this a decrement of a non-numeric string?
-    emitter.instruction("b.gt __rt_sid_carry");                                 // only the increment applies PHP's perl-style carry
-    emitter.instruction("ldr x1, [sp, #0]");                                    // PHP leaves a decremented non-numeric string unchanged
+    emitter.instruction("b.gt __rt_sid_alpha_inc");                             // only the increment applies PHP's perl-style carry
+    emit_incdec_diag(emitter, "__rt_sid_alpha_dec_quiet", "_diag_incdec_dec", DEC_NON_NUMERIC, 2);
+    emitter.instruction("ldr x1, [sp, #0]");                                  // PHP leaves a decremented non-numeric string unchanged
     emitter.instruction("ldr x2, [sp, #8]");                                    // reload the unchanged string length
     emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string
     emitter.instruction("bl __rt_mixed_from_value");                            // persist the unchanged string and box it for the caller
     emitter.instruction("b __rt_sid_return");                                   // share the epilogue with every other result path
+
+    emitter.label("__rt_sid_alpha_inc");
+    emit_incdec_diag(emitter, "__rt_sid_alpha_inc_quiet", "_diag_incdec_inc", INC_NON_NUMERIC, 2);
 
     // -- copy the operand into scratch, leaving one spare byte for a 'z' -> 'aa' growth --
     emitter.label("__rt_sid_carry");
@@ -396,6 +402,7 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sid_empty_x86");
     emitter.instruction("cmp QWORD PTR [rbp - 24], 0");                         // is this a decrement of the empty string?
     emitter.instruction("jl __rt_sid_empty_dec_x86");                           // decrementing the empty string yields PHP's int(-1)
+    emit_incdec_diag(emitter, "__rt_sid_empty_inc_quiet_x86", "_diag_incdec_inc", INC_NON_NUMERIC, 2);
     abi::emit_symbol_address(emitter, "r8", "_concat_buf");
     emitter.instruction("mov BYTE PTR [r8], 49");                               // ASCII '1' is the whole result of incrementing the empty string
     emitter.instruction("mov rdi, r8");                                         // pass the scratch pointer as the boxing helper's string payload
@@ -404,7 +411,8 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_from_value");                          // persist the one-byte result and box it for the caller
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
     emitter.label("__rt_sid_empty_dec_x86");
-    emitter.instruction("mov rdi, -1");                                         // decrementing the empty string yields PHP's int(-1)
+    emit_incdec_diag(emitter, "__rt_sid_empty_dec_quiet_x86", "_diag_incdec_dec_empty", DEC_EMPTY, 2);
+    emitter.instruction("mov rdi, -1");                                       // decrementing the empty string yields PHP's int(-1)
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a second word
     emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
     emitter.instruction("call __rt_mixed_from_value");                          // box the int(-1) result for the caller
@@ -413,12 +421,16 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     // -- non-numeric string: '--' is a no-op, '++' carries alphanumerically --
     emitter.label("__rt_sid_alpha_x86");
     emitter.instruction("cmp QWORD PTR [rbp - 24], 0");                         // is this a decrement of a non-numeric string?
-    emitter.instruction("jg __rt_sid_carry_x86");                               // only the increment applies PHP's perl-style carry
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // PHP leaves a decremented non-numeric string unchanged
+    emitter.instruction("jg __rt_sid_alpha_inc_x86");                           // only the increment applies PHP's perl-style carry
+    emit_incdec_diag(emitter, "__rt_sid_alpha_dec_quiet_x86", "_diag_incdec_dec", DEC_NON_NUMERIC, 2);
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                      // PHP leaves a decremented non-numeric string unchanged
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the unchanged string length
     emitter.instruction("mov rax, 1");                                          // runtime tag 1 = string
     emitter.instruction("call __rt_mixed_from_value");                          // persist the unchanged string and box it for the caller
     emitter.instruction("jmp __rt_sid_return_x86");                             // share the epilogue with every other result path
+
+    emitter.label("__rt_sid_alpha_inc_x86");
+    emit_incdec_diag(emitter, "__rt_sid_alpha_inc_quiet_x86", "_diag_incdec_inc", INC_NON_NUMERIC, 2);
 
     // -- copy the operand into scratch, leaving one spare byte for a 'z' -> 'aa' growth --
     emitter.label("__rt_sid_carry_x86");
@@ -561,7 +573,30 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the same cell as the owned result
 
     emitter.label("__rt_mid_slow");
-    emitter.instruction("sub sp, sp, #32");                                     // reserve the input slots and saved frame without a heap-delta temporary
+    // -- shared int cell: box the stepped value without a frame, unbox or numeric dispatch --
+    emitter.instruction("cbz x0, __rt_mid_frame");                              // a null pointer needs the generic nullable path
+    emitter.instruction("ldr x9, [x0]");                                        // load the boxed cell's runtime tag
+    emitter.instruction("cbz x9, __rt_mid_shared_int");                         // an integer cell steps by the checked integer add
+    emitter.instruction("cmp x9, #2");                                          // a float cell steps by a double add
+    emitter.instruction("b.ne __rt_mid_frame");                                 // every other tag keeps the generic dispatch
+    emitter.instruction("ldr x9, [x0, #8]");                                    // load the float payload bits
+    emitter.instruction("fmov d0, x9");                                         // move the payload into a float register
+    emitter.instruction("scvtf d1, x1");                                        // convert the +1/-1 delta to a double
+    emitter.instruction("fadd d0, d0, d1");                                     // apply PHP's float increment
+    emitter.instruction("fmov x1, d0");                                         // pass the stepped bits as the boxing helper's low payload word
+    emitter.instruction("mov x2, xzr");                                         // float payloads only use the low word
+    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = float
+    emitter.instruction("b __rt_mixed_from_value");                             // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_shared_int");
+    emitter.instruction("ldr x9, [x0, #8]");                                  // load the integer payload
+    emitter.instruction("adds x9, x9, x1");                                     // apply the +1/-1 delta with PHP's overflow check
+    emitter.instruction("b.vs __rt_mid_frame");                                 // an overflowing integer promotes to float in the generic path
+    emitter.instruction("mov x1, x9");                                          // pass the stepped integer as the boxing helper's low payload word
+    emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a second word
+    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    emitter.instruction("b __rt_mixed_from_value");                             // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_frame");
+    emitter.instruction("sub sp, sp, #32");                                   // reserve the input slots and saved frame without a heap-delta temporary
     emitter.instruction("stp x29, x30, [sp, #16]");                             // preserve the caller frame pointer and return address across nested calls
     emitter.instruction("add x29, sp, #16");                                    // establish the helper frame pointer above the input slots
     emitter.instruction("str x0, [sp, #0]");                                    // save the borrowed operand cell for the numeric path
@@ -573,12 +608,32 @@ pub fn emit_mixed_inc_dec(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #8]");                                    // inspect the saved delta without disturbing the unboxed payload
     emitter.instruction("cmp x9, #0");                                          // only decrement preserves null rather than incrementing to one
     emitter.instruction("b.ge __rt_mid_dispatch");                              // null increment continues through numeric addition
-    emitter.instruction("mov x1, xzr");                                         // a fresh null cell has no low payload
+    emit_incdec_diag(emitter, "__rt_mid_null_dec_quiet", "_diag_incdec_dec_null", DEC_NULL, 1);
+    emitter.instruction("mov x0, #8");                                          // the diagnostic call clobbered the null runtime tag the boxing helper reads
+    emitter.instruction("mov x1, xzr");                                       // a fresh null cell has no low payload
     emitter.instruction("mov x2, xzr");                                         // a fresh null cell has no high payload
     emitter.instruction("bl __rt_mixed_from_value");                            // return an independent null owner without consuming the operand
     emitter.instruction("b __rt_mid_return");                                   // retire the helper frame through the common epilogue
     emitter.label("__rt_mid_dispatch");
-    emitter.instruction("cmp x0, #1");                                          // does the boxed operand hold a string payload?
+    // -- a bool is unchanged: warn and return a fresh copy --
+    emitter.instruction("cmp x0, #3");                                          // does the boxed operand hold a bool payload?
+    emitter.instruction("b.ne __rt_mid_not_bool");                              // other payloads keep their ordinary runtime dispatch
+    emitter.instruction("ldr x9, [sp, #8]");                                    // read the saved delta to pick the increment or decrement text
+    emitter.instruction("cmp x9, #0");                                          // is this a decrement?
+    emitter.instruction("b.lt __rt_mid_bool_dec");                              // decrements use their own warning
+    emit_incdec_diag(emitter, "__rt_mid_bool_inc_quiet", "_diag_incdec_inc_bool", INC_BOOL, 1);
+    emitter.instruction("b __rt_mid_bool_copy");                                // share the copy of the unchanged bool
+    emitter.label("__rt_mid_bool_dec");
+    emit_incdec_diag(emitter, "__rt_mid_bool_dec_quiet", "_diag_incdec_dec_bool", DEC_BOOL, 1);
+    emitter.label("__rt_mid_bool_copy");
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the borrowed operand cell after the diagnostic call
+    emitter.instruction("ldr x1, [x9, #8]");                                    // the bool payload is returned unchanged
+    emitter.instruction("mov x2, xzr");                                         // bool payloads use no second word
+    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = bool
+    emitter.instruction("bl __rt_mixed_from_value");                            // box an independent owner of the unchanged bool
+    emitter.instruction("b __rt_mid_return");                                   // retire the helper frame through the common epilogue
+    emitter.label("__rt_mid_not_bool");
+    emitter.instruction("cmp x0, #1");                                        // does the boxed operand hold a string payload?
     emitter.instruction("b.ne __rt_mid_numeric");                               // every other payload keeps the existing numeric behavior
     emitter.instruction("ldr x3, [sp, #8]");                                    // reload the delta as the string helper's third argument
     emitter.instruction("bl __rt_str_inc_dec");                                 // apply PHP's string increment/decrement rules
@@ -632,7 +687,31 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the same cell as the owned result
 
     emitter.label("__rt_mid_slow_x86");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer before nested runtime calls
+    // -- shared int cell: box the stepped value without a frame, unbox or numeric dispatch --
+    emitter.instruction("test rax, rax");                                       // a null pointer needs the generic nullable path
+    emitter.instruction("jz __rt_mid_frame_x86");                               // route null cells through the generic helper
+    emitter.instruction("mov r8, QWORD PTR [rax]");                             // load the boxed cell's runtime tag
+    emitter.instruction("test r8, r8");                                         // an integer cell steps by the checked integer add
+    emitter.instruction("jz __rt_mid_shared_int_x86");                          // route integers to the integer path
+    emitter.instruction("cmp r8, 2");                                           // a float cell steps by a double add
+    emitter.instruction("jne __rt_mid_frame_x86");                              // other tags keep the generic dispatch
+    emitter.instruction("movq xmm0, QWORD PTR [rax + 8]");                      // load the float payload
+    emitter.instruction("cvtsi2sd xmm1, rdi");                                  // convert the +1/-1 delta to a double
+    emitter.instruction("addsd xmm0, xmm1");                                    // apply PHP's float increment
+    emitter.instruction("movq rdi, xmm0");                                      // pass the stepped bits as the boxing helper's low payload word
+    emitter.instruction("xor esi, esi");                                        // float payloads only use the low word
+    emitter.instruction("mov eax, 2");                                          // runtime tag 2 = float
+    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_shared_int_x86");
+    emitter.instruction("mov r8, QWORD PTR [rax + 8]");                       // load the integer payload
+    emitter.instruction("add r8, rdi");                                         // apply the +1/-1 delta with PHP's overflow check
+    emitter.instruction("jo __rt_mid_frame_x86");                               // an overflowing integer promotes to float in the generic path
+    emitter.instruction("mov rdi, r8");                                         // pass the stepped integer as the boxing helper's low payload word
+    emitter.instruction("xor esi, esi");                                        // integer payloads do not use a second word
+    emitter.instruction("xor eax, eax");                                        // runtime tag 0 = int
+    emitter.instruction("jmp __rt_mixed_from_value");                           // tail-call the boxing helper: it returns the owned result to our caller
+    emitter.label("__rt_mid_frame_x86");
+    emitter.instruction("push rbp");                                          // preserve the caller frame pointer before nested runtime calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the helper locals
     emitter.instruction("sub rsp, 32");                                         // reserve aligned input slots without a heap-delta temporary
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the borrowed operand cell for the numeric path
@@ -643,12 +722,31 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_mid_dispatch_x86");                           // non-null values keep their ordinary runtime dispatch
     emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // inspect the saved delta without disturbing the unboxed payload
     emitter.instruction("jge __rt_mid_dispatch_x86");                           // null increment continues through numeric addition
-    emitter.instruction("xor edi, edi");                                        // a fresh null cell has no low payload
+    emit_incdec_diag(emitter, "__rt_mid_null_dec_quiet_x86", "_diag_incdec_dec_null", DEC_NULL, 1);
+    emitter.instruction("mov rax, 8");                                          // the diagnostic call clobbered the null runtime tag the boxing helper reads
+    emitter.instruction("xor edi, edi");                                      // a fresh null cell has no low payload
     emitter.instruction("xor esi, esi");                                        // a fresh null cell has no high payload
     emitter.instruction("call __rt_mixed_from_value");                          // return an independent null owner without consuming the operand
     emitter.instruction("jmp __rt_mid_return_x86");                             // retire the helper frame through the common epilogue
     emitter.label("__rt_mid_dispatch_x86");
-    emitter.instruction("cmp rax, 1");                                          // does the boxed operand hold a string payload?
+    // -- a bool is unchanged: warn and return a fresh copy --
+    emitter.instruction("cmp rax, 3");                                          // does the boxed operand hold a bool payload?
+    emitter.instruction("jne __rt_mid_not_bool_x86");                           // other payloads keep their ordinary runtime dispatch
+    emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // read the saved delta to pick the increment or decrement text
+    emitter.instruction("jl __rt_mid_bool_dec_x86");                            // decrements use their own warning
+    emit_incdec_diag(emitter, "__rt_mid_bool_inc_quiet_x86", "_diag_incdec_inc_bool", INC_BOOL, 1);
+    emitter.instruction("jmp __rt_mid_bool_copy_x86");                          // share the copy of the unchanged bool
+    emitter.label("__rt_mid_bool_dec_x86");
+    emit_incdec_diag(emitter, "__rt_mid_bool_dec_quiet_x86", "_diag_incdec_dec_bool", DEC_BOOL, 1);
+    emitter.label("__rt_mid_bool_copy_x86");
+    emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the borrowed operand cell after the diagnostic call
+    emitter.instruction("mov rdi, QWORD PTR [r8 + 8]");                         // the bool payload is returned unchanged
+    emitter.instruction("xor esi, esi");                                        // bool payloads use no second word
+    emitter.instruction("mov rax, 3");                                          // runtime tag 3 = bool
+    emitter.instruction("call __rt_mixed_from_value");                          // box an independent owner of the unchanged bool
+    emitter.instruction("jmp __rt_mid_return_x86");                             // retire the helper frame through the common epilogue
+    emitter.label("__rt_mid_not_bool_x86");
+    emitter.instruction("cmp rax, 1");                                        // does the boxed operand hold a string payload?
     emitter.instruction("jne __rt_mid_numeric_x86");                            // every other payload keeps the existing numeric behavior
     emitter.instruction("mov rax, rdi");                                        // the unboxed payload low word is the string pointer the helper expects in rax
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the delta as the string helper's third argument (the length is already in rdx)
@@ -665,4 +763,45 @@ fn emit_mixed_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsp, rbp");                                        // release every helper-local slot
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed Mixed result in rax
+}
+
+/// Complete `++` deprecation line for a non-numeric string (php 8.5), written through the shared
+/// diagnostic dispatcher so handlers, masks and the ` in <file> on line <N>` suffix stay shared.
+pub const INC_NON_NUMERIC: &str =
+    "Deprecated: Increment on non-numeric string is deprecated, use str_increment() instead\n";
+/// Complete `--` deprecation line for a non-empty non-numeric string.
+pub const DEC_NON_NUMERIC: &str =
+    "Deprecated: Decrement on non-numeric string has no effect and is deprecated\n";
+/// Complete `--` deprecation line for the empty string.
+pub const DEC_EMPTY: &str = "Deprecated: Decrement on empty string is deprecated as non-numeric\n";
+/// Complete warning line for `++` on a bool (php 8.3 and later).
+pub const INC_BOOL: &str =
+    "Warning: Increment on type bool has no effect, this will change in the next major version of PHP\n";
+/// Complete warning line for `--` on a bool (php 8.3 and later).
+pub const DEC_BOOL: &str =
+    "Warning: Decrement on type bool has no effect, this will change in the next major version of PHP\n";
+/// Complete warning line for `--` on null.
+pub const DEC_NULL: &str =
+    "Warning: Decrement on type null has no effect, this will change in the next major version of PHP\n";
+
+/// Emits one `++`/`--` diagnostic call: `symbol` holds the complete `line`, `skip` is a unique
+/// label. `level` is the php profile level that introduced the diagnostic, as published in
+/// `_php_incdec_diag` (1 = php 8.3, 2 = php 8.5); an older profile skips the call. The 8.3 and
+/// 8.4 profiles also deprecate a few string shapes this does not report yet.
+fn emit_incdec_diag(e: &mut Emitter, skip: &str, symbol: &str, line: &str, level: i64) {
+    let x86 = e.target.arch == Arch::X86_64;
+    abi::emit_symbol_address(e, if x86 { "r10" } else { "x9" }, "_php_incdec_diag");
+    if x86 {
+        e.instruction("mov r10, QWORD PTR [r10]");                              // load the php-profile level for the ++/-- diagnostics
+        e.instruction(&format!("cmp r10, {level}"));                            // is the diagnostic part of this profile?
+        e.instruction(&format!("jl {skip}"));                                   // older profiles stay silent
+    } else {
+        e.instruction("ldr x9, [x9]");                                          // load the php-profile level for the ++/-- diagnostics
+        e.instruction(&format!("cmp x9, #{level}"));                            // is the diagnostic part of this profile?
+        e.instruction(&format!("b.lt {skip}"));                                 // older profiles stay silent
+    }
+    abi::emit_symbol_address(e, if x86 { "rdi" } else { "x1" }, symbol);
+    abi::emit_load_int_immediate(e, if x86 { "rsi" } else { "x2" }, line.len() as i64);
+    abi::emit_call_label(e, "__rt_diag_warning");
+    e.label(skip);
 }

@@ -23,10 +23,41 @@ pub(crate) fn lower_function_exists(ctx: &mut FunctionContext<'_>, inst: &Instru
         match function_exists_needle(&function_name) {
             None => emit_static_bool(ctx, false),
             Some(bare) => {
-                if let Some(group_name) = ctx.function_variant_group_name(bare) {
+                // A function an included file declares exists once that include has run.
+                if let Some(cell) = crate::codegen::classlike_activation::activation_cell(
+                    ctx.module,
+                    crate::parser::ast::ClassLikeKind::Function,
+                    bare,
+                ) {
+                    // A conditional declaration of the same name binds through a variant group,
+                    // whose active pointer answers too.
+                    if let Some(group_name) = ctx.function_variant_group_name(bare) {
+                        emit_variant_function_exists(ctx, &group_name);
+                        let done = ctx.next_label("function_exists_done");
+                        let result = abi::int_result_reg(ctx.emitter);
+                        match ctx.emitter.target.arch {
+                            Arch::AArch64 => {
+                                ctx.emitter.instruction(&format!("cbnz {}, {}", result, done)); // a bound variant already answers true
+                            }
+                            Arch::X86_64 => {
+                                ctx.emitter.instruction(&format!("test {}, {}", result, result)); // does a bound variant answer true?
+                                ctx.emitter.instruction(&format!("jne {}", done));              // a bound variant already answers true
+                            }
+                        }
+                        super::member_queries::emit_activation_cell_bool(ctx, &cell);
+                        ctx.emitter.label(&done);
+                    } else {
+                        super::member_queries::emit_activation_cell_bool(ctx, &cell);
+                    }
+                } else if let Some(group_name) = ctx.function_variant_group_name(bare) {
                     emit_variant_function_exists(ctx, &group_name);
+                } else if literal_function_exists(ctx, bare, strict_php) {
+                    emit_static_bool(ctx, true);
+                } else if ctx.module.required_runtime_features.eval_bridge {
+                    let bare = bare.to_string();
+                    emit_eval_declared_function_exists_literal(ctx, &bare);
                 } else {
-                    emit_static_bool(ctx, literal_function_exists(ctx, bare, strict_php));
+                    emit_static_bool(ctx, false);
                 }
             }
         }
@@ -79,6 +110,7 @@ pub(in crate::codegen::lower_inst) fn literal_function_exists(
         )
         || (!bare_name.contains('\\')
             && crate::name_resolver::is_date_procedural_alias(bare_name))
+        || crate::name_resolver::canonical_function_alias(bare_name).is_some()
 }
 
 /// One baked candidate for a dynamic `function_exists()` lookup: a declared name plus, for an
@@ -116,8 +148,17 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_function_exists(
         ));
     }
     let candidates = dynamic_function_exists_candidates(ctx, strict_php);
-    if candidates.is_empty() {
+    let eval_fallback = ctx.module.required_runtime_features.eval_bridge;
+    if candidates.is_empty() && !eval_fallback {
         emit_static_bool(ctx, false);
+        return Ok(());
+    }
+    if candidates.is_empty() {
+        let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+        ctx.load_string_value_to_regs(value, ptr_reg, len_reg)?;
+        abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+        emit_eval_declared_function_exists_from_stack(ctx);
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
         return Ok(());
     }
 
@@ -144,8 +185,49 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_function_exists(
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_function_exists_lookup");
+    if eval_fallback {
+        let found_label = ctx.next_label("function_exists_compiled_found");
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &found_label);
+        emit_eval_declared_function_exists_from_stack(ctx);
+        ctx.emitter.label(&found_label);
+    }
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     Ok(())
+}
+
+/// Asks the eval bridge whether a runtime-loaded file declared this literal function name.
+///
+/// The compiled set of functions is closed, but a program with an eval bridge also has the
+/// functions its runtime-included files declare -- a polyfill's `if (!function_exists('f'))
+/// { function f() {} }` included by Composer through a computed path is exactly that. Folding
+/// `function_exists('f')` to `false` there disagreed with the very call `f()` that then worked.
+fn emit_eval_declared_function_exists_literal(ctx: &mut FunctionContext<'_>, bare_name: &str) {
+    let (name_label, name_len) = ctx.data.add_string(bare_name.as_bytes());
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0);
+    abi::emit_symbol_address(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 1),
+        &name_label,
+    );
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 2),
+        name_len as i64,
+    );
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_function_exists");
+    abi::emit_call_label(ctx.emitter, &symbol);
+}
+
+/// Asks the eval bridge about the runtime name spilled at the top of the temporary stack
+/// (pointer at `[sp]`, length at `[sp + 8]`), leaving the answer in the integer result register.
+fn emit_eval_declared_function_exists_from_stack(ctx: &mut FunctionContext<'_>) {
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0);
+    let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, name_arg, 0);
+    let len_arg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, len_arg, 8);
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_function_exists");
+    abi::emit_call_label(ctx.emitter, &symbol);
 }
 
 /// Emits the shared `.data` candidate table and returns its label.
@@ -186,6 +268,7 @@ fn emit_function_exists_candidate_table(
 /// | `ctx.has_extern_function()`                     | `module.extern_decls`                            |
 /// | `is_php_visible_builtin_function()`             | `supported_builtin_function_names()`             |
 /// | `name_resolver::is_date_procedural_alias()`     | `name_resolver::date_procedural_alias_names()`   |
+/// | `name_resolver::canonical_function_alias()`     | `name_resolver::function_alias_names()`          |
 ///
 /// Names are de-duplicated case-insensitively with `php_symbol_key`, the same key the
 /// compile-time lookups use. Private implementation variants are excluded in both paths.
@@ -224,6 +307,18 @@ fn dynamic_function_exists_candidates(
         if !function.has_source_identity() || function.source_name.is_some() || function.flags.is_main {
             continue;
         }
+        // A function an included file declares exists once that include has run: its activation
+        // cell answers below, the way the literal path reads it.
+        if function_exists_needle(&function.name).is_some_and(|bare| {
+            crate::codegen::classlike_activation::activation_cell(
+                ctx.module,
+                crate::parser::ast::ClassLikeKind::Function,
+                bare,
+            )
+            .is_some()
+        }) {
+            continue;
+        }
         push(&function.name, None);
     }
     for extern_decl in &ctx.module.extern_decls {
@@ -237,6 +332,27 @@ fn dynamic_function_exists_candidates(
     }
     for name in crate::name_resolver::date_procedural_alias_names() {
         push(name, None);
+    }
+    for name in crate::name_resolver::function_alias_names() {
+        push(name, None);
+    }
+    for function in ctx.module.functions.iter().chain(ctx.module.closures.iter()) {
+        if !function.has_source_identity() || function.source_name.is_some() || function.flags.is_main {
+            continue;
+        }
+        let Some(bare) = function_exists_needle(&function.name) else {
+            continue;
+        };
+        let Some(cell) = crate::codegen::classlike_activation::activation_cell(
+            ctx.module,
+            crate::parser::ast::ClassLikeKind::Function,
+            bare,
+        ) else {
+            continue;
+        };
+        // A second entry of the same name: the lookup keeps scanning past an inactive one, so a
+        // function that is both a variant group and an included declaration answers from either.
+        candidates.push(FunctionExistsCandidate { name: bare.to_string(), active_symbol: Some(cell) });
     }
     candidates
 }

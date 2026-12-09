@@ -33,7 +33,10 @@ pub(super) fn lower_store_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
     // Only an ordinary PHP assignment ends the concat lifetime, not a temporary owner store.
     let reset_concat_after_store = ctx.local_kind(slot)? == LocalKind::PhpLocal
         && inst.span.is_some_and(|span| span.line > 0)
-        && value_is_acquire_of_str_concat(ctx, value)?;
+        && value_is_acquire_of_scratch_string(ctx, value)?;
+    if inst.origin == Some(crate::ir::PassOrigin::UnsetStore) {
+        ctx.detach_dynamic_ref_cell_for_unset(slot)?;
+    }
     ctx.store_value_to_local(slot, value)?;
     if reset_concat_after_store {
         reset_concat_to_frame_base(ctx);
@@ -41,8 +44,11 @@ pub(super) fn lower_store_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
     Ok(())
 }
 
-/// Returns true when a value is `Acquire(StrConcat(...))`, which means storage now owns a heap copy.
-pub(super) fn value_is_acquire_of_str_concat(ctx: &FunctionContext<'_>, value: ValueId) -> Result<bool> {
+/// Returns true when a value acquires a scratch-backed string that storage has persisted.
+pub(super) fn value_is_acquire_of_scratch_string(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> Result<bool> {
     let Some(acquire_inst) = instruction_for_value(ctx, value)? else {
         return Ok(false);
     };
@@ -52,8 +58,12 @@ pub(super) fn value_is_acquire_of_str_concat(ctx: &FunctionContext<'_>, value: V
     let Some(source) = acquire_inst.operands.first().copied() else {
         return Ok(false);
     };
-    Ok(instruction_for_value(ctx, source)?
-        .is_some_and(|source_inst| source_inst.op == Op::StrConcat))
+    Ok(instruction_for_value(ctx, source)?.is_some_and(|source_inst| {
+        matches!(
+            source_inst.op,
+            Op::StrConcat | Op::StrBitAnd | Op::StrBitOr | Op::StrBitXor | Op::StrSetOffset
+        )
+    }))
 }
 
 /// Returns the instruction that produced an SSA value, or `None` for block parameters.
@@ -93,6 +103,11 @@ pub(in crate::codegen) enum RefCellStorePrevious {
     Retire,
     /// The helper returned a separate acquired owner, including when its pointer is unchanged.
     RetireAcquired,
+    /// An in-place `++`/`--` result: the helper mutated a unique cell and returned a fresh owner of
+    /// that same pointer, so the store only drops that extra owner by decrementing the count in
+    /// place (never the last one, hence no destructor and no exception-preserving release).
+    /// A different pointer retires the old cell like `RetireAcquired`.
+    RetireIncremented,
     /// A container write-back: the mutating helper already owns that transition.
     Keep,
 }
@@ -296,6 +311,16 @@ pub(super) fn lower_alias_local_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
     }
     let source_offset = ctx.local_offset(source_slot)?;
     let target_offset = ctx.local_offset(target_slot)?;
+    if ctx.local_kind(target_slot)? == LocalKind::RefCell {
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::load_at_offset(ctx.emitter, result_reg, source_offset);
+        abi::emit_call_label(ctx.emitter, "__rt_global_ref_cell_incref");
+        abi::store_at_offset(ctx.emitter, result_reg, target_offset);
+        return Ok(());
+    }
+    if target_slot != source_slot {
+        ctx.release_raw_local_before_ref_bind(target_slot)?;
+    }
     let pointer_reg = abi::symbol_scratch_reg(ctx.emitter);
     abi::load_at_offset(ctx.emitter, pointer_reg, source_offset);
     abi::store_at_offset_scratch(
@@ -349,6 +374,7 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
         _ => return Err(CodegenIrError::invalid_module("bind_ref_cell_ptr requires an alias slot")),
     };
     let target_offset = ctx.local_offset(target_slot)?;
+    ctx.release_raw_local_before_ref_bind(target_slot)?;
     let pointer_reg = abi::int_result_reg(ctx.emitter);
     ctx.load_value_to_reg(value, pointer_reg)?;
     if let Some(owner) = owner.filter(|_| inst.op == Op::BindRefCellPtr) {
@@ -453,7 +479,23 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
-    abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error");
+    // The runtime's message names no function, and in a framework-sized program that left no way
+    // to tell WHICH by-reference return refused. This site knows: allocate the Error, point its
+    // message at a per-function copy that names the function, and throw it.
+    let message = format!(
+        "Cannot return a reference to storage that has no independent reference cell (in {})",
+        ctx.function.name
+    );
+    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+    abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error_new");
+    let throwable = abi::int_result_reg(ctx.emitter);
+    let scratch = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, scratch, &message_label);
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, throwable, scratch);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, message_len as i64);
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, throwable, scratch);
+    abi::emit_store_reg_to_symbol(ctx.emitter, throwable, "_exc_value", 0);
+    abi::emit_jump(ctx.emitter, "__rt_throw_current");
     ctx.emitter.label(&borrowed);
     // An active element borrow owns no cell, so this frame leases nothing for it.
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -556,6 +598,11 @@ pub(super) fn lower_release_local_slot(
     inst: &Instruction,
 ) -> Result<()> {
     let slot = expect_local_slot(inst)?;
+    if inst.origin == Some(crate::ir::PassOrigin::UnsetStore) {
+        // `unset` drops this name's binding before retiring anything: the payload belongs to the
+        // cell and its other aliases.
+        ctx.detach_dynamic_ref_cell_for_unset(slot)?;
+    }
     // A slot promoted on a predecessor path holds the cell address, not an
     // owned value. The forward analysis intentionally ignores promotions that
     // occur only after this instruction, including after a loop exit.
@@ -599,22 +646,30 @@ fn emit_refcounted_local_slot_retirement(
     ty: &PhpType,
 ) -> Result<()> {
     let result = abi::int_result_reg(ctx.emitter);
-    let done = ctx.next_label("release_local_slot_done");
-    abi::load_at_offset(ctx.emitter, result, offset);
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-    abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-    if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
-        if mixed_local_slot_is_statically_destructor_free(ctx, slot)? {
-            abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-            ctx.emitter.label(&done);
-            return Ok(());
-        }
-        emit_mixed_local_slot_retirement(ctx, &done);
+    let mixed = matches!(ty, PhpType::Mixed | PhpType::Union(_));
+    if mixed && mixed_local_slot_is_statically_destructor_free(ctx, slot)? {
+        let done = ctx.next_label("release_local_slot_done");
+        abi::load_at_offset(ctx.emitter, result, offset);
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+        abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        ctx.emitter.label(&done);
         return Ok(());
     }
-    abi::emit_decref_preserving_exception(ctx.emitter, ty);
+    // The shared retirement helpers clear the slot, release its value through the bounded path
+    // and return the newly-caught flag: four instructions here instead of up to twenty.
+    let target = ctx.emitter.target;
+    abi::emit_frame_slot_address(ctx.emitter, abi::int_arg_reg_name(target, 0), offset);
+    if mixed {
+        abi::emit_call_label(ctx.emitter, "__rt_retire_mixed_slot");
+    } else {
+        let Some(entry) = abi::refcount_release_helper(ty) else {
+            return Ok(());
+        };
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 1), entry);
+        abi::emit_call_label(ctx.emitter, "__rt_retire_slot");
+    }
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
-    ctx.emitter.label(&done);
     Ok(())
 }
 
@@ -626,27 +681,28 @@ fn mixed_local_slot_is_statically_destructor_free(
     if ctx.module.required_runtime_features.eval_bridge {
         return Ok(false);
     }
-    let mut saw_store = false;
-    for inst in &ctx.function.instructions {
-        if inst.op != Op::StoreLocal || inst.immediate != Some(Immediate::LocalSlot(slot)) {
-            continue;
+    // One answer per slot and body: every release of a shared slot asks again, and each ask
+    // classifies every store into it.
+    ctx.mixed_slot_is_destructor_free(slot, || {
+        let mut saw_store = false;
+        for value in ctx.local_store_operands(slot) {
+            saw_store = true;
+            let Some(value) = *value else {
+                return Ok(false);
+            };
+            if !mixed_value_is_statically_destructor_free(ctx, value, &mut crate::fast_hash::FastSet::default())? {
+                return Ok(false);
+            }
         }
-        saw_store = true;
-        let Some(value) = inst.operands.first().copied() else {
-            return Ok(false);
-        };
-        if !mixed_value_is_statically_destructor_free(ctx, value, &mut std::collections::HashSet::new())? {
-            return Ok(false);
-        }
-    }
-    Ok(saw_store)
+        Ok(saw_store)
+    })
 }
 
 /// Classifies only proven scalar-producing SSA chains, defaulting every opaque Mixed value to unsafe.
 fn mixed_value_is_statically_destructor_free(
     ctx: &FunctionContext<'_>,
     value: ValueId,
-    visited: &mut std::collections::HashSet<ValueId>,
+    visited: &mut crate::fast_hash::FastSet<ValueId>,
 ) -> Result<bool> {
     if !visited.insert(value) {
         return Ok(false);
@@ -676,10 +732,12 @@ fn mixed_value_is_statically_destructor_free(
     let Some(inst) = instruction_for_value(ctx, value)? else {
         return Ok(false);
     };
-    if super::super::stack_numeric::numeric_value(ctx.function, &ctx.numeric_values, value) {
+    if super::super::stack_numeric::numeric_value(&ctx.numeric_values, value, |values| {
+        ctx.proves_numeric(values)
+    }) {
         return Ok(true);
     }
-    if matches!(inst.op, Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedPow) {
+    if matches!(inst.op, Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedPow | Op::ICheckedDiv) {
         return Ok(true);
     }
     if matches!(inst.op, Op::Acquire | Op::Borrow | Op::Move | Op::Cast | Op::MixedBox | Op::MixedClone) {
@@ -689,45 +747,6 @@ fn mixed_value_is_statically_destructor_free(
         return mixed_value_is_statically_destructor_free(ctx, source, visited);
     }
     Ok(false)
-}
-
-/// Releases scalar Mixed payloads directly while preserving a bounded destructor path.
-///
-/// Tags 0 through 3 and tag 8 are int, string, float, bool, and null. Their deep release
-/// cannot invoke PHP code, so installing a `setjmp` cleanup boundary on every scalar rebind
-/// only penalizes hot numeric and string loops. Every aggregate, object, nested Mixed,
-/// resource, callable, and future tag keeps the exception-preserving path.
-fn emit_mixed_local_slot_retirement(ctx: &mut FunctionContext<'_>, done: &str) {
-    let result = abi::int_result_reg(ctx.emitter);
-    let tag = abi::secondary_scratch_reg(ctx.emitter);
-    let scalar = ctx.next_label("release_local_slot_scalar_mixed");
-    crate::codegen_support::sentinels::emit_branch_if_null_container(
-        ctx.emitter,
-        result,
-        tag,
-        done,
-    );
-    abi::emit_load_from_address(ctx.emitter, tag, result, 0);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {tag}, #3"));                 // classify int, string, float, and bool Mixed payloads
-            ctx.emitter.instruction(&format!("b.ls {scalar}"));                 // bypass the throwing-cleanup boundary for scalar tags 0 through 3
-            ctx.emitter.instruction(&format!("cmp {tag}, #8"));                 // classify the canonical null Mixed payload
-            ctx.emitter.instruction(&format!("b.eq {scalar}"));                 // null owns no destructor-capable child
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {tag}, 3"));                  // classify int, string, float, and bool Mixed payloads
-            ctx.emitter.instruction(&format!("jbe {scalar}"));                  // bypass the throwing-cleanup boundary for scalar tags 0 through 3
-            ctx.emitter.instruction(&format!("cmp {tag}, 8"));                  // classify the canonical null Mixed payload
-            ctx.emitter.instruction(&format!("je {scalar}"));                   // null owns no destructor-capable child
-        }
-    }
-    abi::emit_decref_preserving_exception(ctx.emitter, &PhpType::Mixed);
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
-    abi::emit_jump(ctx.emitter, done);
-    ctx.emitter.label(&scalar);
-    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-    ctx.emitter.label(done);
 }
 
 /// Retires an unpromoted local owner without consuming the payload of a shared reference cell.
@@ -835,7 +854,7 @@ fn value_is_in_place_increment(ctx: &FunctionContext<'_>, value: ValueId) -> Res
             continue;
         };
         match inst.op {
-            Op::StrIncDec => return Ok(true),
+            Op::StrIncDec | Op::MixedAddInt | Op::MixedSubInt => return Ok(true),
             Op::Acquire | Op::Move | Op::Borrow | Op::EnsureOwned => {
                 pending.extend(inst.operands.first().copied());
             }
@@ -872,6 +891,43 @@ fn guard_property_reference_store(
     // The store target is always addressable here, including a raw stack slot, so loading the
     // slot word gives either the frame address or the managed cell pointer without dereferencing.
     let offset = ctx.local_offset(slot)?;
+    // Inline pre-filter: the routine only ever acts on a typed-property reference cell, which
+    // is a heap reference-cell allocation carrying the property flag. A stack address, a global
+    // or an ordinary cell leaves here after a bounds test and two header tests, without the
+    // call, its frame or the allocator-identity lookup, so a plain `$r =& $x` write stays cheap.
+    let skip = ctx.next_label("property_ref_guard_skip");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::load_at_offset(ctx.emitter, "x10", offset);
+            abi::emit_symbol_address(ctx.emitter, "x11", "_heap_buf");
+            ctx.emitter.instruction("sub x12, x10, x11");                       // derive the cell's offset into the managed heap
+            ctx.emitter.instruction("cmp x12, #16");                            // exclude addresses below the first managed payload
+            ctx.emitter.instruction(&format!("b.lo {skip}"));                   // stack and global addresses carry no property guard
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x11", "_heap_off", 0);
+            ctx.emitter.instruction("cmp x12, x11");                            // bound the offset by the allocator's current extent
+            ctx.emitter.instruction(&format!("b.hs {skip}"));                   // beyond the arena is not a managed cell
+            ctx.emitter.instruction("ldrb w11, [x10, #-8]");                    // read the allocation kind
+            ctx.emitter.instruction(&format!("cmp w11, #{}", crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND)); // is it a reference cell?
+            ctx.emitter.instruction(&format!("b.ne {skip}"));                   // other allocations have no typed-property metadata
+            ctx.emitter.instruction("ldr x11, [x10, #-8]");                     // reload the full cell header
+            ctx.emitter.instruction(&format!("tbz x11, #19, {skip}"));          // ordinary cells keep the fast path
+        }
+        Arch::X86_64 => {
+            abi::load_at_offset(ctx.emitter, "r11", offset);
+            abi::emit_symbol_address(ctx.emitter, "r10", "_heap_buf");
+            ctx.emitter.instruction("mov r9, r11");                             // keep the cell address for the header tests
+            ctx.emitter.instruction("sub r9, r10");                             // derive the cell's offset into the managed heap
+            ctx.emitter.instruction("cmp r9, 16");                              // exclude addresses below the first managed payload
+            ctx.emitter.instruction(&format!("jb {skip}"));                     // stack and global addresses carry no property guard
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_heap_off", 0);
+            ctx.emitter.instruction("cmp r9, r10");                             // bound the offset by the allocator's current extent
+            ctx.emitter.instruction(&format!("jae {skip}"));                    // beyond the arena is not a managed cell
+            ctx.emitter.instruction(&format!("cmp BYTE PTR [r11 - 8], {}", crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND)); // is it a reference cell?
+            ctx.emitter.instruction(&format!("jne {skip}"));                    // other allocations have no typed-property metadata
+            ctx.emitter.instruction("test DWORD PTR [r11 - 8], 0x80000");       // does the cell carry the typed-property marker?
+            ctx.emitter.instruction(&format!("je {skip}"));                     // ordinary cells keep the fast path
+        }
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -887,6 +943,7 @@ fn guard_property_reference_store(
             abi::emit_call_label(ctx.emitter, "__rt_property_reference_store_guard");
         }
     }
+    ctx.emitter.label(&skip);
     ctx.load_value_to_result(value).map(|_| ())
 }
 
@@ -911,13 +968,17 @@ fn store_value_to_raw_ref_cell_as(
         ctx.emitter.comment("transfer acquired ref-cell payload into Mixed storage");
         emit_box_current_owned_value_as_mixed(ctx.emitter, &source_ty);
     } else {
-        coerce_ref_cell_store_value(ctx, &source_ty, &target_ty)?;
+        coerce_ref_cell_store_value(ctx, Some(value), &source_ty, &target_ty)?;
     }
     // An in-place increment returns a fresh owner even if its pointer is unchanged.
     let previous = if previous == RefCellStorePrevious::Retire
         && value_is_in_place_increment(ctx, value)?
     {
-        RefCellStorePrevious::RetireAcquired
+        if target_ty == PhpType::Mixed {
+            RefCellStorePrevious::RetireIncremented
+        } else {
+            RefCellStorePrevious::RetireAcquired
+        }
     } else {
         previous
     };
@@ -997,6 +1058,31 @@ pub(in crate::codegen) fn publish_current_ref_cell_value(
         // must retire the old owner even when a reference-marker update bypasses COW.
         let published = (previous == RefCellStorePrevious::Retire)
             .then(|| ctx.next_label("ref_cell_store_same_pointer"));
+        let incremented = (previous == RefCellStorePrevious::RetireIncremented
+            && target_ty == PhpType::Mixed)
+            .then(|| (ctx.next_label("ref_cell_store_incremented"), ctx.next_label("ref_cell_store_incremented_done")));
+        if let Some((different, done)) = &incremented {
+            let result = abi::int_result_reg(ctx.emitter);
+            abi::emit_load_from_address(ctx.emitter, result, pointer_reg, 0);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cmp {result}, {old_reg}"));       // did the increment mutate the cell in place?
+                    ctx.emitter.instruction(&format!("b.ne {different}"));              // a fresh box retires the old cell normally
+                    let count = abi::secondary_scratch_reg(ctx.emitter).replacen('x', "w", 1);
+                    ctx.emitter.instruction(&format!("ldur {count}, [{old_reg}, #-12]")); // load the cell's reference count
+                    ctx.emitter.instruction(&format!("sub {count}, {count}, #1"));      // drop the extra owner the helper retained (never the last)
+                    ctx.emitter.instruction(&format!("stur {count}, [{old_reg}, #-12]")); // publish the count in place
+                    ctx.emitter.instruction(&format!("b {done}"));                      // nothing else to retire
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("cmp {result}, {old_reg}"));       // did the increment mutate the cell in place?
+                    ctx.emitter.instruction(&format!("jne {different}"));               // a fresh box retires the old cell normally
+                    ctx.emitter.instruction(&format!("sub DWORD PTR [{old_reg} - 12], 1")); // drop the extra owner the helper retained (never the last)
+                    ctx.emitter.instruction(&format!("jmp {done}"));                    // nothing else to retire
+                }
+            }
+            ctx.emitter.label(different);
+        }
         if let Some(published) = &published {
             abi::emit_load_from_address(
                 ctx.emitter,
@@ -1033,6 +1119,7 @@ pub(in crate::codegen) fn publish_current_ref_cell_value(
             abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
         }
         if let Some(published) = published { ctx.emitter.label(&published); }
+        if let Some((_, done)) = incremented { ctx.emitter.label(&done); }
     }
     Ok(())
 }
@@ -1057,8 +1144,12 @@ fn pop_ref_cell_store_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 }
 
 /// Converts the current result registers to the target shape needed by a ref-cell store.
+///
+/// `value` is the IR value the registers hold, which decides whether the box may take the source's
+/// ownership; `None` means the registers hold an owned builtin output nothing else references.
 pub(super) fn coerce_ref_cell_store_value(
     ctx: &mut FunctionContext<'_>,
+    value: Option<ValueId>,
     source_ty: &PhpType,
     target_ty: &PhpType,
 ) -> Result<()> {
@@ -1067,7 +1158,12 @@ pub(super) fn coerce_ref_cell_store_value(
     let target_ty = target_ty.codegen_repr();
     if target_ty == PhpType::Mixed && source_ty != PhpType::Mixed {
         // The declared type, so a `?ptr<T>` boxes address 0 as PHP null.
-        emit_box_current_value_as_mixed(ctx.emitter, declared_source_ty);
+        let box_ty = crate::types::mixed_box_php_type(declared_source_ty);
+        if value.map_or(Ok(true), |value| ctx.value_can_own_mixed_box_source(value))? {
+            emit_box_current_owned_value_as_mixed(ctx.emitter, &box_ty);
+        } else {
+            emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+        }
         return Ok(());
     }
     if target_ty == PhpType::TaggedScalar {
@@ -1169,6 +1265,10 @@ pub(super) fn coerce_ref_cell_store_value(
                 return Ok(());
             }
             PhpType::Str => {
+                // The store consumes the boxed operand like the scalar arms above: cast, then
+                // release the box. A string payload comes back as a fresh persisted copy, so the
+                // box's own string goes with it. Keeping the box leaked it and that copy on every
+                // `$file = $trace[$i]['file']` through a `string &$file` parameter.
                 let result = abi::int_result_reg(ctx.emitter);
                 abi::emit_push_reg(ctx.emitter, result);
                 move_int_result_to_first_arg(ctx);
@@ -1177,8 +1277,7 @@ pub(super) fn coerce_ref_cell_store_value(
                 abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
                 abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
                 abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                let (pointer, length) = abi::string_result_regs(ctx.emitter);
-                abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
+                pop_ref_cell_store_value(ctx, &PhpType::Str);
                 abi::emit_release_temporary_stack(ctx.emitter, 16);
                 return Ok(());
             }

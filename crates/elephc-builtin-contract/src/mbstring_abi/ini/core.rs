@@ -13,10 +13,10 @@ use super::catalog::Directive;
 /// Stable indices in sorted Core directive storage.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
-pub enum Key { Separators, DisplayErrors, FilterDefault, FilterFlags, MaxNesting, MaxVariables, OpenBaseDir }
+pub enum Key { Separators, DisplayErrors, FilterDefault, FilterFlags, MaxNesting, MaxVariables, OpenBaseDir, OutputBuffering }
 
 /// Core declarations needed by the query parser and its diagnostic policy.
-pub const DIRECTIVES: [Directive; 7] = [
+pub const DIRECTIVES: [Directive; 8] = [
     Directive { name: "arg_separator.input", default: Some("&"), access: 6 },
     Directive { name: "display_errors", default: Some("1"), access: 7 },
     Directive { name: "filter.default", default: Some("unsafe_raw"), access: 6 },
@@ -25,13 +25,14 @@ pub const DIRECTIVES: [Directive; 7] = [
     Directive { name: "max_input_vars", default: Some("1000"), access: 6 },
     // PHP_INI_ALL: php-src's ext/curl checks read it through PG(open_basedir) and the
     // fixture `ini_set("open_basedir", …)` changes it at run time. The catalog default is
-    // PHP's empty value (no restriction). Last because DIRECTIVES is sorted by name and
+    // PHP's empty value (no restriction). DIRECTIVES is sorted by name and
     // indexed by `Key as usize`.
     Directive { name: "open_basedir", default: Some(""), access: 7 },
+    Directive { name: "output_buffering", default: Some("0"), access: 6 },
 ];
 
 /// Core startup handler order, before extension INI registration.
-pub const REGISTRATION_ORDER: [Key; 7] = [Key::DisplayErrors, Key::Separators, Key::FilterDefault, Key::FilterFlags, Key::MaxNesting, Key::MaxVariables, Key::OpenBaseDir];
+pub const REGISTRATION_ORDER: [Key; 8] = [Key::DisplayErrors, Key::Separators, Key::FilterDefault, Key::FilterFlags, Key::MaxNesting, Key::MaxVariables, Key::OpenBaseDir, Key::OutputBuffering];
 
 /// Parses the Core `display_errors` directive into php's display mode.
 ///

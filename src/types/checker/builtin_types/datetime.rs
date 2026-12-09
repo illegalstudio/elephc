@@ -11,7 +11,7 @@
 //! - Synthetic methods remain ordinary PHP AST lowered by the normal pipeline.
 //! - Timezone bridge-dependent methods stay gated during declaration injection.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::names::Name;
 use crate::parser::ast::{
@@ -28,6 +28,8 @@ mod ast;
 mod basics;
 mod bodies;
 mod create_from_format;
+mod date_create;
+mod datetime_serialize;
 mod factories;
 mod gate;
 mod injection;
@@ -36,6 +38,7 @@ mod interval_constructor;
 mod interval_diff;
 mod interval_factory;
 mod interval_format;
+mod interval_serialize;
 mod parse_formats;
 mod parse_misc;
 mod procedural_methods;
@@ -55,6 +58,10 @@ use basics::*;
 #[allow(unused_imports)]
 use create_from_format::*;
 #[allow(unused_imports)]
+use date_create::*;
+#[allow(unused_imports)]
+use datetime_serialize::*;
+#[allow(unused_imports)]
 use factories::*;
 #[allow(unused_imports)]
 use interface::*;
@@ -66,6 +73,8 @@ use interval_diff::*;
 use interval_factory::*;
 #[allow(unused_imports)]
 use interval_format::*;
+#[allow(unused_imports)]
+use interval_serialize::*;
 #[allow(unused_imports)]
 use parse_formats::*;
 #[allow(unused_imports)]
@@ -91,7 +100,7 @@ use zone_parse::*;
 
 pub(crate) use gate::program_may_reference_datetime;
 pub(crate) use injection::inject_builtin_datetime;
-pub(crate) use static_returns::is_tentative_late_static_return;
+pub(crate) use static_returns::{is_hard_late_static_return, is_tentative_late_static_return};
 
 #[cfg(test)]
 mod bodies_oracle {
@@ -129,8 +138,11 @@ mod bodies_oracle {
             ("GETTIMEOFDAY_SRC", parse_misc::GETTIMEOFDAY_SRC.to_string(), bodies::gettimeofday()),
             ("MODIFY_PREAMBLE_SRC", setters::MODIFY_PREAMBLE_SRC.to_string(), bodies::modify_preamble()),
             ("STRFTIME_SRC", strftime::STRFTIME_SRC.to_string(), bodies::strftime()),
+            ("SPLIT_ZONE_SRC", basics::SPLIT_ZONE_SRC.to_string(), bodies::split_zone()),
+            ("STRTOTIME_SRC", basics::STRTOTIME_SRC.to_string(), bodies::strtotime_helper()),
             ("EXTRACT_MICROS_SRC", strftime::EXTRACT_MICROS_SRC.to_string(), bodies::extract_micros()),
             ("STRIP_MICROS_SRC", strftime::STRIP_MICROS_SRC.to_string(), bodies::strip_micros()),
+            ("NOW_MICROS_SRC", strftime::NOW_MICROS_SRC.to_string(), bodies::now_micros()),
             ("EXTRACT_MODIFY_MICROS_SRC", strftime::EXTRACT_MODIFY_MICROS_SRC.to_string(), bodies::extract_modify_micros()),
             ("STRIP_MODIFY_MICROS_SRC", strftime::STRIP_MODIFY_MICROS_SRC.to_string(), bodies::strip_modify_micros()),
             ("STRPTIME_SRC", strptime::STRPTIME_SRC.to_string(), bodies::strptime()),
@@ -175,6 +187,35 @@ mod bodies_oracle {
                 );
             }
         }
+    }
+
+    /// `new DateTime()` takes ONE clock sample, as php does. The constructor used to store
+    /// `time()` and then let `__elephc_now_micros()` call `microtime()` again for the fraction, so
+    /// an object built across a second boundary got `T.000003` (almost one second in the past)
+    /// instead of `T.999998` or `T+1.000003`.
+    #[test]
+    fn the_constructor_reads_the_clock_once() {
+        let mut bodies = bodies::construct();
+        bodies.extend(bodies::now_micros());
+        let mut calls: Vec<String> = Vec::new();
+        crate::parser::ast::visit::walk_nodes(&bodies, &mut |node| {
+            if let crate::parser::ast::visit::Node::Expr(expr) = node {
+                if let ExprKind::FunctionCall { name, .. } = &expr.kind {
+                    calls.push(name.as_str().trim_start_matches('\\').to_ascii_lowercase());
+                }
+            }
+        });
+        let count = |wanted: &str| calls.iter().filter(|name| *name == wanted).count();
+        assert_eq!(
+            count("microtime"),
+            1,
+            "the constructor and its microsecond helper must share one microtime() sample"
+        );
+        assert_eq!(
+            count("time"),
+            0,
+            "a separate time() read can land in another second than the microtime() sample"
+        );
     }
 
     /// `listIdentifiers()` has no PHP constant to diff — its body was FORMATTED from the

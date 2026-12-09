@@ -11,6 +11,7 @@
 //!   evaluates its initializer again, as php-src evaluates those initializers lazily.
 
 use super::*;
+use std::sync::Arc;
 
 /// Raises native initialization failures after access checks, without invoking a throwing getter.
 /// A static-property access initializes the class, so its deprecation notices come first.
@@ -26,6 +27,23 @@ fn validate_native_static_class_defaults(
     Ok(())
 }
 
+/// Answers a read of an uninitialized typed static property.
+///
+/// A plain read throws PHP's `Error`. A QUIET read -- the left side of `??`, the target of `??=`,
+/// `isset()` -- finds the property absent and gets `null`: `self::$sentinel ??= new \stdClass()`
+/// is how `DeepClone` initializes its sentinel, and it died on the first call.
+fn eval_uninitialized_static_property_read(
+    declaring_class: &str,
+    property_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if context.quiet_property_fetch() {
+        return values.null();
+    }
+    eval_throw_uninitialized_static_property_error(declaring_class, property_name, context, values)
+}
+
 /// Stores a borrowed reflection argument under an independent static-property owner.
 /// Same-cell writes preserve the existing owner; replacements release the displaced value.
 pub(in crate::interpreter) fn store_borrowed_static_property(
@@ -37,7 +55,7 @@ pub(in crate::interpreter) fn store_borrowed_static_property(
 ) -> Result<(), EvalStatus> {
     eval_reject_null_object_static_property(class_name, property_name, value, context, values)?;
     let value = match context.static_property_alias(class_name, property_name) {
-        Some(EvalReferenceTarget::Cell { cell }) if values.is_reference(*cell)? => *cell,
+        Some(EvalReferenceTarget::Cell { cell }) if values.is_reference(cell)? => cell,
         _ => value,
     };
     if context.static_property(class_name, property_name) == Some(value) {
@@ -68,6 +86,29 @@ pub(in crate::interpreter) fn store_static_property_value(
     Ok(())
 }
 
+/// Gives the registered SPL autoloaders their chance at a static-property receiver nobody has
+/// declared yet, as php does for `Foo::$prop` (read or write) before it reports the class
+/// missing. Constants and static calls already did; the property forms threw
+/// `Class "Foo" not found` without asking, which broke Laravel's
+/// `Serializers\Native::$transformUseVariables = ...` under artisan.
+fn eval_autoload_static_property_class(
+    class_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if matches!(
+        class_name.to_ascii_lowercase().as_str(),
+        "self" | "parent" | "static"
+    ) || eval_class_like_is_known(class_name, context, values)?
+    {
+        return Ok(());
+    }
+    let _ = crate::interpreter::eval_spl_autoload_class(class_name, context, values)?;
+    #[cfg(not(test))]
+    context.sync_global_eval_classes();
+    Ok(())
+}
+
 /// Reads one eval-declared static property after resolving the class-like receiver.
 pub(in crate::interpreter) fn eval_static_property_get_result(
     class_name: &str,
@@ -87,6 +128,7 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
     owned: Option<&mut Vec<RuntimeCellHandle>>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let class_name = resolve_eval_static_member_class_name(class_name, context)?;
+    eval_autoload_static_property_class(&class_name, context, values)?;
     if let Some((declaring_class, property)) = context.class_property(&class_name, property_name) {
         if !property.is_static() {
             return eval_throw_undeclared_static_property_error(
@@ -108,17 +150,28 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
         validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
         if let Some(target) = context
             .static_property_alias(&declaring_class, property.name())
-            .cloned()
         {
             return match owned {
                 Some(owners) => eval_owned_reference_target_value(&target, context, values, owners),
                 None => eval_reference_target_value(&target, context, values),
             };
         }
-        if let Some(value) = context.static_property(&declaring_class, property.name()) {
+        if let Some(value) =
+            eval_static_property_value_or_default(&declaring_class, &property, context, values)?
+        {
             return if owned.is_some() { values.retain(value) } else { Ok(value) };
         }
-        return eval_throw_uninitialized_static_property_error(
+        if property.property_type().is_none() {
+            return values.null();
+        }
+        if crate::eval_trace::enabled() {
+            eprintln!(
+                "[elephc-eval-trace] phase=static_property_uninitialized class={:?} declaring={declaring_class:?} property={:?}",
+                class_name,
+                property.name(),
+            );
+        }
+        return eval_uninitialized_static_property_read(
             &declaring_class,
             property.name(),
             context,
@@ -155,7 +208,6 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
                 validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
                 if let Some(target) = context
                     .static_property_alias(&declaring_class, property_name)
-                    .cloned()
                 {
                     return match owned {
                         Some(owners) => eval_owned_reference_target_value(&target, context, values, owners),
@@ -165,7 +217,7 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
                 if !eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
                     values.static_property_is_initialized(&declaring_class, property_name)
                 })? {
-                    return eval_throw_uninitialized_static_property_error(
+                    return eval_uninitialized_static_property_read(
                         &declaring_class,
                         property_name,
                         context,
@@ -209,7 +261,6 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
             validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
             if let Some(target) = context
                 .static_property_alias(&declaring_class, property_name)
-                .cloned()
             {
                 return match owned {
                     Some(owners) => eval_owned_reference_target_value(&target, context, values, owners),
@@ -219,7 +270,7 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
             if !eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
                 values.static_property_is_initialized(&declaring_class, property_name)
             })? {
-                return eval_throw_uninitialized_static_property_error(
+                return eval_uninitialized_static_property_read(
                     &declaring_class,
                     property_name,
                     context,
@@ -244,6 +295,52 @@ pub(in crate::interpreter) fn eval_static_property_get_result_with_ownership(
     }
 }
 
+/// Reads an eval-declared static property, materializing its declaration default on first use.
+///
+/// Class METADATA is process-global — `sync_global_eval_classes` imports a class another eval
+/// context declared — but static property VALUES are per-context, and only the context that
+/// executed the declaration seeded them. Every other context then finds the declaration, finds
+/// no cell, and reports PHP's "must not be accessed before initialization" for a property that
+/// HAS a default. That is what took Symfony's `LinkStub::$composerRoots` down: the class is
+/// declared by the autoloader's context and read from the constructor's, and `= []` never
+/// crossed. A declaration default is a constant expression, so evaluating it on first access
+/// here yields exactly what the declaring context stored, only later.
+///
+/// This does NOT make the two contexts share one static: a value one context has since written
+/// still stays invisible to the other. It makes an unwritten default visible, which is the half
+/// that was reporting an error instead of a value.
+fn eval_static_property_value_or_default(
+    declaring_class: &str,
+    property: &EvalClassProperty,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if let Some(value) = context.static_property(declaring_class, property.name()) {
+        return Ok(Some(value));
+    }
+    let Some(default) = property.default() else {
+        return Ok(None);
+    };
+    let mut scope = ElephcEvalScope::new();
+    let value = eval_class_like_member_default(
+        declaring_class,
+        property.trait_origin(),
+        default,
+        context,
+        &mut scope,
+        values,
+    )?;
+    // The static slot owns the cell and every read borrows it, the first one included, as
+    // `eval_class_like_constant_cell` does: handing the freshly evaluated cell out OWNED let the
+    // caller's release free the value the slot still held, and a borrowed default (`= self::C`)
+    // left the slot holding a reference it never took.
+    let owned = if value.is_borrowed() { values.retain(value)? } else { value };
+    if let Some(replaced) = context.set_static_property(declaring_class, property.name(), owned) {
+        values.release(replaced)?;
+    }
+    Ok(Some(RuntimeCellHandle::borrowed(owned)))
+}
+
 /// Returns whether a static property is PHP-`isset()` without throwing for missing properties.
 pub(in crate::interpreter) fn eval_static_property_isset_result(
     class_name: &str,
@@ -262,11 +359,12 @@ pub(in crate::interpreter) fn eval_static_property_isset_result(
         validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
         let value = if let Some(target) = context
             .static_property_alias(&declaring_class, property.name())
-            .cloned()
         {
             eval_reference_target_value(&target, context, values)?
         } else {
-            let Some(value) = context.static_property(&declaring_class, property.name()) else {
+            let Some(value) =
+                eval_static_property_value_or_default(&declaring_class, &property, context, values)?
+            else {
                 return Ok(false);
             };
             value
@@ -292,7 +390,6 @@ pub(in crate::interpreter) fn eval_static_property_isset_result(
                 validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
                 if let Some(target) = context
                     .static_property_alias(&declaring_class, property_name)
-                    .cloned()
                 {
                     let value = eval_reference_target_value(&target, context, values)?;
                     return eval_static_isset_value(value, context, values);
@@ -330,7 +427,6 @@ pub(in crate::interpreter) fn eval_static_property_isset_result(
         validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
         if let Some(target) = context
             .static_property_alias(&declaring_class, property_name)
-            .cloned()
         {
             let value = eval_reference_target_value(&target, context, values)?;
             return eval_static_isset_value(value, context, values);
@@ -383,6 +479,51 @@ pub(in crate::interpreter) fn eval_static_property_unset_result(
     )
 }
 
+/// Reads an array-valued compiled class constant, which the generated scalar helper cannot box.
+///
+/// The value is rebuilt on every read from the registered description, which is what a
+/// constant array is to php: a value, never a shared reference. Visibility is checked against
+/// the declaring class the way the scalar helper checks it.
+fn eval_native_class_constant_default_result(
+    class_name: &str,
+    constant_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let mut current = Some(class_name.trim_start_matches('\\').to_string());
+    let mut seen = 0usize;
+    let constant = loop {
+        let Some(name) = current else {
+            return Ok(None);
+        };
+        if let Some(constant) = context.native_class_constant_default(&name, constant_name) {
+            break constant;
+        }
+        // An interpreted subclass inherits its compiled ancestor's constants.
+        seen += 1;
+        if seen > 64 {
+            return Ok(None);
+        }
+        current = context
+            .class(&name)
+            .and_then(|class| class.parent().map(str::to_string))
+            .or_else(|| context.native_class_parent(&name).map(str::to_string));
+    };
+    if validate_eval_member_access(&constant.declaring_class, constant.visibility, context).is_err()
+    {
+        // php names the class the constant was read through, not the one declaring it.
+        return eval_throw_constant_access_error(
+            class_name.trim_start_matches('\\'),
+            constant_name,
+            constant.visibility,
+            context,
+            values,
+        )
+        .map(Some);
+    }
+    materialize_native_callable_default(&constant.default, context, values).map(Some)
+}
+
 /// Initializes an eval-declared class (and its ancestors first, from the root, each once) the
 /// way php-src does on the first instantiation, static-property access, or reflection use:
 /// the constants of its table not evaluated yet, then its flattened instance defaults
@@ -416,7 +557,7 @@ pub(in crate::interpreter) fn eval_raise_class_initialization_deprecations(
 
 /// Evaluates and stores one class's constants, instance defaults, and static defaults.
 fn eval_initialize_class(
-    chain: &[EvalClass],
+    chain: &[Arc<EvalClass>],
     class: &EvalClass,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -481,7 +622,7 @@ fn eval_initialize_class(
 /// properties; `ancestor_private` keeps an ancestor's private properties (instance defaults
 /// keep their separate private slots, while statics visible on the class do not include them).
 fn eval_flattened_property_slots(
-    chain: &[EvalClass],
+    chain: &[Arc<EvalClass>],
     statics: bool,
     ancestor_private: bool,
 ) -> Vec<(&EvalClass, &EvalClassProperty)> {
@@ -526,7 +667,7 @@ fn eval_initialization_ordered_properties(
 /// call: walking from the reflected class (last in `chain`) toward the root, each class's own
 /// statics in initialization order, a name a descendant already covered skipped, and an
 /// ancestor's private static left out.
-fn eval_reflected_static_slots(chain: &[EvalClass]) -> Vec<(&EvalClass, &EvalClassProperty)> {
+fn eval_reflected_static_slots(chain: &[Arc<EvalClass>]) -> Vec<(&EvalClass, &EvalClassProperty)> {
     let mut slots: Vec<(&EvalClass, &EvalClassProperty)> = Vec::new();
     for (position, class) in chain.iter().enumerate().rev() {
         let reflected = position + 1 == chain.len();
@@ -539,7 +680,7 @@ fn eval_reflected_static_slots(chain: &[EvalClass]) -> Vec<(&EvalClass, &EvalCla
             {
                 continue;
             }
-            slots.push((class, property));
+            slots.push((&**class, property));
         }
     }
     slots
@@ -758,10 +899,43 @@ pub(in crate::interpreter) fn eval_class_constant_fetch_result(
                 return Ok(value);
             }
         }
+        if let Some(value) =
+            eval_native_class_constant_default_result(&class_name, constant_name, context, values)?
+        {
+            return Ok(value);
+        }
+        // A constant of a COMPILED interface the eval class implements -- directly, through an
+        // eval parent, or through an interface's own parents. Nothing above consulted them:
+        // Carbon's `static::YEARS_PER_MILLENNIUM` (declared by the compiled `CarbonInterface`)
+        // failed as an unsupported constant fetch inside `addUnit()`.
+        for interface in context.class_interface_names(&class_name) {
+            if context.has_interface(&interface) {
+                continue;
+            }
+            if let Some(value) = values.class_constant_get(&interface, constant_name)? {
+                return Ok(value);
+            }
+        }
         return eval_throw_error(&format!("Undefined constant {display_class}::{constant_name}"), context, values);
     }
     if let Some(value) = values.class_constant_get(&class_name, constant_name)? {
         return Ok(value);
+    }
+    if let Some(value) =
+        eval_native_class_constant_default_result(&class_name, constant_name, context, values)?
+    {
+        return Ok(value);
+    }
+    // A class-like nobody declared yet is loaded first, as php does for `Foo::BAR`: the
+    // `int $referenceType = UrlGeneratorInterface::ABSOLUTE_PATH` default of symfony's
+    // `AbstractController::generateUrl()` names an interface only that default ever touches.
+    if !eval_class_like_is_known(&class_name, context, values)? {
+        let _ = crate::interpreter::eval_spl_autoload_class(&class_name, context, values)?;
+        #[cfg(not(test))]
+        context.sync_global_eval_classes();
+        if eval_class_like_is_known(&class_name, context, values)? {
+            return eval_class_constant_fetch_result(&class_name, constant_name, context, values);
+        }
     }
     if !eval_runtime_class_like_exists(&class_name, context, values)? {
         return eval_throw_error(&format!("Class \"{}\" not found", class_name.trim_start_matches('\\')), context, values);
@@ -783,6 +957,21 @@ fn eval_class_like_display_name(class_name: &str, context: &ElephcEvalContext) -
         .to_string()
 }
 
+/// Whether any context or the compiled program already declares this class-like name.
+pub(in crate::interpreter) fn eval_class_like_is_known(
+    class_name: &str,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    Ok(context.class(class_name).is_some()
+        || context.has_interface(class_name)
+        || context.has_trait(class_name)
+        || context.has_enum(class_name)
+        || values.class_exists(class_name)?
+        || values.interface_exists(class_name)?
+        || values.enum_exists(class_name)?)
+}
+
 /// Resolves eval-visible built-in Reflection class constants.
 pub(super) fn eval_builtin_reflection_class_constant(
     class_name: &str,
@@ -796,6 +985,9 @@ pub(super) fn eval_builtin_reflection_class_constant(
             "IS_FINAL" => Some(32),
             "IS_EXPLICIT_ABSTRACT" => Some(64),
             "IS_READONLY" => Some(65_536),
+            // PHP 8.4 lazy-object option flags; see the checker's `reflection_class_constants`.
+            "SKIP_INITIALIZATION_ON_SERIALIZE" => Some(8),
+            "SKIP_DESTRUCTOR" => Some(16),
             _ => None,
         }
     } else if class_name.eq_ignore_ascii_case("ReflectionMethod") {
@@ -831,6 +1023,11 @@ pub(super) fn eval_builtin_reflection_class_constant(
             "IS_PROTECTED" => Some(2),
             "IS_PRIVATE" => Some(4),
             "IS_FINAL" => Some(32),
+            _ => None,
+        }
+    } else if class_name.eq_ignore_ascii_case("ReflectionAttribute") {
+        match constant_name {
+            "IS_INSTANCEOF" => Some(2),
             _ => None,
         }
     } else {
@@ -903,6 +1100,7 @@ pub(super) fn eval_static_property_reference_bind_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let class_name = resolve_eval_static_member_class_name(class_name, context)?;
+    eval_autoload_static_property_class(&class_name, context, values)?;
     // Binding a static by reference fetches it, which initializes the class first, as every
     // other static-property access does.
     eval_raise_class_initialization_deprecations(&class_name, context, values)?;
@@ -940,6 +1138,17 @@ pub(super) fn eval_static_property_reference_bind_result(
             scope,
             values,
         )?;
+        // Bound to another variable, the property's value lives in THAT storage, and every read
+        // goes through the alias first. Recording the variable's current cell as the property's
+        // own value -- with no reference of its own -- left a dangling handle the moment the
+        // variable was reassigned, which the next write through the alias then released.
+        if !matches!(target, EvalReferenceTarget::Cell { .. }) {
+            context.bind_static_property_alias(&declaring_class, property.name(), target);
+            if let Some(previous) = context.take_static_property(&declaring_class, property.name()) {
+                values.release(previous)?;
+            }
+            return Ok(());
+        }
         let value = eval_reference_target_value(&target, context, values)?;
         eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
         context.bind_static_property_alias(&declaring_class, property.name(), target);
@@ -1085,7 +1294,7 @@ pub(super) fn eval_static_property_reference_target(
         values.release(replaced)?;
     }
     Ok(EvalReferenceTarget::Variable {
-        scope: scope as *mut ElephcEvalScope,
+        scope: crate::scope::EvalScopeRef::new(scope),
         name: alias_name,
     })
 }
@@ -1125,6 +1334,7 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let class_name = resolve_eval_static_member_class_name(class_name, context)?;
+    eval_autoload_static_property_class(&class_name, context, values)?;
     if let Some((declaring_class, property)) = context.class_property(&class_name, property_name) {
         if !property.is_static() {
             return eval_throw_undeclared_static_property_error(
@@ -1154,8 +1364,8 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
         eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
         if let Some(target) = context
             .static_property_alias(&declaring_class, property.name())
-            .cloned()
         {
+            let writes_another_variable = !matches!(target, EvalReferenceTarget::Cell { .. });
             eval_static_reference_target_write(
                 &declaring_class,
                 property.name(),
@@ -1164,6 +1374,10 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
                 context,
                 values,
             )?;
+            // The aliased variable now holds the value; the property keeps no copy of its own.
+            if writes_another_variable {
+                return Ok(());
+            }
         }
         return store_borrowed_static_property(&declaring_class, property.name(), value, context, values);
     }
@@ -1206,7 +1420,6 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
                 )?;
                 if let Some(target) = context
                     .static_property_alias(&declaring_class, property_name)
-                    .cloned()
                 {
                     eval_static_reference_target_write(
                         &declaring_class,
@@ -1261,7 +1474,6 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
             )?;
             if let Some(target) = context
                 .static_property_alias(&declaring_class, property_name)
-                .cloned()
             {
                 eval_static_reference_target_write(
                     &declaring_class,

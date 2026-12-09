@@ -5,8 +5,8 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The third param `matches` is by-reference (`ref matches: Mixed = DefaultSpec::EmptyArray`),
-//!   matching the golden signature where `ref_params[2] = true`.
+//! - The third param `matches` is a by-reference array output and the optional flags and offset
+//!   parameters follow PHP's public five-parameter signature.
 //! - `lazy_check: true` suppresses the registry's default pre-inference loop so the hook
 //!   can infer args[0] and args[1] (pattern and subject) while deliberately skipping
 //!   inference of args[2] (`$matches`). `$matches` is a write-only output parameter;
@@ -14,6 +14,7 @@
 //!   "Undefined variable" error.
 //! - `check` validates that args[2] (when present) is a `Variable` expression; passing
 //!   a non-variable to the by-ref `$matches` param is a compile error.
+//! - A literal pattern with the `u` modifier returns `int|false`: an invalid UTF-8 subject fails.
 //! - A call that passes `$flags` or `$offset` (see `uses_extended_capture()`) fills
 //!   `$matches` with boxed Mixed cells, because `PREG_OFFSET_CAPTURE` and
 //!   `PREG_UNMATCHED_AS_NULL` produce arrays and nulls.
@@ -40,12 +41,12 @@ builtin! {
     ),
 }
 
-/// Validates that `$matches`, when supplied, is a variable expression.
+/// Infers every input while leaving the by-reference capture destination write-only.
 ///
 /// Infers args[0] (pattern) and args[1] (subject) to trigger type-environment side
 /// effects, but deliberately skips inference of args[2] (`$matches`) because it is a
-/// write-only output parameter that is undefined before the call. Passing a non-variable
-/// (such as a literal or function call) to `$matches` is a compile-time error.
+/// write-only output parameter that is undefined before the call. Shared call validation
+/// owns l-value enforcement for the by-reference destination.
 /// The result is PHP `int|false`: `1` or `0` for a completed search, and `false` when
 /// the pattern is invalid or uses the removed `/e` modifier.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
@@ -54,7 +55,9 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[1], cx.env)?;
     if cx.args.len() >= 3
         && !cx.argument_was_omitted(2)
-        && !matches!(cx.args[2].kind, ExprKind::Variable(_))
+        && !cx
+            .checker
+            .is_by_ref_argument_lvalue(&cx.args[2], cx.env)?
     {
         return Err(CompileError::new(
             cx.args[2].span,
@@ -65,6 +68,23 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         cx.checker.infer_type(&cx.args[index], cx.env)?;
     }
     Ok(PhpType::Union(vec![PhpType::Int, PhpType::False]))
+}
+
+/// Returns whether a preg call with this pattern can report failure in its RESULT.
+///
+/// php returns false (or null for the replace family) when the pattern does not compile, and
+/// when a match fails outright -- a subject that is not valid UTF-8 under `u`. The compiler has
+/// no PCRE of its own, so every call is typed for the failure value (see the body); the
+/// literal-pattern classifiers that once narrowed some calls were removed with that rule.
+pub(crate) fn preg_pattern_can_fail(pattern: &crate::parser::ast::Expr) -> bool {
+    // PCRE2 compiles the pattern at run time and the compiler has no PCRE of its own, so no
+    // literal is known to compile: a lookbehind it rejects, a quantifier it cannot repeat, a
+    // `(*VERB)` it does not know. php answers false (null for the replace family) for each, and
+    // `preg_match_all()` with an `$offset` past the subject answers false too, so every call is
+    // typed for the failure value instead of keeping a narrow result that would hand back the
+    // subject, an empty array or a raw error count.
+    let _ = pattern;
+    true
 }
 
 /// Returns true when a source-order `preg_match()` / `preg_match_all()` argument list passes

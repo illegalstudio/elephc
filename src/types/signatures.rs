@@ -35,7 +35,7 @@ pub(crate) fn literal_default_exceeds_compact_depth(expr: &Expr) -> bool {
     exceeds(expr, 0)
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 /// Metadata for a callable's parameter and return type contract.
 ///
 /// Used by call planning, named-argument resolution, first-class callables,
@@ -75,6 +75,49 @@ pub struct FunctionSig {
     ///
     /// Always `false` for builtins, externs and synthesized signatures.
     pub is_generator: bool,
+    /// Source line of the declaration, `0` for builtins, externs and synthesized signatures.
+    ///
+    /// php coerces a scalar argument inside the callee's receive opcode, so a warning that
+    /// coercion raises (`NAN` to a string parameter) names the line of the function's own
+    /// declaration, not of the call that supplied the value.
+    pub decl_line: u32,
+}
+
+/// Two signatures are equal when they describe the same CONTRACT. `decl_line` is where the
+/// declaration was written, not part of the contract: two closures with the same shape on
+/// different lines are one callable type, so every comparison (branch merges, unions, callable
+/// parameters, override checks) ignores it. The exhaustive destructuring makes a new field a
+/// compile error here until it is classified.
+impl PartialEq for FunctionSig {
+    fn eq(&self, other: &Self) -> bool {
+        let FunctionSig {
+            params,
+            param_type_exprs,
+            param_attributes,
+            defaults,
+            return_type,
+            declared_return,
+            by_ref_return,
+            ref_params,
+            declared_params,
+            variadic,
+            deprecation,
+            is_generator,
+            decl_line: _,
+        } = self;
+        *params == other.params
+            && *param_type_exprs == other.param_type_exprs
+            && *param_attributes == other.param_attributes
+            && *defaults == other.defaults
+            && *return_type == other.return_type
+            && *declared_return == other.declared_return
+            && *by_ref_return == other.by_ref_return
+            && *ref_params == other.ref_params
+            && *declared_params == other.declared_params
+            && *variadic == other.variadic
+            && *deprecation == other.deprecation
+            && *is_generator == other.is_generator
+    }
 }
 
 impl FunctionSig {
@@ -127,6 +170,17 @@ impl FunctionSig {
                 }))
             || (!self.by_ref_return
                 && self.ref_params.get(index).copied().unwrap_or(false)
+                && self.params.get(index).is_some_and(|(_, php_type)| {
+                    crate::ir::Ownership::php_type_needs_lifetime_tracking(php_type)
+                }))
+            // Any other by-value parameter the callee tracks is borrowed (no owning shadow), and
+            // returning it ACQUIRES it (`acquire_borrowed_return_value` retains every `LoadLocal`
+            // of a lifetime-tracked value), so the result is the callee's own reference. Treating
+            // it as an unretained alias made the caller skip releasing its temporary:
+            // `id([1, 2, 3])` through an `iterable` parameter leaked the array per call, and
+            // `$id->keep($b->value)` through a `string` one leaked the property string.
+            || (!self.by_ref_return
+                && !self.ref_params.get(index).copied().unwrap_or(false)
                 && self.params.get(index).is_some_and(|(_, php_type)| {
                     crate::ir::Ownership::php_type_needs_lifetime_tracking(php_type)
                 }))
@@ -414,7 +468,7 @@ fn variadic(regular_params: &[&str], variadic_name: &str) -> FunctionSig {
 /// Assembles params as `Mixed` types, sets all other fields from arguments,
 /// and defaults `deprecation` to `None`.
 fn make_sig(params: &[&str], defaults: Vec<Option<Expr>>, variadic: Option<&str>) -> FunctionSig {
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: params
             .iter()
             .map(|name| ((*name).to_string(), PhpType::Mixed))
@@ -442,7 +496,9 @@ fn int_lit(value: i64) -> Expr {
 mod tests {
     use super::*;
 
-    /// Mixed callable returns have independent box owners; raw and reference returns can transfer.
+    /// Mixed callable returns have independent box owners. A raw by-value return is acquired by
+    /// the callee too (`acquire_borrowed_return_value`), so it is independent as well; only a
+    /// reference return can hand the argument's storage straight back.
     #[test]
     fn boxed_callable_returns_do_not_transfer_the_argument_descriptor() {
         let mut sig = variadic_sig(vec![("callback".to_string(), PhpType::Callable)]);
@@ -452,13 +508,14 @@ mod tests {
         sig.return_type = PhpType::Str;
         assert!(sig.returned_parameter_has_independent_owner(0));
         sig.return_type = PhpType::Callable;
-        assert!(!sig.returned_parameter_has_independent_owner(0));
+        assert!(sig.returned_parameter_has_independent_owner(0));
         sig.return_type = PhpType::Mixed;
         sig.by_ref_return = true;
         assert!(!sig.returned_parameter_has_independent_owner(0));
     }
 
-    /// Mixed object returns retain the payload in a fresh box; raw and reference returns can transfer.
+    /// Mixed object returns retain the payload in a fresh box, and so does a raw by-value return
+    /// (the callee acquires it); only a reference return can transfer.
     #[test]
     fn boxed_object_returns_do_not_transfer_the_argument_payload() {
         let mut sig = variadic_sig(vec![(
@@ -469,7 +526,7 @@ mod tests {
         assert!(sig.returned_parameter_has_independent_owner(0));
         assert!(!sig.returned_parameter_has_independent_owner(1));
         sig.return_type = PhpType::Object("Owner".to_string());
-        assert!(!sig.returned_parameter_has_independent_owner(0));
+        assert!(sig.returned_parameter_has_independent_owner(0));
         sig.return_type = PhpType::Mixed;
         sig.by_ref_return = true;
         assert!(!sig.returned_parameter_has_independent_owner(0));
@@ -477,7 +534,7 @@ mod tests {
 
     /// Computes the callable signature metadata for variadic.
     fn variadic_sig(params: Vec<(String, PhpType)>) -> FunctionSig {
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             defaults: vec![None; params.len()],
             param_type_exprs: vec![None; params.len()],
             param_attributes: vec![Vec::new(); params.len()],

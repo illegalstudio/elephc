@@ -100,7 +100,9 @@ mod tests {
     /// BUMPED TO 21: both branches' deferred-default expressions and retained readonly
     /// setter contracts now share generic declarations and caller-scope access masks.
     /// BUMPED TO 22: retained token streams distinguish reserved qualified-name segments.
-    /// BUMPED TO 23 on the SimpleXML branch: array casts.
+    /// BUMPED TO 23 on the SimpleXML branch: array casts. On the closed-world Symfony branch
+    /// (its own versions 12 to 16: the `EvalAttributeArg::Expr` variant, `SourceLine` markers on
+    /// included files) 23 was the merge of main's line.
     /// BUMPED TO 24: retained method reference-return flags and dimension-write statements.
     /// BUMPED TO 25: main's assignment expressions coexist with the SimpleXML layout.
     /// BUMPED TO 26: property updates return values and retain dynamic name evaluation.
@@ -108,6 +110,9 @@ mod tests {
     /// BUMPED TO 28: function metadata carries a skipped bytecode cache. The source guard
     /// requires a new identity even though the serialized field layout is unchanged.
     /// BUMPED TO 29: `EvalStmt::Goto` and `EvalStmt::Label`, plus `EvalParseError::InvalidJump`.
+    /// Branch line, BUMPED TO 31 by the first merge of origin/main into the closed-world Symfony
+    /// branch (multi-level `break`/`continue`, `Assign` over a target expression, `SourceLine`
+    /// markers, `EvalClosureCapture::implicit`); main's own 31 follows.
     /// BUMPED TO 31: eval callables and generic templates record their defining
     /// `strict_types` mode, which changes the serialized payload.
     /// BUMPED TO 32: strict_types declarations must precede every other eval statement.
@@ -115,7 +120,12 @@ mod tests {
     /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
     /// the by-reference return flag of eval functions and closures.
     /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
-    const RECORDED_FINGERPRINT: u64 = 1430359161855741173;
+    /// BUMPED TO 38: origin/main merged a second time into the closed-world Symfony branch (see
+    /// `FORMAT_VERSION`). The fingerprint below must be RE-RECORDED once the merged tree
+    /// compiles: the guard test prints the new value. It still holds main's value at 36.
+    /// BUMPED TO 39: re-recorded after the second merge; eval fragments and files carry SourceLine markers again.
+    /// BUMPED TO 40: `EvalParseError::CompileFatal` (php's compile fatal for `strict_types=2`).
+    const RECORDED_FINGERPRINT: u64 = 15598418945070428632;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

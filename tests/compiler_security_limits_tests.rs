@@ -118,7 +118,7 @@ echo descend(0);
     let output = Command::new(dir.join("main"))
         .output()
         .expect("run recursion fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "the recursion guard must terminate execution");
     assert_eq!(
         output.status.code(),
@@ -126,7 +126,7 @@ echo descend(0);
         "the call-stack fatal must use PHP's fatal-error status: {stderr}"
     );
     assert!(
-        stderr.contains("Maximum call stack size reached. Infinite recursion?"),
+        stderr.contains("bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion?"),
         "expected a controlled runtime recursion diagnostic, got status {:?}: {}",
         output.status,
         stderr
@@ -170,7 +170,7 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
     let output = Command::new(dir.join("main"))
         .output()
         .expect("run large-frame recursion fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "large-frame recursion must be bounded");
     assert_eq!(
         output.status.code(),
@@ -178,7 +178,7 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
         "the large-frame call-stack fatal must use PHP's fatal-error status: {stderr}"
     );
     assert!(
-        stderr.contains("Maximum call stack size reached. Infinite recursion?"),
+        stderr.contains("bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion?"),
         "expected a controlled stack-limit diagnostic, got status {:?}: {stderr}",
         output.status
     );
@@ -228,6 +228,8 @@ fn deeply_nested_unserialize_is_rejected_before_runtime_recursion() {
     let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
+        // The malformed-data warning is php's, shown on stderr here so stdout is the value alone.
+        .args(["--ini", "display_errors=stderr"])
         .arg(&php)
         .output()
         .expect("compile nested unserialize fixture");

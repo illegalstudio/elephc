@@ -12,7 +12,26 @@ use super::*;
 /// Returns true for builtin SPL methods intentionally lowered into EIR today.
 pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str) -> bool {
     match class_name {
-        "Error" | "Exception" => method_key == "__construct",
+        // `__toString()` and `getTraceAsString()` have real bodies that call the
+        // `throwable_string_prelude` renderers; emitting them fills the vtable slots.
+        //
+        // `__clone()` throws php's uncloneable-object `Error`, and `__wakeup()` of a program whose
+        // `$message` slot is a boxed `mixed` resets a wrongly typed unserialized message.
+        "Error" | "Exception" => {
+            matches!(
+                method_key,
+                "__construct" | "__tostring" | "gettraceasstring" | "__clone"
+            ) || (method_key == "__wakeup"
+                && crate::codegen_support::throwable_layout::message_slot_is_boxed())
+        }
+        // Every reflector family root carries php's uncloneable-object guard.
+        "ReflectionAttribute" | "ReflectionClass" | "ReflectionFunctionAbstract"
+        | "ReflectionProperty" | "ReflectionParameter" | "ReflectionType"
+        | "ReflectionClassConstant"
+            if method_key == "__clone" =>
+        {
+            true
+        }
         "SplFileInfo" => matches!(
             method_key,
             "__construct"
@@ -109,9 +128,13 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
             "__construct" | "current" | "key" | "getflags" | "setflags"
         ),
         "GlobIterator" => matches!(method_key, "__construct" | "count" | "setflags"),
-        "RecursiveDirectoryIterator" => {
-            matches!(method_key, "__construct" | "haschildren" | "getchildren")
-        }
+        // `getSubPath` has a body in the checker's declaration; leaving it out of this list
+        // left its vtable slot null, and Symfony Finder's `RecursiveDirectoryIterator::current()`
+        // -- every `lint:twig`, `cache:warmup` -- jumped to address 0.
+        "RecursiveDirectoryIterator" => matches!(
+            method_key,
+            "__construct" | "haschildren" | "getchildren" | "getsubpath" | "getsubpathname"
+        ),
         "RecursiveCachingIterator" => matches!(
             method_key,
             "__construct" | "haschildren" | "getchildren" | "__elephcassumerecursiveiterator"
@@ -120,8 +143,12 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         "ArrayIterator" => matches!(
             method_key,
             "__construct"
+                | "__elephcfollow"
                 | "__elephc_offset_index"
                 | "__elephc_fetch_for_write"
+                | "__elephc_values_ref"
+                | "__elephc_key_at"
+                | "__elephc_source"
                 | "current"
                 | "key"
                 | "next"
@@ -135,12 +162,17 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "getflags"
+                | "setflags"
+                | "__serialize"
+                | "__unserialize"
         ),
         "ArrayObject" => matches!(
             method_key,
             "__construct"
                 | "__elephc_offset_index"
                 | "__elephc_fetch_for_write"
+                | "__elephc_storage_ref"
                 | "getiterator"
                 | "count"
                 | "offsetexists"
@@ -149,6 +181,11 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "exchangearray"
+                | "getflags"
+                | "setflags"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplFixedArray" => matches!(
             method_key,
@@ -246,7 +283,7 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__elephcoutputat"
                 | "__elephcremoveat"
         ),
-        "SplObjectStorage" => matches!(
+        "SplObjectStorage" | "WeakMap" => matches!(
             method_key,
             "__construct"
                 | "attach"
@@ -308,6 +345,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "getsignature"
                 | "setzippassword"
                 | "delete"
+                | "running"
+                | "extractto"
         ),
         "PharFileInfo" => matches!(
             method_key,
@@ -344,7 +383,7 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         ),
         "IteratorIterator" => matches!(
             method_key,
-            "current" | "key" | "next" | "rewind" | "valid" | "getinneriterator"
+            "__construct" | "current" | "key" | "next" | "rewind" | "valid" | "getinneriterator"
         ),
         "LimitIterator" => matches!(
             method_key,
@@ -353,7 +392,13 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         "NoRewindIterator" => matches!(method_key, "__construct" | "rewind"),
         "InfiniteIterator" => matches!(method_key, "__construct" | "next"),
         "FilterIterator" => matches!(method_key, "__construct" | "rewind" | "next"),
-        "CallbackFilterIterator" => matches!(method_key, "accept" | "__elephcsetcallbackenv"),
+        // `new CallbackFilterIterator` in compiled code is built inline, but the interpreter
+        // constructs through the class's `__construct` bridge, which needs an emitted body:
+        // without it `new \CallbackFilterIterator(...)` in an included or eval'd file was a
+        // fatal (Twig's `filter` filter over a Traversable).
+        "CallbackFilterIterator" => {
+            matches!(method_key, "__construct" | "accept" | "__elephcsetcallbackenv")
+        }
         "CachingIterator" => matches!(
             method_key,
             "__construct"
@@ -459,11 +504,25 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "key"
                 | "next"
                 | "getdepth"
+                | "setmaxdepth"
+                | "getmaxdepth"
                 | "getinneriterator"
                 | "getsubiterator"
+                | "__call"
                 | "__elephcadvance"
                 | "__elephcslotfordepth"
                 | "__elephcassumerecursiveiterator"
+        ),
+        "RecursiveTreeIterator" => matches!(
+            method_key,
+            "__construct"
+                | "key"
+                | "current"
+                | "getprefix"
+                | "setpostfix"
+                | "setprefixpart"
+                | "getentry"
+                | "getpostfix"
         ),
         "__ElephcAppendIteratorArrayIterator" => matches!(
             method_key,

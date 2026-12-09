@@ -18,13 +18,16 @@ use crate::codegen::{abi, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::{Immediate, Instruction, Op, ValueDef, ValueId};
-use crate::names::static_property_symbol;
+use crate::names::{label_fragment, static_property_symbol};
 use crate::parser::ast::Visibility;
 use crate::types::{ClassInfo, PhpType};
 
 use super::super::context::FunctionContext;
+use super::objects::property_compatibility::{
+    can_convert_indexed_array_to_assoc_property, can_store_assoc_array_as_mixed_property,
+};
 use super::{
-    builtins, expect_data, expect_operand, load_value_to_first_int_arg, objects, property_values,
+    builtins, emit_loaded_assoc_array_to_mixed, expect_data, expect_operand, load_value_to_first_int_arg, objects, property_values,
     store_if_result,
 };
 use crate::codegen::{CodegenIrError, Result};
@@ -54,6 +57,9 @@ pub(super) fn lower_load_static_property(
 ) -> Result<()> {
     if let Some((class_name, property)) = eval_dynamic_static_property_target(ctx, inst)? {
         return builtins::lower_eval_static_property_get(ctx, inst, &class_name, &property);
+    }
+    if emit_static_property_access_error(ctx, inst)? {
+        return Ok(());
     }
     let slot = resolve_static_property_slot(ctx, inst, true)?;
     ensure_static_property_type_supported(&slot.php_type, inst)?;
@@ -91,6 +97,9 @@ pub(super) fn lower_load_static_property_ref_cell(
             "reference binding to an eval-defined static property",
         ));
     }
+    if emit_static_property_access_error(ctx, inst)? {
+        return Ok(());
+    }
     let slot = resolve_static_property_slot(ctx, inst, true)?;
     ensure_static_property_type_supported(&slot.php_type, inst)?;
     if slot.late_bound && ctx.module.required_runtime_features.eval_bridge {
@@ -124,7 +133,16 @@ fn eval_dynamic_static_property_target(
     }
     let label = static_property_label(ctx, inst)?;
     let (receiver, property) = parse_static_property_label(label)?;
-    let receiver = resolve_static_property_receiver(ctx, receiver, inst)?;
+    // A receiver this body cannot resolve is not an eval class: it is `self::$x` in a closure
+    // variant bound to NO class scope (`Closure::bind($fn, null, null)` at a site whose closure is
+    // not traced plans one for every rebindable closure). php raises `Error: Cannot access "self"
+    // when no class scope is active` only if the access runs, which is what
+    // `emit_static_property_access_error` emits. Propagating the resolution error here refused the
+    // whole program instead: Symfony's `Router` closures (`unset(self::$cache[...])`) stopped a
+    // `--web` build with preload.
+    let Ok(receiver) = resolve_static_property_receiver(ctx, receiver, inst) else {
+        return Ok(None);
+    };
     if ctx.module.class_infos.contains_key(receiver.as_str()) {
         return Ok(None);
     }
@@ -146,6 +164,9 @@ pub(super) fn lower_store_static_property(
             &property,
         );
     }
+    if emit_static_property_access_error(ctx, inst)? {
+        return Ok(());
+    }
     let slot = resolve_static_property_slot(ctx, inst, true)?;
     ensure_static_property_type_supported(&slot.php_type, inst)?;
     let value_ty = ctx.value_php_type(value)?;
@@ -155,7 +176,7 @@ pub(super) fn lower_store_static_property(
     let eval_done_label =
         emit_eval_native_frame_static_property_set_if_needed(ctx, inst, value, &slot)?;
     guard_static_object_store(ctx, value, &slot)?;
-    load_static_property_store_value_to_result(ctx, value, &slot.php_type)?;
+    load_static_property_store_value_to_result(ctx, value, &slot.php_type, !release_previous)?;
     if slot.late_bound && !slot.branches.is_empty() {
         let class_id_reg = class_id_work_reg(ctx.emitter);
         if emit_called_class_id_to_reg(ctx, class_id_reg)? {
@@ -184,6 +205,323 @@ pub(super) fn lower_load_reflection_static_property(
     store_if_result(ctx, inst)
 }
 
+/// Lowers a runtime-named static-property read through a candidate compare chain.
+pub(super) fn lower_load_dynamic_static_property(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let result_ty = inst.result_php_type.codegen_repr();
+    dispatch_dynamic_static_property(ctx, inst, |ctx, slot| {
+        if result_ty != PhpType::Mixed && slot.php_type.codegen_repr() != result_ty {
+            return Err(CodegenIrError::unsupported(format!(
+                "{} with candidate {}::${} PHP type {:?} and result PHP type {:?}",
+                inst.op.name(),
+                slot.declaring_class,
+                slot.property,
+                slot.php_type,
+                inst.result_php_type
+            )));
+        }
+        emit_direct_load_static_property_result(ctx, slot);
+        if result_ty == PhpType::Mixed && slot.php_type.codegen_repr() != PhpType::Mixed {
+            emit_box_current_value_as_mixed(ctx.emitter, &slot.php_type.codegen_repr());
+        }
+        Ok(())
+    })?;
+    store_if_result(ctx, inst)
+}
+
+/// Lowers a runtime-named static-property write through a candidate compare chain.
+pub(super) fn lower_store_dynamic_static_property(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let value = expect_operand(inst, 1)?;
+    let value_ty = ctx.value_php_type(value)?;
+    let release_previous = !value_is_same_dynamic_static_property_load(ctx, value, inst)?;
+    let class_name = resolve_static_property_receiver(
+        ctx,
+        static_property_label(ctx, inst)?.trim_start_matches('\\'),
+        inst,
+    )?;
+    dispatch_dynamic_static_property(ctx, inst, |ctx, slot| {
+        if ensure_static_property_value_supported(slot, &value_ty, inst).is_err() {
+            emit_dynamic_static_property_type_mismatch_fatal(ctx, &class_name, &slot.property);
+            return Ok(());
+        }
+        load_static_property_store_value_to_result(ctx, value, &slot.php_type, !release_previous)?;
+        // A runtime-named store has no frame slot recorded for an in-flight owner to move through.
+        emit_direct_store_static_property_result(ctx, inst, slot, release_previous, None)?;
+        Ok(())
+    })
+}
+
+/// Emits a PHP fatal for a runtime-selected static property incompatible with the value.
+fn emit_dynamic_static_property_type_mismatch_fatal(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+) {
+    let message = format!(
+        "Fatal error: Cannot assign incompatible value to static property {}::${}\n",
+        class_name, property
+    );
+    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
+        }
+        Arch::X86_64 => {
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
+        }
+    }
+    abi::emit_exit(ctx.emitter, 1);
+}
+
+/// Emits the shared runtime-name dispatch scaffolding for static-property reads and writes.
+fn dispatch_dynamic_static_property<F>(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    mut per_slot: F,
+) -> Result<()>
+where
+    F: FnMut(&mut FunctionContext<'_>, &StaticPropertySlot) -> Result<()>,
+{
+    let name_value = expect_operand(inst, 0)?;
+    ensure_runtime_dynamic_static_property_name(ctx, name_value, inst)?;
+    let raw_class = static_property_label(ctx, inst)?
+        .trim_start_matches('\\')
+        .to_string();
+    let late_bound = raw_class == "static";
+    let class_name = resolve_static_property_receiver(ctx, &raw_class, inst)?;
+    let slots = dynamic_static_property_candidates(ctx, &class_name, inst)?;
+    if slots.is_empty() {
+        return Err(CodegenIrError::unsupported(format!(
+            "{} on class {} with no static property",
+            inst.op.name(),
+            class_name
+        )));
+    }
+    for slot in &slots {
+        ensure_static_property_type_supported(&slot.php_type, inst)?;
+    }
+
+    let match_labels = slots
+        .iter()
+        .map(|slot| ctx.next_label(&format!("dyn_static_prop_{}", label_fragment(&slot.property))))
+        .collect::<Vec<_>>();
+    let miss_label = ctx.next_label("dyn_static_prop_miss");
+    let done_label = ctx.next_label("dyn_static_prop_done");
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    ctx.load_string_value_to_regs(name_value, ptr_reg, len_reg)?;
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+
+    for (slot, label) in slots.iter().zip(&match_labels) {
+        emit_branch_if_dynamic_static_name_matches(ctx, &slot.property, label);
+    }
+    abi::emit_jump(ctx.emitter, &miss_label);
+
+    for (slot, label) in slots.iter().zip(&match_labels) {
+        ctx.emitter.label(label);
+        // A name php resolves to a private or protected static property outside its scope is a
+        // catchable `Error`, exactly as the direct `C::$name` path refuses at compile time.
+        let visibility = ctx
+            .module
+            .class_infos
+            .get(&slot.declaring_class)
+            .and_then(|info| info.static_property_visibilities.get(&slot.property))
+            .cloned()
+            .unwrap_or(Visibility::Public);
+        if !static_property_is_visible(ctx, &slot.declaring_class, &visibility) {
+            let word = if visibility == Visibility::Private { "private" } else { "protected" };
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            super::exceptions::emit_error(
+                ctx,
+                &format!("Cannot access {word} property {class_name}::${}", slot.property),
+            );
+            continue;
+        }
+        let branches = dynamic_static_property_branches(
+            ctx,
+            late_bound,
+            &slot.property,
+            &slot.declaring_class,
+        );
+        let class_id_reg = class_id_work_reg(ctx.emitter);
+        if !branches.is_empty() && emit_called_class_id_to_reg(ctx, class_id_reg)? {
+            // `static::$$name`: a descendant that redeclares the property owns its own slot, so
+            // the called class picks the slot before the shared per-slot emission runs.
+            let slot_done = ctx.next_label("dyn_static_prop_slot_done");
+            let mut targets = Vec::new();
+            for branch in &branches {
+                let target = ctx.next_label("dyn_static_prop_late");
+                emit_branch_if_class_id_matches(ctx, class_id_reg, branch.class_id, &target);
+                targets.push((target, branch));
+            }
+            per_slot(ctx, slot)?;
+            abi::emit_jump(ctx.emitter, &slot_done);
+            for (target, branch) in targets {
+                ctx.emitter.label(&target);
+                if branch.private_inaccessible {
+                    emit_private_static_property_access_fatal(ctx);
+                    continue;
+                }
+                let branch_slot = branch_static_property_slot(ctx, slot, branch);
+                per_slot(ctx, &branch_slot)?;
+                abi::emit_jump(ctx.emitter, &slot_done);
+            }
+            ctx.emitter.label(&slot_done);
+        } else {
+            per_slot(ctx, slot)?;
+        }
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+
+    ctx.emitter.label(&miss_label);
+    emit_undeclared_dynamic_static_property_error(ctx, &class_name);
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Emits a string-equality branch against one declared static-property name.
+fn emit_branch_if_dynamic_static_name_matches(
+    ctx: &mut FunctionContext<'_>,
+    property: &str,
+    target_label: &str,
+) {
+    let (label, len) = ctx.data.add_string(property.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 8);
+            abi::emit_symbol_address(ctx.emitter, "x3", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "x4", len as i64);
+            ctx.emitter.instruction("bl __rt_str_eq");
+            ctx.emitter
+                .instruction(&format!("cbnz x0, {}", target_label));
+        }
+        Arch::X86_64 => {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+            abi::emit_symbol_address(ctx.emitter, "rdx", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "rcx", len as i64);
+            ctx.emitter.instruction("call __rt_str_eq");
+            ctx.emitter.instruction("test rax, rax");
+            ctx.emitter
+                .instruction(&format!("jne {}", target_label));
+        }
+    }
+}
+
+/// Detects an in-place dynamic static-property array write-back.
+fn value_is_same_dynamic_static_property_load(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    inst: &Instruction,
+) -> Result<bool> {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return Err(CodegenIrError::missing_entry("value", value.as_raw()));
+    };
+    let ValueDef::Instruction { inst: def_inst, .. } = value_ref.def else {
+        return Ok(false);
+    };
+    let Some(def) = ctx.function.instruction(def_inst) else {
+        return Err(CodegenIrError::missing_entry(
+            "instruction",
+            def_inst.as_raw(),
+        ));
+    };
+    if def.op != crate::ir::Op::LoadDynamicStaticProperty {
+        return Ok(false);
+    }
+    // Same class AND same runtime name operand: `C::$$a = C::$$b` loads a DIFFERENT slot than it
+    // stores, so it is an ordinary store, not an in-place write-back.
+    Ok(static_property_label(ctx, def)? == static_property_label(ctx, inst)?
+        && expect_operand(def, 0)? == expect_operand(inst, 0)?)
+}
+
+/// Validates the materialized runtime property-name operand.
+fn ensure_runtime_dynamic_static_property_name(
+    ctx: &FunctionContext<'_>,
+    name_value: ValueId,
+    inst: &Instruction,
+) -> Result<()> {
+    let name_ty = ctx.value_php_type(name_value)?;
+    if name_ty == PhpType::Str {
+        Ok(())
+    } else {
+        Err(CodegenIrError::unsupported(format!(
+            "{} with runtime property name PHP type {:?}",
+            inst.op.name(),
+            name_ty
+        )))
+    }
+}
+
+/// Builds one symbol-backed candidate for each static property visible on the receiver class.
+fn dynamic_static_property_candidates(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    inst: &Instruction,
+) -> Result<Vec<StaticPropertySlot>> {
+    let class_info = ctx.module.class_infos.get(class_name).ok_or_else(|| {
+        CodegenIrError::unsupported(format!(
+            "{} for unknown class {}",
+            inst.op.name(),
+            class_name
+        ))
+    })?;
+    let mut slots = Vec::new();
+    for (property, php_type) in &class_info.static_properties {
+        let declaring_class = class_info
+            .static_property_declaring_classes
+            .get(property)
+            .map(String::as_str)
+            .unwrap_or(class_name);
+        let is_declared = ctx
+            .module
+            .class_infos
+            .get(declaring_class)
+            .is_some_and(|info| info.declared_static_properties.contains(property));
+        slots.push(StaticPropertySlot {
+            declaring_class: declaring_class.to_string(),
+            property: property.clone(),
+            php_type: php_type.clone(),
+            symbol: static_property_symbol(declaring_class, property),
+            is_declared,
+            late_bound: false,
+            branches: Vec::new(),
+        });
+    }
+    Ok(slots)
+}
+
+/// Throws the catchable `Error` php raises when no static property matches the runtime name,
+/// naming the property from the (ptr, len) pair `dispatch_dynamic_static_property` staged on the
+/// temporary stack.
+fn emit_undeclared_dynamic_static_property_error(ctx: &mut FunctionContext<'_>, class_name: &str) {
+    let prefix = format!("Access to undeclared static property {}::$", class_name);
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x4", 8);
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "rax", &prefix_label);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 8);
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    super::exceptions::emit_error_from_string_result(ctx);
+}
+
 /// Lowers a static-property initialization probe for ordinary PHP source.
 ///
 /// The read below it (`lower_load_static_property`) emits a fatal guard for a typed slot that
@@ -195,6 +533,12 @@ pub(super) fn lower_static_property_initialized(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
+    // `isset(self::$x[...])` / `unset(...)` / `??` in a closure variant bound to no class scope:
+    // php raises the same scope Error as a read, only when the probe runs. An UNDECLARED property
+    // is not an error here (`isset` answers false), so only the missing-scope arm applies.
+    if emit_missing_class_scope_error(ctx, inst)? {
+        return Ok(());
+    }
     let slot = resolve_static_property_slot(ctx, inst, true)?;
     emit_direct_static_property_initialized_result(ctx, &slot);
     store_if_result(ctx, inst)
@@ -221,8 +565,8 @@ pub(super) fn lower_store_reflection_static_property(
     let value_ty = ctx.value_php_type(value)?;
     ensure_static_property_value_supported(&slot, &value_ty, inst)?;
     guard_static_object_store(ctx, value, &slot)?;
-    load_static_property_store_value_to_result(ctx, value, &slot.php_type)?;
     let release_previous = !value_is_same_static_property_load(ctx, value, &slot)?;
+    load_static_property_store_value_to_result(ctx, value, &slot.php_type, !release_previous)?;
     let transfer_owner = static_transfer_owner_offset(ctx, inst, &slot, &value_ty)?;
     emit_direct_store_static_property_result(ctx, inst, &slot, release_previous, transfer_owner)?;
     Ok(())
@@ -232,6 +576,11 @@ pub(super) fn lower_store_reflection_static_property(
 fn guard_static_object_store(
     ctx: &mut FunctionContext<'_>, value: ValueId, slot: &StaticPropertySlot,
 ) -> Result<()> {
+    if slot.is_declared {
+        property_values::emit_nonnull_scalar_store_guard(
+            ctx, value, &slot.php_type, &static_object_null_message(slot),
+        )?;
+    }
     if !slot.is_declared || !crate::types::builtin_classes::native_object_sink_needs_null_guard(
         &slot.php_type, &ctx.module.class_infos, &ctx.module.interface_infos,
     ) { return Ok(()); }
@@ -272,28 +621,96 @@ fn static_object_null_message(slot: &StaticPropertySlot) -> String {
 }
 
 /// Returns true when a store writes back the same static slot it just loaded.
+///
+/// Container-threading operations preserve the original allocation through operand zero. Tracing
+/// them prevents the static store from releasing the very container it is about to republish.
 fn value_is_same_static_property_load(
     ctx: &FunctionContext<'_>,
     value: ValueId,
     slot: &StaticPropertySlot,
 ) -> Result<bool> {
-    let Some(value_ref) = ctx.function.value(value) else {
-        return Err(CodegenIrError::missing_entry("value", value.as_raw()));
+    use crate::ir::Op;
+    let mut current = value;
+    loop {
+        let Some(value_ref) = ctx.function.value(current) else {
+            return Err(CodegenIrError::missing_entry("value", current.as_raw()));
+        };
+        let ValueDef::Instruction { inst, .. } = value_ref.def else {
+            return Ok(false);
+        };
+        let Some(inst_ref) = ctx.function.instruction(inst) else {
+            return Err(CodegenIrError::missing_entry("instruction", inst.as_raw()));
+        };
+        match inst_ref.op {
+            Op::LoadStaticProperty | Op::LoadReflectionStaticProperty => {
+                let enforce_visibility = inst_ref.op == Op::LoadStaticProperty;
+                return Ok(
+                    resolve_static_property_slot(ctx, inst_ref, enforce_visibility)?.symbol
+                        == slot.symbol,
+                );
+            }
+            Op::ArrayToHash | Op::HashRefElement | Op::HashBindRefElement | Op::ElemRefCell => {
+                let Some(&operand) = inst_ref.operands.first() else {
+                    return Ok(false);
+                };
+                current = operand;
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
+/// Throws the `Error` PHP raises for a static property access that can never resolve.
+///
+/// A closure rebound to another class scope (`Closure::bind($fn, null, Other::class)`) reads
+/// `self::$cache` as `Other::$cache`, and a closure bound to no class has no `self` at all. Both
+/// are run-time `Error`s in PHP, raised only if the access runs; the compiler plans a body for
+/// every scope a bind site can name, so these bodies exist for scopes where the access is
+/// invalid and must lower to the throw instead of being refused. Returns true when it emitted one.
+fn emit_static_property_access_error(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<bool> {
+    let label = static_property_label(ctx, inst)?;
+    let (raw_receiver, property) = parse_static_property_label(label)?;
+    let raw_receiver = raw_receiver.trim_start_matches('\\');
+    let property = property.to_string();
+    let message = match raw_receiver {
+        "self" | "static" | "parent" if super::current_method_class(ctx).is_err() => {
+            format!("Cannot access \"{}\" when no class scope is active", raw_receiver)
+        }
+        _ => {
+            let Ok(receiver) = resolve_static_property_receiver(ctx, raw_receiver, inst) else {
+                return Ok(false);
+            };
+            let Some(class_info) = ctx.module.class_infos.get(receiver.as_str()) else {
+                return Ok(false);
+            };
+            if class_info.static_properties.iter().any(|(name, _)| *name == property) {
+                return Ok(false);
+            }
+            format!("Access to undeclared static property {}::${}", receiver, property)
+        }
     };
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Ok(false);
-    };
-    let Some(inst_ref) = ctx.function.instruction(inst) else {
-        return Err(CodegenIrError::missing_entry("instruction", inst.as_raw()));
-    };
-    if !matches!(
-        inst_ref.op,
-        crate::ir::Op::LoadStaticProperty | crate::ir::Op::LoadReflectionStaticProperty
-    ) {
+    super::exceptions::emit_error(ctx, &message);
+    Ok(true)
+}
+
+/// Throws `Cannot access "self" when no class scope is active` for a `self::`/`static::`/`parent::`
+/// static property in a body with no class scope. Returns true when it emitted the throw.
+fn emit_missing_class_scope_error(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<bool> {
+    let label = static_property_label(ctx, inst)?;
+    let (raw_receiver, _) = parse_static_property_label(label)?;
+    let raw_receiver = raw_receiver.trim_start_matches('\\');
+    if !matches!(raw_receiver, "self" | "static" | "parent") || super::current_method_class(ctx).is_ok() {
         return Ok(false);
     }
-    let enforce_visibility = inst_ref.op == crate::ir::Op::LoadStaticProperty;
-    Ok(resolve_static_property_slot(ctx, inst_ref, enforce_visibility)?.symbol == slot.symbol)
+    let message = format!("Cannot access \"{raw_receiver}\" when no class scope is active");
+    super::exceptions::emit_error(ctx, &message);
+    Ok(true)
 }
 
 /// Resolves a static property immediate into declaring-class symbol metadata.
@@ -779,17 +1196,10 @@ fn emit_private_static_property_access_fatal(ctx: &mut FunctionContext<'_>) {
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the private static-property fatal
-            abi::emit_symbol_address(ctx.emitter, "x1", &message_label);
-            ctx.emitter.instruction(&format!("mov x2, #{}", message_len));      // pass the fatal diagnostic byte length to write()
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter.instruction(&format!("mov edx, {}", message_len));      // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the private static-property fatal
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux write syscall
-            ctx.emitter.instruction("syscall");                                 // write the private static-property fatal diagnostic
+            abi::emit_fatal_write(ctx.emitter, &message_label, message_len);
         }
     }
     abi::emit_exit(ctx.emitter, 1);
@@ -851,7 +1261,9 @@ fn static_property_is_visible(
         Visibility::Private => super::current_method_class(ctx)
             .is_ok_and(|current| current == declaring_class),
         Visibility::Protected => super::current_method_class(ctx).is_ok_and(|current| {
-            current == declaring_class || is_same_or_descendant(ctx, current, declaring_class)
+            current == declaring_class
+                || is_same_or_descendant(ctx, current, declaring_class)
+                || is_same_or_descendant(ctx, declaring_class, current)
         }),
     }
 }
@@ -874,6 +1286,7 @@ fn ensure_static_property_type_supported(php_type: &PhpType, inst: &Instruction)
         | PhpType::Str
         | PhpType::Void
         | PhpType::Never
+        | PhpType::Iterable
         | PhpType::Mixed
         | PhpType::Union(_)
         | PhpType::Array(_)
@@ -881,7 +1294,6 @@ fn ensure_static_property_type_supported(php_type: &PhpType, inst: &Instruction)
         | PhpType::Buffer(_)
         | PhpType::Pointer(_)
         | PhpType::Callable
-        | PhpType::Iterable
         | PhpType::Object(_) => Ok(()),
         _ => Err(CodegenIrError::unsupported(format!(
             "{} for static property PHP type {:?}",
@@ -934,17 +1346,32 @@ fn ensure_static_property_value_supported(
         return Ok(());
     }
     if matches!(slot.php_type.codegen_repr(), PhpType::Int)
-        && matches!(value_ty.codegen_repr(), PhpType::Mixed)
+        && matches!(
+            value_ty.codegen_repr(),
+            PhpType::Mixed | PhpType::TaggedScalar
+        )
     {
         return Ok(());
     }
     if is_empty_array_for_array_static_property(value_ty, &slot.php_type) {
         return Ok(());
     }
+    if can_convert_indexed_array_to_assoc_property(value_ty, &slot.php_type) {
+        return Ok(());
+    }
+    if can_store_assoc_array_as_mixed_property(value_ty, &slot.php_type) {
+        return Ok(());
+    }
     if can_coerce_mixed_to_scalar_static_property(value_ty, &slot.php_type) {
         return Ok(());
     }
     if property_values::can_unbox_mixed_to_object_property(value_ty, &slot.php_type) {
+        return Ok(());
+    }
+    if property_values::can_unbox_mixed_to_array_property(value_ty, &slot.php_type) {
+        return Ok(());
+    }
+    if property_values::can_unbox_mixed_to_callable_property(value_ty, &slot.php_type) {
         return Ok(());
     }
     Err(CodegenIrError::unsupported(format!(
@@ -1023,8 +1450,44 @@ fn load_static_property_store_value_to_result(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot_ty: &PhpType,
+    slot_already_owns: bool,
 ) -> Result<()> {
     let value_ty = ctx.value_php_type(value)?;
+    if can_convert_indexed_array_to_assoc_property(&value_ty, slot_ty) {
+        let first_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        ctx.load_value_to_reg(value, first_arg)?;
+        // The conversion produces fresh hash storage and retains refcounted entries, leaving
+        // the source SSA array owned by its original cleanup path.
+        abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
+        return Ok(());
+    }
+    if can_store_assoc_array_as_mixed_property(&value_ty, slot_ty) {
+        let PhpType::AssocArray {
+            key: source_key,
+            value: source_value,
+        } = ctx.load_value_to_result(value)?.codegen_repr()
+        else {
+            return Err(CodegenIrError::unsupported(format!(
+                "static property associative-array widening from PHP type {:?}",
+                value_ty
+            )));
+        };
+        if source_value.codegen_repr() != PhpType::Mixed {
+            emit_loaded_assoc_array_to_mixed(ctx);
+        } else if slot_already_owns {
+            // The value IS the slot's own load, mutated in place and republished: the slot keeps
+            // the reference it already holds, so a fresh retain here would never be released.
+            return Ok(());
+        }
+        abi::emit_incref_if_refcounted(
+            ctx.emitter,
+            &PhpType::AssocArray {
+                key: source_key,
+                value: Box::new(PhpType::Mixed),
+            },
+        );
+        return Ok(());
+    }
     if slot_ty.codegen_repr() == PhpType::TaggedScalar {
         match value_ty.codegen_repr() {
             PhpType::TaggedScalar => {
@@ -1076,6 +1539,12 @@ fn load_static_property_store_value_to_result(
                 property_values::emit_mixed_object_for_property_store(ctx);
                 objects::release_adopted_mixed_source(ctx, value, &PhpType::Object(String::new()))?;
             }
+            PhpType::Callable => {
+                property_values::emit_mixed_callable_for_property_store(ctx)
+            }
+            PhpType::Array(_) | PhpType::AssocArray { .. } => {
+                property_values::emit_mixed_array_for_property_store(ctx, slot_ty)
+            }
             // An iterable symbol owns the unboxed array or Traversable payload, never the
             // transient Mixed cell that carried it across the typed-property boundary.
             PhpType::Iterable => {
@@ -1084,6 +1553,13 @@ fn load_static_property_store_value_to_result(
             }
             _ => {}
         }
+        return Ok(());
+    }
+    if slot_ty.codegen_repr() == PhpType::Int
+        && value_ty.codegen_repr() == PhpType::TaggedScalar
+    {
+        ctx.load_value_to_result(value)?;
+        crate::codegen::sentinels::emit_tagged_scalar_to_int_null_as_zero(ctx.emitter);
         return Ok(());
     }
     ctx.load_value_to_result(value)?;
@@ -1188,8 +1664,7 @@ fn emit_uninitialized_static_property_fatal(
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #56");                             // request Throwable payload storage (message/code/previous)
-            ctx.emitter.instruction("bl __rt_heap_alloc");                      // allocate the Error object payload
+            crate::codegen_support::throwable_layout::emit_allocate(ctx.emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
             ctx.emitter.instruction("mov x9, #6");                              // heap kind 6 = object instance
             ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp allocation as a runtime object
             ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
@@ -1197,12 +1672,12 @@ fn emit_uninitialized_static_property_fatal(
             ctx.emitter.instruction("ldr x9, [x9]");                            // load Error's runtime class id for this program
             ctx.emitter.instruction("str x9, [x0]");                            // store class id at the object header
             abi::emit_symbol_address(ctx.emitter, "x9", &message_label);          // materialize static Error message pointer
-            ctx.emitter.instruction("str x9, [x0, #8]");                        // store static Error message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "x0", "x9");                        // store static Error message pointer
             ctx.emitter.instruction(&format!("mov x9, #{}", message_len));      // load Error message length
-            ctx.emitter.instruction("str x9, [x0, #16]");                       // store exception message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(ctx.emitter, "x0", "x9");                       // store exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
-            ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
+            ctx.emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous defaults to null
             abi::emit_symbol_address(ctx.emitter, "x9", "_exc_value");             // materialize the active exception cell
             ctx.emitter.instruction("str x0, [x9]");                            // publish the active exception object
             ctx.emitter.instruction("b __rt_throw_current");                    // enter the standard exception unwinder
@@ -1211,9 +1686,8 @@ fn emit_uninitialized_static_property_fatal(
             ctx.emitter.instruction("push rbp");                                // preserve caller frame pointer for exception allocation
             ctx.emitter.instruction("mov rbp, rsp");                            // establish aligned helper frame
             ctx.emitter.instruction("sub rsp, 16");                             // keep the nested heap allocation call 16-byte aligned
-            ctx.emitter.instruction("mov rax, 56");                             // request Throwable payload storage (message/code/previous)
-            ctx.emitter.instruction("call __rt_heap_alloc");                    // allocate the Error object payload
-            ctx.emitter.instruction(                                            // materialize the canonical x86_64 Throwable heap-kind word
+            crate::codegen_support::throwable_layout::emit_allocate(ctx.emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
+            ctx.emitter.instruction(
                 &format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))
             );
             ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp allocation as a runtime object
@@ -1221,13 +1695,13 @@ fn emit_uninitialized_static_property_fatal(
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_error_class_id", 0); // load Error's runtime class id for this program
             ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store class id at the object header
             abi::emit_symbol_address(ctx.emitter, "r10", &message_label);          // materialize static Error message pointer
-            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store static Error message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(ctx.emitter, "rax", "r10");            // store static Error message pointer
             ctx.emitter.instruction(                                            // store Error message length
                 &format!("mov QWORD PTR [rax + 16], {}", message_len)
             );
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
             crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
+            ctx.emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous defaults to null
             abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);   // publish the active exception object
             ctx.emitter.instruction("mov rsp, rbp");                            // release helper frame before throwing
             ctx.emitter.instruction("pop rbp");                                 // restore caller frame pointer before throwing
@@ -1247,21 +1721,14 @@ fn emit_uninitialized_static_property_uncaught_fatal_if_no_handler(
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
             ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // keep typed static-property errors catchable when a handler is active
-            abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);          // load the specific uninitialized static-property fatal text
-            ctx.emitter.instruction(&format!("mov x2, #{}", fatal_len));        // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the uninitialized static-property fatal
-            ctx.emitter.syscall(4);
+            abi::emit_fatal_write(ctx.emitter, &fatal_label, fatal_len);
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
             ctx.emitter.instruction("test r10, r10");                           // is there an active handler that can catch the Error?
             ctx.emitter.instruction(&format!("jne {}", throw_label));           // keep typed static-property errors catchable when a handler is active
-            abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);          // load the specific uninitialized static-property fatal text
-            ctx.emitter.instruction(&format!("mov edx, {}", fatal_len));        // pass the fatal diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the uninitialized static-property fatal
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux write syscall
-            ctx.emitter.instruction("syscall");                                 // write the specific uninitialized static-property fatal diagnostic
+            abi::emit_fatal_write(ctx.emitter, &fatal_label, fatal_len);
             abi::emit_exit(ctx.emitter, 1);
         }
     }

@@ -215,11 +215,12 @@ expect_builtin_arity_error!(
     "ucwords() takes 1 or 2 arguments"
 );
 
-// Tests str_ireplace() arity error when called with only two arguments (needs search, replace, subject).
+// Tests str_ireplace() arity error when called with only two arguments (needs search, replace,
+// subject; the fourth is the by-reference $count, so the range is 3 or 4).
 expect_builtin_arity_error!(
     test_error_str_ireplace_wrong_args,
     "<?php str_ireplace(\"a\", \"b\");",
-    "str_ireplace() takes exactly 3 arguments"
+    "str_ireplace() takes 3 or 4 arguments"
 );
 
 // Tests str_split() arity error when called with too many arguments (accepts 1 or 2).
@@ -356,11 +357,27 @@ expect_builtin_arity_error!(
     "is_countable() takes exactly 1 argument"
 );
 
-// Tests is_callable() arity error when called with no arguments.
+// Tests is_callable() arity error when called with no arguments. php's signature is
+// `is_callable(mixed $value, bool $syntax_only = false, string &$callable_name = null)`, so the
+// accepted range is 1 to 3 -- `symfony/http-kernel` calls the two-argument form.
 expect_builtin_arity_error!(
     test_error_is_callable_wrong_args,
     "<?php is_callable();",
-    "is_callable() takes exactly 1 argument"
+    "is_callable() takes 1 to 3 arguments"
+);
+
+// Tests preg_quote() arity error when called with no arguments (accepts 1 to 2).
+expect_builtin_arity_error!(
+    test_error_preg_quote_no_args,
+    "<?php preg_quote();",
+    "preg_quote() takes 1 or 2 arguments"
+);
+
+// Tests preg_quote() arity error when called with too many arguments (accepts 1 to 2).
+expect_builtin_arity_error!(
+    test_error_preg_quote_too_many_args,
+    "<?php preg_quote(\"a\", \"b\", \"c\");",
+    "preg_quote() takes 1 or 2 arguments"
 );
 
 // Tests quotemeta() arity error when called with no arguments.
@@ -428,8 +445,11 @@ expect_builtin_arity_error!(
     "count_chars() mode argument must be an integer literal in AOT mode"
 );
 
+// str_replace() implements php's array subject (`tests/codegen/strings/transform.rs`,
+// `test_str_replace_array_subject_answers_an_array`), so it is no longer refused here.
+
 // Tests that a named argument reaches the same refusal, numbered by the parameter it names.
-expect_builtin_arity_error!(
+expect_builtin_strict_error!(
     test_error_named_array_argument_at_a_string_parameter,
     "<?php echo htmlentities(string: [1, 2]);",
     "htmlentities(): Argument #1 ($string) must be of type string, array given"
@@ -437,7 +457,7 @@ expect_builtin_arity_error!(
 
 // Tests that a bare `array` parameter is refused at a string parameter like a literal is: its
 // layout is unknown until run time, and neither layout is a string.
-expect_builtin_arity_error!(
+expect_builtin_strict_error!(
     test_error_bare_array_parameter_at_a_string_parameter,
     "<?php function up(array $a): string { return strtoupper($a); } echo up([\"x\"]);",
     "strtoupper(): Argument #1 ($string) must be of type string, array given"

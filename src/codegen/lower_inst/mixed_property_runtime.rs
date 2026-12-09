@@ -68,6 +68,16 @@ pub(super) fn lower_property_array_runtime_set(
                 ),
             }
         }
+        // A closed world holds the bridge of an optional dependency: the class it writes to could
+        // not load, so no object of it exists and this write never runs.
+        PhpType::Object(class_name)
+            if ctx.module.closed_world
+                && !ctx.module.class_infos.contains_key(class_name.trim_start_matches('\\'))
+                && !ctx.module.interface_infos.contains_key(class_name.trim_start_matches('\\')) =>
+        {
+            super::exceptions::emit_error(ctx, &format!("Class \"{class_name}\" not found"));
+            Ok(())
+        }
         other => Err(CodegenIrError::unsupported(format!(
             "runtime_call property array set with receiver PHP type {:?}",
             other
@@ -357,9 +367,22 @@ pub(super) fn cast_loaded_mixed_pointer_to_result(
         PhpType::Mixed | PhpType::Union(_) => return Ok(()),
         PhpType::Str => "__rt_mixed_cast_string",
         // Pointers and typed buffer handles are raw words whose missing value is 0.
-        PhpType::Int | PhpType::Pointer(_) | PhpType::Buffer(_) => "__rt_mixed_cast_int",
+        PhpType::Int | PhpType::Pointer(_) => "__rt_mixed_cast_int",
+        PhpType::Buffer(_) => "__rt_mixed_cast_handle",
         PhpType::Float => "__rt_mixed_cast_float",
         PhpType::Bool => "__rt_mixed_cast_bool",
+        PhpType::Void | PhpType::Never => {
+            if matches!(ctx.emitter.target.arch, Arch::X86_64) {
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the unused boxed result to the Mixed release helper
+            }
+            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                0,
+            );
+            return Ok(());
+        }
         PhpType::TaggedScalar => {
             coerce_loaded_value_to_tagged_scalar(ctx, &PhpType::Mixed)?;
             return Ok(());

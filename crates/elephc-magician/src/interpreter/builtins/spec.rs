@@ -117,6 +117,9 @@ pub(in crate::interpreter) struct EvalParamSpec {
     pub(in crate::interpreter) default: Option<EvalBuiltinDefaultValue>,
     /// Whether this parameter must bind to caller storage.
     pub(in crate::interpreter) by_ref: bool,
+    /// Whether the contract declares this parameter `string`, so an object argument is
+    /// converted through `__toString()` before the implementation sees it.
+    pub(in crate::interpreter) string_param: bool,
 }
 
 /// Magician-specific implementation binding submitted by one builtin home file.
@@ -215,8 +218,11 @@ impl EvalBuiltinSpec {
         );
         let execution = eval_execution(contract).unwrap_or_else(|| {
             panic!(
-                "eval builtin binding for {} from {} must reference an eval-supported shared contract",
-                contract.name, binding.home_file
+                "eval builtin binding for {} from {} must reference an eval-supported shared \
+                 contract, but its contract routes to {:?}",
+                contract.name,
+                binding.home_file,
+                elephc_builtin_contract::eval_support(contract)
             )
         });
 
@@ -295,6 +301,16 @@ impl EvalBuiltinSpec {
         self.by_ref_params.as_ref()
     }
 
+    /// Returns whether any fixed parameter is declared `string`.
+    ///
+    /// `implode()`/`join()` are the exception: their first parameter is really `array|string`
+    /// (the eval profile spells it `string` for the join separator), and the builtin itself
+    /// reports php's overload errors and converts a Stringable separator or element, so an
+    /// object must reach it untouched.
+    pub(in crate::interpreter) fn has_string_param(&self) -> bool {
+        !matches!(self.name, "implode" | "join") && self.params.iter().any(|param| param.string_param)
+    }
+
     /// Returns the default value for one PHP parameter slot.
     pub(in crate::interpreter) fn default_value(
         &self,
@@ -310,6 +326,7 @@ fn eval_param_spec(param: ParamSpec) -> EvalParamSpec {
         name: param.name,
         default: param.default.map(eval_default_value),
         by_ref: param.by_ref,
+        string_param: matches!(param.ty, elephc_builtin_contract::TypeSpec::Str),
     }
 }
 

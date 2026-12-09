@@ -31,25 +31,21 @@
 //!   NOTHING ELSE: `INF`, `-INF`, `0.0` and `-0.0` all coerce silently. A fix that warned on
 //!   every float-to-bool coercion would be worse than the original silence, and only these
 //!   controls can tell the two apart.
-//! - elephc does NOT synthesize php-src's ` in <file> on line <n>` message tail. That is the
-//!   house convention for every runtime diagnostic — `foreach_non_iterable_warning.rs` and the
-//!   `ARRAY_FLIP_SKIPPED_MESSAGES` docblock in `hash_flip.rs` both say so explicitly — so these
-//!   tests assert the bare `Warning: <text>` line elephc actually emits.
+//! - Every runtime warning ends in php's ` in <file> on line <n>` tail, naming the line of the
+//!   coercion. `{file}` in an expected stderr stands for the canonical source path; the lines
+//!   were captured from php 8.5.10 (`php -n`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/display_diagnostics.rs"]
-mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The exact stderr text elephc emits for one NAN-to-bool coercion.
-///
-/// php-src appends the location tail separately and elephc deliberately does not (see the module
-/// preamble). Keeping the text in one constant makes the message and the counts below impossible
-/// to drift apart.
-const NAN_WARNING: &str = "Warning: unexpected NAN value was coerced to bool\n";
+/// The text of the warning for one NAN-to-bool coercion, before its ` in <file> on line <n>` tail.
+const NAN_WARNING: &str = "Warning: unexpected NAN value was coerced to bool";
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -154,6 +150,8 @@ fn assert_run_for_version(
     let dir = make_test_dir(prefix);
     let _cleanup = TestDirectory(dir.clone());
     let bin = compile(&dir, source, prefix, php_version);
+    let source_path = fs::canonicalize(dir.join(format!("{prefix}.php"))).expect("canonical source path");
+    let expected_stderr = expected_stderr.replace("{file}", &source_path.display().to_string());
     let output = Command::new(&bin)
         .output()
         .expect("failed to run compiled binary");
@@ -163,48 +161,22 @@ fn assert_run_for_version(
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let (stdout, stderr) = display_diagnostics::split_message(
+    // php displays the warning on stdout; split it back out, one location-bearing line each.
+    let (stdout, stderr) = display_diagnostics::split(
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     );
+    let stderr: String = stderr.lines().filter(|line| !line.is_empty()).map(|line| format!("{line}\n")).collect();
     assert_eq!(stdout, expected_stdout, "program stdout diverged");
-    assert_eq!(
-        normalize_runtime_stderr(&stderr),
-        expected_stderr,
-        "program stderr diverged"
-    );
+    assert_eq!(stderr, expected_stderr.as_str(), "program stderr diverged");
 }
 
-
-/// Removes the runtime diagnostic's leading framing and ` in FILE on line N` suffix.
-///
-/// The compiler now prints PHP's caller location for every displayed diagnostic. These
-/// fixtures pin the message body and warning count, not the temp-directory path.
-fn normalize_runtime_stderr(stderr: &str) -> String {
-    fn strip_location(line: &str) -> &str {
-        let Some(on_line) = line.rfind(" on line ") else { return line; };
-        let suffix = &line[on_line + " on line ".len()..];
-        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-            return line;
-        }
-        line[..on_line].rfind(" in ").map_or(line, |in_pos| &line[..in_pos])
-    }
-    let mut normalized = String::new();
-    for line in stderr.lines() {
-        let line = strip_location(line);
-        if line.is_empty() {
-            continue;
-        }
-        normalized.push_str(line);
-        normalized.push('\n');
-    }
-    normalized
-}
-
-/// Returns `NAN_WARNING` repeated `count` times, i.e. the whole stderr of a program that
-/// coerced a NAN to bool exactly `count` times.
-fn warnings(count: usize) -> String {
-    NAN_WARNING.repeat(count)
+/// Returns the whole stderr of a program that coerced a NAN to bool once on each listed line.
+fn warnings_at(lines: &[u32]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("{NAN_WARNING} in {{file}} on line {line}\n"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +202,7 @@ echo f() ? "tern-true\n" : "tern-false\n";
 var_dump(boolval(f()));
 "#,
         "bool(false)\nbool(true)\nif-true\nbool(false)\ntern-true\nbool(true)\n",
-        &warnings(6),
+        &warnings_at(&[3, 4, 5, 6, 7, 8]),
     );
 }
 
@@ -254,7 +226,7 @@ var_dump(f() || false);
 var_dump(false || f());
 "#,
         "n=2\nbool(true)\nbool(true)\nbool(true)\n",
-        &warnings(6),
+        &warnings_at(&[4, 4, 4, 6, 7, 8]),
     );
 }
 
@@ -275,7 +247,7 @@ var_dump((bool)m());
 var_dump(empty(m()));
 "#,
         "bool(true)\nbool(false)\n",
-        &warnings(2),
+        &warnings_at(&[3, 4]),
     );
 }
 
@@ -292,7 +264,7 @@ $a = arr();
 var_dump((bool)$a[0]);
 "#,
         "bool(true)\n",
-        &warnings(1),
+        &warnings_at(&[4]),
     );
 }
 
@@ -311,7 +283,7 @@ function takes(float $x): bool { return (bool)$x; }
 var_dump(takes(nanret()));
 "#,
         "bool(true)\n",
-        &warnings(1),
+        &warnings_at(&[3]),
     );
 }
 
@@ -330,7 +302,7 @@ function passthrough(float $x): float { return $x; }
 var_dump((bool)passthrough(nanret()));
 "#,
         "bool(true)\n",
-        &warnings(1),
+        &warnings_at(&[4]),
     );
 }
 
@@ -405,7 +377,7 @@ function raw(string $k) { $m = ["a" => 1.5]; return $m[$k]; }
 var_dump(empty(raw("zz")));
 "#,
         "bool(true)\n",
-        "Warning: Undefined array key \"zz\"\n",
+        "Warning: Undefined array key \"zz\" in {file} on line 2\n",
     );
 }
 
@@ -480,7 +452,7 @@ var_dump(empty(f()));
 "#,
         Some("8.5"),
         "bool(true)\nbool(false)\n",
-        &warnings(2),
+        &warnings_at(&[3, 4]),
     );
 }
 
@@ -488,8 +460,16 @@ var_dump(empty(f()));
 // NAN coerced to string (AIC #219, illegalstudio/elephc#1354)
 // ---------------------------------------------------------------------------
 
-/// The exact stderr line elephc emits for one NAN-to-string coercion.
-const NAN_STRING_WARNING: &str = "Warning: unexpected NAN value was coerced to string\n";
+/// The text php 8.5 prints for one NAN-to-string coercion, before ` in <file> on line <n>`.
+const NAN_STRING_WARNING: &str = "Warning: unexpected NAN value was coerced to string";
+
+/// Returns the whole stderr of a program that coerced a NAN to string once on each listed line.
+fn string_warnings_at(lines: &[u32]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("{NAN_STRING_WARNING} in {{file}} on line {line}\n"))
+        .collect()
+}
 
 /// Every string coercion of a NAN warns once: `(string)`, `echo`, concatenation, interpolation,
 /// `strval()`, a builtin's string parameter, `implode()`, `settype()`, `printf("%s")`, and a boxed
@@ -515,7 +495,7 @@ echo (string) m(), "\n";
 echo m(), "\n";
 "#,
         "NAN\nNAN\ni:NAN\ns:NAN\nNAN\nNAN*\nNAN\nNAN\nNAN\nNAN\nNAN\n",
-        &NAN_STRING_WARNING.repeat(11),
+        &string_warnings_at(&[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
     );
 }
 
@@ -570,7 +550,24 @@ fn nan_string_additional_aot_sites_warn_once() {
         "nan_string_additional",
         NAN_STRING_ADDITIONAL_SITES,
         "NAN\nNULL\nNAN\n",
-        &NAN_STRING_WARNING.repeat(3),
+        &string_warnings_at(&[3, 4, 5]),
+    );
+}
+
+/// `call_user_func('g', ...)` binds a scalar into a `string` parameter coercively and a NAN warns
+/// once at the callee's declaration line, as `php -n` prints it (`... on line 3`).
+#[test]
+fn call_user_func_coerces_scalars_into_a_string_parameter() {
+    assert_run(
+        "nan_string_call_user_func",
+        r#"<?php
+function f(): float { return NAN; }
+function g(string $s): string { return $s; }
+echo call_user_func('g', f()), "\n";
+echo call_user_func('g', 5), "|", call_user_func('g', 1.5), "\n";
+"#,
+        "NAN\n5|1.5\n",
+        &string_warnings_at(&[3]),
     );
 }
 
@@ -587,7 +584,7 @@ function comparison_nan(): mixed { return json_decode('[1]', true) ? NAN : 0; }
 var_dump(comparison_nan() == "text", comparison_nan() < "text");
 "#,
         "bool(false)\nbool(false)\nbool(false)\nbool(false)\n",
-        NAN_STRING_WARNING,
+        &string_warnings_at(&[3]),
     );
 }
 
@@ -598,10 +595,21 @@ fn nan_string_dynamic_eval_cast_warns_once() {
 $code = $argc > 0 ? 'echo (string) NAN, "\n";' : '';
 eval($code);
 "#;
-    assert_run("nan_string_eval", source, "NAN\n", NAN_STRING_WARNING);
+    // php names the eval site: `<file>(3) : eval()'d code on line 1`.
+    let eval_warning = format!("{NAN_STRING_WARNING} in {{file}}(3) : eval()'d code on line 1\n");
+    assert_run("nan_string_eval", source, "NAN\n", &eval_warning);
     for version in ["8.2", "8.3", "8.4"] {
         assert_run_for_version("nan_string_eval_old", source, Some(version), "NAN\n", "");
     }
+}
+
+/// A diagnostic a compiled runtime helper raises for dynamically evaluated code names the line
+/// inside the eval'd code, not only line 1 (php -n 8.5: `FILE(3) : eval()'d code on line 3`).
+#[test]
+fn nan_string_dynamic_eval_cast_names_the_line_inside_the_fragment() {
+    let source = "<?php\n$code = $argc > 0 ? \"echo 'a';\\n\\necho (string) NAN, \\\"\\\\n\\\";\\n\" : '';\neval($code);\n";
+    let eval_warning = format!("{NAN_STRING_WARNING} in {{file}}(3) : eval()'d code on line 3\n");
+    assert_run("nan_string_eval_lines", source, "aNAN\n", &eval_warning);
 }
 
 /// Both argument and environment float elements use pcntl_exec's scalar string conversion.
@@ -611,12 +619,13 @@ fn nan_string_pcntl_exec_arguments_and_environment_warn_once() {
 function f(): float { return NAN; }
 var_dump(pcntl_exec('/definitely/missing/elephc-nan', [f()], ['VALUE' => f()]));
 "#;
-    let exec_warning = "Warning: pcntl_exec(): Error has occurred: (errno 2) No such file or directory\n";
+    let exec_warning =
+        "Warning: pcntl_exec(): Error has occurred: (errno 2) No such file or directory in {file} on line 3\n";
     assert_run(
         "nan_string_exec",
         source,
         "bool(false)\n",
-        &(NAN_STRING_WARNING.repeat(2) + exec_warning),
+        &(string_warnings_at(&[3, 3]) + exec_warning),
     );
     for version in ["8.2", "8.3", "8.4"] {
         assert_run_for_version("nan_string_exec_old", source, Some(version), "bool(false)\n", exec_warning);
@@ -701,6 +710,6 @@ caught-negation:unexpected NAN value was coerced to string:2\n\
 caught-float-cast:unexpected NAN value was coerced to string:2\n\
 caught-constant:unexpected NAN value was coerced to string:2\n\
 caught-class-constant:unexpected NAN value was coerced to string:2\n",
-        &NAN_STRING_WARNING.repeat(2),
+        &string_warnings_at(&[2, 5]),
     );
 }

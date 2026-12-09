@@ -94,17 +94,41 @@ fn filter_applies(config: &FilterDefault) -> bool {
     !config.name.is_empty() && config.name != "unsafe_raw"
 }
 
+/// Returns whether `program` names `parse_str` directly or through a literal name.
+pub(crate) fn program_uses_surface(program: &[crate::parser::ast::Stmt]) -> bool {
+    let usage = crate::prelude_prune::usage::collect(program);
+    usage.references("parse_str") || usage.literals.contains("parse_str")
+}
+
 /// Prepends `parse_str` when the program references it directly or through a literal name.
 pub fn inject_if_used(
     program: Program,
     ini_overrides: &[(String, String)],
     inventory: &mut crate::optimize::reachability::PreludeInventory,
 ) -> Program {
-    let usage = crate::prelude_prune::usage::collect(&program);
-    if !usage.references("parse_str") && !usage.literals.contains("parse_str") {
+    inject_if_used_forced(program, false, ini_overrides, inventory)
+}
+
+/// Like [`inject_if_used`], also injecting when `force` says the autoload closure (class files
+/// the entry never names) calls `parse_str`: Symfony's `EnvVarProcessor`, `Request` and
+/// `HeaderUtils` are autoloaded, and without this their call lowered to
+/// `Error: Call to undefined function parse_str()`.
+pub fn inject_if_used_forced(
+    program: Program,
+    force: bool,
+    ini_overrides: &[(String, String)],
+    inventory: &mut crate::optimize::reachability::PreludeInventory,
+) -> Program {
+    if !force && !program_uses_surface(&program) {
         return program;
     }
-    let config = crate::filter_prelude::request::config_from_overrides(ini_overrides);
+    // The call can first appear in a later prelude (the web bootstrap parses `$_GET` and
+    // `$_POST` with it), so the injection runs again after that one and must not declare the
+    // function twice.
+    if crate::program_declares::program_declares_anywhere(&program, "parse_str") {
+        return program;
+    }
+    let config =crate::filter_prelude::request::config_from_overrides(ini_overrides);
     let mut declarations = parse_str_declarations(&config);
     inventory.record_program("parse_str", &declarations);
     declarations.extend(program);

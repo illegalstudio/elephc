@@ -54,6 +54,7 @@ pub(crate) fn lower_print_r(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     if inst.operands.is_empty() || inst.operands.len() > 2 {
         return Err(CodegenIrError::unsupported("print_r() takes 1 or 2 arguments"));
     }
+    publish_dump_site(ctx, inst, 1);
     let value = expect_operand(inst, 0)?;
     match inst.result_php_type.codegen_repr() {
         PhpType::Str | PhpType::Bool => {
@@ -72,6 +73,29 @@ pub(crate) fn lower_print_r(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
             store_if_result(ctx, inst)
         }
         _ => lower_print_r_runtime_flag(ctx, inst, value),
+    }
+}
+
+/// Publishes the dump call's file and line when a dumped operand can hold an object: a
+/// `__debugInfo()` that returns a non-array makes php's fatal name this call site
+/// (`... must return an array in FILE on line N`), and the runtime fetch reads it from here.
+/// A statically scalar operand cannot reach `__debugInfo()`, so such a call publishes nothing.
+fn publish_dump_site(ctx: &mut FunctionContext<'_>, inst: &Instruction, dumped: usize) {
+    let may_hold_object = inst.operands.iter().take(dumped).any(|value| {
+        !matches!(
+            ctx.raw_value_php_type(*value).map(|ty| ty.codegen_repr()),
+            Ok(PhpType::Int
+                | PhpType::Float
+                | PhpType::Str
+                | PhpType::Bool
+                | PhpType::Void
+                | PhpType::Never
+                | PhpType::TaggedScalar
+                | PhpType::Resource(_))
+        )
+    });
+    if may_hold_object {
+        super::super::core_builtins::publish_diagnostic_site(ctx, inst);
     }
 }
 
@@ -223,6 +247,7 @@ pub(crate) fn lower_var_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             "var_dump() requires at least 1 argument",
         ));
     }
+    publish_dump_site(ctx, inst, inst.operands.len());
     for (index, operand) in inst.operands.iter().enumerate() {
         ctx.emitter.blank();
         if index > 0 {
@@ -243,9 +268,12 @@ pub(crate) fn lower_var_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
                 emit_var_dump_null(ctx);
                 Ok(())
             }
-            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
-                emit_var_dump_array(ctx, &ty)
-            }
+            PhpType::Array(_) | PhpType::AssocArray { .. } => emit_var_dump_array(ctx, &ty),
+            PhpType::Iterable => emit_iterable_dispatch(
+                ctx,
+                emit_var_dump_dynamic_object,
+                |ctx| emit_var_dump_array(ctx, &PhpType::Array(Box::new(PhpType::Mixed))),
+            ),
             PhpType::Object(_) => emit_var_dump_dynamic_object(ctx),
             PhpType::Callable => emit_var_dump_callable(ctx),
             PhpType::Mixed | PhpType::Union(_) => emit_var_dump_mixed(ctx),
@@ -283,15 +311,33 @@ fn emit_print_r_loaded_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) -> Res
             ctx.emitter.label(&skip_label);
             Ok(())
         }
-        PhpType::Array(_) => emit_print_r_array(ctx, "__rt_print_r_indexed"),
-        PhpType::AssocArray { .. } => emit_print_r_array(ctx, "__rt_print_r_hash"),
-        PhpType::Iterable => {
-            // Iterable's runtime representation is ambiguous (a direct indexed
-            // array or a hash), so render only the `Array\n` header rather than
-            // risk walking the wrong layout.
-            emit_write_literal(ctx, b"Array\n");
-            Ok(())
-        }
+        // A bare `array` contract carries either representation, so the walker is chosen
+        // from the heap header rather than from the declared type.
+        PhpType::Array(_) => emit_print_r_array(
+            ctx,
+            PrintRWalker::ByRuntimeKind {
+                indexed: "__rt_print_r_indexed",
+                hash: "__rt_print_r_hash",
+            },
+        ),
+        PhpType::AssocArray { .. } => emit_print_r_array(ctx, PrintRWalker::Fixed("__rt_print_r_hash")),
+        // An `iterable` slot holds an array, a hash or a Traversable object.
+        PhpType::Iterable => emit_iterable_dispatch(
+            ctx,
+            |ctx| {
+                emit_print_r_object(ctx);
+                Ok(())
+            },
+            |ctx| {
+                emit_print_r_array(
+                    ctx,
+                    PrintRWalker::ByRuntimeKind {
+                        indexed: "__rt_print_r_indexed",
+                        hash: "__rt_print_r_hash",
+                    },
+                )
+            },
+        ),
         PhpType::Object(_) => {
             emit_print_r_object(ctx);
             Ok(())
@@ -341,7 +387,61 @@ fn emit_print_r_tagged_scalar(ctx: &mut FunctionContext<'_>) -> Result<()> {
 /// is what makes all three modes correct at once — echo mode prints nothing and
 /// still returns `true`, and the capture modes leave the buffer empty so
 /// `print_r($null, true)` finalizes to `""`.
-fn emit_print_r_array(ctx: &mut FunctionContext<'_>, walker: &str) -> Result<()> {
+
+/// Branches to `label` when the container in the integer result register is HASH storage.
+///
+/// A bare `array` contract carries either representation, so a dumper that has only the static
+/// type has to ask. `__rt_heap_kind` answers 3 for hash storage and returns it in the same
+/// register the container occupies, so the pointer is stashed across the call and the kind is
+/// moved into a scratch before the pointer is restored — comparing after the restore would
+/// otherwise read the pointer back as the kind.
+fn emit_branch_if_hash_storage(ctx: &mut FunctionContext<'_>, label: &str) {
+    emit_branch_if_heap_kind(ctx, 3, label);
+}
+
+/// Branches to `label` when the heap block in the integer result register has `kind`
+/// (`__rt_heap_kind`: 2 indexed array, 3 hash, 4 object); the register is preserved.
+fn emit_branch_if_heap_kind(ctx: &mut FunctionContext<'_>, kind: u8, label: &str) {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+            ctx.emitter.instruction("mov x9, x0");                              // stash the kind before the pointer comes back
+            abi::emit_pop_reg(ctx.emitter, result_reg);
+            ctx.emitter.instruction(&format!("cmp x9, #{kind}"));               // compare against the wanted heap kind
+            ctx.emitter.instruction(&format!("b.eq {}", label));                // take the branch for that storage kind
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rdi, rax");                            // container pointer → SysV first argument register
+            abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+            ctx.emitter.instruction("mov r10, rax");                            // stash the kind before the pointer comes back
+            abi::emit_pop_reg(ctx.emitter, result_reg);
+            ctx.emitter.instruction(&format!("cmp r10, {kind}"));               // compare against the wanted heap kind
+            ctx.emitter.instruction(&format!("je {}", label));                  // take the branch for that storage kind
+        }
+    }
+}
+
+/// Emits `object_case` when the `iterable` in the result register is an object and `array_case`
+/// otherwise (an indexed array or a hash): an `iterable` slot holds either at run time.
+fn emit_iterable_dispatch(
+    ctx: &mut FunctionContext<'_>,
+    object_case: impl FnOnce(&mut FunctionContext<'_>) -> Result<()>,
+    array_case: impl FnOnce(&mut FunctionContext<'_>) -> Result<()>,
+) -> Result<()> {
+    let object_label = ctx.next_label("debug_iterable_object");
+    let done_label = ctx.next_label("debug_iterable_done");
+    emit_branch_if_heap_kind(ctx, 4, &object_label);
+    array_case(ctx)?;
+    ctx.emit_branch(&done_label);
+    ctx.emitter.label(&object_label);
+    object_case(ctx)?;
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+fn emit_print_r_array(ctx: &mut FunctionContext<'_>, walker: PrintRWalker) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let skip_label = ctx.next_label("print_r_skip_null_array");
     let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
@@ -354,6 +454,41 @@ fn emit_print_r_array(ctx: &mut FunctionContext<'_>, walker: &str) -> Result<()>
     abi::emit_push_reg(ctx.emitter, result_reg);
     emit_write_literal(ctx, b"Array\n");
     abi::emit_pop_reg(ctx.emitter, result_reg);
+    if let PrintRWalker::Fixed(_) = walker {
+        emit_print_r_walk_argument(ctx);
+    }
+    match walker {
+        PrintRWalker::Fixed(label) => abi::emit_call_label(ctx.emitter, label),
+        PrintRWalker::ByRuntimeKind { indexed, hash } => {
+            let hash_label = ctx.next_label("print_r_hash_storage");
+            let done_label = ctx.next_label("print_r_walk_done");
+            emit_branch_if_hash_storage(ctx, &hash_label);
+            emit_print_r_walk_argument(ctx);
+            abi::emit_call_label(ctx.emitter, indexed);
+            ctx.emit_branch(&done_label);
+            ctx.emitter.label(&hash_label);
+            emit_print_r_walk_argument(ctx);
+            abi::emit_call_label(ctx.emitter, hash);
+            ctx.emitter.label(&done_label);
+        }
+    }
+    ctx.emitter.label(&skip_label);
+    Ok(())
+}
+
+/// Which runtime walker renders the container `print_r` has loaded.
+enum PrintRWalker {
+    /// The static type already names the representation.
+    Fixed(&'static str),
+    /// A bare `array` contract carries either representation; ask the heap header.
+    ByRuntimeKind {
+        indexed: &'static str,
+        hash: &'static str,
+    },
+}
+
+/// Places the loaded container and a base indent of 0 in the walker's argument registers.
+fn emit_print_r_walk_argument(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, #0");                              // base indent = 0 for the top-level array
@@ -363,9 +498,6 @@ fn emit_print_r_array(ctx: &mut FunctionContext<'_>, walker: &str) -> Result<()>
             ctx.emitter.instruction("mov esi, 0");                              // base indent = 0 for the top-level array
         }
     }
-    abi::emit_call_label(ctx.emitter, walker);
-    ctx.emitter.label(&skip_label);
-    Ok(())
 }
 
 /// Emits `print_r` output for a boxed Mixed payload by delegating to the runtime
@@ -740,10 +872,29 @@ fn emit_var_dump_array(ctx: &mut FunctionContext<'_>, ty: &PhpType) -> Result<()
     abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, "_vd_indent", 0);
     abi::emit_pop_reg(ctx.emitter, result_reg);
     if let Some(walker) = var_dump_array_walker(ty) {
+        // A bare `array` contract carries either representation, so an indexed walker is only
+        // correct once the heap header says the storage really is indexed.
+        let hash_label = matches!(ty, PhpType::Array(_))
+            .then(|| ctx.next_label("var_dump_hash_storage"));
+        let walk_done = hash_label
+            .as_ref()
+            .map(|_| ctx.next_label("var_dump_walk_done"));
+        if let Some(hash_label) = &hash_label {
+            emit_branch_if_hash_storage(ctx, hash_label);
+        }
         if matches!(ctx.emitter.target.arch, Arch::X86_64) {
             ctx.emitter.instruction("mov rdi, rax");                            // move the array pointer into the SysV first argument register
         }
         abi::emit_call_label(ctx.emitter, walker);
+        if let (Some(hash_label), Some(walk_done)) = (&hash_label, &walk_done) {
+            ctx.emit_branch(walk_done);
+            ctx.emitter.label(hash_label);
+            if matches!(ctx.emitter.target.arch, Arch::X86_64) {
+                ctx.emitter.instruction("mov rdi, rax");                        // move the hash pointer into the SysV first argument register
+            }
+            abi::emit_call_label(ctx.emitter, "__rt_var_dump_hash");
+            ctx.emitter.label(walk_done);
+        }
     }
     // -- the closing brace aligns with the header, so drop back to column 0 --
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
@@ -766,9 +917,8 @@ fn emit_var_dump_array(ctx: &mut FunctionContext<'_>, ty: &PhpType) -> Result<()
 /// arrays (hashes) use `__rt_var_dump_hash`, which iterates entries, formats
 /// string/integer keys and delegates each value to the same recursive renderer.
 ///
-/// `Iterable` is deliberately absent: its runtime representation is ambiguous
-/// (a direct indexed array or a hash), so the body is left empty rather than
-/// risking a walk of the wrong layout — the same choice `print_r` makes.
+/// `Iterable` is absent: `var_dump` of an `iterable` slot dispatches on the heap kind first
+/// (`emit_iterable_dispatch`) and walks an array or hash as a bare `array`.
 fn var_dump_array_walker(ty: &PhpType) -> Option<&'static str> {
     match ty {
         PhpType::Array(elem_ty) => match elem_ty.as_ref() {

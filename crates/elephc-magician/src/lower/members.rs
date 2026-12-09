@@ -9,10 +9,11 @@
 //! - Object calls keep the nullsafe check ahead of method name and argument evaluation.
 
 use elephc_chopper::syntax::parser::ast::{
-    MemberArguments, RuntimeClassMember, RuntimeClassReceiver, RuntimeExpr,
+    MemberArguments, RuntimeClassMember, RuntimeClassReceiver, RuntimeDestructureSlot,
+    RuntimeDestructureTarget, RuntimeExpr,
 };
 
-use crate::eval_ir::{EvalConst, EvalExpr, EvalUnaryOp};
+use crate::eval_ir::{EvalConst, EvalDestructureSlot, EvalDestructureTarget, EvalExpr, EvalUnaryOp};
 
 use super::{Scope, classes::lower_receiver, lower_args, lower_expression, lower_unary};
 
@@ -79,7 +80,35 @@ pub(super) fn lower_runtime_expression(scope: &Scope<'_>, expression: RuntimeExp
             }
         },
         RuntimeExpr::Write { target, operation } => super::writes::lower_write_expression(scope, target, operation)?,
+        RuntimeExpr::Destructure { pattern, value } => EvalExpr::ArrayDestructureAssign {
+            targets: lower_destructure_pattern(scope, pattern)?,
+            value: Box::new(lower_expression(scope, value)?),
+        },
+        RuntimeExpr::AppendSlot(base) => EvalExpr::ArrayAppendSlot { target: Box::new(lower_expression(scope, base)?) },
+        RuntimeExpr::VariableVariable(name) => EvalExpr::DynamicVar(Box::new(lower_expression(scope, name)?)),
     })
+}
+
+/// Lowers a destructuring pattern, keeping holes, keys, nesting and lvalue targets.
+pub(super) fn lower_destructure_pattern(
+    scope: &Scope<'_>,
+    pattern: Vec<Option<RuntimeDestructureSlot>>,
+) -> Option<Vec<Option<EvalDestructureTarget>>> {
+    pattern.into_iter().map(|slot| {
+        let Some(slot) = slot else { return Some(None) };
+        Some(Some(EvalDestructureTarget {
+            key: match slot.key {
+                Some(key) => Some(lower_expression(scope, key)?),
+                None => None,
+            },
+            slot: match slot.target {
+                RuntimeDestructureTarget::Lvalue(target) => EvalDestructureSlot::Lvalue(lower_expression(scope, target)?),
+                RuntimeDestructureTarget::Nested(nested) => {
+                    EvalDestructureSlot::Nested(lower_destructure_pattern(scope, nested)?)
+                }
+            },
+        }))
+    }).collect()
 }
 
 /// Lowers static access when the class is written as a name.

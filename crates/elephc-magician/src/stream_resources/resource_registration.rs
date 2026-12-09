@@ -197,14 +197,4 @@ impl EvalStreamResources {
         true
     }
 
-    /// Returns the default stream context resource id, creating it if needed.
-    pub(crate) fn default_stream_context(&mut self) -> i64 {
-        if let Some(id) = self.default_stream_context {
-            return id;
-        }
-        let id = self.open_stream_context(None);
-        self.default_stream_context = Some(id);
-        id
-    }
-
 }

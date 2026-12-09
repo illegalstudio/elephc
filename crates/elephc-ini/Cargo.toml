@@ -1,0 +1,10 @@
+[package]
+name = "elephc-ini"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Standalone C bridge for elephc's parse_ini_file and parse_ini_string"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]

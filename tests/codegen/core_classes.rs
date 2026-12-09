@@ -29,6 +29,7 @@ unset($map, $key);
 }
 
 mod review;
+mod throwable_message_slot;
 mod throwable_state;
 mod weak_map_places;
 
@@ -253,6 +254,48 @@ eval($source);
     assert_eq!(out, "SensitiveParameterValue:eval-password");
 }
 
+/// `debug_print_backtrace()` and a Throwable's `getTrace()` redact interpreted
+/// `#[SensitiveParameter]` arguments as `debug_backtrace()` does (php -n prints
+/// `f(Object(SensitiveParameterValue), 'visible')` and an object in `getTrace()[0]['args'][0]`).
+#[test]
+fn test_core_classes_sensitive_backtrace_in_print_and_throwable_trace() {
+    let out = compile_and_run(r#"<?php
+$source = 'function f(#[SensitiveParameter] $secret, $plain) {
+    debug_print_backtrace();
+    try { throw new Exception("x"); } catch (Exception $e) {
+        $args = $e->getTrace()[0]["args"];
+        echo get_class($args[0]), ":", $args[0]->getValue(), ":", $args[1], "\n";
+    }
+} f("hunter2", "visible");' . ' // ' . $argc;
+eval($source);
+"#);
+    assert!(out.contains("f(Object(SensitiveParameterValue), 'visible')"), "{out}");
+    assert!(!out.contains("'hunter2'"), "{out}");
+    assert!(out.ends_with("SensitiveParameterValue:hunter2:visible\n"), "{out}");
+}
+
+/// `getTraceAsString()` on a compiled Exception built in interpreted code renders the trace
+/// (php -n: `#0 ...eval()'d code(1): f('v')`, `#1 ...: eval()`, `#2 {main}`), not "".
+#[test]
+fn test_core_classes_trace_as_string_from_eval_on_compiled_exception() {
+    let out = compile_and_run(r#"<?php
+$source = 'function f($plain) { $e = new Exception("x"); echo $e->getTraceAsString(); } f("v");' . ' // ' . $argc;
+eval($source);
+"#);
+    assert!(out.contains("eval()'d code(1): f('v')\n#1 "), "{out}");
+    assert!(out.contains("eval()\n#2 {main}"), "{out}");
+}
+
+/// `var_dump()` in interpreted code prints the dense php object handle, not the storage address.
+#[test]
+fn test_core_classes_var_dump_in_eval_prints_dense_object_handles() {
+    let out = compile_and_run(r#"<?php
+eval('$a = new stdClass; $b = new SensitiveParameterValue(1); var_dump($a, $b);' . ' // ' . $argc);
+"#);
+    assert!(out.contains("object(stdClass)#1 (0)"), "{out}");
+    assert!(out.contains("object(SensitiveParameterValue)#2 (0)"), "{out}");
+}
+
 /// WeakMap owns values while key release removes observing entries immediately.
 #[test]
 fn test_core_classes_weak_map_key_lifetime_and_null_values() {
@@ -464,6 +507,27 @@ eval($source);
 }
 
 
+/// An eval-linked program keeps its main-scope variables boxed, so a closure read back out of one
+/// is a retained descriptor of its own. Putting it into an array literal, a `mixed` parameter or a
+/// `WeakMap` key borrows it, and each of those kept one reference forever (php -n prints `d d d `).
+#[test]
+fn test_core_classes_closure_reads_from_boxed_locals_release_their_reference() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class D { function __destruct() { echo "d "; } }
+function take(mixed $x) { return 1; }
+$d = new D; $f = function () use ($d) { return 1; }; unset($d);
+$h = [$f]; unset($f); unset($h);
+$d = new D; $f = function () use ($d) { return 1; }; unset($d);
+take($f); unset($f);
+$d = new D; $f = function () use ($d) { return 1; }; unset($d);
+$m = new WeakMap(); $m[$f] = 1; unset($f); unset($m);
+eval('echo "";' . ' // ' . $argc);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "d d d ");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Closures retain their callable identity through weak wrappers without becoming owned keys.
 #[test]
 fn test_core_classes_weak_closure_keys() {
@@ -534,4 +598,16 @@ function read_name(object $value) { return $value->name(); }
 echo read_name(new NamedValue());
 "#);
     assert_eq!(out, "named");
+}
+
+/// A compiled function called from interpreted code appears once in a Throwable trace built
+/// inside it (php -n: `#0 g()`, `#1 eval()`, `#2 {main}`).
+#[test]
+fn test_core_classes_trace_lists_a_compiled_function_called_from_eval_once() {
+    let out = compile_and_run(r#"<?php
+function g() { return (new Exception("y"))->getTraceAsString(); }
+eval('echo g();' . ' // ' . $argc);
+"#);
+    assert_eq!(out.matches("g()").count(), 1, "{out}");
+    assert!(out.contains("#2 {main}") && !out.contains("#3"), "{out}");
 }

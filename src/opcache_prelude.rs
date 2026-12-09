@@ -82,7 +82,7 @@
 //!   compile-time script manifest). See `preload_verdict` for the verified reference matrix and
 //!   `render_preload_statistics_stmt` for the verified key shape.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -117,7 +117,7 @@ mod preload;
 mod restricted_status;
 mod status_render;
 mod scripts_configuration;
-mod cli_ini;
+pub(crate) mod cli_ini;
 mod env_ini;
 mod injection;
 mod manifest_bake;
@@ -158,4 +158,5 @@ pub use preload::{
 pub use state_restriction::canonical_entry_path;
 pub(crate) use state_restriction::restrict_api_denies;
 pub(crate) use cli_ini::ini_module_known_declaration;
+pub use cli_ini::inject_cli_ini_if_used;
 pub(crate) use env_ini::{env_override_declarations, ini_helper_declarations};

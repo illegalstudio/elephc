@@ -19,6 +19,8 @@ fn compile_and_run_with_flags(prefix: &str, source: &str, flags: &[&str]) -> Pro
     let php_path = dir.join("main.php");
     fs::write(&php_path, source).unwrap();
     let compile = elephc_cli_command(&dir)
+        // Diagnostics stay on stderr like the in-process harness: stdout assertions see program output only.
+        .args(["--ini", "display_errors=stderr"])
         .args(flags)
         .arg(&php_path)
         .output()
@@ -166,7 +168,7 @@ echo strlen($s), "\n";
     assert!(
         out.stderr.contains(
             "Fatal error: Allowed memory size of 2097152 bytes exhausted (tried to allocate "
-        ) && out.stderr.contains(" bytes) in Unknown on line 0"),
+        ) && out.stderr.contains("main.php on line 2"),
         "{}",
         out.stderr
     );

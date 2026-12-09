@@ -24,14 +24,29 @@ pub(super) fn lower_class_introspection(
 ) -> Option<LoweredValue> {
     let kind = match php_symbol_key(name.trim_start_matches('\\')).as_str() {
         "get_class_vars" => ClassIntrospectionKind::Variables,
+        // A CLASS's `get_class_methods()` stays on `RuntimeFnId::GetClassMethods`: visibility
+        // follows the calling scope at run time (a private method is listed from inside its
+        // class), and a class only eval declared is answered by the bridge. The runtime method
+        // rows are indexed by class id, so interfaces, traits and enums (whose `cases`/`from`/
+        // `tryFrom` are not declared methods) are answered from the static projection here,
+        // and a runtime name that is none of those falls back to the runtime call.
         "get_class_methods" => ClassIntrospectionKind::Methods,
         _ => return None,
     };
     if let Some(class_name) = class_introspection_argument(args, kind)
         .and_then(literal_class_argument)
         .and_then(|requested| resolved_class_name(ctx, &requested))
+        .map(|resolved| template_instantiation_for_marker(ctx, resolved))
     {
-        return Some(materialize_class_introspection(ctx, kind, &class_name, expr));
+        if kind == ClassIntrospectionKind::Variables {
+            return Some(materialize_class_introspection(ctx, kind, &class_name, expr));
+        }
+        if is_static_method_projection(ctx, &class_name) {
+            let methods = materialize_class_introspection(ctx, kind, &class_name, expr);
+            return Some(box_method_names(ctx, methods, expr));
+        }
+        // A literal compiled class keeps the plain runtime call.
+        return None;
     }
 
     // Consume the shared argument planner for every source form, including an empty
@@ -43,7 +58,150 @@ pub(super) fn lower_class_introspection(
         panic!("checked {name} call did not lower to exactly one operand");
     };
     let argument = lowered_value_from_id(ctx, *argument);
+    if kind == ClassIntrospectionKind::Methods {
+        return Some(lower_class_methods_value(ctx, argument, expr));
+    }
     Some(lower_class_introspection_value(ctx, kind, argument, expr))
+}
+
+/// Answers `get_class_methods()` for an already lowered object, class-name string or boxed value.
+///
+/// An object goes straight to the runtime method rows (its class id, or the eval bridge for an
+/// interpreted object). A name is first matched against the class-likes the runtime rows do not
+/// cover (interfaces, traits, enums), then handed to the runtime call. A boxed value is
+/// tag-checked first, so a scalar or an array raises php's TypeError naming its type.
+fn lower_class_methods_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    argument: LoweredValue,
+    expr: &Expr,
+) -> LoweredValue {
+    let argument_type = ctx.builder.value_php_type(argument.value).codegen_repr();
+    match argument_type {
+        PhpType::Object(_) => emit_runtime_class_methods(ctx, argument, expr),
+        PhpType::Mixed | PhpType::Union(_) => {
+            let name = super::class_introspection_mixed::lower_mixed_class_name(
+                ctx,
+                ClassIntrospectionKind::Methods,
+                argument,
+                expr,
+            );
+            lower_class_methods_by_name(ctx, name, expr)
+        }
+        _ => lower_class_methods_by_name(ctx, argument, expr),
+    }
+}
+
+/// A PHPDoc class template's marker interface (`Box`) is the class php knows by that name; its
+/// first instantiation (`Box<int>`) carries the members every instantiation shares.
+fn template_instantiation_for_marker(ctx: &LoweringContext<'_, '_>, name: String) -> String {
+    if !ctx.interfaces.get(&name).is_some_and(|info| info.reflection_hidden) {
+        return name;
+    }
+    ctx.classes
+        .iter()
+        .filter(|(_, info)| info.written_name.as_deref() == Some(name.as_str()))
+        .min_by_key(|(_, info)| info.class_id)
+        .map(|(class, _)| class.clone())
+        .unwrap_or(name)
+}
+
+/// Returns whether `class_name` is answered by the static projection rather than the runtime
+/// rows: everything class-like that is not an ordinary compiled class.
+fn is_static_method_projection(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    !ctx.classes.contains_key(class_name) || ctx.enums.contains_key(class_name)
+}
+
+/// The class-like names a runtime `get_class_methods()` name is matched against before the
+/// runtime call, in deterministic order.
+fn static_method_projection_candidates(ctx: &LoweringContext<'_, '_>) -> Vec<String> {
+    class_introspection_candidates(ctx)
+        .into_iter()
+        .filter(|candidate| is_static_method_projection(ctx, candidate))
+        .collect()
+}
+
+/// Boxes a statically projected method list into the `mixed` cell the runtime call answers.
+fn box_method_names(
+    ctx: &mut LoweringContext<'_, '_>,
+    methods: LoweredValue,
+    expr: &Expr,
+) -> LoweredValue {
+    ctx.box_value_as_mixed(methods, PhpType::Mixed, Some(expr.span))
+}
+
+/// Emits the runtime `get_class_methods()` call on an object, a class-name string or a box.
+fn emit_runtime_class_methods(
+    ctx: &mut LoweringContext<'_, '_>,
+    argument: LoweredValue,
+    expr: &Expr,
+) -> LoweredValue {
+    let result_owner = prepublish_call_result(ctx, &PhpType::Mixed, expr.span);
+    let (argument, argument_owner) = root_owned_call_operand(ctx, argument, expr.span);
+    let target = crate::ir::RuntimeFnId::GetClassMethods;
+    let methods = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![argument.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(target))),
+        PhpType::Mixed,
+        target.effects(),
+        Some(expr.span),
+    );
+    stage_call_result(ctx, result_owner.as_ref(), methods, expr.span);
+    if let Some(slot) = argument_owner {
+        retire_owned_call_operand(ctx, slot, expr.span);
+    }
+    take_prepublished_call_result(ctx, result_owner, methods, expr.span)
+}
+
+/// Matches a class-name string against the statically projected class-likes, falling back to
+/// the runtime call for every other name.
+fn lower_class_methods_by_name(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: LoweredValue,
+    expr: &Expr,
+) -> LoweredValue {
+    let candidates = static_method_projection_candidates(ctx);
+    if candidates.is_empty() {
+        return emit_runtime_class_methods(ctx, name, expr);
+    }
+    // One published owner for the name across the whole comparison chain (see
+    // `lower_dynamic_class_introspection`).
+    let name_temp = ctx.declare_hidden_temp(PhpType::Str);
+    store_value_into_temp(ctx, &name_temp, PhpType::Str, name, expr.span);
+    let name_slot = ctx.local_slots[&name_temp];
+    register_owned_call_operand(ctx, name_slot, expr.span);
+    let name_var = Expr::new(ExprKind::Variable(name_temp.clone()), expr.span);
+    let result_temp = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let merge = ctx
+        .builder
+        .create_named_block("class.methods.merge", Vec::new());
+    for class_name in candidates {
+        let match_block = ctx
+            .builder
+            .create_named_block("class.methods.match", Vec::new());
+        let next_block = ctx
+            .builder
+            .create_named_block("class.methods.next", Vec::new());
+        branch_on_class_name(ctx, &name_var, &class_name, match_block, next_block, expr);
+        ctx.builder.position_at_end(match_block);
+        let methods = materialize_class_introspection(
+            ctx,
+            ClassIntrospectionKind::Methods,
+            &class_name,
+            expr,
+        );
+        let boxed = box_method_names(ctx, methods, expr);
+        store_value_into_temp(ctx, &result_temp, PhpType::Mixed, boxed, expr.span);
+        branch_to(ctx, merge);
+        ctx.builder.position_at_end(next_block);
+    }
+    let name_value = lower_expr(ctx, &name_var);
+    let methods = emit_runtime_class_methods(ctx, name_value, expr);
+    store_value_into_temp(ctx, &result_temp, PhpType::Mixed, methods, expr.span);
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+    retire_owned_call_operand(ctx, name_slot, expr.span);
+    take_owned_temp(ctx, &result_temp, expr.span)
 }
 
 /// Resolves an already lowered class name or object and dispatches its AOT metadata projection.
@@ -197,16 +355,7 @@ fn lower_dynamic_class_introspection(
         let next_block = ctx
             .builder
             .create_named_block("class.introspection.next", Vec::new());
-        let condition = class_name_match_expr(&name_var, &class_name, expr.span);
-        let condition = lower_expr(ctx, &condition);
-        let condition = coerce_to_int_at_span(ctx, condition, Some(expr.span));
-        ctx.builder.terminate(Terminator::CondBr {
-            cond: condition.value,
-            then_target: match_block,
-            then_args: Vec::new(),
-            else_target: next_block,
-            else_args: Vec::new(),
-        });
+        branch_on_class_name(ctx, &name_var, &class_name, match_block, next_block, expr);
 
         ctx.builder.position_at_end(match_block);
         let value = materialize_class_introspection(ctx, kind, &class_name, expr);
@@ -226,7 +375,14 @@ fn class_introspection_candidates(ctx: &LoweringContext<'_, '_>) -> Vec<String> 
     let mut candidates = ctx
         .classes
         .keys()
-        .chain(ctx.interfaces.keys())
+        .chain(
+            // A PHPDoc class template's marker interface is the class php knows by that name:
+            // the runtime registry answers it through an instantiation.
+            ctx.interfaces
+                .iter()
+                .filter(|(_, info)| !info.reflection_hidden)
+                .map(|(name, _)| name),
+        )
         .chain(ctx.enums.keys())
         .chain(ctx.declared_trait_names.iter())
         .cloned()
@@ -236,24 +392,72 @@ fn class_introspection_candidates(ctx: &LoweringContext<'_, '_>) -> Vec<String> 
     candidates
 }
 
-/// Builds a case-insensitive match for both bare and leading-backslash class-name strings.
-fn class_name_match_expr(name_var: &Expr, class_name: &str, span: Span) -> Expr {
-    let bare = class_name.trim_start_matches('\\');
-    let direct = dynamic_new_class_name_match_expr(name_var, bare, true, span);
-    let qualified = dynamic_new_class_name_match_expr(
-        name_var,
-        &format!("\\{}", bare),
-        true,
-        span,
+/// Emits `strcasecmp($name, $text) === 0` for the string held by `name_var`.
+///
+/// Built from instructions rather than lowered as a PHP expression: a ladder holds one such test
+/// per known class-like, and every lowered `||` or call joined the type of every local of the
+/// body, which grew with the ladder (an ordinary-expression ladder made a build's `get_class_vars`
+/// wrapper superlinear in the class count).
+fn emit_class_name_equals(
+    ctx: &mut LoweringContext<'_, '_>,
+    name_var: &Expr,
+    text: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let name = lower_expr(ctx, name_var);
+    let literal = lower_string_literal(ctx, text, expr);
+    let target = crate::ir::RuntimeFnId::Strcasecmp;
+    let order = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![name.value, literal.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(target))),
+        PhpType::Int,
+        target.effects(),
+        Some(expr.span),
     );
-    Expr::new(
-        ExprKind::BinaryOp {
-            left: Box::new(direct),
-            op: BinOp::Or,
-            right: Box::new(qualified),
-        },
-        span,
+    let zero = lower_int_literal(ctx, 0, expr);
+    ctx.emit_value(
+        Op::StrictEq,
+        vec![order.value, zero.value],
+        None,
+        PhpType::Bool,
+        Op::StrictEq.default_effects(),
+        Some(expr.span),
     )
+}
+
+/// Ends the current block with a case-insensitive test of the name held by `name_var` against
+/// `class_name`, bare and with a leading backslash: it continues in `match_block` on a match and
+/// in `next_block` otherwise.
+fn branch_on_class_name(
+    ctx: &mut LoweringContext<'_, '_>,
+    name_var: &Expr,
+    class_name: &str,
+    match_block: BlockId,
+    next_block: BlockId,
+    expr: &Expr,
+) {
+    let bare = class_name.trim_start_matches('\\');
+    let direct = emit_class_name_equals(ctx, name_var, bare, expr);
+    let qualified_block = ctx
+        .builder
+        .create_named_block("class.introspection.qualified", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: direct.value,
+        then_target: match_block,
+        then_args: Vec::new(),
+        else_target: qualified_block,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(qualified_block);
+    let qualified = emit_class_name_equals(ctx, name_var, &format!("\\{bare}"), expr);
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: qualified.value,
+        then_target: match_block,
+        then_args: Vec::new(),
+        else_target: next_block,
+        else_args: Vec::new(),
+    });
 }
 
 /// Materializes the selected class variable or method inventory.
@@ -528,7 +732,7 @@ fn visible_class_method_names(
     } else {
         Vec::new()
     };
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     names.retain(|name| seen.insert(php_symbol_key(name)));
     names
 }
@@ -697,7 +901,7 @@ fn visible_class_default_entries(
             .collect();
     };
     let mut entries = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for (index, (property, _)) in info.properties.iter().enumerate() {
         if info.visible_property_index(property) != Some(index)
             || info.property_is_virtual(property)
@@ -714,6 +918,7 @@ fn visible_class_default_entries(
             is_static: false,
         });
     }
+    let instance_count = entries.len();
     for (index, (property, _)) in info.static_properties.iter().enumerate() {
         if !seen.insert(property.clone()) || !static_property_visible(ctx, class_name, info, property)
         {
@@ -726,6 +931,41 @@ fn visible_class_default_entries(
             default: info.static_defaults.get(index).cloned().flatten(),
             is_static: true,
         });
+    }
+    // php lists the instance properties, then the static ones, each in reflection order: the
+    // class's own declarations as written, then what it inherits. The storage layouts above are
+    // parent-first, so `class B extends A { public $b; }` answered `a, b` where php says `b, a`.
+    //
+    // A PRIVATE property of an ancestor is not in the class's reflection list, yet `get_class_vars()`
+    // reports it from inside that ancestor's own scope -- where php keeps it at its place in the
+    // ancestor's table, not after everything else. Such an entry inherits the position of the
+    // nearest property before it in the physical layout (which is parent-first), so
+    // `class P { public $b; private $c; public $n; }` still lists `b, c, n` for a child.
+    let reflection_position = |name: &str| {
+        info.reflection_properties
+            .iter()
+            .position(|listed| listed == name)
+    };
+    let order_key = |group: &[ClassDefaultEntry]| {
+        let mut previous: i64 = -1;
+        group
+            .iter()
+            .map(|entry| match reflection_position(&entry.name) {
+                Some(position) => {
+                    previous = position as i64;
+                    (previous, 0u8)
+                }
+                None => (previous, 1u8),
+            })
+            .collect::<Vec<_>>()
+    };
+    for range in [0..instance_count, instance_count..entries.len()] {
+        let keys = order_key(&entries[range.clone()]);
+        let mut keyed: Vec<_> = entries.drain(range.clone()).zip(keys).collect();
+        keyed.sort_by_key(|(_, key)| *key);
+        for (offset, (entry, _)) in keyed.into_iter().enumerate() {
+            entries.insert(range.start + offset, entry);
+        }
     }
     entries
 }

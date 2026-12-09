@@ -26,6 +26,9 @@ pub(super) struct Scope<'ast> {
     pub strict_types: bool,
     pub source: &'ast super::templates::TemplateSource<'ast>,
     type_parameters: Vec<String>,
+    /// Whether the code being lowered sits inside a class-like method body, where `self`,
+    /// `parent` and `static` are valid in a closure's own types.
+    pub in_class: bool,
 }
 
 impl<'ast> Scope<'ast> {
@@ -36,6 +39,11 @@ impl<'ast> Scope<'ast> {
             imports: NamespaceImports::default(),
             ..self.clone()
         }
+    }
+
+    /// Marks the scope as the body of a class-like method.
+    pub fn in_class_body(&self) -> Self {
+        Self { in_class: true, ..self.clone() }
     }
 
     /// Adds declaration-local type parameters to the lexical scope.
@@ -139,6 +147,7 @@ pub(super) fn lower_program(
         strict_types,
         source,
         type_parameters: Vec::new(),
+        in_class: false,
     };
     lower_namespace_items(statements, scope)
 }
@@ -147,7 +156,7 @@ pub(super) fn lower_program(
 pub(super) fn lower_type(ty: elephc_chopper::syntax::parser::ast::TypeExpr) -> Option<elephc_generics::Type> {
     let source = super::templates::TemplateSource {
         tokens: &[], lines: &[], phpdoc: &[], syntax: &Default::default(), uses_native_generics: false.into(),
-        invalid_jump: false.into(),
+        invalid_jump: false.into(), track_lines: false, last_line: 0.into(),
     };
     let scope = Scope {
         namespace: String::new(),
@@ -156,6 +165,7 @@ pub(super) fn lower_type(ty: elephc_chopper::syntax::parser::ast::TypeExpr) -> O
         strict_types: false,
         source: &source,
         type_parameters: Vec::new(),
+        in_class: false,
     };
     super::templates::lower_structural_type(&scope, ty)
 }

@@ -7,7 +7,7 @@
 //! Key details:
 //! - Arms share entry contracts; guarded and boxable local exits are joined afterwards.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use std::borrow::Cow;
 
 use crate::errors::CompileError;
@@ -72,7 +72,7 @@ impl Checker {
             bound_joined: Some(self.definitely_bound_locals.clone()),
             storage: self.guarded_union_types.clone(),
             origins: self.narrowed_local_origins.clone(),
-            joined: views.clone(), views, physical, changed: HashSet::new(), stored: HashSet::new(),
+            joined: views.clone(), views, physical, changed: HashSet::default(), stored: HashSet::default(),
         }
     }
 
@@ -390,6 +390,15 @@ impl Checker {
 
     /// Joins PHP value alternatives while retaining an existing object supertype.
     pub(in crate::types::checker) fn join_flow_views(&self, left: &PhpType, right: &PhpType) -> PhpType {
+        // The generic `object` is the common supertype of every class: `type_accepts` is lenient
+        // towards it (an `object` value may be handed to a class-typed parameter), and answering
+        // with the class made a loop-carried `$t = $t->inner()` (declared `: object`) read as the
+        // `Wrap` it held on entry.
+        if let (PhpType::Object(l), PhpType::Object(r)) = (left, right) {
+            if l != r && (l.is_empty() || r.is_empty()) {
+                return PhpType::Object(String::new());
+            }
+        }
         if left == right || (matches!((left, right), (PhpType::Object(_), PhpType::Object(_)))
             && self.type_accepts(left, right)) { left.clone() }
         else if matches!((left, right), (PhpType::Object(_), PhpType::Object(_)))
@@ -467,7 +476,7 @@ impl Checker {
                     if members.iter().any(|member| matches!(member,
                         PhpType::Array(_) | PhpType::AssocArray { .. })))))
             .map(|name| (*name).to_string()).collect();
-        let mut writes: HashMap<&str, Vec<&AssignedValue<'_>>> = HashMap::new();
+        let mut writes: HashMap<&str, Vec<&AssignedValue<'_>>> = HashMap::default();
         for (name, value) in &evidence.values { writes.entry(name).or_default().push(value); }
         // Literal output and discarded literals cannot re-enter PHP to mutate an exposed cell.
         let literal_observations = body.iter().all(|stmt| matches!(&stmt.kind,

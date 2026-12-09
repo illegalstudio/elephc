@@ -45,6 +45,8 @@ mod constructor_owner;
 mod anonymous_classes;
 #[path = "oop/intersection_types.rs"]
 mod intersection_types;
+#[path = "oop/dynamic_class_receivers.rs"]
+mod dynamic_class_receivers;
 #[path = "oop/dynamic_dispatch.rs"]
 mod dynamic_dispatch;
 #[path = "oop/optional_parameter_widening.rs"]
@@ -65,12 +67,28 @@ mod abstract_properties;
 mod property_hooks;
 #[path = "oop/datetime.rs"]
 mod datetime;
+#[path = "oop/dom.rs"]
+mod dom;
+#[path = "oop/dom_p3.rs"]
+mod dom_p3;
+#[path = "oop/dom_p4.rs"]
+mod dom_p4;
+#[path = "oop/dom_p5.rs"]
+mod dom_p5;
+#[path = "oop/dom_p7.rs"]
+mod dom_p7;
 #[path = "oop/datetime_lazy_evaluation.rs"]
 mod datetime_lazy_evaluation;
 #[path = "oop/datetime_static_returns.rs"]
 mod datetime_static_returns;
 #[path = "oop/reflection_properties.rs"]
 mod reflection_properties;
+#[path = "oop/reflection_member_order.rs"]
+mod reflection_member_order;
+#[path = "oop/get_class_methods.rs"]
+mod get_class_methods;
+#[path = "oop/reflection_declaring_class.rs"]
+mod reflection_declaring_class;
 #[path = "oop/reflection_functions.rs"]
 mod reflection_functions;
 #[path = "oop/reflection_materialized_slots.rs"]
@@ -79,13 +97,19 @@ mod reflection_materialized_slots;
 mod reflection_methods;
 #[path = "oop/reflection_construction.rs"]
 mod reflection_construction;
+#[path = "oop/reflection_regressions.rs"]
+mod reflection_regressions;
 #[path = "oop/class_relation_names.rs"]
 mod class_relation_names;
+#[path = "oop/class_alias_identity.rs"]
+mod class_alias_identity;
 
 /// A property write whose receiver is statically `mixed` or an object union.
 mod mixed_receiver_property_writes;
 #[path = "oop/static_receiver_lifetime.rs"]
 mod static_receiver_lifetime;
+#[path = "oop/static_property_runtime_name_writes.rs"]
+mod static_property_runtime_name_writes;
 #[path = "oop/static_receiver_dynamic.rs"]
 mod static_receiver_dynamic;
 #[path = "oop/reflection_attribute_filter.rs"]

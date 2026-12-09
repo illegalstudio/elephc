@@ -35,6 +35,7 @@ use crate::codegen_support::platform::Arch;
 /// Dispatches to `emit_stdout_write_x86_64` on x86_64; uses the AArch64 path
 /// for every supported AArch64 target otherwise.
 pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: bool) {
+    emit_note_output_start(emitter, web, mbstring);
     if emitter.target.arch == Arch::X86_64 {
         emit_stdout_write_x86_64(emitter, web, mbstring, ffi);
         return;
@@ -76,8 +77,18 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
     emitter.instruction("b __rt_stdout_write_done");                            // capture handled the bytes - skip the syscall path
     emitter.label("__rt_stdout_write_ob_inactive");
 
-    if mbstring { super::response_metadata::commit(emitter); }
-
+    // Real output has escaped every active PHP output buffer. From this point onward PHP cannot
+    // mutate response headers, including when the final sink is the `--web` capture bridge.
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_headers_sent");
+    emitter.instruction("ldr x10, [x9]");                                       // has output already started?
+    emitter.instruction("cbnz x10, __rt_stdout_write_started");                 // only the first real byte names php's "output started at"
+    emitter.instruction("stp x0, x1, [sp, #-16]!");                             // keep the output span across the site record
+    emitter.instruction("bl __rt_note_output_start");                           // record file:line once, for headers_sent() and the late-header warnings
+    emitter.instruction("ldp x0, x1, [sp], #16");                               // restore the output span
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_headers_sent");
+    emitter.label("__rt_stdout_write_started");
+    emitter.instruction("mov x10, #1");
+    emitter.instruction("str x10, [x9]");
     if ffi {
         // -- publish the built-in terminal writer for the bridge's default zend_write --
         let sink = emitter.target.extern_symbol("elephc_stdout_terminal");
@@ -96,7 +107,7 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
         emitter.instruction("bl __rt_stdout_write_builtin");                    // no writer installed - use the built-in terminal path
         emitter.instruction("b __rt_stdout_write_done");                        // the terminal path handled the bytes
     } else {
-        emit_terminal_arm(emitter, web, "__rt_stdout_write_done");
+        emit_terminal_arm(emitter, web, mbstring, "__rt_stdout_write_done");
     }
 
     emitter.label("__rt_stdout_write_done");
@@ -107,7 +118,7 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
         emitter.label("__rt_stdout_write_builtin");
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // save frame pointer and return address for the terminal call
         emitter.instruction("mov x29, sp");                                     // establish a frame pointer for the capture call
-        emit_terminal_arm(emitter, web, "__rt_stdout_write_builtin_done");
+        emit_terminal_arm(emitter, web, mbstring, "__rt_stdout_write_builtin_done");
         emitter.label("__rt_stdout_write_builtin_done");
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame pointer and return address
         emitter.instruction("ret");                                             // return to the default writer
@@ -115,7 +126,7 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
 }
 
 /// Emits the AArch64 web/syscall terminal path.
-fn emit_terminal_arm(emitter: &mut Emitter, web: bool, done_label: &str) {
+fn emit_terminal_arm(emitter: &mut Emitter, web: bool, mbstring: bool, done_label: &str) {
     if web {
         // -- web build: route through elephc_web_write when capture is enabled --
         let capture_symbol = emitter.target.extern_symbol("elephc_web_capture");
@@ -128,6 +139,11 @@ fn emit_terminal_arm(emitter: &mut Emitter, web: bool, done_label: &str) {
 
     // -- plain write(1, ptr, len) syscall path --
     emitter.label("__rt_stdout_write_syscall");
+    // A captured `--web` response is committed by elephc-web when it streams the first byte, and
+    // `header()` after that point warns there; only bytes that reach the terminal freeze the
+    // response metadata here. Committing at capture made every `header()` after an `echo` fail in
+    // any web program that links the mbstring bridge.
+    if mbstring { super::response_metadata::commit(emitter); }
     if emitter.phpext_output {
         emitter.bl_c("elephc_php_write");                                        // park native state while PHP handles output and possible reentry
         crate::codegen_support::cdylib::emit_host_callback_check(emitter, done_label);
@@ -136,6 +152,51 @@ fn emit_terminal_arm(emitter: &mut Emitter, web: bool, done_label: &str) {
     emitter.instruction("mov x1, x0");                                          // syscall buf = incoming byte pointer
     emitter.instruction("mov x0, #1");                                          // syscall fd = stdout
     emitter.syscall(4);
+}
+
+/// Emits `__rt_note_output_start`: records the file and line of the first real output byte (php's
+/// "output started at FILE:LINE") from the published site, once per request.
+///
+/// The record feeds `headers_sent($file, $line)` and, through the bridge entry points, the
+/// mbstring response state and elephc-web's late-header diagnostics, so every reader names the
+/// same location. Preserves nothing: the caller saves the output span.
+fn emit_note_output_start(emitter: &mut Emitter, web: bool, mbstring: bool) {
+    use crate::codegen_support::abi;
+    emitter.blank();
+    emitter.comment("--- runtime: note_output_start ---");
+    emitter.label_global("__rt_note_output_start");
+    let arm = emitter.target.arch == Arch::AArch64;
+    let (file, len, line) = if arm { ("x0", "x1", "x2") } else { ("rdi", "rsi", "rdx") };
+    if arm {
+        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // frame for the nested helper and bridge calls
+        emitter.instruction("mov x29, sp");                                     // establish the frame pointer
+        emitter.instruction("bl __rt_diag_resolve_site");                       // decode the published site into the diagnostic file/line words
+    } else {
+        emitter.instruction("push rbp");                                        // frame for the nested helper and bridge calls (keeps rsp aligned)
+        emitter.instruction("mov rbp, rsp");                                    // establish the frame pointer
+        emitter.instruction("call __rt_diag_resolve_site");                     // decode the published site into the diagnostic file/line words
+    }
+    abi::emit_load_symbol_to_reg(emitter, file, "_php_diagnostic_file", 0);
+    abi::emit_load_symbol_to_reg(emitter, len, "_php_diagnostic_file_len", 0);
+    abi::emit_load_symbol_to_reg(emitter, line, "_php_diagnostic_line", 0);
+    abi::emit_store_reg_to_symbol(emitter, file, "_output_start_file", 0);
+    abi::emit_store_reg_to_symbol(emitter, len, "_output_start_file_len", 0);
+    abi::emit_store_reg_to_symbol(emitter, line, "_output_start_line", 0);
+    let mut bridges = Vec::new();
+    if mbstring { bridges.push("elephc_mbstring_response_origin_v1"); }
+    if web { bridges.push("elephc_web_note_output_start"); }
+    for bridge in bridges {
+        abi::emit_load_symbol_to_reg(emitter, file, "_output_start_file", 0);
+        abi::emit_load_symbol_to_reg(emitter, len, "_output_start_file_len", 0);
+        abi::emit_load_symbol_to_reg(emitter, line, "_output_start_line", 0);
+        emitter.bl_c(bridge);                                                   // tell the Rust side where the response started
+    }
+    if arm {
+        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore the caller's frame
+    } else {
+        emitter.instruction("pop rbp");                                         // restore the caller's frame
+    }
+    emitter.instruction("ret");                                                 // the location is recorded
 }
 
 /// Emits the x86_64 Linux variant of the `__rt_stdout_write` runtime helper.
@@ -180,8 +241,18 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
     emitter.instruction("jmp __rt_stdout_write_done");                          // capture handled the bytes - skip the syscall path
     emitter.label("__rt_stdout_write_ob_inactive");
 
-    if mbstring { super::response_metadata::commit(emitter); }
-
+    // Real output has escaped every active PHP output buffer.
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_headers_sent");
+    emitter.instruction("cmp QWORD PTR [r11], 0");                              // has output already started?
+    emitter.instruction("jne __rt_stdout_write_started");                       // only the first real byte names php's "output started at"
+    emitter.instruction("push rdi");                                            // keep the output span across the site record
+    emitter.instruction("push rsi");
+    emitter.instruction("call __rt_note_output_start");                         // record file:line once, for headers_sent() and the late-header warnings
+    emitter.instruction("pop rsi");                                             // restore the output span
+    emitter.instruction("pop rdi");
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r11", "_headers_sent");
+    emitter.label("__rt_stdout_write_started");
+    emitter.instruction("mov QWORD PTR [r11], 1");
     if ffi {
         // -- publish the built-in terminal writer for the bridge's default zend_write --
         let sink = emitter.target.extern_symbol("elephc_stdout_terminal");
@@ -201,7 +272,7 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
         emitter.instruction("call __rt_stdout_write_builtin");                  // no writer installed - use the built-in terminal path
         emitter.instruction("jmp __rt_stdout_write_done");                      // the terminal path handled the bytes
     } else {
-        emit_terminal_x86(emitter, web, "__rt_stdout_write_done");
+        emit_terminal_x86(emitter, web, mbstring, "__rt_stdout_write_done");
     }
 
     emitter.label("__rt_stdout_write_done");
@@ -212,7 +283,7 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
         emitter.label("__rt_stdout_write_builtin");
         emitter.instruction("push rbp");                                        // preserve the caller frame pointer for the terminal call
         emitter.instruction("mov rbp, rsp");                                    // establish a frame base
-        emit_terminal_x86(emitter, web, "__rt_stdout_write_builtin_done");
+        emit_terminal_x86(emitter, web, mbstring, "__rt_stdout_write_builtin_done");
         emitter.label("__rt_stdout_write_builtin_done");
         emitter.instruction("pop rbp");                                         // restore the caller frame pointer
         emitter.instruction("ret");                                             // return to the default writer
@@ -220,7 +291,7 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
 }
 
 /// Emits the x86_64 web/syscall terminal path.
-fn emit_terminal_x86(emitter: &mut Emitter, web: bool, done_label: &str) {
+fn emit_terminal_x86(emitter: &mut Emitter, web: bool, mbstring: bool, done_label: &str) {
     if web {
         // -- web build: route through elephc_web_write when capture is enabled --
         let capture_symbol = emitter.target.extern_symbol("elephc_web_capture");
@@ -234,6 +305,11 @@ fn emit_terminal_x86(emitter: &mut Emitter, web: bool, done_label: &str) {
 
     // -- plain write(1, ptr, len) syscall path --
     emitter.label("__rt_stdout_write_syscall");
+    // A captured `--web` response is committed by elephc-web when it streams the first byte, and
+    // `header()` after that point warns there; only bytes that reach the terminal freeze the
+    // response metadata here. Committing at capture made every `header()` after an `echo` fail in
+    // any web program that links the mbstring bridge.
+    if mbstring { super::response_metadata::commit(emitter); }
     if emitter.phpext_output {
         emitter.bl_c("elephc_php_write");                                        // park native state while PHP handles output and possible reentry
         crate::codegen_support::cdylib::emit_host_callback_check(emitter, done_label);

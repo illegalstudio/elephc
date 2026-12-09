@@ -68,3 +68,16 @@ unset($options, $error);
         out.stdout
     });
 }
+
+/// An array handed to `simplexml_load_string()` is `TypeError` at run time with php's exact message.
+#[test]
+fn test_simplexml_load_string_array_data_throws_type_error() {
+    let out = compile_and_run(r#"<?php
+try { simplexml_load_string(['<r/>']); echo "no error\n"; }
+catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#);
+    assert_eq!(
+        out,
+        "TypeError: simplexml_load_string(): Argument #1 ($data) must be of type string, array given\n"
+    );
+}

@@ -17,12 +17,13 @@
 //!   caller kept a pointer into the buffer `__rt_array_grow` had already freed, and a receiver
 //!   with no writable slot at all is now refused instead of silently dropped.
 //! - Returns the new indexed-array length as PHP `int`.
-//! - Supports integer and boolean indexed payloads, matching the existing 8-byte helper.
+//! - Supports integer, boolean, and pointer-backed 8-byte indexed payloads; newly inserted
+//!   refcounted values are retained before the array takes ownership of its slot.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::context::FunctionContext;
-use crate::codegen::{CodegenIrError, Result};
+use crate::codegen::{emit_box_current_value_as_mixed, CodegenIrError, Result};
 use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
 
@@ -45,6 +46,9 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
         require_array_unshift_result_type(&inst.result_php_type.codegen_repr())?;
         return super::boxed_unshift::lower_boxed_array_unshift(ctx, inst, array);
     }
+    if matches!(ctx.value_php_type(array)?.codegen_repr(), PhpType::Union(_)) {
+        return super::unshift_dynamic::lower_array_unshift_dynamic(ctx, inst, array);
+    }
     // A concrete associative source: `array_unshift` renumbers the surviving integer keys from
     // zero, so it merges into a fresh hash rather than shifting indexed slots. The merge boxes
     // every value, so only a hash that already stores Mixed values keeps its representation.
@@ -60,6 +64,32 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
             )));
         }
         return super::boxed_unshift::lower_assoc_array_unshift(ctx, inst, array);
+    }
+    // A sparse integer write can have promoted this `array<T>` to hash storage at runtime; the
+    // packed prepend below would then shift slots of a table that has none (a segfault).
+    super::misc_dispatch::lower_by_runtime_storage_kind(
+        ctx,
+        array,
+        |ctx| lower_indexed_array_unshift(ctx, inst, array),
+        |ctx| {
+            require_array_unshift_result_type(&inst.result_php_type.codegen_repr())?;
+            if inst.operands.len() == 1 {
+                super::boxed_unshift::lower_assoc_array_unshift_without_values(ctx, inst, array)
+            } else {
+                super::boxed_unshift::lower_assoc_array_unshift(ctx, inst, array)
+            }
+        },
+    )
+}
+
+/// Prepends to a packed indexed array (the indexed arm of `array_unshift()`).
+fn lower_indexed_array_unshift(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    array: ValueId,
+) -> Result<()> {
+    if is_string_array(&ctx.value_php_type(array)?) {
+        return lower_string_array_unshift(ctx, inst, array);
     }
     let elem_ty = array_unshift_element_type(ctx.value_php_type(array)?)?;
     for index in 1..inst.operands.len() {
@@ -87,8 +117,8 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
             let value = expect_operand(inst, index)?;
             ensure_array_unshift_capacity(ctx, array)?;
             match ctx.emitter.target.arch {
-                Arch::AArch64 => lower_array_unshift_aarch64(ctx, array, value)?,
-                Arch::X86_64 => lower_array_unshift_x86_64(ctx, array, value)?,
+                Arch::AArch64 => lower_array_unshift_aarch64(ctx, array, value, &elem_ty)?,
+                Arch::X86_64 => lower_array_unshift_x86_64(ctx, array, value, &elem_ty)?,
             }
         }
         // The unique source and every growth already own the transition (see
@@ -98,6 +128,44 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
     // The helper already returns the running count, but the local-slot write-back above may
     // clobber the result register, and the value-less form never calls the helper at all.
     // Re-reading the logical length after every mutation covers both cases identically.
+    load_array_unshift_length_to_result(ctx, array)?;
+    store_if_result(ctx, inst)
+}
+
+/// Whether `ty` is an indexed array of 16-byte string slots.
+fn is_string_array(ty: &PhpType) -> bool {
+    matches!(ty.codegen_repr(), PhpType::Array(elem) if elem.codegen_repr() == PhpType::Str)
+}
+
+/// Prepends strings: each value is appended by the machinery of `array_push()`, which owns
+/// copy-on-write, persistence, growth and the store-back, then moved to the front. Values go last
+/// to first, as in the scalar path, so they keep their source order.
+fn lower_string_array_unshift(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    array: ValueId,
+) -> Result<()> {
+    require_array_unshift_result_type(&inst.result_php_type.codegen_repr())?;
+    for index in (1..inst.operands.len()).rev() {
+        let value = expect_operand(inst, index)?;
+        let value_ty = ctx.value_php_type(value)?.codegen_repr();
+        if value_ty != PhpType::Str {
+            return Err(CodegenIrError::unsupported(format!(
+                "array_unshift value PHP type {:?} for indexed-array element PHP type Str",
+                value_ty
+            )));
+        }
+        super::super::super::arrays::lower_array_push_value(ctx, inst, array, value)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.load_value_to_reg(array, "x0")?;
+            }
+            Arch::X86_64 => {
+                ctx.load_value_to_reg(array, "rdi")?;
+            }
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_array_rotate_last_string_to_front");
+    }
     load_array_unshift_length_to_result(ctx, array)?;
     store_if_result(ctx, inst)
 }
@@ -129,7 +197,9 @@ fn array_unshift_element_type(ty: PhpType) -> Result<PhpType> {
     match ty.codegen_repr() {
         PhpType::Array(elem) => {
             let elem = elem.codegen_repr();
-            if matches!(elem, PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never) {
+            if matches!(elem, PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never)
+                || (elem.is_refcounted() && elem != PhpType::Str)
+            {
                 return Ok(elem);
             }
             Err(CodegenIrError::unsupported(format!(
@@ -146,9 +216,13 @@ fn array_unshift_element_type(ty: PhpType) -> Result<PhpType> {
 
 /// Verifies the prepended value matches the runtime helper's scalar slot layout.
 fn require_array_unshift_value_type(elem_ty: &PhpType, value_ty: &PhpType) -> Result<()> {
-    if matches!(value_ty, PhpType::Int | PhpType::Bool)
-        && (elem_ty == value_ty || matches!(elem_ty, PhpType::Void | PhpType::Never))
-    {
+    if elem_ty == &PhpType::Mixed {
+        return Ok(());
+    }
+    let compatible_scalar = matches!(value_ty, PhpType::Int | PhpType::Bool)
+        && (elem_ty == value_ty || matches!(elem_ty, PhpType::Void | PhpType::Never));
+    let compatible_pointer = elem_ty == value_ty && value_ty.is_refcounted() && value_ty != &PhpType::Str;
+    if compatible_scalar || compatible_pointer {
         return Ok(());
     }
     Err(CodegenIrError::unsupported(format!(
@@ -159,7 +233,7 @@ fn require_array_unshift_value_type(elem_ty: &PhpType, value_ty: &PhpType) -> Re
 }
 
 /// Verifies the lowered `array_unshift()` result carries PHP's integer count metadata.
-fn require_array_unshift_result_type(result_ty: &PhpType) -> Result<()> {
+pub(super) fn require_array_unshift_result_type(result_ty: &PhpType) -> Result<()> {
     if result_ty == &PhpType::Int {
         return Ok(());
     }
@@ -225,8 +299,10 @@ fn lower_array_unshift_aarch64(
     ctx: &mut FunctionContext<'_>,
     array: ValueId,
     value: ValueId,
+    elem_ty: &PhpType,
 ) -> Result<()> {
-    ctx.load_value_to_reg(value, "x1")?;
+    load_array_unshift_value(ctx, value, elem_ty)?;
+    ctx.emitter.instruction("mov x1, x0");                                      // transfer the retained 8-byte payload into the prepend argument
     ctx.load_value_to_reg(array, "x0")?;
     abi::emit_call_label(ctx.emitter, "__rt_array_unshift");
     Ok(())
@@ -237,9 +313,30 @@ fn lower_array_unshift_x86_64(
     ctx: &mut FunctionContext<'_>,
     array: ValueId,
     value: ValueId,
+    elem_ty: &PhpType,
 ) -> Result<()> {
-    ctx.load_value_to_reg(value, "rsi")?;
+    load_array_unshift_value(ctx, value, elem_ty)?;
+    ctx.emitter.instruction("mov rsi, rax");                                    // transfer the retained 8-byte payload into the prepend argument
     ctx.load_value_to_reg(array, "rdi")?;
     abi::emit_call_label(ctx.emitter, "__rt_array_unshift");
+    Ok(())
+}
+
+/// Loads one prepended value in the indexed array's physical slot representation.
+///
+/// Concrete slots retain refcounted payloads directly. A generic `array<mixed>` slot instead
+/// owns a boxed cell, so concrete scalar and heap values are boxed while an existing Mixed cell
+/// is retained before the runtime helper takes ownership of the pointer.
+pub(super) fn load_array_unshift_value(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    elem_ty: &PhpType,
+) -> Result<()> {
+    let value_ty = ctx.load_value_to_result(value)?.codegen_repr();
+    if elem_ty == &PhpType::Mixed && value_ty != PhpType::Mixed {
+        emit_box_current_value_as_mixed(ctx.emitter, &value_ty);
+    } else {
+        abi::emit_incref_if_refcounted(ctx.emitter, &value_ty);
+    }
     Ok(())
 }

@@ -102,8 +102,8 @@ pub(super) fn lower(
         Ownership::php_type_needs_lifetime_tracking(&ctx.local_type(name)))
         .map(|name| ctx.local_slots[name]);
     if let Some(slot) = key_owner { register_owned_call_operand(ctx, slot, expr.span); }
-    let (object, owner) = if let Some(staged) = staged_receiver {
-        let object = super::opaque_property_dimension::finish_dimension_receiver(ctx, &staged);
+    let (object, owner) = if let Some(staged) = staged_receiver.as_ref() {
+        let object = super::opaque_property_dimension::finish_dimension_receiver(ctx, staged);
         root_receiver(ctx, object, expr.span)
     } else { early_receiver.unwrap_or_else(|| capture_receiver(ctx, array, expr.span)) };
     let borrowed = ctx.emit_value(Op::Borrow, vec![object.value], None, PhpType::Mixed,
@@ -149,6 +149,8 @@ pub(super) fn lower(
         ctx.emit_void(Op::OffsetUnset, vec![detached.value, key_value.value], None,
             Op::OffsetUnset.default_effects(), Some(expr.span));
         if let Some(slot) = detached_owner { retire_owned_call_operand(ctx, slot, expr.span); }
+    } else if let Some(staged) = staged_receiver.as_ref().filter(|_| storage_receiver) {
+        remove_through_element_write_back(ctx, staged, &key, expr);
     } else {
         let message = if storage_receiver {
             "Unsupported unset(): erased array storage has no attached removal path"
@@ -169,6 +171,34 @@ pub(super) fn lower(
     if let Some(slot) = key_owner { unregister_owned_call_operand(ctx, slot, expr.span); }
     release_evaluated_once(ctx, key_temp, expr.span);
     for owner in traversal_owners.into_iter().rev() { retire_owned_call_operand(ctx, owner, expr.span); }
+}
+
+/// Removes `$base[...][$i][$key]` where `$base[...][$i]` is an array element of erased storage.
+///
+/// The element is read into a synthetic local, the key is removed from that array (which
+/// separates it from the element's other holders), and the shortened array is stored back through
+/// the ordinary element write. `receiver` is the dimension chain with every computed index already
+/// parked, so no operand is evaluated twice, and the caller has checked that it holds an array,
+/// so the write-back never creates the element: php's `unset` of a missing path stays a no-op.
+fn remove_through_element_write_back(
+    ctx: &mut LoweringContext<'_, '_>, receiver: &Expr, key: &Expr, expr: &Expr,
+) {
+    let slot = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    let at = |kind| Expr::new(kind, expr.span);
+    crate::ir_lower::stmt::lower_stmt(ctx, &Stmt::new(
+        StmtKind::Assign { name: slot.clone(), value: receiver.clone() }, expr.span));
+    lower_unset_boxed_array_element(ctx, &slot, expr.span, key, expr);
+    let stored = at(ExprKind::Variable(slot.clone()));
+    let write_back = match &receiver.kind {
+        ExprKind::ArrayAccess { array, index } if matches!(array.kind, ExprKind::Variable(_)) => {
+            let ExprKind::Variable(base) = &array.kind else { unreachable!() };
+            StmtKind::ArrayAssign { array: base.clone(), index: index.as_ref().clone(), value: stored }
+        }
+        _ => StmtKind::NestedArrayAssign { target: receiver.clone(), value: stored },
+    };
+    crate::ir_lower::stmt::lower_stmt(ctx, &Stmt::new(write_back, expr.span));
+    let null = lower_null(ctx, expr);
+    ctx.unset_local(&slot, null, Some(expr.span));
 }
 
 /// Proves that discarding a copied array cannot hide a reference-returning runtime implementation.

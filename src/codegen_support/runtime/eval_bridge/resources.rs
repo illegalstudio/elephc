@@ -26,6 +26,97 @@ pub(super) fn emit_resource_inventory_wrapper(emitter: &mut Emitter) {
     abi::emit_frame_restore(emitter, 16);
     emitter.instruction("ret");                                                 // transfer ownership of the boxed inventory to Magician
     emit_resource_state_wrapper(emitter);
+    emit_default_context_options_wrappers(emitter);
+}
+
+/// Shares the compiled program's stream-context options with eval. A context's options live in
+/// the runtime's active `_stream_context_options` slot (the default context) or in the
+/// `stream_context_create()` record (every other host context), so each wrapper makes the
+/// payload's context active through `__rt_stream_context_swap`, works on the slot and swaps back.
+/// The swap ignores the default payload (already active) and anything that is not a record.
+///
+/// - `__elephc_eval_context_options(payload)` returns the options as an owned boxed array, or
+///   null while none are set.
+/// - `__elephc_eval_context_set_options(payload, cell)` installs a boxed array (a list or null
+///   clears) and returns 1.
+fn emit_default_context_options_wrappers(emitter: &mut Emitter) {
+    label_c_global(emitter, "__elephc_eval_context_options");
+    abi::emit_frame_prologue(emitter, 32);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::store_at_offset(emitter, "x0", 16);                            // keep the payload across the swaps
+            emitter.instruction("mov x9, x0");                                  // the context to make active
+            emitter.instruction("bl __rt_stream_context_swap");                 // its options become the active slot
+            abi::emit_load_symbol_to_reg(emitter, "x0", "_stream_context_options", 0);
+            emitter.instruction("cbz x0, __elephc_eval_context_options_restore"); // no options: Magician builds the empty array
+        }
+        Arch::X86_64 => {
+            abi::store_at_offset(emitter, "rdi", 16);                           // keep the payload across the swaps
+            emitter.instruction("mov r11, rdi");                                // the context to make active
+            emitter.instruction("call __rt_stream_context_swap");               // its options become the active slot
+            abi::emit_load_symbol_to_reg(emitter, "rax", "_stream_context_options", 0);
+            emitter.instruction("test rax, rax");                               // no options: Magician builds the empty array
+            emitter.instruction("jz __elephc_eval_context_options_restore");    // return null
+        }
+    }
+    abi::emit_call_label(emitter, "__rt_incref");                               // the boxed cell takes its own share of the hash
+    emit_box_current_owned_value_as_mixed(emitter, &PhpType::AssocArray {
+        key: Box::new(PhpType::Str), value: Box::new(PhpType::Mixed),
+    });
+    emitter.label("__elephc_eval_context_options_restore");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::load_at_offset(emitter, "x9", 16);                             // the context swapped in above
+            emitter.instruction("bl __rt_stream_context_swap");                 // hand the active slot back; x0 is untouched
+        }
+        Arch::X86_64 => {
+            abi::load_at_offset(emitter, "r11", 16);                            // the context swapped in above
+            emitter.instruction("call __rt_stream_context_swap");               // hand the active slot back; rax is untouched
+        }
+    }
+    abi::emit_frame_restore(emitter, 32);
+    emitter.instruction("ret");                                                 // transfer the boxed options (or null) to Magician
+
+    label_c_global(emitter, "__elephc_eval_context_set_options");
+    abi::emit_frame_prologue(emitter, 32);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::store_at_offset(emitter, "x0", 16);                            // keep the payload across the swaps
+            emitter.instruction("mov x0, x1");                                  // the boxed options cell
+            emitter.instruction("bl __rt_mixed_unbox");                         // x0 = tag, x1 = payload of the boxed options
+            emitter.instruction("mov x14, x1");                                 // keep the hash pointer
+            emitter.instruction("cmp x0, #5");                                  // an associative array carries the options hash
+            emitter.instruction("b.eq __elephc_eval_context_set_options_swap"); // install it
+            emitter.instruction("mov x14, xzr");                                // a list, null or anything else carries no options
+            emitter.label("__elephc_eval_context_set_options_swap");
+            abi::load_at_offset(emitter, "x9", 16);                             // the context to make active
+            emitter.instruction("bl __rt_stream_context_swap");                 // its options become the active slot
+            emitter.instruction("mov x0, x14");                                 // the options hash, or 0 to clear
+            emitter.instruction("bl __rt_stream_context_options_set");          // retain the new owner and release the old one
+            abi::load_at_offset(emitter, "x9", 16);                             // the context swapped in above
+            emitter.instruction("bl __rt_stream_context_swap");                 // hand the active slot back
+            emitter.instruction("mov x0, #1");                                  // report success
+        }
+        Arch::X86_64 => {
+            abi::store_at_offset(emitter, "rdi", 16);                           // keep the payload across the swaps
+            emitter.instruction("mov rax, rsi");                                // the boxed options cell
+            emitter.instruction("call __rt_mixed_unbox");                       // rax = tag, rdi = payload of the boxed options
+            emitter.instruction("mov r8, rdi");                                 // keep the hash pointer
+            emitter.instruction("cmp rax, 5");                                  // an associative array carries the options hash
+            emitter.instruction("je __elephc_eval_context_set_options_swap");   // install it
+            emitter.instruction("xor r8d, r8d");                                // a list, null or anything else carries no options
+            emitter.label("__elephc_eval_context_set_options_swap");
+            abi::load_at_offset(emitter, "r11", 16);                            // the context to make active
+            emitter.instruction("call __rt_stream_context_swap");               // its options become the active slot
+            emitter.instruction("mov rax, r8");                                 // the options hash, or 0 to clear
+            emitter.instruction("call __rt_stream_context_options_set");        // retain the new owner and release the old one
+            abi::load_at_offset(emitter, "r11", 16);                            // the context swapped in above
+            emitter.instruction("call __rt_stream_context_swap");               // hand the active slot back
+            emitter.instruction("mov eax, 1");                                  // report success
+        }
+    }
+    abi::emit_frame_restore(emitter, 32);
+    emitter.instruction("ret");                                                 // the context holds the new options
 }
 
 /// Updates an eval resource by canonical cell identity without taking ownership of its handle.

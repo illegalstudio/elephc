@@ -210,8 +210,9 @@ echo probeEvalInstanceof(new InstEvalChild(), $source) ? "1" : "0";
     assert_eq!(load.op, Op::LoadLocal, "{target}: the target reads a local slot");
     assert_eq!(
         load.result_php_type,
-        PhpType::Str,
-        "{target}: the class-name target reads as a string"
+        // f747fc2b69: get_parent_class() is `string|false`, and the local keeps that union.
+        PhpType::Union(vec![PhpType::Str, PhpType::False]),
+        "{target}: the class-name target reads as string|false"
     );
     let Some(Immediate::LocalSlot(slot)) = load.immediate else {
         panic!("{target}: the target load must identify its slot");
@@ -221,11 +222,18 @@ echo probeEvalInstanceof(new InstEvalChild(), $source) ? "1" : "0";
             .php_type
             .codegen_repr(),
         PhpType::Mixed,
-        "{target}: the eval-widened slot backs a detached string read"
+        "{target}: the eval-widened slot backs the class-name read"
+    );
+    // The string|false union is read from the boxed slot as it stands: no detached `Str` copy is
+    // made, so there is nothing to retire. A copy that was made but not owned-and-released would
+    // leak, which is what the ownership check below rules out.
+    assert_ne!(
+        load.result_ownership, crate::ir::Ownership::Owned,
+        "{target}: the union target is a view of the slot, not an owned copy"
     );
     assert_eq!(
-        release_count(function, target_operand), 1,
-        "{target}: the detached class-name string must be retired exactly once"
+        release_count(function, target_operand), 0,
+        "{target}: a borrowed class-name view is never released"
     );
     crate::codegen::generate_user_asm_from_ir(&module, false, false)
         .unwrap_or_else(|error| panic!("{target}: {error:?}"));

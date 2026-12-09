@@ -9,6 +9,22 @@
 
 use crate::support::*;
 
+/// Verifies the one-argument assertion form returns true or throws a catchable AssertionError.
+#[test]
+fn test_assert_one_argument_success_and_failure() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(assert(true));
+try {
+    assert(false);
+} catch (AssertionError $error) {
+    echo get_class($error), ':', $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "bool(true)\nAssertionError:assertion failed");
+}
+
 /// Compiles a program whose source begins with a UTF-8 BOM (U+FEFF) before `<?php` and
 /// verifies it builds and runs end-to-end, matching editors that emit BOM-prefixed UTF-8.
 #[test]
@@ -653,6 +669,48 @@ echo isset($_SESSION) ? "y" : "n";
     assert_eq!(out, "yyn");
 }
 
+/// Assigning a whole array to a superglobal is legal PHP, and the array need not already have
+/// the hash shape the program's request storage uses.
+///
+/// `Request::overrideGlobals()` is the shape, verbatim in structure: five superglobals taken
+/// from a method's `array` return, then `$_REQUEST = [[]]` and an `array_merge` spread over it.
+/// Each of those was `cannot reassign $_GET from array<string, mixed> to array<mixed>` — the
+/// merge treated the superglobal as an ordinary local binding, and the widening arm refuses it
+/// for the right reason (this frame does not own that storage). A superglobal assignment does
+/// neither: it stores INTO the storage, whose type nothing about the assignment can change.
+#[test]
+fn superglobal_assigned_a_runtime_array_keeps_the_program_storage_type() {
+    let out = compile_and_run(
+        r#"<?php
+function bag(int $n): array { return ["q" => "v" . $n]; }
+class R { public function overrideGlobals(int $n): void { $_GET = bag($n); $_SERVER = bag($n); $_REQUEST = [[]]; $_REQUEST[] = $_GET; $_REQUEST = array_merge(...$_REQUEST); } }
+(new R())->overrideGlobals($argc);
+function read() { return $_GET["q"]; }
+echo $_GET["q"], "|", $_SERVER["q"], "|", $_REQUEST["q"], "|", read();
+"#,
+    );
+    assert_eq!(out, "v1|v1|v1|v1");
+}
+
+/// The INDEXED half of the same rule: the value has to be converted on the way in, because every
+/// reader of the superglobal's symbol dereferences it as a hash.
+///
+/// The conversion already existed for an array LITERAL. A call's `array<mixed>` reaches the same
+/// store, and keeping its indexed pointer would publish it through a symbol nothing reads that
+/// way — so the conversion is now driven by the target being program storage rather than by the
+/// syntax of the value. PHP's own keys survive it: `0` and `1`, in order.
+#[test]
+fn superglobal_assigned_a_runtime_indexed_array_becomes_a_hash() {
+    let out = compile_and_run(
+        r#"<?php
+function listOf(int $n): array { return ["x" . $n, "y"]; }
+$_GET = listOf($argc);
+echo $_GET[0], "|", $_GET[1], "|", \count($_GET), "|", \implode(",", \array_keys($_GET));
+"#,
+    );
+    assert_eq!(out, "x1|y|2|0,1");
+}
+
 /// A superglobal is visible in EVERY scope, which is the half a top-level test cannot show.
 /// The seeding is driven by MENTION — the same thing that makes PHP materialize an auto-global —
 /// so a closure with no `use`, an arrow function and a method all reach them, and a write from
@@ -713,6 +771,32 @@ var_dump(defined('PHP_SESSION_NONE'));
     assert_eq!(out, "012|bool(true)\n");
 }
 
+/// `defined()` on a name only a `define()` creates answers whether that define has RUN: a guard
+/// inside a function called twice defines once and never warns, and a define in a branch that
+/// was not taken leaves the name undefined. Both used to fold at compile time -- to `false`
+/// before the define in source order and `true` after it, whatever actually executed.
+#[test]
+fn defined_reads_whether_a_define_ran() {
+    let out = compile_and_run_capture(
+        r#"<?php
+function guard(): string {
+    $before = defined('GUARDED_TWICE') ? 'y' : 'n';
+    if (!defined('GUARDED_TWICE')) {
+        define('GUARDED_TWICE', 1);
+    }
+    return $before;
+}
+echo guard(), guard(), GUARDED_TWICE, "|";
+if ($argc > 50) {
+    define('NEVER_TAKEN', 1);
+}
+echo defined('NEVER_TAKEN') ? 'y' : 'n';
+"#,
+    );
+    assert_eq!(out.stdout, "ny1|n");
+    assert!(!out.stderr.contains("already defined"), "{}", out.stderr);
+}
+
 /// A2 regression: `SID` is a predefined string constant (deprecated in PHP 8.4+).
 /// elephc's session support is cookie-only, matching PHP's own cookie-mode `SID`,
 /// so it always resolves to the empty string. Wired via the same ad-hoc
@@ -723,6 +807,115 @@ var_dump(defined('PHP_SESSION_NONE'));
 fn sid_constant_resolves_to_empty_string() {
     let out = compile_and_run(r#"<?php echo "[" . SID . "]"; echo "|"; var_dump(defined('SID'));"#);
     assert_eq!(out, "[]|bool(true)\n");
+}
+
+/// Verifies `defined()` accepts a runtime string and probes both present and absent names.
+#[test]
+fn test_defined_accepts_dynamic_constant_names() {
+    let out = compile_and_run(
+        r#"<?php
+const PRESENT_DYNAMIC_NAME = 42;
+$present = 'PRESENT_' . 'DYNAMIC_NAME';
+$missing = strtolower('MISSING_DYNAMIC_NAME');
+echo defined($present) ? 'Y' : 'N';
+echo defined($missing) ? 'Y' : 'N';
+"#,
+    );
+    assert_eq!(out, "YN");
+}
+
+/// Verifies `PHP_WINDOWS_VERSION_*` are undefined off Windows, as php says: `defined()` answers
+/// false for a literal, a runtime name and inside eval, a Windows-only branch that reads them
+/// still compiles, and a read throws `Undefined constant`. They were defined as `0` on every
+/// target, so `\defined('PHP_WINDOWS_VERSION_BUILD')` -- Composer's `Platform::isWindows()` --
+/// answered true on macOS.
+#[test]
+fn test_windows_version_constants_are_undefined_off_windows() {
+    let out = compile_and_run(
+        r#"<?php
+function windowsBuild(): string {
+    if ('\\' === DIRECTORY_SEPARATOR) {
+        return PHP_WINDOWS_VERSION_MAJOR . '.' . PHP_WINDOWS_VERSION_BUILD;
+    }
+    return 'posix';
+}
+var_dump(defined('PHP_WINDOWS_VERSION_BUILD'));
+$name = 'PHP_WINDOWS_VERSION_' . 'MINOR';
+var_dump(defined($name));
+var_dump(eval('return defined("PHP_WINDOWS_VERSION_MAJOR");'));
+echo windowsBuild(), "\n";
+try {
+    echo PHP_WINDOWS_VERSION_BUILD, "\n";
+} catch (\Error $e) {
+    echo get_class($e), ': ', $e->getMessage(), "\n";
+}
+try {
+    echo constant('PHP_WINDOWS_VERSION_MAJOR'), "\n";
+} catch (\Error $e) {
+    echo get_class($e), ': ', $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(false)\nbool(false)\nposix\n\
+         Error: Undefined constant \"PHP_WINDOWS_VERSION_BUILD\"\n\
+         Error: Undefined constant \"PHP_WINDOWS_VERSION_MAJOR\"\n"
+    );
+}
+
+/// Verifies a read of a constant nothing defines compiles and throws php's `Error: Undefined
+/// constant` when it runs: behind a `defined()` guard it is never reached, a bare statement read
+/// is kept for its throw, and an unqualified name in a namespace reports the namespaced spelling.
+/// The read was a compile error, so `\defined('X') && X` -- a common library guard -- refused the
+/// whole program.
+#[test]
+fn test_undefined_constant_read_compiles_and_throws_at_runtime() {
+    let out = compile_and_run(
+        r#"<?php
+namespace App;
+function win(): bool { return \defined('SOME_UNKNOWN_CONST') && SOME_UNKNOWN_CONST >= 10; }
+var_dump(win());
+if (\defined('OTHER_UNKNOWN')) { echo OTHER_UNKNOWN, "\n"; } else { echo "absent\n"; }
+try { echo \constant('THIRD_UNKNOWN'); } catch (\Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { BARE_UNKNOWN; } catch (\Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { $x = \FOURTH_UNKNOWN; echo "unreached\n"; } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nabsent\n\
+         Error: Undefined constant \"THIRD_UNKNOWN\"\n\
+         Error: Undefined constant \"App\\BARE_UNKNOWN\"\n\
+         Undefined constant \"FOURTH_UNKNOWN\"\n"
+    );
+}
+
+/// Verifies `constant('Class::NAME')` reads class constants, interface constants and enum cases
+/// at run time, with php's messages for a missing constant and a missing class. Monolog's
+/// `Logger::toMonologLevel()` builds the name as `Level::class . '::' . ucfirst($name)`, which was
+/// a compile error for a literal and `Undefined constant "Level::Debug"` for a runtime name.
+#[test]
+fn test_constant_reads_class_constants_and_enum_cases_by_name() {
+    let out = compile_and_run(
+        r#"<?php
+enum L: int { case A = 1; const P = "p"; }
+class C { const X = 3.5; }
+interface I { const Z = "iz"; }
+foreach (["L::A", "L::P", "L::B", "C::X", "C::Y", "Nope::X", "I::Z"] as $n) {
+    try { var_dump(constant($n)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+var_dump(constant("L::A") === L::A, constant("C::X"));
+$k = $argc > 5 ? "B" : "A";
+var_dump(constant(L::class . "::" . $k)->value);
+"#,
+    );
+    assert_eq!(
+        out,
+        "enum(L::A)\nstring(1) \"p\"\nError: Undefined constant L::B\nfloat(3.5)\n\
+         Error: Undefined constant C::Y\nError: Class \"Nope\" not found\nstring(2) \"iz\"\n\
+         bool(true)\nfloat(3.5)\nint(1)\n"
+    );
 }
 
 /// Verifies a ternary in a function where both branches return strings produces correct output
@@ -798,6 +991,511 @@ echo constant("APP_X"), "|", \constant("APP_X");
     assert_eq!(out, "11|11");
 }
 
+/// Verifies `constant()` resolves a runtime-computed global name through the emitted registry.
+#[test]
+fn test_constant_accepts_dynamic_global_name() {
+    let out = compile_and_run(
+        r#"<?php
+const RUNTIME_CONSTANT_NAME = "resolved";
+$prefix = "RUNTIME_";
+$name = $prefix . "CONSTANT_NAME";
+echo constant($name);
+"#,
+    );
+    assert_eq!(out, "resolved");
+}
+
+/// `assert($x)` inside a namespace falls back to the global function like any other builtin.
+/// The resolver only knew the fallback for registry builtins, and `assert()` is served by a
+/// prelude, so the call stayed `A\assert` and died with "Call to undefined function A\assert()".
+#[test]
+fn test_assert_in_a_namespace_resolves_to_the_global_function() {
+    let out = compile_and_run(
+        r#"<?php
+namespace A;
+
+class K {
+    public function f(?object $o): int {
+        assert($o instanceof \stdClass);
+        return 1;
+    }
+}
+function g($x) { assert($x); return 2; }
+echo (new K())->f(new \stdClass()), g(true), "\n";
+try {
+    g(false);
+} catch (\AssertionError $error) {
+    echo get_class($error), "\n";
+}
+try {
+    (new K())->f(null);
+} catch (\AssertionError $error) {
+    echo get_class($error), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "12\nAssertionError\nAssertionError\n");
+}
+
+/// Checks a heap-debug run's stdout and its shared "leak summary: clean" verdict.
+fn assert_ran_clean(out: &ProgramOutput, expected_stdout: &str) {
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, expected_stdout);
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// A property store through an `instanceof`-narrowed untyped parameter retained the unboxed
+/// receiver and never released it, leaking the object once per call.
+#[test]
+fn test_property_store_through_instanceof_narrowed_parameter_does_not_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class X { public $p; }
+class Y { public $v = 3; }
+function once($n, $v) {
+    if ($n instanceof X) {
+        $n->p = $v;
+    }
+    return $n->p->v;
+}
+$sum = 0;
+for ($i = 0; $i < 300; $i++) {
+    $sum += once(new X(), new Y());
+}
+echo $sum, "\n";
+"#,
+    );
+    assert_ran_clean(&out, "900\n");
+}
+
+/// `$local->a->b = $x` left the owned read of `$local->a` unreleased after the store.
+#[test]
+fn test_chained_property_store_does_not_leak_the_intermediate_read() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class B { public $b; public $v = 4; }
+class A { public $a; }
+function once() {
+    $l = new A();
+    $l->a = new B();
+    $l->a->b = new B();
+    return $l->a->b->v;
+}
+$sum = 0;
+for ($i = 0; $i < 300; $i++) {
+    $sum += once();
+}
+echo $sum, "\n";
+"#,
+    );
+    assert_ran_clean(&out, "1200\n");
+}
+
+/// `array_pop()`/`array_shift()` on a local widened to a boxed slot, a `while` condition that
+/// first assigns its own variable, and `unset($obj->arr[$k])` each dropped one owner.
+#[test]
+fn test_array_pop_shift_loop_condition_and_property_element_unset_do_not_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class O { public $v = 1; }
+class H { public $arr = []; }
+function popMixed($which) {
+    if ($which == 1) {
+        $u = [new O(), new O(), new O()];
+        $t = array_pop($u);
+        return $t->v + count($u);
+    }
+    if ($which == 2) {
+        $u = ['k' => new O()];
+        return count($u);
+    }
+    return 0;
+}
+function shiftMixed($which) {
+    if ($which == 1) {
+        $u = [new O(), new O(), new O()];
+        $t = array_shift($u);
+        return $t->v + count($u);
+    }
+    if ($which == 2) {
+        $u = ['k' => new O()];
+        return count($u);
+    }
+    return 0;
+}
+function drain() {
+    $stack = [new O(), new O()];
+    $n = 0;
+    while (($item = array_pop($stack)) !== null) {
+        $n += $item->v;
+    }
+    return $n;
+}
+function unsetElement() {
+    $h = new H();
+    $h->arr = ['a' => new O(), 'b' => new O()];
+    unset($h->arr['a']);
+    return count($h->arr);
+}
+$sum = 0;
+for ($i = 0; $i < 200; $i++) {
+    $sum += popMixed(1) + shiftMixed(1) + drain() + unsetElement();
+}
+echo $sum, "\n";
+"#,
+    );
+    assert_ran_clean(&out, "1800\n");
+}
+
+/// A nullable typed property read passed to an object parameter (narrowing guard) or to a
+/// `?Box` parameter (forwarding guard) kept the property read's boxed copy alive, whether or
+/// not the callee rewrote the same property.
+#[test]
+fn test_nullable_property_read_passed_as_argument_does_not_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Box { public $q = 2; }
+class Holder {
+    public ?Box $tp = null;
+    public function run() {
+        $this->tp = new Box();
+        return $this->take($this->tp);
+    }
+    public function take(?Box $v) {
+        $this->tp = null;
+        return $v->q;
+    }
+}
+function useBox(Box $v) { return $v->q; }
+function keep(?Box $v) { return $v->q; }
+function once() {
+    $h = new Holder();
+    $h->tp = new Box();
+    $n = useBox($h->tp) + keep($h->tp);
+    return $n + $h->run();
+}
+$sum = 0;
+for ($i = 0; $i < 300; $i++) {
+    $sum += once();
+}
+echo $sum, "\n";
+"#,
+    );
+    assert_ran_clean(&out, "1800\n");
+}
+
+/// `isset($this->p[$k])` over a typed property still uninitialized is false, not php's read error,
+/// and the same holds when the property would hold an `ArrayAccess` object. Symfony's
+/// `FormValidator::$resolvedGroups` is that shape: every form submission reached it.
+#[test]
+fn isset_of_an_offset_on_an_uninitialized_property_is_false() {
+    let out = compile_and_run(
+        r#"<?php
+class V {
+    private \SplObjectStorage $groups;
+    private array $list;
+    public function probe(object $o): array {
+        return [isset($this->groups[$o]), isset($this->list['k'])];
+    }
+    public function fill(object $o): void {
+        $this->groups = new \SplObjectStorage();
+        $this->groups[$o] = 1;
+    }
+}
+$v = new V;
+$o = new stdClass;
+echo json_encode($v->probe($o));
+$v->fill($o);
+echo json_encode($v->probe($o));
+"#,
+    );
+    assert_eq!(out, "[false,false][true,false]");
+}
+
+/// php's lazy initialization: a constructor unsets a typed property, `__get` fills it on first
+/// read and `__isset` answers meanwhile. Symfony's `Constraint::$groups` is that shape, and the
+/// read goes through `$this`, a class receiver and an `object` receiver alike.
+#[test]
+fn a_typed_property_emptied_by_unset_is_read_through_magic_get() {
+    let out = compile_and_run(
+        r#"<?php
+class Lazy {
+    public ?array $groups = null;
+    public function __construct(?array $groups = null) {
+        unset($this->groups);
+        if (null !== $groups) {
+            $this->groups = $groups;
+        }
+    }
+    public function __get(string $option): mixed {
+        echo "get($option) ";
+        $this->groups = ['Default'];
+        return $this->groups;
+    }
+    public function __isset(string $option): bool {
+        echo "isset($option) ";
+        return true;
+    }
+    public function first(): string {
+        return $this->groups[0];
+    }
+}
+class Blank extends Lazy {}
+function viaObject(object $o): array { return $o->groups; }
+echo json_encode((new Blank())->groups), "\n";
+echo json_encode((new Blank(['X']))->groups), "\n";
+echo (new Blank())->first(), "\n";
+echo json_encode(viaObject(new Blank())), "\n";
+echo json_encode(isset((new Blank())->groups)), "\n";
+$read = new Blank();
+$read->groups;
+echo json_encode($read->groups), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "get(groups) [\"Default\"]\n[\"X\"]\nget(groups) Default\nget(groups) [\"Default\"]\n\
+         isset(groups) true\nget(groups) [\"Default\"]\n"
+    );
+}
+
+/// A typed property nothing unsets keeps php's `Error`, `__get` or not.
+#[test]
+fn a_typed_property_never_unset_is_not_read_through_magic_get() {
+    let out = compile_and_run(
+        r#"<?php
+class Plain {
+    public array $groups;
+    public function __get(string $option): mixed { return ['magic']; }
+}
+try {
+    echo json_encode((new Plain())->groups), "\n";
+} catch (Error $e) {
+    echo get_class($e), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "Error\n");
+}
+
+/// Every link of a quiet fetch is quiet: an element a typed array does not hold is null for
+/// `empty()`, `isset()` and `??`, past further properties too. Doctrine's `UnitOfWork` asks
+/// `empty($class->fieldMappings[$name]->enumType)` for association names on every flush.
+#[test]
+fn a_quiet_fetch_of_a_property_of_a_missing_element_stays_quiet() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $message) { echo "raised: $message\n"; return true; });
+class M { public ?string $type = null; public array $list = []; }
+class Meta { public array $mappings = []; }
+$meta = new Meta;
+$meta->mappings['a'] = new M;
+$meta->mappings['b'] = new M;
+$meta->mappings['b']->type = 'T';
+foreach (['a', 'b', 'missing'] as $name) {
+    echo json_encode([
+        empty($meta->mappings[$name]->type),
+        isset($meta->mappings[$name]->type),
+        $meta->mappings[$name]->type ?? 'default',
+        empty($meta->mappings[$name]->list['x']),
+    ]), "\n";
+}
+$list = ['x' => new M];
+echo json_encode([
+    empty($list['y']->type),
+    empty($list['y']->list),
+    isset($list['y']->list),
+    $list['y']->type ?? 'default',
+    empty($list['y']->a->b),
+]), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[true,false,\"default\",true]\n[false,true,\"T\",true]\n\
+         [true,false,\"default\",true]\n[true,true,false,\"default\",true]\n"
+    );
+}
+
+/// `foreach` and `count()` over a value typed by an interface that inherits `Traversable` and
+/// `Countable` ask the run-time object. A property walk found nothing there, so every violation
+/// of Symfony's `ConstraintViolationListInterface` vanished and every form validated.
+#[test]
+fn an_interface_inheriting_traversable_iterates_and_counts_the_object() {
+    let out = compile_and_run(
+        r#"<?php
+interface Lst extends Traversable, Countable {}
+class L implements IteratorAggregate, Lst {
+    private array $v = [1, 2];
+    public function count(): int { return count($this->v); }
+    public function getIterator(): Iterator { return new ArrayIterator($this->v); }
+}
+function make(): Lst { return new L; }
+function viaObject(object $o): int { return count($o); }
+$list = make();
+echo count($list), viaObject($list), ':';
+foreach ($list as $x) { echo $x; }
+"#,
+    );
+    assert_eq!(out, "22:12");
+}
+
+/// php keeps the internal pointer in the array, so it moves across calls on a `$this` property:
+/// Symfony's `FormErrorIterator` is a `next($this->errors)` loop, which never ended here. The
+/// cursor stays compiler storage, and a new array starts over.
+#[test]
+fn the_array_pointer_of_a_property_survives_between_calls() {
+    let out = compile_and_run(
+        r#"<?php
+class It implements Iterator {
+    private array $errors;
+    public function __construct(array $errors) { $this->errors = $errors; }
+    public function current(): mixed { return current($this->errors); }
+    public function next(): void { next($this->errors); }
+    public function key(): mixed { return key($this->errors); }
+    public function valid(): bool { return null !== key($this->errors); }
+    public function rewind(): void { reset($this->errors); }
+    public function replace(array $with): mixed { $this->errors = $with; return key($this->errors); }
+}
+$it = new It(['a', 'b']);
+$seen = 0;
+foreach ($it as $k => $v) {
+    echo $k, $v, ' ';
+    if (++$seen > 3) { echo 'RUNAWAY'; break; }
+}
+$it->rewind();
+$it->next();
+echo $it->replace(['x' => 1]), ' ';
+print_r($it);
+echo json_encode(get_object_vars($it)), serialize($it), count((array) $it);
+"#,
+    );
+    assert_eq!(
+        out,
+        "0a 1b x It Object\n(\n    [errors:It:private] => Array\n        (\n            [x] => 1\n        )\n\n)\n\
+         []O:2:\"It\":1:{s:10:\"\0It\0errors\";a:1:{s:1:\"x\";i:1;}}1"
+    );
+}
+
+/// A call by name is checked like a direct one: null into a non-nullable declared parameter is
+/// php's `TypeError`, which Symfony's `PropertyAccessor` turns into the form's error.
+#[test]
+fn a_call_by_name_refuses_null_for_a_declared_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+class D {}
+class P {
+    public function setD(D $d): void { echo "entered\n"; }
+    public function setS(string $s): void { echo "entered\n"; }
+    public function setN(?D $d): void { echo "nullable\n"; }
+}
+$p = new P;
+foreach (['setD', 'setS', 'setN'] as $m) {
+    try {
+        $p->$m(null);
+    } catch (TypeError $e) {
+        echo strstr($e->getMessage(), 'Argument'), "\n";
+    }
+}
+$p->setD(new D);
+"#,
+    );
+    let refusals: Vec<&str> = out.lines().map(|line| line.split(", called in").next().unwrap()).collect();
+    assert_eq!(
+        refusals,
+        [
+            "Argument #1 ($d) must be of type D, null given",
+            "Argument #1 ($s) must be of type string, null given",
+            "nullable",
+            "entered",
+        ]
+    );
+}
+
+/// `(array)` skips an uninitialized property whose slot is a reference cell, where the marker
+/// lives in the cell: Symfony's deep clone reaches it on every entity the form rejects.
+#[test]
+fn an_object_cast_skips_an_uninitialized_reference_slot() {
+    let out = compile_and_run(
+        r#"<?php
+class R {
+    public array $list;
+    public string $set = 'x';
+    public function refs(): array { return [&$this->list]; }
+}
+function make(): R { return new R; }
+echo json_encode((array) make());
+"#,
+    );
+    assert_eq!(out, "{\"set\":\"x\"}");
+}
+
+/// An `ArrayAccess` read answers `offsetGet()`'s value in an associative literal too: the literal
+/// was typed by the syntactic guess, `int`, and every string read back as `0`.
+#[test]
+fn an_assoc_literal_keeps_the_value_offset_get_answers() {
+    let out = compile_and_run(
+        r#"<?php
+class Opt implements ArrayAccess {
+    private array $d = ['name' => 'first', 'n' => 5];
+    public function offsetExists(mixed $o): bool { return isset($this->d[$o]); }
+    public function offsetGet(mixed $o): mixed { return $this->d[$o]; }
+    public function offsetSet(mixed $o, mixed $v): void {}
+    public function offsetUnset(mixed $o): void {}
+}
+function typed(Opt $o): array { return ['k' => $o['name'], 'n' => $o['n']]; }
+$map = static fn (ArrayAccess $o) => ['.' => $o['name']];
+echo json_encode([typed(new Opt), $map(new Opt)]);
+"#,
+    );
+    assert_eq!(out, "[{\"k\":\"first\",\"n\":5},{\".\":\"first\"}]");
+}
+
+/// A `TypeError` a call by name raises is an ordinary Throwable: `getPrevious()` answers null,
+/// where a stale layout made the chain Symfony's listeners walk fault on a wild pointer.
+#[test]
+fn a_call_by_name_type_error_is_a_complete_throwable() {
+    let out = compile_and_run(
+        r#"<?php
+class D {}
+class P { public function set(D $d): void {} }
+$p = new P;
+$m = 'set';
+try {
+    $p->$m(null);
+} catch (TypeError $e) {
+    var_dump($e->getPrevious());
+    echo get_class(new RuntimeException('wrapped', 0, $e)->getPrevious()), ' ', $e->getCode(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "NULL\nTypeError 0\n");
+}
+
+/// A call by name's `TypeError` has a trace, which Symfony's `PropertyAccessor` needs to turn it
+/// into the error the form reports.
+#[test]
+fn a_call_by_name_type_error_records_its_trace() {
+    let out = compile_and_run(
+        r#"<?php
+class D {}
+class P { public function set(D $d): void {} }
+function write(object $o, string $m): void {
+    try {
+        $o->$m(null);
+    } catch (TypeError $e) {
+        echo count($e->getTrace()) > 0 ? "trace" : "empty";
+    }
+}
+write(new P, 'set');
+"#,
+    );
+    assert_eq!(out, "trace");
+}
 /// A top-level `$GLOBALS` read projects every initialized global, and recursive merges of
 /// colliding object or scalar entries follow PHP's convert-to-array rule.
 #[test]
@@ -1150,15 +1848,19 @@ echo '[', $value, ']';
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// A displayed warning keeps PHP's leading newline and `in FILE on line N` suffix.
+/// A warning displayed on stderr keeps php's `in FILE on line N` suffix and, as php does with
+/// `display_errors=stderr`, has no framing newline (stdout display adds it).
 #[test]
 fn warning_display_includes_leading_newline_and_location() {
+    // php CLI's `display_errors=1` shows the diagnostic on stdout, behind the leading newline.
+    elephc::codegen::set_ini_overrides(vec![("display_errors".to_string(), "1".to_string())]);
     let out = compile_and_run_with_heap_debug("<?php\n\necho $missing;\n");
+    elephc::codegen::set_ini_overrides(Vec::new());
     assert!(out.success, "stderr={}", out.stderr);
     let expected = "\nWarning: Undefined variable $missing in ";
-    assert!(out.stderr.starts_with(expected), "{}", out.stderr);
+    assert!(out.stdout.starts_with(expected), "{}", out.stdout);
     let line = out
-        .stderr
+        .stdout
         .lines()
         .find(|line| line.contains("Undefined variable $missing"))
         .expect("warning line");

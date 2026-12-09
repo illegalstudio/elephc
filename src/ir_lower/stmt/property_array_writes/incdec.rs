@@ -64,7 +64,16 @@ fn ordinary_from_array(
     let selected = crate::ir_lower::expr::lower_array_access_from_values(
         ctx, array, index, key, &expression, true, false,
     );
+    // A natively typed integer array cannot hold the float an overflowing step promotes to.
+    let overflow_message = match ctx.builder.value_php_type(object.value).codegen_repr() {
+        PhpType::Object(class) => crate::ir_lower::expr::integer_element_message_for(ctx, &class, property, Some(increment)),
+        _ => None,
+    };
     step(ctx, selected, increment, results.is_some(), span, |ctx, stored, previous| {
+        let stored = match overflow_message.as_deref() {
+            Some(message) => crate::ir_lower::expr::reject_float_element_result(ctx, stored, message, span),
+            None => stored,
+        };
         lower_property_array_assign_value(ctx, object, property, index, stored, span, true);
         publish_value_incdec(ctx, results, previous, stored, span);
     });
@@ -96,7 +105,6 @@ pub(crate) fn step(
         let old = crate::ir_lower::ownership::copy_assignment_value(ctx, old, Some(span));
         Some(crate::ir_lower::expr::root_owned_call_operand(ctx, old, span))
     } else { None };
-    warn_null_decrement(ctx, &name, increment, span);
     // Publish a postfix snapshot before the prefix kernel can invoke user code or throw.
     let operation = if increment { ExprKind::PreIncrement(name) } else { ExprKind::PreDecrement(name) };
     let expression = Expr::new(operation, span);
@@ -128,31 +136,4 @@ fn borrow_step_result(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, sp
         Op::Borrow.default_effects(), Some(span));
     ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
     borrowed
-}
-
-/// Reports PHP 8.3 null decrement through the warning callback while the operand is rooted.
-fn warn_null_decrement(
-    ctx: &mut LoweringContext<'_, '_>, name: &str, increment: bool, span: Span,
-) {
-    if increment || crate::codegen_support::compile_php_version().version_id() < 80300 { return; }
-    let value = ctx.load_local(name, Some(span));
-    let null = ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool,
-        Op::IsNull.default_effects(), Some(span));
-    let warn = ctx.builder.create_named_block("dimension.decrement.null.warning", vec![]);
-    let done = ctx.builder.create_named_block("dimension.decrement.null.done", vec![]);
-    let initial = ctx.initialized_slots_snapshot();
-    ctx.builder.terminate(Terminator::CondBr { cond: null.value,
-        then_target: warn, then_args: vec![], else_target: done, else_args: vec![] });
-    ctx.builder.position_at_end(warn);
-    let diagnostic = Expr::new(ExprKind::FunctionCall {
-        name: "__elephc_builtin_warning".into(),
-        args: vec![Expr::new(ExprKind::StringLiteral(
-            "Decrement on type null has no effect, this will change in the next major version of PHP".into()), span)],
-    }, span);
-    let result = lower_expr(ctx, &diagnostic);
-    crate::ir_lower::ownership::release_if_owned(ctx, result, Some(span));
-    let warned = ctx.initialized_slots_snapshot();
-    ctx.builder.terminate(Terminator::Br { target: done, args: vec![] });
-    ctx.builder.position_at_end(done);
-    ctx.restore_initialized_slots(initial.intersection(&warned).copied().collect());
 }

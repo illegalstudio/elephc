@@ -5,6 +5,7 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
+//! - Submodules group focused fixtures for basics, regressions, stack args, copy-on-write and cycle handling, growth, related suites, resource scope-cleanup, by-reference builtin arguments that name a property, static property, or container element, calls that OMIT an optional by-reference argument (whose caller-side cell nothing reads back), the reference a `foreach` loop holds on an object source, and the ownership regressions measured as heap slopes in `leak_slopes`.
 //! - Submodules group focused fixtures for basics, regressions, stack args, copy-on-write and cycle handling, growth, related suites, resource scope-cleanup, by-reference builtin arguments that name a property, static property, or container element, calls that OMIT an optional by-reference argument (whose caller-side cell nothing reads back), the reference a `foreach` loop holds on an object source, the containers an array literal allocates when it defaults a property, boxed or nested, and read-modify-write stores into a typed static property or a property array element.
 //! - Submodules group focused fixtures for basics, regressions, stack args, copy-on-write and cycle handling, growth, related suites, resource scope-cleanup, by-reference builtin arguments that name a property, static property, or container element, calls that OMIT an optional by-reference argument (whose caller-side cell nothing reads back), the reference a `foreach` loop holds on an object source, and the ownership of an array literal whose element is an array-returning builtin call.
 //! - The `assoc_chunk` submodule checks heap balance when `array_chunk()` copies an associative receiver.
@@ -93,6 +94,14 @@ mod nullable_string_return;
 mod nullable_flow_slots;
 #[path = "runtime_gc/nullable_array_read_owners.rs"]
 mod nullable_array_read_owners;
+#[path = "runtime_gc/nominal_return.rs"]
+mod nominal_return;
+#[path = "runtime_gc/throwable_layout.rs"]
+mod throwable_layout;
+#[path = "runtime_gc/eval_assignment.rs"]
+mod eval_assignment;
+#[path = "runtime_gc/eval_globals.rs"]
+mod eval_globals;
 #[path = "runtime_gc/nullable_native_isset.rs"]
 mod nullable_native_isset;
 #[path = "runtime_gc/iconv.rs"]
@@ -127,6 +136,14 @@ mod getenv;
 mod pcntl;
 #[path = "runtime_gc/putenv.rs"]
 mod putenv;
+#[path = "runtime_gc/bound_closure_trace_object.rs"]
+mod bound_closure_trace_object;
+#[path = "runtime_gc/by_ref_object_trace_args.rs"]
+mod by_ref_object_trace_args;
+#[path = "runtime_gc/ref_alias_after_opaque_eval.rs"]
+mod ref_alias_after_opaque_eval;
+#[path = "runtime_gc/property_return_ownership.rs"]
+mod property_return_ownership;
 #[path = "runtime_gc/regressions.rs"]
 mod regressions;
 #[path = "runtime_gc/assoc_rebind_release.rs"]
@@ -167,6 +184,8 @@ mod by_ref_variadic_writeback;
 mod variadic_key_writes;
 #[path = "runtime_gc/omitted_by_ref_default_args.rs"]
 mod omitted_by_ref_default_args;
+#[path = "runtime_gc/leak_slopes.rs"]
+mod leak_slopes;
 
 #[path = "runtime_gc/callable_property_owners.rs"]
 mod callable_property_owners;
@@ -260,8 +279,11 @@ mod native_reference_body_views;
 mod native_reference_validation_pins;
 #[path = "runtime_gc/native_reference_parameter_leases.rs"]
 mod native_reference_parameter_leases;
+#[path = "runtime_gc/shutdown_destructor_order.rs"]
+mod shutdown_destructor_order;
 mod shared_return_epilogues;
 mod eval_closure_receivers;
+mod eval_array_callbacks;
 mod eval_alias_unwind;
 mod eval_call_result_owners;
 mod eval_argument_lifetimes;
@@ -339,6 +361,7 @@ mod gmp_exception_operands;
 
 mod eval_reference_escape;
 mod leaf_unset_collection;
+mod hash_destruction_order;
 mod foreach_hash_objects;
 mod property_element_writes;
 mod null_receiver_property_writes;

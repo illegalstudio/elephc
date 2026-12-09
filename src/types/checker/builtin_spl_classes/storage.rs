@@ -9,9 +9,9 @@
 //! - ArrayIterator and ArrayObject store parallel key/value arrays to preserve PHP keys.
 //! - RecursiveArrayIterator exposes internal narrowing hooks for recursive traversal codegen.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
-use crate::parser::ast::{BinOp, ClassMethod, ClassProperty, Expr, Stmt, TypeExpr};
+use crate::parser::ast::{BinOp, CastType, ClassMethod, ClassProperty, Expr, Stmt, TypeExpr};
 use crate::types::traits::FlattenedClass;
 
 use super::common::*;
@@ -55,7 +55,7 @@ pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
             properties: array_iterator_properties(),
             methods: spl_array_iterator_methods(),
             attributes: Vec::new(),
-            constants: Vec::new(),
+            constants: array_flag_constants(),
             used_traits: Vec::new(),
             trait_aliases: Vec::new(),
         },
@@ -78,11 +78,17 @@ pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
             properties: array_object_properties(),
             methods: spl_array_object_methods(),
             attributes: Vec::new(),
-            constants: Vec::new(),
+            constants: array_flag_constants(),
             used_traits: Vec::new(),
             trait_aliases: Vec::new(),
         },
     );
+}
+
+/// php's `ArrayObject`/`ArrayIterator` flag constants (Laravel's `AsArrayObject` cast passes
+/// `ArrayObject::ARRAY_AS_PROPS`).
+fn array_flag_constants() -> Vec<crate::parser::ast::ClassConst> {
+    vec![class_const("STD_PROP_LIST", 1), class_const("ARRAY_AS_PROPS", 2)]
 }
 
 /// Builds the method list for SPL empty iterator.
@@ -103,14 +109,28 @@ fn array_iterator_properties() -> Vec<ClassProperty> {
         protected_storage_property("values", array_type()),
         protected_storage_property("position", TypeExpr::Int),
         protected_storage_property("flags", TypeExpr::Int),
+        // The `ArrayObject` this iterator was handed by `getIterator()`: php iterates its live
+        // storage, so `rewind()` re-reads it.
+        storage_property_with_visibility(
+            "source",
+            Some(TypeExpr::Nullable(Box::new(named_type("ArrayObject")))),
+            Some(null_expr()),
+            crate::parser::ast::Visibility::Protected,
+        ),
     ]
 }
 
 /// Builds the property list for array object.
+///
+/// One native array, as php's `ArrayObject` wraps one: keys, order, the next integer key after an
+/// `unset()` and every access are the array's own. The previous split into parallel `keys` and
+/// `values` lists answered `$o[] = 'n'` on `['a' => 1]` with key `1` (php: `0`), searched linearly
+/// on every offset access, and leaked its copies.
 fn array_object_properties() -> Vec<ClassProperty> {
     vec![
-        storage_property("keys", array_type()),
-        storage_property("values", array_type()),
+        // php's own `array`, packed or hash: the synthetic `array_type()` is a list ABI that
+        // would read every string key as `0`.
+        storage_property("storage", named_type("array")),
         storage_property("flags", TypeExpr::Int),
     ]
 }
@@ -126,6 +146,12 @@ fn spl_array_iterator_methods() -> Vec<ClassMethod> {
             ],
             Some(TypeExpr::Void),
             array_iterator_construct_body(),
+        ),
+        method_with_body(
+            "__elephcFollow",
+            vec![param("source", named_type("ArrayObject"))],
+            Some(TypeExpr::Void),
+            vec![property_assign_stmt(this_expr(), "source", var_expr("source"))],
         ),
         method_with_body("current", Vec::new(), Some(mixed_type()), array_current_body()),
         method_with_body("key", Vec::new(), Some(mixed_type()), array_key_body()),
@@ -170,13 +196,98 @@ fn spl_array_iterator_methods() -> Vec<ClassMethod> {
             array_append_body(),
         ),
         method_with_body("getArrayCopy", Vec::new(), Some(array_type()), array_copy_body()),
+        method_with_body("getFlags", Vec::new(), Some(TypeExpr::Int), return_body(property_access(this_expr(), "flags"))),
+        method_with_body(
+            "setFlags",
+            vec![param("flags", TypeExpr::Int)],
+            Some(TypeExpr::Void),
+            vec![property_assign_stmt(this_expr(), "flags", var_expr("flags"))],
+        ),
+        // php's `[flags, storage, member properties, null]`, the shape Symfony's var-exporter
+        // `Hydrator` rebuilds an ArrayIterator from.
+        method_with_body("__serialize", Vec::new(), Some(named_type("array")), array_iterator_serialize_body()),
+        method_with_body(
+            "__unserialize",
+            vec![param("data", named_type("array"))],
+            Some(TypeExpr::Void),
+            array_iterator_unserialize_body(),
+        ),
     ];
     methods.extend(array_write_fetch_methods());
+    methods.extend(array_iterator_by_ref_walk_methods());
     methods
+}
+
+/// A public `__elephc_*` accessor returning its property by reference (hidden from php-visible
+/// method lists like the other `__elephc` helpers).
+fn by_ref_property_accessor(name: &str, property: &str, return_type: TypeExpr) -> ClassMethod {
+    let mut method = method_with_body(
+        name,
+        Vec::new(),
+        Some(return_type),
+        vec![return_stmt(property_access(this_expr(), property))],
+    );
+    method.by_ref_return = true;
+    method
+}
+
+/// The accessors `foreach ($iterator as &$value)` reads (see `stdclass_by_ref_walk`): php walks an
+/// `ArrayIterator` by reference over its own storage, and the iterator `ArrayObject::getIterator()`
+/// hands out over the object's live storage.
+fn array_iterator_by_ref_walk_methods() -> Vec<ClassMethod> {
+    vec![
+        by_ref_property_accessor("__elephc_values_ref", "values", array_type()),
+        method_with_body(
+            "__elephc_key_at",
+            vec![param("index", TypeExpr::Int)],
+            Some(mixed_type()),
+            vec![return_stmt(key_at(var_expr("index")))],
+        ),
+        method_with_body(
+            "__elephc_source",
+            Vec::new(),
+            Some(TypeExpr::Nullable(Box::new(named_type("ArrayObject")))),
+            vec![return_stmt(property_access(this_expr(), "source"))],
+        ),
+    ]
+}
+
+/// Builds `ArrayIterator::__serialize()`: the `getArrayCopy()` walk, then php's four-slot array.
+fn array_iterator_serialize_body() -> Vec<Stmt> {
+    let mut body = array_copy_body();
+    body.pop();
+    body.push(return_stmt(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+        property_access(this_expr(), "flags"),
+        var_expr("out"),
+        empty_array_expr(),
+        null_expr(),
+    ]))));
+    body
+}
+
+/// Builds `ArrayIterator::__unserialize($data)`: flags from slot 0 and the storage from slot 1,
+/// split into the parallel key/value lists the constructor builds, with the cursor rewound.
+fn array_iterator_unserialize_body() -> Vec<Stmt> {
+    vec![
+        assign_stmt(
+            "array",
+            cast_expr(CastType::Array, null_coalesce_expr(array_access(var_expr("data"), int_expr(1)), empty_array_expr())),
+        ),
+        property_assign_stmt(this_expr(), "keys", function_call("array_keys", vec![var_expr("array")])),
+        property_assign_stmt(this_expr(), "values", function_call("array_values", vec![var_expr("array")])),
+        property_assign_stmt(this_expr(), "position", int_expr(0)),
+        property_assign_stmt(
+            this_expr(),
+            "flags",
+            cast_expr(CastType::Int, null_coalesce_expr(array_access(var_expr("data"), int_expr(0)), int_expr(0))),
+        ),
+    ]
 }
 
 /// Builds the method list for SPL array object.
 fn spl_array_object_methods() -> Vec<ClassMethod> {
+    let storage = || property_access(this_expr(), "storage");
+    let element = || array_access(storage(), var_expr("offset"));
     let mut methods = vec![
         method_with_body(
             "__construct",
@@ -185,47 +296,140 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
                 param_default("flags", TypeExpr::Int, int_expr(0)),
             ],
             Some(TypeExpr::Void),
-            array_object_construct_body(),
+            vec![
+                property_assign_stmt(this_expr(), "storage", cast_expr(CastType::Array, var_expr("array"))),
+                property_assign_stmt(this_expr(), "flags", var_expr("flags")),
+            ],
         ),
-        method_with_body("getIterator", Vec::new(), Some(named_type("ArrayIterator")), array_object_get_iterator_body()),
-        method_with_body("count", Vec::new(), Some(TypeExpr::Int), array_count_body()),
+        method_with_body(
+            "getIterator",
+            Vec::new(),
+            Some(named_type("ArrayIterator")),
+            vec![
+                assign_stmt("iterator", new_object_expr("ArrayIterator", vec![storage()])),
+                expr_stmt(method_call(var_expr("iterator"), "__elephcFollow", vec![this_expr()])),
+                return_stmt(var_expr("iterator")),
+            ],
+        ),
+        method_with_body("count", Vec::new(), Some(TypeExpr::Int), return_body(count_expr(storage()))),
         method_with_body(
             "offsetExists",
             vec![param("offset", mixed_type())],
             Some(TypeExpr::Bool),
-            array_offset_exists_body(),
+            return_body(function_call("array_key_exists", vec![var_expr("offset"), storage()])),
         ),
         method_with_body(
             "offsetGet",
             vec![param("offset", mixed_type())],
             Some(mixed_type()),
-            array_offset_get_body(),
+            return_body(element()),
         ),
         method_with_body(
             "offsetSet",
             vec![param("offset", mixed_type()), param("value", mixed_type())],
             Some(TypeExpr::Void),
-            array_offset_set_body(),
+            vec![if_stmt(
+                binary_expr(var_expr("offset"), BinOp::StrictEq, null_expr()),
+                vec![property_array_push_stmt(this_expr(), "storage", var_expr("value"))],
+                Some(vec![property_array_assign_stmt(
+                    this_expr(),
+                    "storage",
+                    var_expr("offset"),
+                    var_expr("value"),
+                )]),
+            )],
         ),
         method_with_body(
             "offsetUnset",
             vec![param("offset", mixed_type())],
             Some(TypeExpr::Void),
-            array_offset_unset_body(),
+            vec![expr_stmt(function_call("unset", vec![element()]))],
         ),
         method_with_body(
             "append",
             vec![param("value", mixed_type())],
             Some(TypeExpr::Void),
-            array_append_body(),
+            vec![property_array_push_stmt(this_expr(), "storage", var_expr("value"))],
         ),
-        method_with_body("getArrayCopy", Vec::new(), Some(array_type()), array_copy_body()),
+        method_with_body("getArrayCopy", Vec::new(), Some(array_type()), return_body(storage())),
+        // `$this->tracedRequests->exchangeArray([])` (Symfony's `TraceableHttpClient::reset()`):
+        // the storage is replaced and the previous contents are returned.
+        method_with_body(
+            "exchangeArray",
+            vec![param("array", named_type("array"))],
+            Some(named_type("array")),
+            vec![
+                assign_stmt("previous", storage()),
+                property_assign_stmt(this_expr(), "storage", cast_expr(CastType::Array, var_expr("array"))),
+                return_stmt(var_expr("previous")),
+            ],
+        ),
+        method_with_body("getFlags", Vec::new(), Some(TypeExpr::Int), return_body(property_access(this_expr(), "flags"))),
+        method_with_body(
+            "setFlags",
+            vec![param("flags", TypeExpr::Int)],
+            Some(TypeExpr::Void),
+            vec![property_assign_stmt(this_expr(), "flags", var_expr("flags"))],
+        ),
+        // php's `[flags, storage, member properties, iterator class]` (Symfony's var-exporter
+        // `Hydrator` rebuilds an ArrayObject through `__unserialize()`).
+        method_with_body(
+            "__serialize",
+            Vec::new(),
+            Some(named_type("array")),
+            return_body(expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![
+                property_access(this_expr(), "flags"),
+                storage(),
+                empty_array_expr(),
+                null_expr(),
+            ]))),
+        ),
+        method_with_body(
+            "__unserialize",
+            vec![param("data", named_type("array"))],
+            Some(TypeExpr::Void),
+            vec![
+                property_assign_stmt(
+                    this_expr(),
+                    "flags",
+                    cast_expr(CastType::Int, null_coalesce_expr(array_access(var_expr("data"), int_expr(0)), int_expr(0))),
+                ),
+                property_assign_stmt(
+                    this_expr(),
+                    "storage",
+                    cast_expr(CastType::Array, null_coalesce_expr(array_access(var_expr("data"), int_expr(1)), empty_array_expr())),
+                ),
+                // php-src restores slot 2 as the object's member properties. A member the
+                // property store refuses (a wrong type for a declared slot, an inaccessible name)
+                // is dropped, never forced into the slot: the payload may be hostile.
+                foreach_stmt(
+                    cast_expr(CastType::Array, null_coalesce_expr(array_access(var_expr("data"), int_expr(2)), empty_array_expr())),
+                    Some("key"),
+                    "value",
+                    vec![crate::synthetic_class::s_try(
+                        vec![expr_stmt(function_call(
+                            "__elephc_unserialize_store_property",
+                            vec![this_expr(), cast_expr(CastType::String, var_expr("key")), var_expr("value")],
+                        ))],
+                        vec![(vec!["Throwable"], None, Vec::new())],
+                        None,
+                    )],
+                ),
+            ],
+        ),
     ];
-    methods.extend(array_write_fetch_methods());
+    methods.extend(array_object_write_fetch_methods());
+    let mut storage_ref = by_ref_property_accessor("__elephc_storage_ref", "storage", named_type("array"));
+    // A bare `array` result resolves to php's unrestricted array, the type of the `storage` property,
+    // only for a declaration with a source position; the synthetic default is the list ABI.
+    storage_ref.span = crate::span::Span::new(1, 1);
+    methods.push(storage_ref);
     methods
 }
 
 /// Declares private storage selectors whose EIR returns an attached cell without PHP references.
+///
+/// `ArrayIterator` keeps parallel `keys`/`values` lists, so the selector is an index into them.
 fn array_write_fetch_methods() -> Vec<ClassMethod> {
     let mut index_body = array_search_prelude();
     index_body.push(while_stmt(
@@ -246,6 +450,38 @@ fn array_write_fetch_methods() -> Vec<ClassMethod> {
             Some(mixed_type()), vec![
                 assign_stmt("i", method_call(this_expr(), "__elephc_offset_index", vec![var_expr("offset")])),
                 return_stmt(value_at(var_expr("i"))),
+            ]),
+    ];
+    for method in &mut methods {
+        method.visibility = crate::parser::ast::Visibility::Private;
+        method.is_final = true;
+    }
+    methods
+}
+
+/// The `ArrayObject` twin of [`array_write_fetch_methods`] over its one native `storage` array.
+///
+/// There is no position to select: `__elephc_offset_index` makes sure the key exists (a missing
+/// one is created `null`, as a nested write through php's `ArrayObject` does) and answers the
+/// key itself, and `__elephc_fetch_for_write` returns the attached cell stored under it. The
+/// body after the first statement is replaced by native lowering (`ir_lower::core_methods`),
+/// which reads the cell with `ArrayGetForWrite` over `storage` and that key.
+fn array_object_write_fetch_methods() -> Vec<ClassMethod> {
+    let storage = || property_access(this_expr(), "storage");
+    let mut methods = vec![
+        method_with_body("__elephc_offset_index", vec![param("offset", mixed_type())],
+            Some(mixed_type()), vec![
+                if_stmt(
+                    not_expr(function_call("array_key_exists", vec![var_expr("offset"), storage()])),
+                    vec![property_array_assign_stmt(this_expr(), "storage", var_expr("offset"), null_expr())],
+                    None,
+                ),
+                return_stmt(var_expr("offset")),
+            ]),
+        method_with_body("__elephc_fetch_for_write", vec![param("offset", mixed_type())],
+            Some(mixed_type()), vec![
+                assign_stmt("i", method_call(this_expr(), "__elephc_offset_index", vec![var_expr("offset")])),
+                return_stmt(array_access(storage(), var_expr("i"))),
             ]),
     ];
     for method in &mut methods {
@@ -282,13 +518,6 @@ fn value_at(index: Expr) -> Expr {
 
 /// Builds the synthetic method body for array iterator construct.
 fn array_iterator_construct_body() -> Vec<Stmt> {
-    let mut body = array_object_construct_body();
-    body.insert(2, property_assign_stmt(this_expr(), "position", int_expr(0)));
-    body
-}
-
-/// Builds the synthetic method body for array object construct.
-fn array_object_construct_body() -> Vec<Stmt> {
     vec![
         property_assign_stmt(this_expr(), "keys", function_call("array_keys", vec![var_expr("array")])),
         property_assign_stmt(
@@ -296,18 +525,35 @@ fn array_object_construct_body() -> Vec<Stmt> {
             "values",
             function_call("array_values", vec![var_expr("array")]),
         ),
+        property_assign_stmt(this_expr(), "position", int_expr(0)),
         property_assign_stmt(this_expr(), "flags", var_expr("flags")),
     ]
 }
 
 /// Builds the synthetic method body for array current.
 fn array_current_body() -> Vec<Stmt> {
-    return_body(value_at(position_expr()))
+    // Past the end php answers null in silence; the raw read would warn about the missing index.
+    vec![
+        if_stmt(
+            binary_expr(position_expr(), BinOp::GtEq, count_expr(values_expr())),
+            return_body(null_expr()),
+            None,
+        ),
+        return_stmt(value_at(position_expr())),
+    ]
 }
 
 /// Builds the synthetic method body for array key.
 fn array_key_body() -> Vec<Stmt> {
-    return_body(key_at(position_expr()))
+    // Past the end php answers null in silence; the raw read would warn about the missing index.
+    vec![
+        if_stmt(
+            binary_expr(position_expr(), BinOp::GtEq, count_expr(keys_expr())),
+            return_body(null_expr()),
+            None,
+        ),
+        return_stmt(key_at(position_expr())),
+    ]
 }
 
 /// Builds the synthetic method body for array next.
@@ -321,7 +567,22 @@ fn array_next_body() -> Vec<Stmt> {
 
 /// Builds the synthetic method body for array rewind.
 fn array_rewind_body() -> Vec<Stmt> {
-    vec![property_assign_stmt(this_expr(), "position", int_expr(0))]
+    // An iterator handed out by `ArrayObject::getIterator()` follows the object's live storage.
+    vec![
+        if_stmt(
+            binary_expr(property_access(this_expr(), "source"), BinOp::StrictNotEq, null_expr()),
+            vec![
+                assign_stmt(
+                    "copy",
+                    method_call(property_access(this_expr(), "source"), "getArrayCopy", Vec::new()),
+                ),
+                property_assign_stmt(this_expr(), "keys", function_call("array_keys", vec![var_expr("copy")])),
+                property_assign_stmt(this_expr(), "values", function_call("array_values", vec![var_expr("copy")])),
+            ],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "position", int_expr(0)),
+    ]
 }
 
 /// Builds the synthetic method body for array valid.
@@ -336,10 +597,31 @@ fn array_count_body() -> Vec<Stmt> {
 
 /// Builds the synthetic method body for array append.
 fn array_append_body() -> Vec<Stmt> {
-    vec![
-        property_array_push_stmt(this_expr(), "keys", count_expr(keys_expr())),
-        property_array_push_stmt(this_expr(), "values", var_expr("value")),
-    ]
+    // php appends at the next free INTEGER key (highest integer key + 1, or 0), not at `count()`:
+    // an iterator over string keys appends at 0.
+    let mut body = array_search_prelude();
+    body.push(assign_stmt("next", int_expr(0)));
+    body.push(while_stmt(
+        binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
+        vec![
+            if_stmt(
+                function_call("is_int", vec![key_at(var_expr("i"))]),
+                vec![if_stmt(
+                    binary_expr(key_at(var_expr("i")), BinOp::GtEq, var_expr("next")),
+                    vec![assign_stmt(
+                        "next",
+                        binary_expr(key_at(var_expr("i")), BinOp::Add, int_expr(1)),
+                    )],
+                    None,
+                )],
+                None,
+            ),
+            increment_stmt("i"),
+        ],
+    ));
+    body.push(property_array_push_stmt(this_expr(), "keys", var_expr("next")));
+    body.push(property_array_push_stmt(this_expr(), "values", var_expr("value")));
+    body
 }
 
 /// Builds the synthetic method body for array offset exists.
@@ -374,7 +656,10 @@ fn array_offset_get_body() -> Vec<Stmt> {
             increment_stmt("i"),
         ],
     ));
-    body.push(return_stmt(null_expr()));
+    // php: `Warning: Undefined array key` for an absent offset. Reading an empty array at the
+    // offset raises exactly that warning (quoted string or bare int) and yields null.
+    body.push(assign_stmt("absent", empty_array_expr()));
+    body.push(return_stmt(array_access(var_expr("absent"), var_expr("offset"))));
     body
 }
 
@@ -448,27 +733,6 @@ fn array_copy_body() -> Vec<Stmt> {
             ],
         ),
         return_stmt(var_expr("out")),
-    ]
-}
-
-/// Builds the synthetic method body for array object get iterator.
-fn array_object_get_iterator_body() -> Vec<Stmt> {
-    vec![
-        assign_stmt("it", new_object_expr("ArrayIterator", vec![empty_array_expr()])),
-        assign_stmt("i", int_expr(0)),
-        assign_stmt("limit", count_expr(keys_expr())),
-        while_stmt(
-            binary_expr(var_expr("i"), BinOp::Lt, var_expr("limit")),
-            vec![
-                expr_stmt(method_call(
-                    var_expr("it"),
-                    "offsetSet",
-                    vec![key_at(var_expr("i")), value_at(var_expr("i"))],
-                )),
-                increment_stmt("i"),
-            ],
-        ),
-        return_stmt(var_expr("it")),
     ]
 }
 

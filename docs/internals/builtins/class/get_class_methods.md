@@ -14,23 +14,25 @@ description: "Compiler internals for get_class_methods(): lowering path, type ch
 
 ### Lowering notes
 
-- Uses the `eir_graph` strategy from the single-source builtin descriptor.
-- Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`.
+- Uses the `runtime_call` strategy from the single-source builtin descriptor.
+- Emits the typed EIR target `runtime.get_class_methods` through `BuiltinLoweringContext`.
+- The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch.
 
 ## Semantic descriptor
 
-- **Target strategy**: `eir_graph`
-- **Validation**: `shared`
-- **Result type source**: `shared`
-- **Result ownership**: `fresh`
-- **Effects**: `static (3 declared effects)`
+- **Target strategy**: `runtime_call`
+- **Validation**: `checker_hook`
+- **Result type source**: `checked`
+- **Result ownership**: `independent`
+- **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary
 
-- **Typed EIR target**: descriptor-emitted EIR primitives or graph; no opaque builtin call remains.
+- **Typed EIR target**: `runtime.get_class_methods`
+- **Backend boundary**: `src/codegen/lower_inst/runtime_calls.rs` resolves the typed target without PHP-name dispatch.
 
 ## Signature summary
 

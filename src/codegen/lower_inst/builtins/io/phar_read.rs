@@ -27,26 +27,48 @@ pub(crate) fn lower_file_get_contents(
     inst: &Instruction,
 ) -> Result<()> {
     ensure_arg_count_between(inst, "file_get_contents", 1, 5)?;
-    // The stream-context argument is consumed by the shared context state that
-    // `stream_context_create()` installs; the generic reader below opens user wrappers
-    // through `__rt_fopen`, which reads that state. Keeping the argument in the plan
-    // preserves PHP's call shape even though elephc currently models one active context.
-    // Only a *literal* `zip://` path proves the read goes through that user-space wrapper;
-    // a dynamic path may take any built-in reader, and those do not consume the options.
-    // Rejecting every other context keeps a call like `file_get_contents($url, false, $ctx)`
-    // from silently dropping an `http` method/header configuration that `main` also refused.
-    let path_prefix = match inst.operands.first().copied() {
-        Some(path) => static_string_prefix(ctx, path)?,
-        None => None,
-    };
-    let literal_user_wrapper = path_prefix.as_deref().is_some_and(path_is_user_wrapper);
-    if !literal_user_wrapper {
-        require_absent_stream_context(ctx, inst, 2, "file_get_contents")?;
-    }
+    // A `$context` is accepted like `fopen()`'s: its options reach the network wrappers through
+    // the stream-context state `stream_context_create()` records, and php ignores it for a plain
+    // file (league/uri's `Uri::fromPath()` forwards a `resource|null` parameter here).
     let range = FileReadRange::from_operands(ctx, inst, 3, 4)?;
     range.emit_negative_length_guard(ctx, FILE_GET_CONTENTS_NEGATIVE_LENGTH_MESSAGE)?;
-    emit_file_get_contents_bytes(ctx, inst, range.is_active())?;
-    range.emit(ctx, "file_get_contents")?;
+    let path = expect_operand(inst, 0)?;
+    let literal = optional_const_string_operand(ctx, path)?;
+    if literal.as_deref().is_some_and(|path| path.eq_ignore_ascii_case("php://stdin")) {
+        load_string_to_result(ctx, path, "file_get_contents filename")?;
+        range.emit_stdin_arguments(ctx)?;
+        abi::emit_call_label(ctx.emitter, "__rt_file_get_contents_stdin");
+    } else if literal.is_none() {
+        // Probe once after filename evaluation. Non-stdin reads retain their original URL path
+        // and range handling; in particular, no integer conversion is repeated by the probe.
+        publish_dynamic_phar_function_pointers(ctx);
+        load_string_to_result(ctx, path, "file_get_contents filename")?;
+        abi::emit_call_label(ctx.emitter, "__rt_is_php_stdin");
+        let ordinary = ctx.next_label("fgc_not_stdin");
+        let done = ctx.next_label("fgc_stdin_done");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbz x3, {ordinary}"));        // an ordinary URL keeps its unchanged filename pair
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rdi, rdi");                       // inspect the pure URL probe result
+                ctx.emitter.instruction(&format!("jz {ordinary}"));             // an ordinary URL keeps its unchanged filename pair
+            }
+        }
+        range.emit_stdin_arguments(ctx)?;
+        abi::emit_call_label(ctx.emitter, "__rt_file_get_contents_stdin");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction(&format!("b {done}")),     // the stream reader already applied its range
+            Arch::X86_64 => ctx.emitter.instruction(&format!("jmp {done}")),    // the stream reader already applied its range
+        }
+        ctx.emitter.label(&ordinary);
+        abi::emit_call_label(ctx.emitter, "__rt_file_get_contents_maybe_url");
+        range.emit(ctx, "file_get_contents")?;
+        ctx.emitter.label(&done);
+    } else {
+        emit_file_get_contents_bytes(ctx, inst, range.is_active())?;
+        range.emit(ctx, "file_get_contents")?;
+    }
     box_owned_string_or_false_result(ctx, "fgc");
     store_if_result(ctx, inst)
 }
@@ -100,7 +122,7 @@ fn emit_file_get_contents_bytes(
     // an unrecognised scheme still reaches the multiplexer and behaves as it does today.
     let literal_cannot_be_a_wrapper = path_literal
         .as_deref()
-        .is_some_and(|literal| !literal.contains("://"));
+        .is_some_and(|literal| !literal.contains("://") && !literal.to_ascii_lowercase().starts_with("data:"));
     if path_literal.is_none() {
         publish_dynamic_phar_function_pointers(ctx);
     }
@@ -114,97 +136,6 @@ fn emit_file_get_contents_bytes(
         },
     );
     Ok(())
-}
-
-/// Returns whether a literal path provably uses the injected `zip://` user-space wrapper.
-///
-/// The wrapper reads the shared context slot, so it is the one literal scheme for which
-/// `file_get_contents()` accepts a non-null `$context`. Scheme matching is case-insensitive,
-/// as php-src lowercases wrapper protocols before lookup.
-fn path_is_user_wrapper(path: &str) -> bool {
-    path.to_ascii_lowercase().starts_with("zip://")
-}
-
-/// Returns the statically-known prefix of a concatenated path.
-///
-/// `file_get_contents('zip://' . $file . '#entry', false, $context)` is provably a
-/// `zip://` read even though the whole path is not constant: the left spine of the
-/// `StrConcat` graph starts at a literal. An unknown value stops the proof, so a
-/// dynamic `$url` still reaches the reader without a context.
-fn static_string_prefix(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
-    if let Some(literal) = optional_const_string_operand(ctx, value)? {
-        return Ok(Some(literal));
-    }
-    let Some(value_ref) = ctx.function.value(value) else {
-        return Ok(None);
-    };
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Ok(None);
-    };
-    let Some(inst_ref) = ctx.function.instruction(inst) else {
-        return Ok(None);
-    };
-    // The call operand is normally an `acquire` of the concatenated value; follow it
-    // (and any further copies) back to the value that actually owns the literal prefix.
-    if inst_ref.op == Op::Acquire {
-        let Some(source) = inst_ref.operands.first().copied() else {
-            return Ok(None);
-        };
-        return static_string_prefix(ctx, source);
-    }
-    if inst_ref.op != Op::StrConcat {
-        return Ok(None);
-    }
-    let Some(left) = inst_ref.operands.first().copied() else {
-        return Ok(None);
-    };
-    static_string_prefix(ctx, left)
-}
-
-/// Rejects a non-null `$context` argument for a built-in reader that cannot honor it.
-///
-/// An omitted argument, a literal `null`, and the registry's `null` default all materialize a
-/// statically null operand and are accepted. User-space wrapper reads are handled by the
-/// path check above and reach `__rt_file_get_contents_wrapper`.
-fn require_absent_stream_context(
-    ctx: &FunctionContext<'_>,
-    inst: &Instruction,
-    index: usize,
-    name: &str,
-) -> Result<()> {
-    let Some(context) = inst.operands.get(index).copied() else {
-        return Ok(());
-    };
-    if operand_is_statically_null(ctx, context)? {
-        return Ok(());
-    }
-    Err(CodegenIrError::unsupported(format!(
-        "{}() $context argument: elephc cannot honor a stream context on this read, pass null",
-        name
-    )))
-}
-
-/// Reports whether an operand is the PHP `null` value at compile time.
-///
-/// Covers both spellings the argument planner produces: a `ConstNull` instruction for a literal
-/// `null` argument or a filled-in `null` default, and a `Void`-typed value for an operand the
-/// planner materialized without a concrete constant.
-fn operand_is_statically_null(ctx: &FunctionContext<'_>, value: ValueId) -> Result<bool> {
-    if matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Void) {
-        return Ok(true);
-    }
-    let value_ref = ctx
-        .function
-        .value(value)
-        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Ok(false);
-    };
-    let inst_ref = ctx
-        .function
-        .instruction(inst)
-        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
-    Ok(inst_ref.op == Op::ConstNull)
 }
 
 /// The `$offset`/`$length` window a one-shot file read applies to the bytes it produced.
@@ -221,6 +152,32 @@ struct FileReadRange {
 }
 
 impl FileReadRange {
+    /// Passes a stream's range before reading, so a byte cap cannot consume the remaining input.
+    fn emit_stdin_arguments(&self, ctx: &mut FunctionContext<'_>) -> Result<()> {
+        let (ptr, len) = abi::string_result_regs(ctx.emitter);
+        abi::emit_push_reg_pair(ctx.emitter, ptr, len);
+        self.resolve_offset(ctx, "file_get_contents")?;
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        self.resolve_length_present(ctx)?;
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        self.resolve_length(ctx, "file_get_contents")?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("mov x4, x0");                          // pass the resolved byte cap
+                abi::emit_pop_reg(ctx.emitter, "x5");
+                abi::emit_pop_reg(ctx.emitter, "x3");
+                abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov rsi, rax");                        // pass the resolved byte cap
+                abi::emit_pop_reg(ctx.emitter, "rcx");
+                abi::emit_pop_reg(ctx.emitter, "rdi");
+                abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the optional `$offset`/`$length` operands at the given positions.
     fn from_operands(
         ctx: &mut FunctionContext<'_>,
@@ -366,9 +323,29 @@ impl FileReadRange {
     }
 }
 
+/// Returns whether this link carries the PHAR bridge, zlib and bzip2.
+///
+/// Publishing an entry point takes the extern's ADDRESS, so the link fails when the libraries
+/// are absent. The Mixed-callable ladder emits stream builtin wrappers for programs that never
+/// name them, and their libraries come only from `phar_archive` (a named PHAR use) or
+/// `descriptor_invoker` (`link_requirements_for_runtime_features`). Without either, the slots stay
+/// null and the runtime reader fails closed on a `phar://` URL.
+///
+/// Only those ladder wrappers are gated. A stream call the PROGRAM writes carries its own
+/// `elephc_phar` link requirement from the checker, whatever the runtime features say: gating it
+/// too left `fopen("phar://" . $p, ...)` with null slots and every runtime-path PHAR read empty.
+pub(super) fn dynamic_phar_libraries_linked(ctx: &FunctionContext<'_>) -> bool {
+    let features = ctx.module.required_runtime_features;
+    let in_callable_wrapper = ctx.function.name.contains("_callable_builtin_");
+    !in_callable_wrapper || features.phar_archive || features.descriptor_invoker
+}
+
 /// Publishes bridge/decompressor entry points into runtime slots used by
 /// dynamic `phar://` reads.
 pub(super) fn publish_dynamic_phar_function_pointers(ctx: &mut FunctionContext<'_>) {
+    if !dynamic_phar_libraries_linked(ctx) {
+        return;
+    }
     const ENTRIES: &[(&str, &str)] = &[
         ("elephc_phar_extract_url", "_elephc_phar_extract_url_fn"),
         ("inflateInit2_", "_phar_zlib_inflate_init2_fn"),
@@ -435,6 +412,9 @@ pub(super) fn publish_phar_write_function_pointer(ctx: &mut FunctionContext<'_>)
 
 /// Publishes the native PHAR writer bridge used by runtime-built phar:// URLs.
 pub(super) fn publish_dynamic_phar_write_function_pointer(ctx: &mut FunctionContext<'_>) {
+    if !dynamic_phar_libraries_linked(ctx) {
+        return;
+    }
     const ENTRIES: &[(&str, &str)] = &[
         ("elephc_phar_put_url", "_elephc_phar_put_url_fn"),
         (
@@ -618,7 +598,7 @@ pub(crate) fn lower_hash_file(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 
 /// Lowers `readfile(path)` and boxes the runtime byte-count-or-false result.
 pub(crate) fn lower_readfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "readfile", 1)?;
+    super::super::ensure_arg_count_between(inst, "readfile", 1, 3)?; // $use_include_path is a no-op, $context is applied by the call lowering
     let path = expect_operand(inst, 0)?;
     load_string_to_result(ctx, path, "readfile")?;
     emit_readfile_wrapper_dispatch(ctx);

@@ -162,7 +162,7 @@ pub(in crate::ir_lower::expr) fn reindex_lowered_splice_receiver(
     crate::ir_lower::ownership::release_if_owned(ctx, fresh, Some(receiver.span));
     crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(receiver.span));
     if let Some(slot) = ctx.local_slots.get(name).copied() {
-        ctx.release_stored_local_value_before_overwrite(name, slot, Some(receiver.span));
+        ctx.release_stored_local_value_before_overwrite(name, slot, &ctx.builder.local_php_type(slot), Some(receiver.span));
     }
     ctx.store_retyped_container_local(name, values, packed.clone(), Some(receiver.span));
     retype_recorded_aliases(ctx, name, &packed);
@@ -201,7 +201,7 @@ pub(super) fn reindex_usort_receiver_after_arguments(
     crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
     if recorded {
         if let Some(slot) = ctx.local_slots.get(&name).copied() {
-            ctx.release_stored_local_value_before_overwrite(&name, slot, Some(span));
+            ctx.release_stored_local_value_before_overwrite(&name, slot, &ctx.builder.local_php_type(slot), Some(span));
         }
         ctx.store_retyped_container_local(&name, values, packed.clone(), Some(span));
         retype_recorded_aliases(ctx, &name, &packed);
@@ -224,8 +224,7 @@ pub(super) fn reindex_usort_receiver_after_arguments(
 /// `$slice($a, 1)` is filed in `first_class_builtin_call_types` under the same span.
 pub(super) fn checked_call_result(ctx: &LoweringContext<'_, '_>) -> Option<PhpType> {
     let span = ctx.call_site_span?;
-    ctx.builtin_call_types
-        .get(&span)
+    ctx.builtin_call_type_at(span)
         .or_else(|| ctx.first_class_builtin_call_types.get(&span))
         .cloned()
 }
@@ -643,7 +642,11 @@ pub(super) fn lower_promoted_spread_key_sort(
         ),
         None => spread_element_expr_for_ir(&spread_expr, 0, None, false, span),
     };
-    let flag = lower_arg_with_signature(ctx, sig, 1, &flag_expr);
+    // The flag is read as the value it is: binding it through the `int` parameter first would
+    // cast a non-numeric string silently, and php throws the `TypeError` that
+    // `coerce_unpacked_sort_flag` raises for it.
+    let flag = lower_expr(ctx, &flag_expr);
+    let flag = root_evaluated_call_argument(ctx, flag, span).value;
     let flag = coerce_unpacked_sort_flag(ctx, canonical, flag, span);
     let receiver_value = if is_indexed_array_ref_arg(ctx, canonical, sig, 0, receiver) {
         lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver)
@@ -690,6 +693,7 @@ pub(super) fn coerce_unpacked_sort_flag(
                 also_release: Vec::new(),
                 diagnostic_span: span,
                 complete: false,
+                framed: None,
             },
         ) {
             return converted.value;
@@ -842,7 +846,7 @@ pub(super) fn lower_indexed_array_ref_arg_to_hash(
         return None;
     };
     let assoc_ty = PhpType::AssocArray {
-        key: Box::new(PhpType::Int),
+        key: Box::new(promoted_hash_key_type(&elem_ty)),
         value: elem_ty,
     };
     let array = ctx.load_local(name, Some(arg.span));

@@ -9,7 +9,7 @@
 //!   PHP source syntax still exercise their explicit lowering branches.
 //! - Success means lowering returned a validated module and printable EIR.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::codegen::platform::Target;
 use crate::ir::print_module;
@@ -68,10 +68,10 @@ fn name(value: &str) -> Name {
 
 /// Constructs a minimal checker result with function/class/extern metadata used by tests.
 fn dummy_check_result() -> CheckResult {
-    let mut functions = HashMap::new();
+    let mut functions = HashMap::default();
     functions.insert(
         "f".to_string(),
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: vec![("x".to_string(), PhpType::Int)],
             param_type_exprs: vec![None],
             param_attributes: Vec::new(),
@@ -87,10 +87,10 @@ fn dummy_check_result() -> CheckResult {
         },
     );
 
-    let mut classes = HashMap::new();
+    let mut classes = crate::fast_hash::FastMap::default();
     classes.insert("C".to_string(), class_info("C"));
 
-    let mut extern_functions = HashMap::new();
+    let mut extern_functions = HashMap::default();
     extern_functions.insert(
         "ef".to_string(),
         ExternFunctionSig {
@@ -103,7 +103,7 @@ fn dummy_check_result() -> CheckResult {
         },
     );
 
-    let mut extern_classes = HashMap::new();
+    let mut extern_classes = HashMap::default();
     extern_classes.insert(
         "EC".to_string(),
         ExternClassInfo {
@@ -113,68 +113,88 @@ fn dummy_check_result() -> CheckResult {
         },
     );
 
-    let mut enums = HashMap::new();
+    let mut enums = HashMap::default();
     enums.insert("E".to_string(), EnumInfo { backing_type: None, cases: Vec::new() });
 
-    let mut packed_classes = HashMap::new();
+    let mut packed_classes = HashMap::default();
     packed_classes.insert(
         "P".to_string(),
         PackedClassInfo { fields: Vec::new(), total_size: 0, align: 1 },
     );
 
     CheckResult {
-        trait_collision_defaults: HashMap::new(),
+        tolerated_runtime_faults: Vec::new(),
+        trait_collision_defaults: HashMap::default(),
         class_binding: Default::default(),
         requested_instantiations: Vec::new(),
         requested_promotable_clones: Vec::new(),
         requested_class_instantiations: Vec::new(),
         requested_method_instantiations: Vec::new(),
-        generic_method_sites: std::collections::HashMap::new(),
+        generic_method_sites: crate::fast_hash::FastMap::default(),
         generic_new_sites: Default::default(),
         program_contains_eval: false,
         native_defined_constants: Default::default(),
-        generic_call_sites: HashMap::new(),
-        global_env: HashMap::new(),
+        generic_call_sites: HashMap::default(),
+        doc_return_sites: HashMap::default(),
+        doc_inline_sites: HashMap::default(),
+        global_env: Default::default(),
         functions,
-        function_attribute_names: HashMap::new(),
-        function_attribute_args: HashMap::new(),
-        callable_param_sigs: HashMap::new(),
+        function_attribute_names: HashMap::default(),
+        function_attribute_args: HashMap::default(),
+        callable_param_sigs: HashMap::default(),
         declared_callable_names: Default::default(),
         return_alias_summaries: Default::default(),
-        callable_return_sigs: HashMap::new(),
-        callable_array_return_sigs: HashMap::new(),
-        closure_param_hints: HashMap::new(),
-        interfaces: HashMap::new(),
+        callable_return_sigs: HashMap::default(),
+        callable_array_return_sigs: HashMap::default(),
+        closure_param_hints: HashMap::default(),
+        interfaces: HashMap::default(),
         classes,
         enums,
         packed_classes,
         extern_functions,
         extern_classes,
-        extern_globals: HashMap::new(),
+        extern_globals: HashMap::default(),
         required_libraries: Vec::new(),
         runtime_bridge_libraries: Vec::new(),
         callable_builtin_libraries: Vec::new(),
         warnings: Vec::new(),
-        throw_access_sites: HashMap::new(),
-        builtin_call_types: HashMap::new(),
+        throw_access_sites: HashMap::default(),
+        builtin_call_types: HashMap::default(),
         closure_generator_spans: Default::default(),
-        array_push_property_plans: HashMap::new(),
-        member_receiver_types: HashMap::new(),
-        array_append_element_types: HashMap::new(),
-        element_value_views: HashMap::new(),
-        local_value_read_types: HashMap::new(),
-        boxed_reference_promotion_sites: HashMap::new(),
+        array_push_property_plans: HashMap::default(),
+        member_receiver_types: HashMap::default(),
+        flow_typed_property_accesses: HashMap::default(),
+        array_append_element_types: HashMap::default(),
+        element_value_views: Default::default(),
+        local_value_read_types: Default::default(),
+        boxed_reference_promotion_sites: HashMap::default(),
         buffer_read_sites: Default::default(),
+        binding_type_error_sites: Default::default(),
         scalar_guard_arg_sites: Default::default(),
         branch_boxed_store_sites: Default::default(),
-        first_class_builtin_call_types: HashMap::new(),
-        loop_storage_types: HashMap::new(),
+        first_class_builtin_call_types: HashMap::default(),
+        loop_storage_types: HashMap::default(),
         string_incdec_locals: Default::default(),
         typed_scalar_store_sites: Default::default(),
+        pointer_word_locals: Default::default(),
+        by_ref_local_storage_types: HashMap::default(),
+        ref_param_escaping_callees: Default::default(),
+        property_bound_promotion_sites: Default::default(),
+        by_ref_call_result_sites: Default::default(),
+        bcmath_operator_sites: Default::default(),
+        stdclass_by_ref_walk_sites: Default::default(),
+        iterator_by_ref_foreach_sites: Default::default(),
+        runtime_define_names: Default::default(),
+        runtime_define_types: Default::default(),
+        runtime_define_values: Default::default(),
+        undefined_constant_reads: Default::default(),
+        dynamic_ref_local_types: HashMap::default(),
         local_bind_kill_sites: Default::default(),
         local_ref_detach_sites: Default::default(),
         local_retype_sites: Default::default(),
         mixed_storage_store_sites: Default::default(),
+        user_filters_reachable: true,
+        user_filter_registered: None,
         sparse_key_write_sites: Default::default(),
         array_layout_change_sites: Default::default(),
         promotable_arrays: Default::default(),
@@ -183,7 +203,7 @@ fn dummy_check_result() -> CheckResult {
 
 /// Constructs minimal class metadata with one instance and one static method.
 fn class_info(_class_name: &str) -> ClassInfo {
-    let method_sig = FunctionSig {
+    let method_sig = FunctionSig { decl_line: 0,
         params: Vec::new(),
         param_type_exprs: Vec::new(),
         param_attributes: Vec::new(),
@@ -197,13 +217,15 @@ fn class_info(_class_name: &str) -> ClassInfo {
         deprecation: None,
         is_generator: false,
     };
-    let mut methods = HashMap::new();
+    let mut methods = crate::fast_hash::FastMap::default();
     methods.insert("m".to_string(), method_sig.clone());
-    let mut static_methods = HashMap::new();
+    let mut static_methods = crate::fast_hash::FastMap::default();
     static_methods.insert("sm".to_string(), method_sig);
     ClassInfo {
         class_id: 1,
         declaration_span: crate::span::Span::dummy(),
+        doc_comment: None,
+        written_name: None,
         is_internal: false,
         parent: None,
         is_abstract: false,
@@ -213,47 +235,59 @@ fn class_info(_class_name: &str) -> ClassInfo {
         eval_property_storage: false,
         clone_override_property_storage: false,
         scope_dynamic_property_storage: false,
-        constants: HashMap::new(),
+        constants: HashMap::default(),
         constant_order: Vec::new(),
-        constant_deprecations: HashMap::new(),
+        constant_deprecations: HashMap::default(),
         property_initialization_order: Vec::new(),
         trait_collision_defaults: Vec::new(),
-        constant_types: HashMap::new(),
+        constant_types: HashMap::default(),
         constant_visibilities: Default::default(),
         final_constants: Default::default(),
         attribute_names: Vec::new(),
         attribute_args: Vec::new(),
-        method_attribute_names: HashMap::new(),
-        method_attribute_args: HashMap::new(),
-        property_attribute_names: HashMap::new(),
-        property_attribute_args: HashMap::new(),
-        constant_attribute_names: HashMap::new(),
-        constant_attribute_args: HashMap::new(),
+        method_attribute_names: HashMap::default(),
+        method_attribute_args: HashMap::default(),
+        property_attribute_names: HashMap::default(),
+        property_attribute_args: HashMap::default(),
+        constant_attribute_names: HashMap::default(),
+        constant_attribute_args: HashMap::default(),
         used_traits: Vec::new(),
         trait_aliases: Vec::new(),
         properties: Vec::new(),
-        property_offsets: HashMap::new(),
-        property_declaring_classes: HashMap::new(),
+        property_offsets: HashMap::default(),
+        property_declaring_classes: HashMap::default(),
         defaults: Vec::new(),
         deferred_property_default_error: None,
-        property_visibilities: HashMap::new(),
-        property_set_visibilities: HashMap::new(),
+        property_visibilities: HashMap::default(),
+        property_set_visibilities: HashMap::default(),
         declared_properties: Default::default(),
         property_declared_slots: Vec::new(),
         final_properties: Default::default(),
         readonly_properties: Default::default(),
+        lazily_unset_properties: Default::default(),
+        backed_hooked_properties: Default::default(),
         reference_properties: Default::default(),
         owned_reference_properties: Default::default(),
         owned_reference_property_slots: Default::default(),
         promoted_properties: Default::default(),
         property_reference_slots: Vec::new(),
+        property_slot_declaring_classes: Vec::new(),
+        property_owned_reference_slots: Vec::new(),
         abstract_properties: Default::default(),
-        abstract_property_hooks: HashMap::new(),
-        property_hooks: HashMap::new(),
-        static_properties: Vec::new(),
+        abstract_property_hooks: HashMap::default(),
+        reflection_properties: Vec::new(),
+        reflection_methods: Vec::new(),
+        property_hooks: HashMap::default(),
+        // `sp` backs the static-property statements below. The checker only lets an element
+        // reference (`C::$sp[0] = &C::$sp[1]`) reach lowering for an array static property, so
+        // the fixture declares one instead of leaving it to the untyped `Mixed` fallback.
+        static_properties: vec![(
+            "sp".to_string(),
+            PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) },
+        )],
         static_defaults: Vec::new(),
-        static_property_declaring_classes: HashMap::new(),
-        static_property_visibilities: HashMap::new(),
+        static_property_declaring_classes: HashMap::default(),
+        static_property_visibilities: HashMap::default(),
         declared_static_properties: Default::default(),
         final_static_properties: Default::default(),
         method_decls: Vec::new(),
@@ -261,23 +295,23 @@ fn class_info(_class_name: &str) -> ClassInfo {
         static_methods,
         late_static_method_returns: Default::default(),
         late_static_static_method_returns: Default::default(),
-        callable_method_return_sigs: HashMap::new(),
-        callable_array_method_return_sigs: HashMap::new(),
-        method_visibilities: HashMap::new(),
+        callable_method_return_sigs: HashMap::default(),
+        callable_array_method_return_sigs: HashMap::default(),
+        method_visibilities: crate::fast_hash::FastMap::default(),
         final_methods: Default::default(),
-        method_declaring_classes: HashMap::new(),
-        method_impl_classes: HashMap::new(),
+        method_declaring_classes: crate::fast_hash::FastMap::default(),
+        method_impl_classes: crate::fast_hash::FastMap::default(),
         abstract_methods: Default::default(),
         vtable_methods: Vec::new(),
-        vtable_slots: HashMap::new(),
-        narrowed_vtable_slots: HashMap::new(),
-        static_method_visibilities: HashMap::new(),
+        vtable_slots: HashMap::default(),
+        narrowed_vtable_slots: HashMap::default(),
+        static_method_visibilities: crate::fast_hash::FastMap::default(),
         final_static_methods: Default::default(),
-        static_method_declaring_classes: HashMap::new(),
-        static_method_impl_classes: HashMap::new(),
+        static_method_declaring_classes: crate::fast_hash::FastMap::default(),
+        static_method_impl_classes: crate::fast_hash::FastMap::default(),
         abstract_static_methods: Default::default(),
         static_vtable_methods: Vec::new(),
-        static_vtable_slots: HashMap::new(),
+        static_vtable_slots: HashMap::default(),
         declared_interfaces: Vec::new(),
         interfaces: Vec::new(),
         constructor_param_to_prop: Vec::new(),
@@ -288,8 +322,17 @@ fn class_info(_class_name: &str) -> ClassInfo {
 fn lower_program(program: Program) -> String {
     let target = Target::detect_host();
     let check_result = dummy_check_result();
-    let module = crate::ir_lower::lower_program(&program, &check_result, target, false)
+    let catalog = crate::ir::SourceCatalog::from_units(["inc", "/included.php"].map(|path| {
+        crate::resolver::SourceUnit {
+            canonical_path: path.into(), mode: crate::source::SourceMode::Php,
+            source: "<?php echo 'guard';".into(),
+        }
+    })).unwrap();
+    let mut module = crate::ir_lower::lower_program_with_source_catalog(
+        &program, &check_result, target, std::path::Path::new("synthetic.php"), false, catalog,
+    )
         .expect("synthetic AST should lower to valid EIR");
+    super::drop_internal_comparators(&mut module);
     let text = print_module(&module);
     assert!(text.contains("function {main}"), "expected main function in {text}");
     text
@@ -409,6 +452,7 @@ fn lowers_every_expr_variant_smoke() {
         expr(ExprKind::ClassConstant { receiver: StaticReceiver::Parent }),
         expr(ExprKind::ObjectClassName { object: Box::new(object.clone()) }),
         expr(ExprKind::ScopedConstantAccess { receiver: StaticReceiver::Named(name("C")), name: "K".to_string() }),
+        expr(ExprKind::DynamicScopedConstantAccess { receiver: Box::new(object.clone()), name: "K".to_string() }),
         expr(ExprKind::NewScopedObject { receiver: StaticReceiver::Named(name("C")), args: Vec::new() }),
         expr(ExprKind::MagicConstant(MagicConstant::File)),
         expr(ExprKind::Yield { key: Some(Box::new(int(1))), value: Some(Box::new(str_lit("v"))) }),
@@ -421,6 +465,35 @@ fn lowers_every_expr_variant_smoke() {
         .collect();
     let text = lower_program(program);
     assert!(text.contains("function {main}"), "unexpected empty EIR: {text}");
+}
+
+/// Verifies canonical-path include markers lower to valid native guard instructions.
+#[test]
+fn lowers_include_source_path_markers() {
+    let text = lower_program(vec![
+        stmt(StmtKind::IncludeOnceMark { source_path: "/included.php".into() }),
+        stmt(StmtKind::IncludeOnceGuard {
+            source_path: "/included.php".into(),
+            required: true,
+            body: vec![stmt(StmtKind::Echo(str_lit("guard")))],
+        }),
+    ]);
+    assert!(text.contains("include_once_mark"), "{text}");
+    assert!(text.contains("include_once_guard"), "{text}");
+    assert!(text.contains("source[0]"), "{text}");
+}
+
+#[test]
+fn include_source_without_catalog_is_a_lowering_error() {
+    let path = std::path::PathBuf::from("/not-catalogued.php");
+    let program = vec![stmt(StmtKind::IncludeOnceMark { source_path: path.clone() })];
+    let result = crate::ir_lower::lower_program(&program, &dummy_check_result(), Target::detect_host(), false);
+    // Validation failures name their function since b02a22fe30 (main): the marker sits in
+    // `main`, so the error arrives as `ValidationInFunction` around the same `UnresolvedSource`.
+    assert!(matches!(result, Err(crate::ir_lower::LoweringError::Validation(
+        crate::ir::ValidationError::UnresolvedSource(found))
+        | crate::ir_lower::LoweringError::ValidationInFunction {
+            error: crate::ir::ValidationError::UnresolvedSource(found), .. }) if found == path));
 }
 
 /// Verifies statement variants lower without panicking and produce valid EIR.
@@ -501,8 +574,8 @@ fn lowers_every_stmt_variant_smoke() {
             default: Some(vec![stmt(StmtKind::Echo(str_lit("default")))]),
         }),
         stmt(StmtKind::Include { path: str_lit("file.php"), once: false, required: false }),
-        stmt(StmtKind::IncludeOnceMark { label: "inc".to_string() }),
-        stmt(StmtKind::IncludeOnceGuard { label: "inc".to_string(), body: vec![stmt(StmtKind::Echo(str_lit("guard")))] }),
+        stmt(StmtKind::IncludeOnceMark { source_path: "inc".into() }),
+        stmt(StmtKind::IncludeOnceGuard { source_path: "inc".into(), required: true, body: vec![stmt(StmtKind::Echo(str_lit("guard")))] }),
         stmt(StmtKind::Throw(object.clone())),
         stmt(StmtKind::Synthetic(vec![stmt(StmtKind::Echo(str_lit("synthetic")))])),
         stmt(StmtKind::Try {
@@ -538,6 +611,7 @@ fn lowers_every_stmt_variant_smoke() {
         stmt(StmtKind::ClassDecl {
             generics: None,
             name: "C".to_string(),
+            doc_comment: None,
             extends: None,
             implements: Vec::new(),
             is_abstract: false,
@@ -553,9 +627,12 @@ fn lowers_every_stmt_variant_smoke() {
         stmt(StmtKind::InterfaceDecl { generics: None, name: "I".to_string(), extends: Vec::new(), properties: Vec::new(), methods: Vec::new(), constants: Vec::new() }),
         stmt(StmtKind::TraitDecl { name: "T".to_string(), generics: None, trait_uses: Vec::new(), properties: Vec::new(), methods: vec![method], constants: vec![class_const] }),
         stmt(StmtKind::PropertyAssign { object: Box::new(object.clone()), property: "p".to_string(), value: int(1) }),
+        stmt(StmtKind::PropertyRefAssign { object: Box::new(object.clone()), property: "p".to_string(), source: Expr::new(ExprKind::PropertyAccess { object: Box::new(object.clone()), property: "p".to_string() }, sp()) }),
         stmt(StmtKind::StaticPropertyAssign { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string(), value: int(1) }),
         stmt(StmtKind::StaticPropertyArrayPush { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string(), value: int(1) }),
         stmt(StmtKind::StaticPropertyArrayAssign { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string(), index: int(0), value: int(1) }),
+        stmt(StmtKind::StaticPropertyElementRefAssign { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string(), index: int(0), source: Expr::new(ExprKind::ArrayAccess { array: Box::new(Expr::new(ExprKind::StaticPropertyAccess { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string() }, sp())), index: Box::new(int(1)) }, sp()) }),
+        stmt(StmtKind::DynamicStaticPropertyWrite { receiver: StaticReceiver::Named(name("C")), property: Box::new(str_lit("sp")), index: None, append: false, value: int(1) }),
         stmt(StmtKind::PropertyArrayPush { object: Box::new(object.clone()), property: "p".to_string(), value: int(1) }),
         stmt(StmtKind::PropertyArrayAssign { object: Box::new(object), property: "p".to_string(), index: int(0), value: int(1) }),
         stmt(StmtKind::ExternFunctionDecl { name: "ef".to_string(), params: vec![ExternParam { name: "x".to_string(), c_type: CType::Int }], return_type: CType::Int, library: Some("c".to_string()) }),

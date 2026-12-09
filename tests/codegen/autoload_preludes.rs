@@ -45,9 +45,24 @@ fn write_composer_class(dir: &Path, file: &str, source: &str) {
 
 /// Compiles `main.php` with the production CLI and no prelude force flag.
 fn compile_autoload_project(dir: &Path, bridges: &[&str]) -> std::process::Output {
+    compile_autoload_project_with_ini(dir, bridges, Some("display_errors=stderr"))
+}
+
+/// Compiles the project with an optional `--ini` override; `None` keeps php CLI's shipped
+/// defaults (`ini_get('display_errors')` is `"1"`).
+fn compile_autoload_project_with_ini(
+    dir: &Path,
+    bridges: &[&str],
+    ini: Option<&str>,
+) -> std::process::Output {
     ensure_cli_bridge_staticlibs(bridges);
     let mut command = elephc_cli_command(dir);
     configure_prebuilt_cli_bridges(&mut command);
+    // Runtime diagnostics (a deprecated `lcg_value()`) stay on stderr, like the in-process
+    // harness, so the stdout assertions compare program output only.
+    if let Some(ini) = ini {
+        command.args(["--ini", ini]);
+    }
     command
         .args(["--target", target().as_str(), "main.php"])
         .output()
@@ -389,7 +404,7 @@ final class Settings {
 "#,
     );
     fs::write(dir.join("main.php"), "<?php\nApp\\Settings::report();\n").unwrap();
-    let compiled = compile_autoload_project(dir, &[]);
+    let compiled = compile_autoload_project_with_ini(dir, &[], None);
     assert!(
         compiled.status.success(),
         "autoloaded INI compilation failed: {}",
@@ -445,4 +460,151 @@ echo (new App\Runner())->run(), "\n";
     let output = run_binary_with_args(&dir.join("main"), dir, &[]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "hi\n0\n");
+}
+
+/// `parse_str()` named only by a Composer-autoloaded class, bare in a namespace and rooted, in a
+/// class that also owns a private method, gets its prelude. Before the late gate the call lowered
+/// to `Error: Call to undefined function parse_str()` (Symfony's `EnvVarProcessor`). Expected
+/// output is `php -n`'s for the same classes.
+#[test]
+fn test_autoload_parse_str_prelude() {
+    let project = AutoloadPreludeProject(make_cli_test_dir("elephc_autoload_parse_str"));
+    let dir = &project.0;
+    write_composer_class(
+        dir,
+        "Env.php",
+        r#"<?php
+namespace App;
+class Env {
+    private function hidden(): string { return 'h'; }
+    public function query(string $query): array {
+        parse_str($query, $result);
+        return $result;
+    }
+    public static function rooted(string $query): array {
+        \parse_str($query, $result);
+        return $result;
+    }
+    public function both(string $query): string {
+        return $this->hidden() . json_encode($this->query($query)) . json_encode(self::rooted($query));
+    }
+}
+"#,
+    );
+    fs::write(
+        dir.join("main.php"),
+        r#"<?php
+$env = new App\Env();
+echo json_encode($env->query('a=1&b[]=2&b[]=3')), "\n";
+echo json_encode(App\Env::rooted('x[y]=z')), "\n";
+echo $env->both('k=v'), "\n";
+"#,
+    )
+    .unwrap();
+    let compiled = compile_autoload_project(dir, &[]);
+    assert!(
+        compiled.status.success(),
+        "autoloaded parse_str compilation failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let output = run_binary_with_args(&dir.join("main"), dir, &[]);
+    assert!(
+        output.status.success(),
+        "autoloaded parse_str execution failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "{\"a\":\"1\",\"b\":[\"2\",\"3\"]}\n{\"x\":{\"y\":\"z\"}}\nh{\"k\":\"v\"}{\"k\":\"v\"}\n",
+    );
+}
+
+/// Compiles and runs a one-class Composer project whose entry file names none of the surface the
+/// class uses, and returns its stdout. Each caller pins `php -n`'s output for the same classes.
+fn run_autoloaded_surface(tag: &str, class_body: &str, main_body: &str) -> String {
+    let project = AutoloadPreludeProject(make_cli_test_dir(tag));
+    let dir = &project.0;
+    write_composer_class(
+        dir,
+        "Surface.php",
+        &format!("<?php\nnamespace App;\nclass Surface {{\n{class_body}\n}}\n"),
+    );
+    fs::write(dir.join("main.php"), format!("<?php\n{main_body}\n")).unwrap();
+    let compiled = compile_autoload_project(dir, &[]);
+    assert!(
+        compiled.status.success(),
+        "autoloaded {tag} compilation failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let output = run_binary_with_args(&dir.join("main"), dir, &[]);
+    assert!(
+        output.status.success(),
+        "autoloaded {tag} execution failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// `filter_var()` named only by an autoloaded class gets the filter prelude. Before the probe
+/// group the call lowered to `Error: Call to undefined function filter_var()`.
+#[test]
+fn test_autoload_filter_prelude() {
+    let out = run_autoloaded_surface(
+        "elephc_autoload_filter",
+        "public static function check(string $v): string {\n\
+         return var_export(filter_var($v, FILTER_VALIDATE_INT), true) . '|' . \
+         var_export(\\filter_var('x', FILTER_VALIDATE_INT), true);\n}",
+        "echo App\\Surface::check('12'), \"\\n\";",
+    );
+    assert_eq!(out, "12|false\n");
+}
+
+/// `pack()` named only by an autoloaded class gets the pack prelude. Before the probe group the
+/// call lowered to `Error: Call to undefined function pack()`.
+#[test]
+fn test_autoload_pack_prelude() {
+    let out = run_autoloaded_surface(
+        "elephc_autoload_pack",
+        "public static function hex(): string {\n\
+         return bin2hex(pack('nvc', 1, 2, 3)) . '|' . bin2hex(\\pack('N', 258));\n}",
+        "echo App\\Surface::hex(), \"\\n\";",
+    );
+    assert_eq!(out, "0001020003|00000102\n");
+}
+
+/// `session_status()` named only by an autoloaded class gets the CLI session surface. Before the
+/// probe group the call lowered to `Error: Call to undefined function session_status()`.
+#[test]
+fn test_autoload_session_surface() {
+    let out = run_autoloaded_surface(
+        "elephc_autoload_session",
+        "public static function status(): int {\nreturn session_status();\n}",
+        "echo App\\Surface::status(), \"\\n\";",
+    );
+    assert_eq!(out, "1\n");
+}
+
+/// A class the entry names only through `class_exists()` probes is compiled so a probe can answer,
+/// but `class_exists($n, false)` must still report it NOT loaded until a loading probe runs.
+/// `symfony/runtime` reads exactly that for `MissingDotenv`: answering true skipped
+/// `Dotenv::bootEnv()`, so no `.env` was loaded. Compiled through the production CLI (the
+/// in-process harness never reached the activation-cell path that answered `true`); php -n
+/// prints `ftt`.
+#[test]
+fn test_probe_only_class_is_unloaded_until_a_loading_probe_through_the_cli() {
+    let project = AutoloadPreludeProject(make_cli_test_dir("elephc_autoload_probe_only"));
+    let dir = &project.0;
+    write_composer_class(dir, "Fallback.php", "<?php\nnamespace App;\nclass Fallback {}\n");
+    fs::write(
+        dir.join("main.php"),
+        "<?php\n\
+         echo class_exists(\\App\\Fallback::class, false) ? 't' : 'f';\n\
+         echo class_exists(\\App\\Fallback::class) ? 't' : 'f';\n\
+         echo class_exists(\\App\\Fallback::class, false) ? 't' : 'f', \"\\n\";\n",
+    )
+    .unwrap();
+    let compiled = compile_autoload_project(dir, &[]);
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let output = run_binary_with_args(&dir.join("main"), dir, &[]);
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "ftt\n");
 }

@@ -90,7 +90,7 @@ impl Checker {
                     }
                 }
                 if let Some(sig) = self.extern_functions.get(function_name) {
-                    return Ok(FunctionSig {
+                    return Ok(FunctionSig { decl_line: 0,
                         params: sig.params.clone(),
                         param_type_exprs: vec![None; sig.params.len()],
                         param_attributes: Vec::new(),
@@ -136,6 +136,18 @@ impl Checker {
                 ))
             }
             CallableTarget::StaticMethod { receiver, method } => {
+                // A class a closed world never has: the callable's creation raises php's
+                // `Class "X" not found` (see `lower_first_class_callable`), so nothing can be
+                // known, or needs to be, about the signature.
+                if let StaticReceiver::Named(class_name) = receiver {
+                    if crate::closed_world::class_is_absent(class_name.as_str(), |name| {
+                        self.classes.contains_key(name)
+                            || self.interfaces.contains_key(name)
+                            || self.enums.contains_key(name)
+                    }) {
+                        return Ok(dynamic_first_class_callable_sig());
+                    }
+                }
 
                 let method_key = crate::names::php_symbol_key(method);
 
@@ -250,9 +262,49 @@ impl Checker {
             }
             CallableTarget::Method { object, method } => {
                 let method_key = crate::names::php_symbol_key(method);
+                if method == "__invoke" {
+                    if let ExprKind::Variable(_) = &object.kind {
+                        if let Some(signature) = self.resolve_expr_callable_sig(object, env)? {
+                            return Ok(signature);
+                        }
+                    }
+                }
                 let object_ty = self.infer_type(object, env)?;
                 match object_ty {
+                    PhpType::Callable if method == "__invoke" => {
+                        Ok(dynamic_first_class_callable_sig())
+                    }
+                    // The generic `object` names no class either (`$o->me()->m(...)` over an
+                    // untyped `return $this`): it was looked up as the class "" and refused.
+                    PhpType::Object(class_name) if class_name.is_empty() => {
+                        Ok(dynamic_first_class_callable_sig())
+                    }
+                    // A receiver typed by a class nothing declares (a package or an extension the
+                    // build does not have: `$this->conn->executeStatement(...)` on a
+                    // `Doctrine\DBAL\Connection` property, `$this->getConnection()->exec(...)` on
+                    // `\PDO`) can only hold what php would answer at run time; it names no
+                    // signature, so the callable is resolved when it runs, as for `object`.
+                    PhpType::Object(class_name)
+                        if !self.classes.contains_key(&class_name)
+                            && !self.interfaces.contains_key(&class_name) =>
+                    {
+                        Ok(dynamic_first_class_callable_sig())
+                    }
                     PhpType::Object(class_name) => {
+                        if let Some(interface_info) = self.interfaces.get(&class_name) {
+                            let sig = interface_info.methods.get(&method_key).ok_or_else(|| {
+                                CompileError::new(
+                                    span,
+                                    &format!(
+                                        "Undefined method for first-class callable: {}::{}",
+                                        class_name, method
+                                    ),
+                                )
+                            })?;
+                            let effective_sig =
+                                Self::callable_sig_for_declared_params(sig, &sig.declared_params);
+                            return Ok(Self::callable_wrapper_sig(&effective_sig));
+                        }
                         // See the static-method arm: promote before publishing the wrapper, so
                         // the descriptor and the method frame agree on one collector container.
                         self.promote_descriptor_variadic_container_for_method(
@@ -263,16 +315,55 @@ impl Checker {
                         let class_info = self.classes.get(&class_name).ok_or_else(|| {
                             CompileError::new(span, &format!("Undefined class: {}", class_name))
                         })?;
-                        let sig = class_info.methods.get(&method_key).ok_or_else(|| {
-                            CompileError::new(
-                                span,
-                                &format!(
-                                    "Undefined method for first-class callable: {}::{}",
-                                    class_name, method
-                                ),
-                            )
-                        })?;
-                        if let Some(visibility) = class_info.method_visibilities.get(&method_key) {
+                        let Some(sig) = class_info.methods.get(&method_key) else {
+                            if let Some(sig) = class_info.static_methods.get(&method_key) {
+                                if let Some(visibility) =
+                                    class_info.static_method_visibilities.get(&method_key)
+                                {
+                                    let declaring_class = class_info
+                                        .static_method_declaring_classes
+                                        .get(&method_key)
+                                        .map(String::as_str)
+                                        .unwrap_or(class_name.as_str());
+                                    if !self.can_access_member(declaring_class, visibility) {
+                                        return Err(CompileError::new(
+                                            span,
+                                            &format!(
+                                                "Cannot access {} method: {}::{}",
+                                                Self::visibility_label(visibility),
+                                                class_name,
+                                                method
+                                            ),
+                                        ));
+                                    }
+                                }
+                                let declared_flags = Self::declared_method_param_flags(
+                                    class_info,
+                                    &method_key,
+                                    true,
+                                );
+                                let effective_sig =
+                                    Self::callable_sig_for_declared_params(sig, &declared_flags);
+                                return Ok(Self::callable_wrapper_sig(&effective_sig));
+                            }
+                            if method == "__invoke" {
+                                return Ok(dynamic_first_class_callable_sig());
+                            }
+                            // A subclass method the body asked about first: Laravel's
+                            // `FormRequest` does `method_exists($this, 'validator')` and then
+                            // `$this->validator(...)`, which only an application request declares.
+                            if self.method_exists_capability_guarded(object, &method_key) {
+                                return Ok(dynamic_first_class_callable_sig());
+                            }
+                            // php resolves the method when the callable is CREATED, so a name the class
+                            // does not declare (or `__call` answers) raises there, as the TypeError of
+                            // `Closure::fromCallable([$object, 'absent'])` that the name resolver
+                            // turns into this target. It is not a compile-time fact.
+                            return Ok(dynamic_first_class_callable_sig());
+                        };
+                        if let Some(visibility) =
+                            class_info.method_visibilities.get(&method_key)
+                        {
                             let declaring_class = class_info
                                 .method_declaring_classes
                                 .get(&method_key)
@@ -290,14 +381,33 @@ impl Checker {
                                 ));
                             }
                         }
-                        let declared_flags = Self::declared_method_param_flags(
-                            class_info,
-                            &method_key,
-                            false,
-                        );
+                        let declared_flags =
+                            Self::declared_method_param_flags(class_info, &method_key, false);
                         let effective_sig =
                             Self::callable_sig_for_declared_params(sig, &declared_flags);
                         Ok(Self::callable_wrapper_sig(&effective_sig))
+                    }
+                    // A receiver with no single class names its method the same way an ordinary
+                    // `$mixed->method()` call does — at run time, from the descriptor. `__invoke`
+                    // was already allowed here; every other method name needs the same answer,
+                    // because Symfony's generated container factories take
+                    // `$container->getService(...)` off an UNTYPED `$container` parameter that
+                    // nothing in sight narrows (the container reaches them through
+                    // `$this->{$this->methodMap[$id]}($this)`).
+                    PhpType::Mixed | PhpType::Union(_) => Ok(dynamic_first_class_callable_sig()),
+                    // The receiver variable now holds the callable itself: Carbon's `Units::add()`
+                    // does `$unit = Closure::fromCallable([$unit, 'convertDate']); … $unit(...)`,
+                    // and the target recorded by NAME re-reads `$unit` after the rebinding. The
+                    // value being called is the closure, which the descriptor resolves at run time.
+                    PhpType::Callable => Ok(dynamic_first_class_callable_sig()),
+                    PhpType::Array(element)
+                        if method == "__invoke"
+                            && matches!(
+                                element.codegen_repr(),
+                                PhpType::Mixed | PhpType::Str
+                            ) =>
+                    {
+                        Ok(dynamic_first_class_callable_sig())
                     }
                     _ => Err(CompileError::new(
                         span,
@@ -344,14 +454,33 @@ impl Checker {
                 let defaults = plan.default_argument_mask();
                 let descriptor_projections = plan.descriptor_projection_mask();
                 let normalized_args = plan.normalized_args();
-                self.check_function_call_pre_normalized(
-                    &function_name,
-                    &normalized_args,
-                    &defaults,
-                    &descriptor_projections,
-                    span,
-                    env,
-                )?;
+                // A value handed to a by-reference parameter is not a direct call's error here:
+                // `call_user_func('f', 1)` gives the callee a temporary copy and php only warns
+                // `f(): Argument #1 ($n) must be passed by reference, value given`, which the
+                // by-value descriptor check and the lowering own. The direct-call check below
+                // would refuse it as "must be passed a variable".
+                let value_for_reference = normalized_args.iter().enumerate().any(|(index, arg)| {
+                    base_sig.ref_params.get(index).copied().unwrap_or(false)
+                        && !matches!(
+                            arg.kind,
+                            ExprKind::Variable(_)
+                                | ExprKind::ArrayAccess { .. }
+                                | ExprKind::PropertyAccess { .. }
+                                | ExprKind::StaticPropertyAccess { .. }
+                                | ExprKind::Spread(_)
+                                | ExprKind::NamedArg { .. }
+                        )
+                });
+                if !value_for_reference {
+                    self.check_function_call_pre_normalized(
+                        &function_name,
+                        &normalized_args,
+                        &defaults,
+                        &descriptor_projections,
+                        span,
+                        env,
+                    )?;
+                }
                 self.specialize_untyped_function_params(&function_name, &normalized_args, env)?;
             }
             CallableTarget::StaticMethod { receiver, method } => {
@@ -394,6 +523,23 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<FunctionSig, CompileError> {
         if !self.descriptor_call_has_traversable_spread(args, env)? {
+            // A descriptor call never binds caller storage: a literal or other non-place handed
+            // to a by-reference parameter is a temporary copy and php only warns at run time.
+            // Direct-call specialization would refuse it ("must be passed a variable"), so the
+            // declared signature stands for that call.
+            if matches!(target, CallableTarget::Function(_)) {
+                let sig = self.resolve_first_class_callable_sig(target, span, env)?;
+                for (index, arg) in args.iter().enumerate() {
+                    if matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)) {
+                        continue;
+                    }
+                    if sig.ref_params.get(index).copied().unwrap_or(false)
+                        && !self.is_by_ref_argument_lvalue(arg, env)?
+                    {
+                        return Ok(sig);
+                    }
+                }
+            }
             return self.specialize_first_class_callable_target(target, args, span, env);
         }
         self.resolve_first_class_callable_sig(target, span, env)
@@ -683,6 +829,30 @@ impl Checker {
         Ok(self
             .resolve_first_class_callable_sig(target, span, env)?
             .return_type)
+    }
+}
+
+/// Returns the conservative variadic contract for a runtime-selected callable value.
+fn dynamic_first_class_callable_sig() -> FunctionSig {
+    FunctionSig { decl_line: 0,
+        params: vec![(
+            "args".to_string(),
+            PhpType::Array(Box::new(PhpType::Mixed)),
+        )],
+        param_type_exprs: vec![None],
+        param_attributes: vec![Vec::new()],
+        defaults: vec![Some(Expr::new(
+            ExprKind::ArrayLiteral(Vec::new()),
+            crate::span::Span::dummy(),
+        ))],
+        return_type: PhpType::Mixed,
+        declared_return: false,
+        by_ref_return: false,
+        ref_params: vec![false],
+        declared_params: vec![true],
+        variadic: Some("args".to_string()),
+        deprecation: None,
+        is_generator: false,
     }
 }
 

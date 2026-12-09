@@ -7,14 +7,14 @@
 //! Key details:
 //! - Definite aliases share new facts; path-dependent alias relations stay conservative.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 use crate::parser::ast::{Expr, ExprKind};
 use super::{Classes, DomReceiver};
 
 impl DomReceiver {
     /// Writes through every definite alias and invalidates possibly connected reference names.
     pub(super) fn write_reference_fact(&self, name: &str, classes: Classes) {
-        let group = self.aliases.borrow().get(name).cloned().unwrap_or_else(|| HashSet::from([name.to_string()]));
+        let group = self.aliases.borrow().get(name).cloned().unwrap_or_else(|| HashSet::from_iter([name.to_string()]));
         let uncertain = self.uncertain_aliases.borrow();
         let mut variables = self.variables.borrow_mut();
         let mut callables = self.callables.borrow_mut();
@@ -39,8 +39,8 @@ impl DomReceiver {
         aliases.remove(target);
         for group in aliases.values_mut() { group.remove(target); }
         let mut group = if let ExprKind::Variable(name) = &source.kind {
-            aliases.get(name).cloned().unwrap_or_else(|| HashSet::from([name.clone()]))
-        } else { HashSet::new() };
+            aliases.get(name).cloned().unwrap_or_else(|| HashSet::from_iter([name.clone()]))
+        } else { HashSet::default() };
         group.insert(target.to_string());
         for name in &group { aliases.insert(name.clone(), group.clone()); }
         drop(aliases);
@@ -52,7 +52,7 @@ impl DomReceiver {
     /// Shares a known callable signature with every name that aliases the same cell.
     pub(super) fn set_callable(&self, name: &str, signature: Option<crate::types::FunctionSig>) {
         let Some(signature) = signature else { return; };
-        let group = self.aliases.borrow().get(name).cloned().unwrap_or_else(|| HashSet::from([name.to_string()]));
+        let group = self.aliases.borrow().get(name).cloned().unwrap_or_else(|| HashSet::from_iter([name.to_string()]));
         for alias in group { self.callables.borrow_mut().insert(alias, signature.clone()); }
     }
 

@@ -96,7 +96,19 @@ fn recursive_iterator_iterator_slot_for_depth_expr(depth: Expr) -> Expr {
 /// Builds the synthetic method body for recursive iterator iterator construct.
 pub(super) fn recursive_iterator_iterator_construct_body() -> Vec<Stmt> {
     vec![
-        property_assign_stmt(this_expr(), "root", var_expr("iterator")),
+        // php throws InvalidArgumentException unless the argument is a RecursiveIterator (or an
+        // IteratorAggregate creating one, which is not supported here).
+        if_stmt(
+            not_expr(instanceof_expr(var_expr("iterator"), "RecursiveIterator")),
+            vec![throw_stmt(new_object_expr(
+                "InvalidArgumentException",
+                vec![string_expr(
+                    "An instance of RecursiveIterator or IteratorAggregate creating it is required",
+                )],
+            ))],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "root", assume_recursive_iterator_expr(var_expr("iterator"))),
         property_assign_stmt(this_expr(), "mode", var_expr("mode")),
         property_assign_stmt(this_expr(), "flags", var_expr("flags")),
         property_assign_stmt(this_expr(), "iterators", empty_array_expr()),
@@ -381,10 +393,7 @@ fn recursive_iterator_iterator_advance_self_first_body() -> Vec<Stmt> {
             None,
         ),
         // -- RS_START/RS_TEST: one `hasChildren()` decides whether this element recurses --
-        assign_stmt(
-            "hasChildren",
-            method_call(var_expr("iterator"), "hasChildren", Vec::new()),
-        ),
+        assign_stmt("hasChildren", recursive_iterator_iterator_can_descend_expr()),
         property_array_assign_stmt(
             this_expr(),
             "states",
@@ -413,10 +422,7 @@ fn recursive_iterator_iterator_advance_children_first_or_leaves_body() -> Vec<St
             ],
             None,
         ),
-        assign_stmt(
-            "hasChildren",
-            method_call(var_expr("iterator"), "hasChildren", Vec::new()),
-        ),
+        assign_stmt("hasChildren", recursive_iterator_iterator_can_descend_expr()),
         if_stmt(
             var_expr("hasChildren"),
             vec![
@@ -433,12 +439,47 @@ fn recursive_iterator_iterator_advance_children_first_or_leaves_body() -> Vec<St
                 return_void_stmt(),
             ],
             Some(vec![
+                // Past the maximum depth an element with children is no leaf: LEAVES_ONLY skips it.
+                if_stmt(
+                    binary_expr(
+                        binary_expr(recursive_iterator_iterator_mode_expr(), BinOp::StrictEq, int_expr(0)),
+                        BinOp::And,
+                        method_call(var_expr("iterator"), "hasChildren", Vec::new()),
+                    ),
+                    vec![
+                        property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
+                        expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
+                        return_void_stmt(),
+                    ],
+                    None,
+                ),
                 property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
                 property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
                 return_void_stmt(),
             ]),
         ),
     ]
+}
+
+/// Returns whether the current recursive frame may descend below the configured maximum depth.
+fn recursive_iterator_iterator_can_descend_expr() -> Expr {
+    binary_expr(
+        binary_expr(
+            binary_expr(
+                property_access(this_expr(), "maxDepth"),
+                BinOp::Lt,
+                int_expr(0),
+            ),
+            BinOp::Or,
+            binary_expr(
+                recursive_iterator_iterator_depth_expr(),
+                BinOp::Lt,
+                property_access(this_expr(), "maxDepth"),
+            ),
+        ),
+        BinOp::And,
+        method_call(var_expr("iterator"), "hasChildren", Vec::new()),
+    )
 }
 
 /// Builds the synthetic method body for recursive iterator iterator non self child.

@@ -21,21 +21,20 @@ pub(super) fn lower_assoc_array_key_set_op(
     super::super::ensure_arg_count(inst, name, 2)?;
     let first = expect_operand(inst, 0)?;
     let second = expect_operand(inst, 1)?;
+    if [first, second].into_iter().any(|operand| {
+        ctx.value_php_type(operand).is_ok_and(|ty| {
+            matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        })
+    }) || matches!(
+        inst.result_php_type.codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    ) {
+        return lower_gradual_two_hash_arg_builtin(ctx, inst, name, helper, None);
+    }
     let first_ty = assoc_array_key_set_operand_type(ctx.value_php_type(first)?, name, "first")?;
     let _second_ty = assoc_array_key_set_operand_type(ctx.value_php_type(second)?, name, "second")?;
     require_assoc_array_key_set_result_type(name, &first_ty, &inst.result_php_type.codegen_repr())?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.load_value_to_reg(first, "x0")?;
-            ctx.load_value_to_reg(second, "x1")?;
-        }
-        Arch::X86_64 => {
-            ctx.load_value_to_reg(first, "rdi")?;
-            ctx.load_value_to_reg(second, "rsi")?;
-        }
-    }
-    abi::emit_call_label(ctx.emitter, helper);
-    store_if_result(ctx, inst)
+    lower_two_hash_arg_builtin(ctx, inst, name, helper, None, true)
 }
 
 /// Sorts a hash receiver by value and republishes it re-keyed `0..n-1`, the way `sort()` does.
@@ -162,6 +161,65 @@ pub(super) fn lower_hash_reindexing_sort(
     store_if_result(ctx, inst)
 }
 
+/// Replaces the hash receiver `array` with a packed list of its values, in insertion order.
+///
+/// A runtime-promoted `array<T>` holds only integer keys, and the builtins that renumber integer
+/// keys (`array_splice`, `usort`) see exactly its values, so the packed lowering can then run on
+/// the receiver unchanged.
+pub(crate) fn emit_hash_receiver_to_packed_list(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+    value_ty: &PhpType,
+    name: &str,
+) -> Result<()> {
+    super::boxed_mutation::require_non_null_hash_receiver(ctx, array, name)?;
+    let receiver = ReceiverPlace::resolve(ctx, array)?;
+    receiver.require_writable(name)?;
+    receiver.prepare_consuming_storeback(ctx, array)?;
+    ensure_unique_hash_sort_source(ctx, array)?;
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_result(array)?;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    super::values::emit_loaded_assoc_array_values(ctx, value_ty)?;
+    ctx.store_result_value(array)?;
+    receiver.store_back_after_consuming_split(ctx, array)?;
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
+    Ok(())
+}
+
+/// Makes the operand `array` (a runtime-promoted hash) read as a packed list of its values.
+///
+/// The original pointer and the temporary list stay on the stack until
+/// [`emit_restore_promoted_operand`] puts the original back and releases the list, so the
+/// operand's own owner is never disturbed. The builtin lowered in between stores its result before
+/// the restore runs.
+pub(crate) fn emit_promoted_operand_as_temp_list(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+    value_ty: &PhpType,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_result(array)?;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    super::values::emit_loaded_assoc_array_values(ctx, value_ty)?;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    ctx.store_result_value(array)
+}
+
+/// Undoes [`emit_promoted_operand_as_temp_list`]: releases the temporary list and restores the
+/// operand's original hash pointer.
+pub(crate) fn emit_restore_promoted_operand(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_array");
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    ctx.store_result_value(array)
+}
+
 /// Sorts a Mixed-valued hash by relinking its chain and then renumbers the keys from zero.
 ///
 /// `__rt_hash_asort`/`__rt_hash_arsort` order the insertion-order links in place: the entry
@@ -241,7 +299,12 @@ pub(super) fn lower_indexed_array_sort(
     int_helper: &str,
     str_helper: Option<&str>,
 ) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 1)?;
+    let max_args = if matches!(name, "natsort" | "natcasesort") {
+        1
+    } else {
+        2
+    };
+    ensure_arg_count_between(inst, name, 1, max_args)?;
     let array = expect_operand(inst, 0)?;
     if matches!(name, "sort" | "rsort")
         && ctx.value_php_type(array)?.codegen_repr() == PhpType::Mixed
@@ -429,6 +492,43 @@ pub(super) fn lower_user_sort_static_callback(
                 abi::int_result_reg(ctx.emitter),
                 1,
             );
+            store_if_result(ctx, inst)?;
+            return Ok(());
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            // A callback of unknown type resolves at run time like the boxed `array_map` one:
+            // a descriptor, or php's catchable TypeError naming the argument.
+            let message: &'static str = match name {
+                "uasort" => "uasort(): Argument #2 ($callback) must be a valid callback",
+                "uksort" => "uksort(): Argument #2 ($callback) must be a valid callback",
+                _ => "usort(): Argument #2 ($callback) must be a valid callback",
+            };
+            let wrapper_label = emit_descriptor_callback_wrapper(
+                ctx, callback_arg_types.to_vec(), PhpType::Int,
+            );
+            crate::codegen::lower_inst::callables::emit_runtime_mixed_callable_descriptor_value_with_type_error(
+                ctx, callback, name, message,
+            )?;
+            let result = abi::int_result_reg(ctx.emitter);
+            let owner = abi::tertiary_scratch_reg(ctx.emitter);
+            let env_bytes = reserve_descriptor_callback_env_from_reg(ctx, result);
+            abi::emit_temporary_stack_address(ctx.emitter, owner, 0);
+            abi::emit_push_call_operand_owner(ctx.emitter, owner, true);
+            let callback_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+            let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+            let env_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+            abi::emit_symbol_address(ctx.emitter, callback_arg_reg, &wrapper_label);
+            ctx.load_value_to_reg(array, array_arg_reg)?;
+            abi::emit_temporary_stack_address(ctx.emitter, env_arg_reg, abi::CALL_OPERAND_OWNER_RECORD_BYTES);
+            abi::emit_call_label(ctx.emitter, sort_helper);
+            if retain_owed {
+                ctx.retain_receiver_after_callback(array)?;
+            }
+            abi::emit_pop_call_operand_owner(ctx.emitter);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+            callable_descriptor::emit_release_current_descriptor(ctx.emitter);
+            abi::emit_release_temporary_stack(ctx.emitter, env_bytes);
+            abi::emit_load_int_immediate(ctx.emitter, result, 1);
             store_if_result(ctx, inst)?;
             return Ok(());
         }
@@ -704,20 +804,14 @@ pub(super) fn lower_array_key_sort(
     name: &str,
     order: KeySortOrder,
 ) -> Result<()> {
-    if inst.operands.is_empty() || inst.operands.len() > 2 {
-        return Err(CodegenIrError::invalid_module(format!(
-            "{} expected 1 or 2 args, got {}",
-            name,
-            inst.operands.len()
-        )));
-    }
+    ensure_arg_count_between(inst, name, 1, 2)?;
     let array = expect_operand(inst, 0)?;
     let flags = match inst.operands.get(1) {
         Some(flags) => super::HashSortFlags::Value(*flags),
         None => super::HashSortFlags::Regular,
     };
     match ctx.value_php_type(array)?.codegen_repr() {
-        PhpType::Mixed => super::boxed_mutation::lower_boxed_array_key_sort(
+        PhpType::Mixed | PhpType::Union(_) => super::boxed_mutation::lower_boxed_array_key_sort(
             ctx, inst, array, name, order, flags,
         ),
         PhpType::AssocArray { .. } => {
@@ -726,6 +820,16 @@ pub(super) fn lower_array_key_sort(
                 KeySortOrder::Descending => "__rt_hash_krsort",
             };
             lower_hash_link_sort_with_flags(ctx, inst, helper, flags)
+        }
+        // `array<mixed>` promises no storage shape: a keyed write whose key is only known at run
+        // time (`$g[$name] = $c` over a bare `array` parameter's keys) promotes the list to a
+        // hash in place while the static type stays `array<mixed>`. Answering "already sorted"
+        // from the static type left symfony/console's `list` in registration order. The storage
+        // decides: a hash is sorted like any other, a real list keeps the no-op.
+        PhpType::Array(elem)
+            if order == KeySortOrder::Ascending && elem.codegen_repr() == PhpType::Mixed =>
+        {
+            lower_gradual_list_key_sort(ctx, inst, array, flags)
         }
         PhpType::Array(elem)
             if order == KeySortOrder::Ascending
@@ -767,8 +871,47 @@ fn emit_float_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()>
     Ok(())
 }
 
-/// Sorts boxed scalar slots with the same stable PHP schedule as raw float slots.
-/// The guard rejects unsupported container, object, resource and callable comparisons first.
+/// Ascending key sort of an `array<mixed>` value, dispatched on its runtime storage.
+fn lower_gradual_list_key_sort(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    array: ValueId,
+    flags: super::HashSortFlags,
+) -> Result<()> {
+    let list = ctx.next_label("ksort_gradual_list");
+    let done = ctx.next_label("ksort_gradual_done");
+    let arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    ctx.load_value_to_reg(array, arg)?;
+    // `__rt_heap_kind` probes the pointer in the integer RESULT register (`rax` on x86_64), not
+    // in the first argument register.
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), arg);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #3");                              // heap kind 3 is associative hash storage
+            ctx.emitter.instruction(&format!("b.ne {}", list));                 // a real list is already in key order
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 3");                              // heap kind 3 is associative hash storage
+            ctx.emitter.instruction(&format!("jne {}", list));                  // a real list is already in key order
+        }
+    }
+    lower_hash_link_sort_with_flags(ctx, inst, "__rt_hash_ksort", flags)?;
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&list);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
+    store_if_result(ctx, inst)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Sorts an indexed array of boxed `Mixed` cells through `__rt_usort`, with the same stable PHP
+/// schedule as raw float slots.
+///
+/// The comparator is a runtime callback rather than a user function, so no
+/// capture environment is passed and `__rt_usort` keeps its two-argument path.
+/// A runtime guard first rejects container, object, resource, and callable tags,
+/// whose PHP ordering is not implemented by the shared comparator.
 pub(super) fn emit_mixed_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()> {
     let descending = match name {
         "sort" => 0,
@@ -840,6 +983,12 @@ pub(super) fn user_sort_element_type(ty: PhpType, name: &str) -> Result<PhpType>
                     | PhpType::Never
                     | PhpType::Mixed
                     | PhpType::Object(_)
+                    // A list of rows (`usort($serviceTags, fn (array $a, array $b) => ...)`,
+                    // doctrine-bundle's `EntityListenerPass`, psysh's `FuzzyMatcher`) holds one
+                    // refcounted container pointer per slot, which the permuter moves exactly
+                    // like an object handle.
+                    | PhpType::AssocArray { .. }
+                    | PhpType::Array(_)
             ) || (elem == PhpType::Str && name == "usort")
             {
                 return Ok(elem);
@@ -890,4 +1039,20 @@ pub(super) fn ensure_unique_hash_sort_source(ctx: &mut FunctionContext<'_>, arra
     ctx.load_value_to_reg(array, array_arg_reg)?;
     abi::emit_call_label(ctx.emitter, "__rt_hash_ensure_unique");
     ctx.store_result_value(array)
+}
+
+/// Leaves the same `[original, list]` pair as [`emit_promoted_operand_as_temp_list`] for an
+/// operand that is already a packed list: the list is the original itself, retained once so
+/// [`emit_restore_promoted_operand`] can release it unconditionally.
+pub(crate) fn emit_retained_operand_pair(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_result(array)?;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    Ok(())
 }

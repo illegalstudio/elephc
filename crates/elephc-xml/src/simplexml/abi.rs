@@ -19,9 +19,9 @@ thread_local! {
     static OUTPUT: RefCell<CString> = RefCell::new(CString::default());
 }
 /// Runs an ABI operation without allowing Rust panics to unwind into generated code.
-fn guard<T: Default>(body: impl FnOnce() -> T) -> T { catch_unwind(AssertUnwindSafe(body)).unwrap_or_default() }
+pub(super) fn guard<T: Default>(body: impl FnOnce() -> T) -> T { catch_unwind(AssertUnwindSafe(body)).unwrap_or_default() }
 /// Clones a wrapper so registry borrows never span native operations or new handles.
-fn view(handle: i64) -> Option<View> { REGISTRY.with(|r| r.borrow().views.get(&handle).cloned()) }
+pub(super) fn view(handle: i64) -> Option<View> { REGISTRY.with(|r| r.borrow().views.get(&handle).cloned()) }
 /// Stores one independent PHP wrapper and allocates a nonzero monotonically increasing handle.
 fn insert(value: View) -> i64 {
     REGISTRY.with(|registry| {
@@ -31,11 +31,11 @@ fn insert(value: View) -> i64 {
     })
 }
 /// Stashes an owned string until the next string-returning call on this thread.
-fn output(value: impl AsRef<[u8]>) -> *const c_char {
+pub(super) fn output(value: impl AsRef<[u8]>) -> *const c_char {
     OUTPUT.with(|cell| { let mut out = cell.borrow_mut(); *out = cstring(value.as_ref()); out.as_ptr() })
 }
 /// Encodes arbitrary bytes for the NUL-terminated string boundary without changing their contents.
-fn encode_hex(bytes: &[u8]) -> String {
+pub(super) fn encode_hex(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(bytes.len().saturating_mul(2));
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     for byte in bytes { hex.push(DIGITS[(byte >> 4) as usize] as char); hex.push(DIGITS[(byte & 15) as usize] as char); }
@@ -79,9 +79,36 @@ pub unsafe extern "C" fn elephc_xml_sx_html_append(handle: i64, kind: i64, name:
     guard(|| {
         let Some(parent) = view(handle) else { return 0; };
         let Ok(kind) = i32::try_from(kind) else { return 0; };
-        let node = ffi::html_append(parent.doc.raw, parent.first().unwrap_or(std::ptr::null_mut()), kind, name, value);
+        // Kind 7 is the DOCTYPE: `value` packs "publicId \x1f systemId" (an empty id is absent).
+        let node = if kind == 7 {
+            let packed = bytes(value);
+            let mut ids = packed.splitn(2, |byte| *byte == 0x1f).map(|id| if id.is_empty() { None } else { Some(cstring(id)) });
+            let public = ids.next().flatten();
+            let system = ids.next().flatten();
+            ffi::create_int_subset(parent.doc.raw, name,
+                public.as_ref().map_or(std::ptr::null(), |id| id.as_ptr()),
+                system.as_ref().map_or(std::ptr::null(), |id| id.as_ptr()))
+        } else if kind == 8 {
+            // An attribute written without a value (`<a bar>`): no text child at all.
+            match parent.first() {
+                Some(owner) => ffi::add_literal(owner, name, std::ptr::null(), 1, 0),
+                None => std::ptr::null_mut(),
+            }
+        } else {
+            ffi::html_append(parent.doc.raw, parent.first().unwrap_or(std::ptr::null_mut()), kind, name, value)
+        };
         if node.is_null() { return 0; }
         insert(parent.with_scope(Scope::Node(node)))
+    })
+}
+/// Publishes the first imported node of a builder (a text node, a comment) that is no root element.
+#[no_mangle]
+pub extern "C" fn elephc_xml_sx_html_first(handle: i64) -> i64 {
+    guard(|| {
+        let Some(document) = view(handle) else { return 0; };
+        let first = unsafe { ffi::child(document.doc.raw) };
+        if first.is_null() { return 0; }
+        insert(document.with_scope(Scope::Node(first)))
     })
 }
 /// Publishes an imported root while keeping rootless builder leases internal.

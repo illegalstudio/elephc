@@ -22,7 +22,7 @@ description: "Compiler internals for preg_split(): lowering path, type checks, a
 
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
-- **Result type source**: `shared`
+- **Result type source**: `checked`
 - **Result ownership**: `fresh`
 - **Effects**: `static (17 declared effects)`
 - **Requirements**: `static (0 requirements)`

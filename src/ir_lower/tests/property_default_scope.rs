@@ -315,10 +315,7 @@ try { Consumer::$valid = 'value'; } catch (Error $e) { echo 'write'; }
 "#;
     let parsed = crate::parser::parse(&crate::lexer::tokenize(source).unwrap()).unwrap();
     let check = crate::types::check(&parsed).unwrap();
-    let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_type_metadata(
-        &parsed, &check.functions, &check.classes, &check.interfaces,
-        &check.scalar_guard_arg_sites,
-    );
+    let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_check_result(&parsed, &check);
     let optimized = optimizer.eliminate_dead_code(
         parsed, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
     );
@@ -346,10 +343,7 @@ try { Consumer::staticValue(value: 9); } catch (Error $error) { echo 'bad'; }
         matches!(&statement.kind, crate::parser::ast::StmtKind::Try { catches, .. } if !catches.is_empty())
     }).count(), 4, "AST-only defaults must remain conservative without checker metadata");
     let check = crate::types::check(&parsed).unwrap();
-    let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_type_metadata(
-        &parsed, &check.functions, &check.classes, &check.interfaces,
-        &check.scalar_guard_arg_sites,
-    );
+    let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_check_result(&parsed, &check);
     let optimized = optimizer.eliminate_dead_code(
         parsed, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
     );
@@ -372,10 +366,7 @@ catch (Error $error) {{ echo 'default'; }}
 "#);
         let parsed = crate::parser::parse(&crate::lexer::tokenize(&source).unwrap()).unwrap();
         let check = crate::types::check(&parsed).unwrap();
-        let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_type_metadata(
-            &parsed, &check.functions, &check.classes, &check.interfaces,
-        &check.scalar_guard_arg_sites,
-        );
+        let optimizer = crate::optimize::PostTypecheckOptimizer::new_with_check_result(&parsed, &check);
         let optimized = optimizer.eliminate_dead_code(
         parsed, check.local_binding_decision_spans(), check.branch_boxed_store_sites.clone(),
     );

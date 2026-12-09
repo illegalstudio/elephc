@@ -18,7 +18,7 @@
 //! - Exception handlers, generators, fibers, dynamic eval, nested loops and any earlier body
 //!   effect reject the rewrite.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::ir::{
     BlockId, CmpPredicate, DataPool, Function, Immediate, InstId, Instruction, IrType, LocalKind,
@@ -57,6 +57,10 @@ impl IrPass for JsonDecodeCountHoist {
             return false;
         }
         let escaping = address_escaping_slots(function);
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
+            return false;
+        }
         let dominance = compute_dominance(function);
         let loops = compute_loops(function, &dominance);
         if loops.is_empty() {
@@ -99,7 +103,7 @@ struct SourceLoad {
 fn plan_loop(
     function: &Function,
     loop_ref: &NaturalLoop,
-    escaping: &std::collections::HashSet<LocalSlotId>,
+    escaping: &crate::fast_hash::FastSet<LocalSlotId>,
     dominance: &super::dominance::DominanceInfo,
 ) -> Option<Plan> {
     let preheader = loop_ref.preheader?;
@@ -198,7 +202,7 @@ fn plan_loop(
             Some(SourceLoad {
                 slot,
                 ir_type: load.result_type,
-                php_type: load.result_php_type.clone(),
+                php_type: load.result_php_type.to_php(),
                 ownership: load.result_ownership,
             })
         }
@@ -397,7 +401,7 @@ fn apply(function: &mut Function, plan: Plan) -> bool {
     };
     replace_all_uses(
         function,
-        &HashMap::from([(call_result, probe)]),
+        &HashMap::from_iter([(call_result, probe)]),
     );
     if let Some(call) = function.instruction_mut(plan.call) {
         neutralize_to_nop(call);

@@ -38,6 +38,7 @@ fn mbstring_native_input_descriptors_preserve_php_values() {
     emitter.raw(".text");
     emit(&mut emitter, true);
     arrays::emit_mixed_unbox(&mut emitter);
+    crate::codegen_support::runtime::arrays::hash_layout::tests::unbox_refusal_stubs(&mut emitter);
     emit_release_fixture(&mut emitter);
     if target.platform == Platform::Linux { emitter.raw(".section .note.GNU-stack,\"\",@progbits"); }
     std::fs::write(directory.join("input.s"), emitter.output()).unwrap();

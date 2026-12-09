@@ -75,7 +75,7 @@ pub(super) fn eval_debug_print_backtrace(
 }
 
 /// Formats one materialized native frame using the same scalar spellings as eval frames.
-fn render_native_frame(
+pub(in crate::interpreter) fn render_native_frame(
     index: usize,
     frame: RuntimeCellHandle,
     options: i64,
@@ -120,7 +120,7 @@ fn native_frame_field(frame: RuntimeCellHandle, name: &str, values: &mut impl Ru
 }
 
 /// Copies an optional native string field, treating absent class/type markers as empty.
-fn native_frame_text(frame: RuntimeCellHandle, name: &str, values: &mut impl RuntimeValueOps) -> Result<String, EvalStatus> {
+pub(in crate::interpreter) fn native_frame_text(frame: RuntimeCellHandle, name: &str, values: &mut impl RuntimeValueOps) -> Result<String, EvalStatus> {
     let value = native_frame_field(frame, name, values)?;
     let text = if values.is_null(value)? { String::new() } else {
         String::from_utf8_lossy(&values.string_bytes(value)?).into_owned()
@@ -182,19 +182,28 @@ fn build_backtrace_args(
         result.index(position, |values| {
             let value = eval_current_function_arg(position, frame, scope, values)?;
             if !frame.is_sensitive(position) { return Ok(value); }
-            let object = values.new_object("SensitiveParameterValue")?;
-            let initialized = eval_native_constructor_with_evaluated_args(
-                "SensitiveParameterValue", object,
-                vec![EvaluatedCallArg { evaluation_owner: None, name: None, value, ref_target: None }], context, values,
-            );
-            let released = values.release(value);
-            match initialized.and(released) {
-                Ok(()) => Ok(object),
-                Err(status) => { let _ = values.release(object); Err(status) }
-            }
+            wrap_sensitive_parameter_value(value, context, values)
         })?;
     }
     Ok(result.finish())
+}
+
+/// Wraps an owned argument value in a `SensitiveParameterValue`, releasing the value.
+pub(in crate::interpreter) fn wrap_sensitive_parameter_value(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = values.new_object("SensitiveParameterValue")?;
+    let initialized = eval_native_constructor_with_evaluated_args(
+        "SensitiveParameterValue", object,
+        vec![EvaluatedCallArg { evaluation_owner: None, name: None, value, ref_target: None }], context, values,
+    );
+    let released = values.release(value);
+    match initialized.and(released) {
+        Ok(()) => Ok(object),
+        Err(status) => { let _ = values.release(object); Err(status) }
+    }
 }
 
 /// Formats one selected frame using the compact form emitted by php-src.
@@ -246,7 +255,7 @@ fn append_rendered_arguments(
 }
 
 /// Formats one argument using the compact scalar and container spellings used by backtraces.
-fn render_backtrace_argument(
+pub(super) fn render_backtrace_argument(
     value: RuntimeCellHandle,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,

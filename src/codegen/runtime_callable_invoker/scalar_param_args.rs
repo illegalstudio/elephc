@@ -272,6 +272,25 @@ fn emit_refusal(
     refuse: &str,
 ) {
     let payload = crate::codegen_support::mixed_unbox_payload_reg(emitter.target);
+    // The shared table refusal names a call site for user callees; an internal method's refusal
+    // (`strict_only`) ends at `given`, so it builds its own message below.
+    if guards.callee.is_none()
+        && !guards.strict_only
+        && matches!(parameter.declared, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+    {
+        // The message prefix sits in the invoker's name table, so the body holds no parameter
+        // name and signatures differing only in names keep sharing one body.
+        emitter.label(refuse);
+        abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 0);
+        abi::emit_call_label(emitter, "__rt_mixed_unbox");
+        abi::emit_load_int_immediate(
+            emitter,
+            super::invoker_table_reg(emitter.target.arch),
+            parameter.index as i64,
+        );
+        abi::emit_call_label(emitter, crate::codegen::lower_inst::DECLARED_PARAMETER_REFUSAL);
+        return;
+    }
     let prefix = format!(
         "{}(): Argument #{} (${}) must be of type {}, ",
         guards.callee.as_deref().unwrap_or(""),
@@ -297,10 +316,10 @@ fn emit_refusal(
     for (tag, _, label) in &arms {
         branch_tag(emitter, i64::from(*tag), label);
     }
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "mixed");
+    refuse_invoker_argument_static(emitter, data, descriptor, !guards.strict_only, &prefix, "mixed");
     for (_, name, label) in &arms {
         emitter.label(label);
-        refuse_invoker_argument_static(emitter, data, descriptor, &prefix, name);
+        refuse_invoker_argument_static(emitter, data, descriptor, !guards.strict_only, &prefix, name);
     }
     // -- an object is named by its runtime class --
     emitter.label(&object);
@@ -310,15 +329,15 @@ fn emit_refusal(
     crate::codegen::lower_inst::emit_invoker_class_name_lookup(
         emitter, payload, &fallback, &fallback_label, &done_label,
     );
-    refuse_invoker_argument_loaded(emitter, data, descriptor, &prefix);
+    refuse_invoker_argument_loaded(emitter, data, descriptor, !guards.strict_only, &prefix);
     // -- a boolean is named by its value --
     emitter.label(&boolean);
     abi::emit_reg_move(emitter, abi::int_result_reg(emitter), payload);
     let falsy = ctx.next_label("scalar_param_false");
     abi::emit_branch_if_int_result_zero(emitter, &falsy);
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "true");
+    refuse_invoker_argument_static(emitter, data, descriptor, !guards.strict_only, &prefix, "true");
     emitter.label(&falsy);
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "false");
+    refuse_invoker_argument_static(emitter, data, descriptor, !guards.strict_only, &prefix, "false");
 }
 
 /// Branches to `label` when the unboxed tag in the integer result register equals `tag`.

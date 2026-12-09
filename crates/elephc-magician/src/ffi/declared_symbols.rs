@@ -32,6 +32,7 @@ pub unsafe extern "C" fn __elephc_eval_register_declared_class_name(
     name_ptr: *const u8,
     name_len: u64,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_register_declared_class_name");
     let status = std::panic::catch_unwind(|| unsafe {
         register_declared_symbol_inner(ctx, name_ptr, name_len, DeclaredSymbolKind::Class)
     })
@@ -50,6 +51,7 @@ pub unsafe extern "C" fn __elephc_eval_register_declared_interface_name(
     name_ptr: *const u8,
     name_len: u64,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_register_declared_interface_name");
     let status = std::panic::catch_unwind(|| unsafe {
         register_declared_symbol_inner(ctx, name_ptr, name_len, DeclaredSymbolKind::Interface)
     })
@@ -68,8 +70,45 @@ pub unsafe extern "C" fn __elephc_eval_register_declared_trait_name(
     name_ptr: *const u8,
     name_len: u64,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_register_declared_trait_name");
     let status = std::panic::catch_unwind(|| unsafe {
         register_declared_symbol_inner(ctx, name_ptr, name_len, DeclaredSymbolKind::Trait)
+    })
+    .unwrap_or(0);
+    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+}
+
+/// Registers one generated `class_alias` name as the class it stands for.
+///
+/// A constant `class_alias()` leaves no class declaration of its own in the generated program
+/// (the alias is the same class as its original), so eval learns the alias here.
+///
+/// # Safety
+/// `ctx` must be a valid eval context handle. Each pointer must be readable for its length
+/// when that length is positive.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_register_native_class_alias(
+    ctx: *mut ElephcEvalContext,
+    alias_ptr: *const u8,
+    alias_len: u64,
+    target_ptr: *const u8,
+    target_len: u64,
+) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_register_native_class_alias");
+    let status = std::panic::catch_unwind(|| unsafe {
+        let Some(context) = ctx.as_mut() else {
+            return 0;
+        };
+        if context.abi_version() != ABI_VERSION {
+            return 0;
+        }
+        let (Ok(alias), Ok(target)) = (
+            abi_name_to_string(alias_ptr, alias_len),
+            abi_name_to_string(target_ptr, target_len),
+        ) else {
+            return 0;
+        };
+        i32::from(context.define_external_class_alias(&target, &alias))
     })
     .unwrap_or(0);
     unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }

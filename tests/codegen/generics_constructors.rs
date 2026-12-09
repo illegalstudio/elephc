@@ -113,6 +113,7 @@ class Box {
 }
 echo (new Box("seven"))->value;
 "#;
+    // php never reads the bound, so `new Box("seven")` runs.
     for flags in [&[][..], &["--strict-php"][..]] {
         let warnings = compile_cli_file_with_flags_capturing_stderr(source, flags);
         assert!(
@@ -142,9 +143,9 @@ class Box {
 "#;
     let valid = format!("{declarations}echo (new Box(new User()))->value->hi();\n");
     assert_eq!(compile_cli_file_and_run_with_flags(&valid, &[]), "hi");
-    let error = compile_cli_file_with_flags_expect_failure(
-        &format!("{declarations}new Box(new Other());\n"),
-        &[],
+    // php enforces the written `Model` hint at run time: the call compiles and throws.
+    let mismatch = format!(
+        "{declarations}try {{ new Box(new Other()); }} catch (TypeError $e) {{ echo \"TypeError\"; }}\n"
     );
-    assert!(error.contains("expects Model, got Other"), "{error}");
+    assert_eq!(compile_cli_file_and_run_with_flags(&mismatch, &[]), "TypeError");
 }

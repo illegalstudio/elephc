@@ -171,8 +171,11 @@ pub(super) fn run_case(source: &str, ini: &[(&str, &str)], env: &[(&str, &str)])
     fs::create_dir(&work).expect("fixture tests directory");
     link_assets(&work);
     fs::write(work.join("test.php"), source).expect("fixture source");
-    let overrides = ini.iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+    // php-src's run-tests displays diagnostics on stdout (`display_errors=1`), where php prints
+    // the leading newline its EXPECTF patterns contain; the codegen harness default is stderr,
+    // which php prints without it.
+    let overrides = std::iter::once(("display_errors".to_string(), "1".to_string()))
+        .chain(ini.iter().map(|(key, value)| ((*key).to_string(), (*value).to_string())))
         .collect();
     elephc::codegen::set_ini_overrides(overrides);
     let _restore = IniRestore;

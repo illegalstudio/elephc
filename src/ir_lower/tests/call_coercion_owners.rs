@@ -152,7 +152,9 @@ invokeMergedCallback($argc, "");
     );
     let function = module.functions.iter().find(|f| f.name == "invokeMergedCallback").unwrap();
     let extractions: Vec<_> = function.instructions.iter().filter(|inst| {
-        inst.op == Op::MixedUnbox && inst.result_php_type == PhpType::Callable
+        // Boxed callable storage is NORMALIZED, not merely unboxed (`unbox_callable_param_storage`):
+        // a bare unbox read `null` or `42` as a descriptor pointer and segfaulted on first call.
+        inst.op == Op::NormalizeCallable && inst.result_php_type == PhpType::Callable
     }).collect();
     assert_eq!(extractions.len(), 3, "{target}: every call surface must repair the callable ABI");
     for extraction in extractions {
@@ -289,15 +291,37 @@ echo get_class($object), ":", get_parent_class($object);
     }
     assert_eq!(lookups, 2, "{target}");
     let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-    let calls: Vec<_> = asm.match_indices("__elephc_eval_object_class_name").collect();
+    // Only `main` is under test: the preludes the program pulls in (WeakMap, session, the
+    // str_replace counters) call get_class on Mixed values themselves and own bridge calls.
+    let calls: Vec<_> = asm
+        .match_indices("__elephc_eval_object_class_name")
+        .filter(|(offset, _)| {
+            asm[..*offset]
+                .lines()
+                .rev()
+                .find(|line| !line.starts_with([' ', '\t']) && line.ends_with(':'))
+                // The main body's labels are scoped by its `{main}` name (`L_eir__main__...`).
+                .is_some_and(|label| label.contains("eir__main_"))
+        })
+        .collect();
     assert_eq!(calls.len(), 2, "{target}: both Mixed operands must use the eval bridge");
+    // get_class() is a plain string: the bridge string is detached, then its cell released.
+    // get_parent_class() is `string|false` (f747fc2b69): its boxed bridge result is handed to the
+    // result as is, and the `Op::Release` asserted above retires it.
+    let (mut detached, mut transferred) = (0, 0);
     for (offset, _) in calls {
         let path = asm[offset..].split("eval_object_class_non_object").next().unwrap();
-        let persist = path.find("__rt_str_persist").expect("detach bridge string");
-        let release = path.find("__rt_decref_mixed").expect("release bridge result cell");
-        assert!(persist < release, "{target}: keep the copied bytes before releasing the cell");
         assert!(!path.contains("__rt_mixed_box_bool"), "{target}: class names are not booleans");
+        if let Some(persist) = path.find("__rt_str_persist") {
+            let release = path.find("__rt_decref_mixed").expect("release bridge result cell");
+            assert!(persist < release, "{target}: keep the copied bytes before releasing the cell");
+            detached += 1;
+        } else {
+            assert!(!path.contains("__rt_decref_mixed"), "{target}: a transferred cell is not released here");
+            transferred += 1;
+        }
     }
+    assert_eq!((detached, transferred), (1, 1), "{target}: one detached string, one boxed transfer");
 }
 
 /// Gives each supported target its own unchanged nextest timeout budget.
@@ -532,10 +556,11 @@ dispatchCallableArgument(consumeCallableArgument(...), new CallableArgumentObjec
             false,
             false,
             crate::codegen::Emit::Executable,
-            &std::collections::HashMap::new(),
+            &crate::fast_hash::FastMap::default(),
             true,
             false,
             crate::codegen::WebIsolation::Worker,
+            None,
         )
         .unwrap();
         assert!(
@@ -546,7 +571,7 @@ dispatchCallableArgument(consumeCallableArgument(...), new CallableArgumentObjec
             output.object_clone,
             "{target}: generated clone wrappers must reach the runtime"
         );
-        let asm = output.asm;
+        let asm = output.asm.into_string();
         assert_eq!(asm.matches("_eir_callable_argument_normalizer:").count(), 1, "{target}");
         let normalizer = asm.split_once("_eir_callable_argument_normalizer:\n").unwrap().1;
         let descriptor_label = normalizer.lines().find(|line| {
@@ -604,28 +629,24 @@ $callback();
                 detail,
             );
         }
+        // Changed invariant (branch commit 7a0f5064d3, `returned_parameter_has_independent_owner`):
+        // `preserveCallback` returns its by-value `callable` parameter through
+        // `acquire_borrowed_return_value`, so the result owns a reference of its own and the
+        // caller roots, detaches and releases the argument exactly as for a non-aliasing callee.
+        // Before, the pin was only detached (`PopCallOperandOwner` + `UnsetLocal`, no
+        // `ReleaseLocalSlot`) because the argument's owner was transferred to the alias result.
         let alias = module.functions.iter().find(|f| f.name == "callbackAliasCaller").unwrap();
         let call_index = alias.instructions.iter().position(|inst| inst.op == Op::Call).unwrap();
-        let argument = alias.instructions[call_index].operands[0];
-        let roots = alias.instructions[..call_index].iter().filter_map(|inst| {
-            if inst.op != Op::StoreLocal || inst.operands != [argument] { return None; }
-            let Some(crate::ir::Immediate::LocalSlot(slot)) = inst.immediate else { return None; };
-            alias.instructions[..call_index].iter().any(|inst|
-                inst.op == Op::PushCallOperandOwner
-                    && inst.immediate == Some(crate::ir::Immediate::LocalSlot(slot))).then_some(slot)
-        }).collect::<Vec<_>>();
-        assert_eq!(roots.len(), 1, "{target}: the aliasing argument needs one unwind pin");
-        let slot = Some(crate::ir::Immediate::LocalSlot(roots[0]));
-        let after = &alias.instructions[call_index + 1..];
-        let pop = after.iter().position(|inst| inst.op == Op::PopCallOperandOwner && inst.immediate == slot).unwrap();
-        let unset = after.iter().position(|inst| inst.op == Op::UnsetLocal && inst.immediate == slot).unwrap();
-        assert!(pop < unset, "{target}: detach the pin before retiring its bookkeeping slot");
-        assert!(!after.iter().any(|inst| inst.op == Op::ReleaseLocalSlot && inst.immediate == slot),
-            "{target}: the pin must not consume the owner transferred to the alias result");
-        assert!(!after.iter().any(|inst| inst.op == Op::Release && inst.operands == [argument]),
-            "{target}: the returned argument keeps its existing owner");
+        assert_final_operand_root_spans_call(
+            alias,
+            call_index,
+            alias.instructions[call_index].operands[0],
+            target,
+            "callable argument returned (re-acquired) by the callee",
+        );
         let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-        assert!(asm.contains("__rt_cleanup_call_operand_descriptor"), "{target}");
+        // The descriptor record link is the out-of-line `__rt_call_operand_link_descriptor` helper.
+        assert!(asm.contains("__rt_call_operand_link_descriptor") || asm.contains("__rt_call_operand_push_descriptor"), "{target}");
     }
 }
 
@@ -669,10 +690,20 @@ $callback();
                 "{target}: raw callable passthrough must retain its transfer contract");
             if name == "laterCallbackCaller" {
                 let callback = function.instructions[call].operands[1];
-                let ValueDef::Instruction { inst, .. } = function.value(callback).unwrap().def else {
-                    panic!("missing callback source");
+                // The callback reaches the call through an `acquire` of the freshly built closure.
+                let mut source = callback;
+                let producer = loop {
+                    let ValueDef::Instruction { inst, .. } = function.value(source).unwrap().def else {
+                        panic!("missing callback source");
+                    };
+                    let inst = function.instruction(inst).unwrap();
+                    if matches!(inst.op, Op::Acquire | Op::Borrow | Op::Move) {
+                        source = inst.operands[0];
+                    } else {
+                        break inst.op;
+                    }
                 };
-                assert_eq!(function.instruction(inst).unwrap().op, Op::ClosureNew, "{target}");
+                assert_eq!(producer, Op::ClosureNew, "{target}");
                 assert!(!function.instructions.iter().any(|instruction| {
                     instruction.op == Op::Release && instruction.operands == [callback]
                 }), "{target}: rooting parameter zero must not consume the returned callback");
@@ -800,14 +831,24 @@ echo coercionCaller($argc);
         let caller = module.functions.iter().find(|function| function.name == "coercionCaller").unwrap();
         let insertion = caller.instructions.iter()
             .position(|inst| matches!(inst.op, Op::HashSet | Op::HashSetValue)).unwrap();
-        let construction_end = caller.instructions.iter().enumerate().skip(insertion + 1)
-            .find(|(_, inst)| inst.op == Op::PopCallOperandOwner).unwrap().0;
-        let construction = &caller.instructions[..=construction_end];
-        let construction_pushes = construction.iter()
-            .filter(|inst| inst.op == Op::PushCallOperandOwner).collect::<Vec<_>>();
-        assert_eq!(construction_pushes.len(), 1, "{target}: source hash has one construction root");
-        assert_eq!(construction_pushes[0].immediate, caller.instructions[construction_end].immediate,
-            "{target}: construction retires its own published root before call evaluation");
+        let construction_pushes_before = caller.instructions[..=insertion].iter()
+            .filter(|inst| inst.op == Op::PushCallOperandOwner).count();
+        let construction_end = if construction_pushes_before == 0 {
+            // `["key" => $seed]` has no entry that can throw: it is built in the direct form, with
+            // no construction root (`lower_assoc_array_literal_direct`), so call evaluation starts
+            // right after its insertion.
+            insertion
+        } else {
+            let construction_end = caller.instructions.iter().enumerate().skip(insertion + 1)
+                .find(|(_, inst)| inst.op == Op::PopCallOperandOwner).unwrap().0;
+            let construction = &caller.instructions[..=construction_end];
+            let construction_pushes = construction.iter()
+                .filter(|inst| inst.op == Op::PushCallOperandOwner).collect::<Vec<_>>();
+            assert_eq!(construction_pushes.len(), 1, "{target}: source hash has one construction root");
+            assert_eq!(construction_pushes[0].immediate, caller.instructions[construction_end].immediate,
+                "{target}: construction retires its own published root before call evaluation");
+            construction_end
+        };
         let arguments = &caller.instructions[construction_end + 1..];
         assert_eq!(arguments.iter().filter(|inst| inst.op == Op::PushCallOperandOwner).count(),
             3, "{target}: the earlier source array has an evaluation root and both have final roots");
@@ -823,8 +864,8 @@ echo coercionCaller($argc);
         let body = asm.split_once("@fn name=coercionCaller ").unwrap().1
             .split_once("@endfn name=coercionCaller").unwrap().0;
         let (construction, body) = body.split_once("op=hash_set").unwrap();
-        assert_eq!(construction.matches("publish temporary call operand owner").count(), 1,
-            "{target}: source hash construction is separate from argument roots");
+        assert_eq!(construction.matches("publish temporary call operand owner").count(), 0,
+            "{target}: the constant source hash is built without a construction root");
         let invoke = body.lines().find(|line| {
             let line = line.trim_start();
             (line.starts_with("bl ") || line.starts_with("call ")) && line.contains("coercionTarget")
@@ -837,4 +878,117 @@ echo coercionCaller($argc);
         assert!(!after.contains("publish temporary call operand owner"),
             "{target}: every temporary owner must already be published before the call");
     }
+}
+
+/// A named-argument call whose declared object parameter is fed a gradual operand roots the
+/// evaluated operands before the nominal guard runs: the guard can throw `TypeError`, and the
+/// fresh array bound by name earlier must be in the unwind ledger then.
+#[test]
+fn reordered_operands_are_rooted_before_a_nominal_parameter_guard() {
+    use crate::ir::Op;
+    let source = r#"<?php
+class RootedFoo {}
+function rootedMake(): array { return [1, 2, 3]; }
+function rootedTarget(RootedFoo $a, array $b): int { return count($b); }
+function rootedCaller(array $values): int {
+    return rootedTarget(b: rootedMake(), a: $values[0]);
+}
+echo rootedCaller([new RootedFoo()]);
+"#;
+    let module = super::lower_source_at(
+        source,
+        std::path::Path::new("main.php"),
+        std::path::Path::new("."),
+    );
+    let function = module.functions.iter().find(|f| f.name == "rootedCaller").unwrap();
+    let make = function
+        .instructions
+        .iter()
+        .position(|inst| inst.op == Op::Call)
+        .expect("rootedMake() is called");
+    assert!(
+        function.instructions[make..]
+            .iter()
+            .any(|inst| inst.op == Op::PushCallOperandOwner),
+        "the evaluated operands of the reordered call must be rooted before its guards"
+    );
+}
+
+/// A positional call whose declared object parameter receives an object of a subclass the
+/// checker already knows is accepted emits no nominal guard, so it must not publish its operands
+/// in the unwind chain for one either: the synthesized `Acquire` pins of
+/// `coerce_operands_to_params` (span `0:0`) cost every such call a retain/release round trip per
+/// argument (about 170 instructions on a method call taking a typed receiver and a boxed literal).
+#[test]
+fn an_accepted_subclass_operand_is_not_pinned_for_a_guard_that_is_not_emitted() {
+    use crate::ir::Op;
+    let source = r#"<?php
+class PinBase {}
+class PinLeaf extends PinBase {}
+function pinTarget(PinBase $a, mixed $v): void {}
+function pinCaller(PinLeaf $leaf): void {
+    pinTarget($leaf, "12");
+}
+pinCaller(new PinLeaf());
+"#;
+    let module = super::lower_source_at(
+        source,
+        std::path::Path::new("main.php"),
+        std::path::Path::new("."),
+    );
+    let function = module.functions.iter().find(|f| f.name == "pinCaller").unwrap();
+    let synthesized_pins = function
+        .instructions
+        .iter()
+        .filter(|inst| inst.op == Op::Acquire && inst.span.map_or(true, |span| span.line == 0))
+        .count();
+    assert_eq!(
+        synthesized_pins, 0,
+        "no parameter guard is emitted for an accepted subclass operand, so nothing is pinned for one"
+    );
+}
+
+/// An argument followed only by literals is not pinned for the evaluation of the later ones.
+///
+/// Evaluating a literal runs no code and cannot free the earlier operand, so the evaluation pin (a
+/// retain, a slot store, a push, a pop and a release) protected nothing. An argument followed by a
+/// call keeps its pin, because that call can run arbitrary PHP code.
+#[test]
+fn an_argument_followed_only_by_literals_has_no_evaluation_pin() {
+    use crate::ir::{Immediate, Op};
+    let source = r#"<?php
+class LitBase {}
+class LitLeaf extends LitBase {}
+function litTarget(LitBase $a, mixed $v): void {}
+function litOther(): int { return 1; }
+function litPlain(): void {
+    $leaf = new LitLeaf();
+    litTarget($leaf, "12");
+}
+function litCall(): void {
+    $leaf = new LitLeaf();
+    litTarget2($leaf, litOther());
+}
+function litTarget2(LitBase $a, int $v): void {}
+litPlain();
+litCall();
+"#;
+    let module = super::lower_source_at(
+        source,
+        std::path::Path::new("main.php"),
+        std::path::Path::new("."),
+    );
+    let pins = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .instructions
+            .iter()
+            .filter(|inst| inst.op == Op::Acquire && inst.immediate == Some(Immediate::Bool(true)))
+            .count()
+    };
+    assert_eq!(pins("litPlain"), 0, "a literal after the argument cannot free it");
+    assert!(pins("litCall") >= 1, "a call after the argument can free it, so it stays pinned");
 }

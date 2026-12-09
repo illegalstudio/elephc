@@ -187,9 +187,14 @@ pub(super) fn run_case(source: &str, ini: &[(&str, &str)], env: &[(&str, &str)])
     };
     let source = apply_runtime_ini(source, ini);
     fs::write(work.join("test.php"), &source).expect("fixture source");
-    let overrides = ini.iter()
+    // The expectations are php's own stdout, where `display_errors` prints each diagnostic (php
+    // CLI's default); the harness would otherwise route them to stderr.
+    let mut overrides: Vec<(String, String)> = ini.iter()
         .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
         .collect();
+    if !overrides.iter().any(|(key, _)| key == "display_errors") {
+        overrides.push(("display_errors".to_string(), "1".to_string()));
+    }
     elephc::codegen::set_ini_overrides(overrides);
     let _restore = IniRestore;
 

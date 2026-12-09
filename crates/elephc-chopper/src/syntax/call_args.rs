@@ -111,8 +111,8 @@ pub fn validate_call_site_argument_order(args: &[Expr]) -> Result<(), CallArgume
 pub fn validate_unresolved_call_argument_order(
     args: &[Expr],
 ) -> Result<(), CallArgumentOrderError> {
-    validate_call_site_argument_order(args)?;
-    validate_static_unpack_order(args)
+    // What a literal unpack contains is a run-time Error in php, not a compile-time refusal.
+    validate_call_site_argument_order(args)
 }
 
 /// Maps one ordering error to the caller-facing diagnostic.

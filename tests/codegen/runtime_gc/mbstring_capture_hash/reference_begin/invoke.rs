@@ -177,6 +177,17 @@ fn assert_capture(operation: RuntimeBuiltinId, source: &str, pattern: &str, coun
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
+/// Drops php's ` in FILE on line N` suffix after checking it is present and carries a real line.
+///
+/// php appends the location to every warning; the temporary test path is not part of the contract.
+#[allow(dead_code)]
+fn without_php_location(line: &str) -> &str {
+    let (message, location) = line.rsplit_once(" in ").expect("a warning carries php's ' in FILE on line N' suffix");
+    let (_file, number) = location.rsplit_once(" on line ").expect("a warning names its line");
+    assert!(number.parse::<u32>().is_ok_and(|number| number > 0), "{line}");
+    message
+}
+
 /// Runs a complete capture call and reports status plus the boolean result shifted eight bits.
 fn coordinator_shim(operation: RuntimeBuiltinId, pattern_len: usize, count: usize, state: bool) -> String {
     let operation = operation.as_u32();

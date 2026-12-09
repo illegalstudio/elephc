@@ -33,6 +33,22 @@ macro_rules! param {
             by_ref: false,
         }
     };
+    (ref $name:literal, $ty:ident) => {
+        ParamSpec {
+            name: $name,
+            ty: TypeSpec::$ty,
+            default: None,
+            by_ref: true,
+        }
+    };
+    (ref $name:literal, $ty:ident = $default:expr) => {
+        ParamSpec {
+            name: $name,
+            ty: TypeSpec::$ty,
+            default: Some($default),
+            by_ref: true,
+        }
+    };
 }
 
 macro_rules! surface {
@@ -386,6 +402,9 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         Array,
         "Returns visible PHP method names, excluding generated property-hook accessors. AOT supports direct calls, literal call_user_func calls, first-class callables, and argument unpacking, with an object, a class-name string, or a boxed value whose runtime tag is an object or a string; any other tag throws TypeError. Runtime-selected callable targets are unsupported."
     ),
+    // `PreludeProvided` like `parse_str` below: the AOT side builds it per program from the
+    // compiled class declarations (`src/class_vars_prelude.rs`), and the lowering passes the
+    // calling scope. The INTERPRETER keeps its own implementation for interpreted code.
     surface!(
         "get_class_vars",
         Callables,
@@ -608,6 +627,18 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         summary: "Calculates the SHA-1 hash of a file.", examples: &[], php_manual: Some("https://www.php.net/manual/en/function.sha1-file.php"), deprecation: None,
         extension: false, internal: false, requirements: &[],
     },
+    // The `--web` request prelude's shutdown queue: a PHP declaration over the request-local
+    // `__elephc_shutdown_function_state` registry, so it has no `builtin!` binding.
+    surface!(
+        "register_shutdown_function",
+        Web,
+        Standard,
+        PreludeProvided,
+        [param!("callback", Callable)],
+        Some("args"),
+        Void,
+        "Registers a callback to run when the script terminates."
+    ),
     surface!(
         "isset",
         Types,
@@ -617,6 +648,119 @@ pub(crate) static SURFACE_CONTRACTS: &[BuiltinContract] = &[
         Some("vars"),
         Bool,
         "Determines whether variables are set and are not null."
+    ),
+    // `PreludeProvided`, not a `catalog_data.rs`/`catalog_data_additional.rs` `Function`
+    // contract: the AOT side serves ONLY the plain two-argument call shape, as a conditionally
+    // injected PHP-source helper (`__elephc_levenshtein_two_arg` /
+    // `src/backend_gap_prelude.rs`), not a `builtin!` registry binding -- the same asymmetry
+    // `hash_init` above models. `min_args`/`max_args` stay `None` (php's own arity errors are
+    // "at least 2" / "at most 5", not a fixed count), matching the contract's five declared
+    // parameters.
+    surface!(
+        "levenshtein",
+        String,
+        Standard,
+        PreludeProvided,
+        [
+            param!("string1", Str),
+            param!("string2", Str),
+            param!("insertion_cost", Int = DefaultSpec::Int(1)),
+            param!("replacement_cost", Int = DefaultSpec::Int(1)),
+            param!("deletion_cost", Int = DefaultSpec::Int(1)),
+        ],
+        None,
+        Int,
+        "Computes the Levenshtein edit distance between two strings."
+    ),
+    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side declares it as
+    // a conditionally injected AST prelude (`src/version_compare_prelude.rs`) and the INTERPRETER
+    // has its own implementation (`interpreter::builtins::string::version_compare`), because
+    // Symfony's password hasher factory calls it from interpreted code on every login. Returns
+    // `int` without `$operator`, `bool` with one.
+    surface!(
+        "version_compare",
+        String,
+        Standard,
+        PreludeProvided,
+        [
+            param!("version1", Str),
+            param!("version2", Str),
+            param!("operator", Str = DefaultSpec::Null),
+        ],
+        None,
+        Mixed,
+        "Compares two PHP-standardized version number strings."
+    ),
+    // `PreludeProvided` for the same asymmetry: the AOT side declares it as an AST prelude with
+    // `static` locals (`src/strtok_prelude.rs`) and the INTERPRETER keeps the tokenizer state in
+    // the request-scoped store (`interpreter::builtins::string::strtok`), because Laravel's
+    // `SQLiteProcessor::processColumns` calls it from interpreted code. The two sides keep
+    // separate state. Returns `string|false`; the one-argument form continues the stored string.
+    surface!(
+        "strtok",
+        String,
+        Standard,
+        PreludeProvided,
+        [param!("string", Str), param!("token", Str = DefaultSpec::Null)],
+        None,
+        Mixed,
+        "Tokenizes a string by a set of delimiter bytes."
+    ),
+    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side BUILDS both as
+    // prelude declarations over the native one-pattern calls (`src/preg_array_prelude.rs`), and
+    // the INTERPRETER has its own implementations (`interpreter::builtins::regex::preg_filter`,
+    // `::preg_replace_callback_array`).
+    surface!(
+        "preg_filter",
+        System,
+        Pcre,
+        PreludeProvided,
+        [
+            param!("pattern", Mixed),
+            param!("replacement", Mixed),
+            param!("subject", Mixed),
+            param!("limit", Int = DefaultSpec::Int(-1)),
+            param!(ref "count", Mixed = DefaultSpec::Null),
+        ],
+        None,
+        Mixed,
+        "Performs a regular expression search and replace, keeping only the subjects that matched."
+    ),
+    surface!(
+        "preg_replace_callback_array",
+        Callables,
+        Pcre,
+        PreludeProvided,
+        [
+            // php: `array $pattern`, which is what `preg_array_prelude` declares.
+            param!("pattern", Array),
+            param!("subject", Mixed),
+            param!("limit", Int = DefaultSpec::Int(-1)),
+            param!(ref "count", Mixed = DefaultSpec::Null),
+            param!("flags", Int = DefaultSpec::Int(0)),
+        ],
+        None,
+        Mixed,
+        "Performs a regular expression search and replace using one callback per pattern."
+    ),
+    // `PreludeProvided` for the same asymmetry as `levenshtein` above: the AOT side serves
+    // `var_export` as a conditionally injected PHP-source prelude (`src/var_export_prelude.rs`),
+    // not a `builtin!` registry binding, so a `Function` contract would wrongly demand one. The
+    // INTERPRETER has a real implementation
+    // (`interpreter::builtins::core::var_export`) because interpreted code cannot reach that
+    // prelude at all -- Symfony's routing dumper is interpreted and called it.
+    surface!(
+        "var_export",
+        Io,
+        Standard,
+        PreludeProvided,
+        [
+            param!("value", Mixed),
+            param!("return", Bool = DefaultSpec::Bool(false)),
+        ],
+        None,
+        Mixed,
+        "Renders a parsable string representation of a variable."
     ),
     surface!(
         "restore_error_handler",

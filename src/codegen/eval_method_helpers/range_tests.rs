@@ -61,7 +61,7 @@ fn eval_method_dispatch_uses_wide_edges_on_every_target() {
         let mut emitter = Emitter::new(target);
         let mut data = DataSection::new();
         let support = crate::codegen::eval_callable_helpers::emit_eval_callable_descriptor_support(
-            &module, &mut emitter, &mut data, false,
+            &module, &mut emitter, &mut data, false, false,
         );
         let methods = [instance_slot("publichit", Visibility::Public),
             instance_slot("privatehit", Visibility::Private)];

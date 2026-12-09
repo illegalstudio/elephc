@@ -30,6 +30,13 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
     std::panic::catch_unwind(|| unsafe {
         let Some(scope) = scope.as_mut() else { return EvalStatus::RuntimeFatal.code(); };
         let Ok(name) = abi_name_to_string(name_ptr, name_len) else { return EvalStatus::RuntimeFatal.code(); };
+        // A `\u{1}` prefix marks a native local with no PHP value; the rest is the Error message
+        // any use of the name raises (see `emit_eval_unrepresentable_locals`).
+        if type_len > 0 && *type_ptr == 1 {
+            let message = String::from_utf8_lossy(std::slice::from_raw_parts(type_ptr.add(1), type_len as usize - 1)).into_owned();
+            scope.mark_unrepresentable(name, message);
+            return EvalStatus::Ok.code();
+        }
         let ty = if type_len == 0 { None } else {
             let Some(ty) = super::native_methods::native_callable_type_from_abi(
                 type_ptr, type_len, super::native_methods::NativeCallableTypePosition::Parameter,
@@ -44,6 +51,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
 /// Allocates a materialized activation scope handle for generated code.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_scope_new");
     Box::into_raw(Box::new(ElephcEvalScope::new()))
 }
 
@@ -78,6 +86,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
     flags: u32,
     throwable: *mut *mut RuntimeCell,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_scope_set");
     if throwable.is_null() { return EvalStatus::RuntimeFatal.code(); }
     *throwable = std::ptr::null_mut();
     let Some(scope) = scope.as_mut() else {
@@ -91,7 +100,13 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
     } else {
         ScopeCellOwnership::Borrowed
     };
-    let replaced = scope.set_from_aot(name.clone(), RuntimeCellHandle::from_raw(cell), ownership);
+    let binding = match flags & (crate::abi::SCOPE_FLAG_NATIVE_REF | crate::abi::SCOPE_FLAG_NATIVE_GLOBAL) {
+        0 => crate::scope::NativeScopeBinding::Value,
+        crate::abi::SCOPE_FLAG_NATIVE_REF => crate::scope::NativeScopeBinding::ReferenceCell,
+        crate::abi::SCOPE_FLAG_NATIVE_GLOBAL => crate::scope::NativeScopeBinding::GlobalName,
+        _ => return EvalStatus::RuntimeFatal.code(),
+    };
+    let replaced = scope.set_from_aot_with_native_binding(name.clone(), RuntimeCellHandle::from_raw(cell), ownership, binding);
     if flags & SCOPE_FLAG_NATIVE_SNAPSHOT != 0 {
         scope.mark_name_clean(&name);
         scope.clear_native_name_detachment(&name);
@@ -103,6 +118,27 @@ pub unsafe extern "C" fn __elephc_eval_scope_set(
         }
     }
     EvalStatus::Ok.code()
+}
+
+/// Installs compiled native-binding metadata through an explicit capability
+/// symbol, so an older bridge cannot silently discard the new flags.
+///
+/// # Safety
+/// The pointer and lifetime requirements are the same as `__elephc_eval_scope_set`. Like it, this
+/// is the versioned entry: the runtime's five-argument `__elephc_eval_scope_bind_native` adapter
+/// supplies `throwable` and rethrows what lands there. Generated code called the six-argument
+/// entry directly with five arguments, so the leftover sixth register was read (a null one made
+/// every `global $g; eval('$g = 1;')` fail) and written through.
+#[export_name = "__elephc_eval_scope_bind_native_v2"]
+pub unsafe extern "C" fn __elephc_eval_scope_bind_native(
+    scope: *mut ElephcEvalScope,
+    name_ptr: *const u8,
+    name_len: u64,
+    cell: *mut RuntimeCell,
+    flags: u32,
+    throwable: *mut *mut RuntimeCell,
+) -> i32 {
+    unsafe { __elephc_eval_scope_set(scope, name_ptr, name_len, cell, flags, throwable) }
 }
 
 /// Looks up a named runtime cell in a materialized eval scope.
@@ -118,6 +154,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_get(
     out_cell: *mut *mut RuntimeCell,
     out_flags: *mut u32,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_scope_get");
     let Some(scope) = scope.as_ref() else {
         return EvalStatus::RuntimeFatal.code();
     };
@@ -151,6 +188,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_unset(
     name_len: u64,
     throwable: *mut *mut RuntimeCell,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_scope_unset");
     if throwable.is_null() { return EvalStatus::RuntimeFatal.code(); }
     *throwable = std::ptr::null_mut();
     let Some(scope) = scope.as_mut() else {
@@ -181,6 +219,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_mark_global_alias(
     global_name_ptr: *const u8,
     global_name_len: u64,
 ) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_scope_mark_global_alias");
     let Some(scope) = scope.as_mut() else {
         return EvalStatus::RuntimeFatal.code();
     };
@@ -190,7 +229,13 @@ pub unsafe extern "C" fn __elephc_eval_scope_mark_global_alias(
     let Ok(global_name) = abi_name_to_string(global_name_ptr, global_name_len) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    scope.mark_global_alias_to(name, global_name);
+    // An empty global name drops the alias: a compiled local published as a global alias by an
+    // earlier eval in the same frame may since have been rebound to other storage.
+    if global_name.is_empty() {
+        scope.clear_global_alias(&name);
+    } else {
+        scope.mark_global_alias_to(name, global_name);
+    }
     EvalStatus::Ok.code()
 }
 
@@ -200,6 +245,7 @@ pub unsafe extern "C" fn __elephc_eval_scope_mark_global_alias(
 /// `scope` must be a valid eval scope handle allocated by the eval bridge.
 #[no_mangle]
 pub unsafe extern "C" fn __elephc_eval_scope_clear_dirty(scope: *mut ElephcEvalScope) -> i32 {
+    crate::ffi::util::trace_eval_ffi_entry("__elephc_eval_scope_clear_dirty");
     let Some(scope) = scope.as_mut() else {
         return EvalStatus::RuntimeFatal.code();
     };

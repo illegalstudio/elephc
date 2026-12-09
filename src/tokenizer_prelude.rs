@@ -253,7 +253,7 @@ fn ini_memory_source(program: &[Stmt], web: bool) -> IniMemorySource {
 /// Returns whether the program needs the tokenizer prelude, dynamic callers included.
 pub(crate) fn program_uses_surface(program: &[Stmt]) -> bool {
     let usage = crate::prelude_prune::usage::collect(program);
-    usage.introspects || usage.dynamic_function_call || usage.constructs_dynamic_class
+    usage.introspects || usage.reaches_unseen_callable() || usage.constructs_dynamic_class
         || ["token_get_all", "token_name"].iter().any(|name| usage.references(name) || usage.literals.contains(*name))
         || usage.classes.contains("phptoken") || usage.literals.contains("phptoken")
 }

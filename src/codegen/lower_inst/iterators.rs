@@ -36,6 +36,9 @@ use crate::names::php_symbol_key;
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
+use super::arrays::{
+    emit_box_loaded_invoker_ref_cell_value_as_mixed, emit_branch_if_invoker_ref_cell_tag,
+};
 use super::{
     direct_call_stack_pad_bytes, emit_direct_resolved_method_call, expect_local_slot,
     expect_operand, resolve_method_call_target, store_if_result,
@@ -89,6 +92,7 @@ const BOOL_VALUE_TAG: u8 = 3;
 
 enum IteratorSourceKind {
     Indexed { elem: PhpType },
+    #[allow(dead_code)]
     Hash,
     DynamicIterable,
     DynamicMixed,
@@ -214,6 +218,7 @@ pub(super) fn lower_iter_start(ctx: &mut FunctionContext<'_>, inst: &Instruction
     }
     if !by_ref && matches!(source_kind, IteratorSourceKind::Indexed { .. }) {
         snapshot_indexed_array_length(ctx, offset);
+        park_promoted_indexed_source(ctx, offset);
     }
     match source_kind {
         IteratorSourceKind::Object { class_name, .. } => {
@@ -257,10 +262,24 @@ pub(super) fn lower_iter_next(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             Arch::AArch64 => lower_hash_iter_next_aarch64(ctx, offset, has_origin),
             Arch::X86_64 => lower_hash_iter_next_x86_64(ctx, offset, has_origin),
         },
-        IteratorSourceKind::Indexed { .. } => match ctx.emitter.target.arch {
-            Arch::AArch64 => lower_indexed_iter_next_aarch64(ctx, offset, false),
-            Arch::X86_64 => lower_indexed_iter_next_x86_64(ctx, offset, false),
-        },
+        IteratorSourceKind::Indexed { .. } => {
+            // A runtime-promoted source (`$a = [1, 2]; $a[7] = 3;`) was parked in hash mode by
+            // `IterStart`: its snapshot length word holds the marker.
+            let promoted = ctx.next_label("iter_next_promoted");
+            let done = ctx.next_label("iter_next_indexed_done");
+            emit_branch_if_promoted_iterator(ctx, offset, &promoted);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => lower_indexed_iter_next_aarch64(ctx, offset, false),
+                Arch::X86_64 => lower_indexed_iter_next_x86_64(ctx, offset, false),
+            }
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&promoted);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => lower_hash_iter_next_aarch64(ctx, offset, has_origin),
+                Arch::X86_64 => lower_hash_iter_next_x86_64(ctx, offset, has_origin),
+            }
+            ctx.emitter.label(&done);
+        }
         IteratorSourceKind::Hash => match ctx.emitter.target.arch {
             Arch::AArch64 => lower_hash_iter_next_aarch64(ctx, offset, has_origin),
             Arch::X86_64 => lower_hash_iter_next_x86_64(ctx, offset, has_origin),
@@ -309,9 +328,19 @@ pub(super) fn lower_iter_current_key(
             key_reuse::lower_hash(ctx, reusable_slot.expect("guarded above"), offset)?;
         }
         IteratorSourceKind::Indexed { .. } => {
+            let promoted = ctx.next_label("iter_key_promoted");
+            let done = ctx.next_label("iter_key_indexed_done");
+            emit_branch_if_promoted_iterator(ctx, offset, &promoted);
             let result_reg = abi::int_result_reg(ctx.emitter);
             abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_CURSOR_OFFSET_DELTA);
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&promoted);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => load_current_hash_key_as_mixed_aarch64(ctx, offset),
+                Arch::X86_64 => load_current_hash_key_as_mixed_x86_64(ctx, offset),
+            }
+            ctx.emitter.label(&done);
         }
         IteratorSourceKind::Hash => match ctx.emitter.target.arch {
             Arch::AArch64 => load_current_hash_key_as_mixed_aarch64(ctx, offset),
@@ -350,12 +379,43 @@ pub(super) fn lower_iter_current_value(
     let promote_reference = inst.immediate == Some(Immediate::I64(1));
     match iterator_source_kind(ctx, iterator, inst)? {
         IteratorSourceKind::Indexed { elem } => {
+            // Only a by-value walk snapshots a length word the promoted marker can live in.
+            let dispatch = !iterator_is_by_ref(ctx, iterator, inst)?;
+            let promoted = ctx.next_label("iter_value_promoted");
+            let loaded = ctx.next_label("iter_value_loaded");
+            // A `Mixed` element needs a detached cell; a promoted hash entry holds the payload
+            // and tag instead, so that arm boxes a fresh cell of its own and skips the detach.
+            let mixed_element = dispatch && indexed_iter_value_needs_detached_cell(&elem, &result_ty);
+            if dispatch {
+                emit_branch_if_promoted_iterator(ctx, offset, &promoted);
+            }
             match ctx.emitter.target.arch {
                 Arch::AArch64 => load_current_array_value_aarch64(ctx, offset, &elem)?,
                 Arch::X86_64 => load_current_array_value_x86_64(ctx, offset, &elem)?,
             }
-            retain_current_indexed_value_if_unboxed(&mut ctx.emitter, &elem, &result_ty);
-            box_current_indexed_value_if_needed(ctx, &elem, &result_ty)?;
+            if dispatch && !mixed_element {
+                abi::emit_jump(ctx.emitter, &loaded);
+                ctx.emitter.label(&promoted);
+                load_current_promoted_value(ctx, offset, &elem)?;
+                ctx.emitter.label(&loaded);
+            }
+            if indexed_iter_value_needs_detached_cell(&elem, &result_ty) {
+                let result_reg = abi::int_result_reg(ctx.emitter).to_string();
+                if preserve_reference {
+                    emit_share_indexed_reference_marker_or_detach(ctx, &result_reg);
+                } else {
+                    super::arrays::emit_mixed_array_get_deref_invoker_ref_cell(ctx, &result_reg);
+                }
+            } else {
+                retain_current_indexed_value_if_unboxed(&mut ctx.emitter, &elem, &result_ty);
+                box_current_indexed_value_if_needed(ctx, &elem, &result_ty)?;
+            }
+            if mixed_element {
+                abi::emit_jump(ctx.emitter, &loaded);
+                ctx.emitter.label(&promoted);
+                load_current_hash_call_value_as_mixed(ctx, offset, false, false);
+                ctx.emitter.label(&loaded);
+            }
         }
         IteratorSourceKind::Hash if matches!(result_ty, PhpType::Object(_)) => {
             hash_objects::load_current_hash_object_value(ctx, offset, preserve_reference, promote_reference);
@@ -382,6 +442,39 @@ pub(super) fn lower_iter_current_value(
     store_if_result(ctx, inst)
 }
 
+/// Hands a reference element of an indexed array on as its reference marker; detaches the rest.
+///
+/// An argument unpack (`$f(...[&$x, &$y])`, `$refs[$k] = &$v; $stmt->bind(...$refs)`) asks for
+/// the element's reference to survive (`preserve_reference`). The hash walk already honours it;
+/// the indexed walk dereferenced the `{11|12|13, cell, tag}` marker into a fresh value, so the
+/// descriptor invoker bound a by-reference parameter to a copy and the caller's variable never
+/// changed. The marker box is shared (retained) instead: the invoker binds a by-reference
+/// parameter to its cell and materializes the value for a by-value one, as php's
+/// `SEND_UNPACK` decides per parameter.
+fn emit_share_indexed_reference_marker_or_detach(ctx: &mut FunctionContext<'_>, mixed_reg: &str) {
+    let marker_label = ctx.next_label("iter_unpack_ref_marker");
+    let done_label = ctx.next_label("iter_unpack_ref_done");
+    let detach_label = ctx.next_label("iter_unpack_detach");
+    let tag_reg = abi::secondary_scratch_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {}, {}", mixed_reg, detach_label)); // a null gap cell has no marker tag to inspect
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {}, {}", mixed_reg, mixed_reg)); // a null gap cell has no marker tag to inspect
+            ctx.emitter.instruction(&format!("jz {}", detach_label));           // detach (read as null) instead
+        }
+    }
+    abi::emit_load_from_address(ctx.emitter, tag_reg, mixed_reg, 0);
+    super::arrays::emit_branch_if_invoker_ref_cell_tag(ctx, tag_reg, &marker_label);
+    ctx.emitter.label(&detach_label);
+    super::arrays::emit_mixed_array_get_deref_invoker_ref_cell(ctx, mixed_reg);
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&marker_label);
+    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);              // the unpack slot shares the element's marker box
+    ctx.emitter.label(&done_label);
+}
+
 /// Returns the declared PHP result type for an `iter_current_value` instruction.
 fn iter_current_result_type(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<PhpType> {
     let Some(result) = inst.result else {
@@ -399,6 +492,25 @@ fn retain_current_indexed_value_if_unboxed(
     if elem.codegen_repr() == result_ty.codegen_repr() {
         abi::emit_incref_if_refcounted(emitter, &elem.codegen_repr());
     }
+}
+
+/// Returns whether a by-value binding over this element must receive a DETACHED cell.
+///
+/// A `Mixed` element slot stores a boxed cell, and handing that same cell to the loop body makes
+/// the binding an alias of the array's own slot: `foreach ($x as $row) { $row[0] = ...; }` then
+/// wrote straight into `$x`, which `php -n` does not. The indexed read `$row = $x[0]` already
+/// detaches through `emit_mixed_array_get_deref_invoker_ref_cell` — unbox and re-box into a fresh
+/// cell whose payload is retained, which raises the container's refcount so the element write
+/// separates it — and a by-value `foreach` owes exactly the same copy.
+///
+/// Every other element type is already a value the loader materializes rather than a shared cell,
+/// so only the `Mixed` slot needs this.
+fn indexed_iter_value_needs_detached_cell(elem: &PhpType, result_ty: &PhpType) -> bool {
+    elem.codegen_repr() == PhpType::Mixed
+        && matches!(
+            result_ty.codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)
+        )
 }
 
 /// Boxes an indexed iterator element only when the EIR result expects `Mixed`.
@@ -503,6 +615,10 @@ fn initialize_dynamic_iterable_iterator(
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&object_case);
+    if by_ref {
+        // php raises this at `ZEND_FE_RESET_RW`, before any element, so an empty iterator throws too.
+        super::exceptions::emit_error(ctx, "An iterator cannot be used with foreach by reference");
+    }
     store_iterator_cursor(ctx, offset, 0);
     resolve_dynamic_object_iterator_source(ctx, offset, owner)?;
     emit_interface_iterator_method_call(ctx, offset, "Iterator", "rewind")?;
@@ -556,6 +672,11 @@ fn initialize_dynamic_mixed_iterator(
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&object_case);
+    if by_ref {
+        // Drop the saved box pointer before the throw leaves this sequence.
+        abi::emit_pop_reg(ctx.emitter, abi::temp_int_reg(ctx.emitter.target));
+        super::exceptions::emit_error(ctx, "An iterator cannot be used with foreach by reference");
+    }
     store_mixed_payload_low_as_iterator_source(ctx, offset);
     store_iterator_cursor(ctx, offset, 0);
     resolve_dynamic_object_iterator_source(ctx, offset, owner)?;
@@ -1425,6 +1546,9 @@ fn lower_dynamic_iter_current_value(
     let hash_case = ctx.next_label("iter_value_dyn_hash");
     let object_case = ctx.next_label("iter_value_dyn_object");
     let done = ctx.next_label("iter_value_dyn_done");
+    // A concrete object result (a hash of objects walked through the dynamic dispatch) needs the
+    // owned object, not the Mixed box every arm below produces.
+    let object_result = matches!(iter_current_result_type(ctx, inst)?, PhpType::Object(_));
     branch_on_dynamic_source_heap_kind(ctx, offset, &indexed_case, &hash_case, &object_case);
     // -- unreachable: `IterNext` already reported "no more elements" for this state --
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -1432,18 +1556,28 @@ fn lower_dynamic_iter_current_value(
 
     ctx.emitter.label(&indexed_case);
     match ctx.emitter.target.arch {
-        Arch::AArch64 => load_current_dynamic_indexed_value_as_mixed_aarch64(ctx, offset),
-        Arch::X86_64 => load_current_dynamic_indexed_value_as_mixed_x86_64(ctx, offset),
+        Arch::AArch64 => load_current_dynamic_indexed_value_as_mixed_aarch64(ctx, offset, preserve_reference),
+        Arch::X86_64 => load_current_dynamic_indexed_value_as_mixed_x86_64(ctx, offset, preserve_reference),
+    }
+    if object_result {
+        hash_objects::unbox_owned_mixed_to_owned_object(ctx);
     }
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&hash_case);
-    load_current_hash_call_value_as_mixed(ctx, offset, preserve_reference, promote_reference);
+    if object_result {
+        hash_objects::load_current_hash_object_value(ctx, offset, preserve_reference, promote_reference);
+    } else {
+        load_current_hash_call_value_as_mixed(ctx, offset, preserve_reference, promote_reference);
+    }
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&object_case);
     let return_ty = emit_interface_iterator_method_call(ctx, offset, "Iterator", "current")?;
     box_iterator_method_result_if_needed(ctx, inst, &return_ty)?;
+    if object_result {
+        hash_objects::unbox_owned_mixed_to_owned_object(ctx);
+    }
     ctx.emitter.label(&done);
     Ok(())
 }
@@ -1453,6 +1587,11 @@ fn lower_dynamic_iter_current_value(
 /// The owner recorded in `IterStart` is authoritative. Its absence means lowering proved
 /// this source cannot produce an aggregate result, even if later type widening makes the
 /// backend operand look dynamic.
+///
+/// An object an eval context built is driven LAZILY, like php drives it: the interface dispatch
+/// asks the bridge for `getIterator()` and, every step, for `valid()`/`current()`/`key()`/
+/// `next()` (see `emit_eval_interface_dispatch_miss`), so the loop body interleaves with the
+/// iterator's side effects, `break` stops it, and an endless generator is not run ahead.
 fn resolve_dynamic_object_iterator_source(
     ctx: &mut FunctionContext<'_>,
     offset: usize,
@@ -1463,7 +1602,45 @@ fn resolve_dynamic_object_iterator_source(
     }
     let return_ty =
         emit_interface_iterator_method_call(ctx, offset, "IteratorAggregate", "getIterator")?;
-    adopt_get_iterator_result(ctx, offset, owner, &return_ty)
+    adopt_get_iterator_result(ctx, offset, owner, &return_ty)?;
+    if ctx.module.required_runtime_features.eval_bridge {
+        adopt_nested_eval_aggregate_iterator(ctx, offset, owner, &return_ty)?;
+    }
+    Ok(())
+}
+
+/// Follows an interpreted `getIterator()` result that is itself an `IteratorAggregate`.
+///
+/// php keeps calling `getIterator()` until it reaches an `Iterator`. The dispatch above made one
+/// call; the bridge follows the rest (`__elephc_eval_unwrap_aggregate`, 0 when the source is not
+/// an interpreted aggregate) and hands back the final iterator with one reference, which
+/// replaces the intermediate aggregate in the owner slot. No iterator method runs here, so the
+/// walk itself stays lazy.
+fn adopt_nested_eval_aggregate_iterator(
+    ctx: &mut FunctionContext<'_>,
+    offset: usize,
+    owner: Option<LocalSlotId>,
+    return_ty: &PhpType,
+) -> Result<()> {
+    let slot = require_get_iterator_owner(owner)?;
+    let done = ctx.next_label("iter_eval_nested_aggregate_done");
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let object_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::load_at_offset(ctx.emitter, object_arg, offset - ITER_SOURCE_OFFSET_DELTA);
+    let symbol = ctx
+        .emitter
+        .target
+        .extern_symbol("__elephc_eval_unwrap_aggregate");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    let local_offset = ctx.local_offset(slot)?;
+    abi::load_at_offset(ctx.emitter, result_reg, local_offset);
+    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    adopt_get_iterator_result(ctx, offset, owner, return_ty)?;
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Owns a nonzero `getIterator()` result in the Mixed owner slot, then publishes a borrow.
@@ -1785,6 +1962,102 @@ fn snapshot_indexed_array_length(ctx: &mut FunctionContext<'_>, offset: usize) {
     abi::store_at_offset(ctx.emitter, len_reg, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
 }
 
+/// Snapshot-length value marking a by-value indexed iterator whose source was promoted to hash
+/// storage at run time. Lengths are never negative, so it cannot collide with a real snapshot.
+const PROMOTED_SOURCE_MARKER: i64 = -1;
+
+/// Parks a by-value indexed iterator in hash mode when its source is runtime-promoted storage.
+///
+/// A sparse integer write (`$a = [1, 2]; $a[7] = 3;`) turns an `array<T>` into a hash while its
+/// static type stays a list. The loop's `IterNext`/`IterCurrent*` branch on the marker written
+/// here and walk the hash with the associative cursor, so keys and order match php. The packed
+/// path pays one heap-kind call per loop start and one compare per operation.
+fn park_promoted_indexed_source(ctx: &mut FunctionContext<'_>, offset: usize) {
+    let skip = ctx.next_label("iter_start_packed");
+    let array_reg = abi::int_result_reg(ctx.emitter);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    abi::load_at_offset(ctx.emitter, array_reg, offset - ITER_SOURCE_OFFSET_DELTA);
+    crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, array_reg, scratch, &skip);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #3");                              // runtime kind 3 is promoted hash storage
+            ctx.emitter.instruction(&format!("b.ne {}", skip));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 3");                              // runtime kind 3 is promoted hash storage
+            ctx.emitter.instruction(&format!("jne {}", skip));
+        }
+    }
+    store_iterator_cursor(ctx, offset, 0);
+    let marker = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, marker, PROMOTED_SOURCE_MARKER);
+    abi::store_at_offset(ctx.emitter, marker, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
+    ctx.emitter.label(&skip);
+}
+
+/// Branches to `promoted` when the by-value indexed iterator at `offset` is in hash mode.
+fn emit_branch_if_promoted_iterator(ctx: &mut FunctionContext<'_>, offset: usize, promoted: &str) {
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    abi::load_at_offset(ctx.emitter, scratch, offset - ITER_SNAPSHOT_LEN_OFFSET_DELTA);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmn {}, #1", scratch));           // snapshot length -1 marks a promoted hash source
+            ctx.emitter.instruction(&format!("b.eq {}", promoted));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {}, -1", scratch));           // snapshot length -1 marks a promoted hash source
+            ctx.emitter.instruction(&format!("je {}", promoted));
+        }
+    }
+}
+
+/// Loads the current element of a promoted-hash walk, typed as the static list element.
+///
+/// `IterNext`'s hash arm saved the entry's payload words in the iterator state; this reads them
+/// back in the register shape `load_current_array_value_*` produces for the same element type.
+fn load_current_promoted_value(
+    ctx: &mut FunctionContext<'_>,
+    offset: usize,
+    elem_ty: &PhpType,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    match elem_ty {
+        PhpType::Void | PhpType::Never => abi::emit_load_int_immediate(ctx.emitter, result_reg, 0),
+        PhpType::Float => {
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, scratch, offset - ITER_VALUE_LO_OFFSET_DELTA);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => ctx.emitter.instruction(&format!("fmov d0, {}", scratch)), // reinterpret the saved float bits
+                Arch::X86_64 => ctx.emitter.instruction(&format!("movq xmm0, {}", scratch)), // reinterpret the saved float bits
+            }
+        }
+        PhpType::Str => {
+            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, ptr_reg, offset - ITER_VALUE_LO_OFFSET_DELTA);
+            abi::load_at_offset(ctx.emitter, len_reg, offset - ITER_VALUE_HI_OFFSET_DELTA);
+        }
+        PhpType::Int
+        | PhpType::Bool
+        | PhpType::Callable
+        | PhpType::Mixed
+        | PhpType::Pointer(_)
+        | PhpType::Buffer(_) => {
+            abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_VALUE_LO_OFFSET_DELTA);
+        }
+        other if other.is_refcounted() => {
+            abi::load_at_offset(ctx.emitter, result_reg, offset - ITER_VALUE_LO_OFFSET_DELTA);
+        }
+        other => {
+            return Err(CodegenIrError::unsupported(format!(
+                "promoted indexed iterator value PHP type {:?}",
+                other
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Loads the live entry count from the indexed-array header in `array_reg` into `len_reg`,
 /// substituting zero for a zero source pointer. Used by the by-reference `IterNext`
 /// advancement, whose source slot `IterStart` has already normalized: a missed-read
@@ -2009,12 +2282,50 @@ fn emit_generator_interface_fast_path(
     done
 }
 
+/// What a receiver whose class implements no matching interface table falls back to.
+#[derive(Clone, Copy)]
+pub(super) enum InterfaceDispatchMiss {
+    /// Answer zero, the long-standing defensive fallback for invalid interface metadata.
+    ZeroResult,
+    /// Re-run the string coercion through the RUNTIME resolver for this receiver value.
+    ///
+    /// An object the INTERPRETER built carries the `stdClass` class id whatever class declared
+    /// it, so the scan below cannot find the interface it really implements. Answering zero there
+    /// hands the caller a null string pointer, which the next runtime helper then reads a length
+    /// out of -- Symfony's `RouteCollection::addResource()` casting an eval-declared resource
+    /// surfaced it as an 8 GiB allocation rather than as anything diagnosable.
+    DynamicToString(ValueId),
+    /// Raise php's "Cannot use object of type X as array" Error for the receiver.
+    ///
+    /// A boxed `$mixed[$k] = $v` whose object does not implement `ArrayAccess` used to fall
+    /// through the zero answer and drop the write silently. The unboxed receiver is still in the
+    /// first argument register when the scan gives up, which is what the thrower reads.
+    ObjectNotArray,
+}
+
 /// Emits the interface table scan and calls the resolved method slot.
 pub(super) fn emit_interface_dispatch_call(
     ctx: &mut FunctionContext<'_>,
     interface_name: &str,
     method_key: &str,
     external_done: Option<&str>,
+) -> Result<PhpType> {
+    emit_interface_dispatch_call_with_miss(
+        ctx,
+        interface_name,
+        method_key,
+        external_done,
+        InterfaceDispatchMiss::ZeroResult,
+    )
+}
+
+/// Emits the interface table scan with a chosen answer for a receiver no table matches.
+pub(super) fn emit_interface_dispatch_call_with_miss(
+    ctx: &mut FunctionContext<'_>,
+    interface_name: &str,
+    method_key: &str,
+    external_done: Option<&str>,
+    miss: InterfaceDispatchMiss,
 ) -> Result<PhpType> {
     let normalized = interface_name.trim_start_matches('\\');
     let interface_info = ctx
@@ -2031,6 +2342,18 @@ pub(super) fn emit_interface_dispatch_call(
         .get(method_key)
         .map(|sig| sig.return_type.clone())
         .unwrap_or(PhpType::Mixed);
+    // An eval-created object carries the generic `stdClass` header, so the scan below never finds
+    // the interfaces its declaring class implements. An eval subclass of a compiled abstract class
+    // carries that ancestor's header instead: the scan matches, but the slot the subclass fills is
+    // null. Both ask the bridge before answering zero. Only a
+    // method without parameters qualifies: the arguments of the others are already in the ABI
+    // argument registers, which the bridge call does not forward.
+    let eval_miss = ctx.module.required_runtime_features.eval_bridge
+        && matches!(miss, InterfaceDispatchMiss::ZeroResult)
+        && interface_info
+            .methods
+            .get(method_key)
+            .is_some_and(|sig| sig.params.is_empty());
     let scan_loop = ctx.next_label("interface_dispatch_scan");
     let found = ctx.next_label("interface_dispatch_found");
     let missing = ctx.next_label("interface_dispatch_missing");
@@ -2062,10 +2385,22 @@ pub(super) fn emit_interface_dispatch_call(
                     &format!("ldr x11, [x11, #{}]", slot * 8)
                 );
             }
+            if eval_miss {
+                ctx.emitter.instruction(&format!("cbz x11, {}", missing));      // an abstract slot means an eval subclass owns the body
+            }
             ctx.emitter.instruction("blr x11");                                 // call resolved interface method implementation
             ctx.emitter.instruction(&format!("b {}", local_done));              // skip defensive missing-interface fallback
             ctx.emitter.label(&missing);
-            ctx.emitter.instruction("mov x0, #0");                              // defensive fallback for invalid interface metadata
+            if eval_miss {
+                emit_eval_interface_dispatch_miss(ctx, normalized, method_key, &return_ty, &local_done)?;
+            }
+            if let InterfaceDispatchMiss::DynamicToString(value) = miss {
+                super::output_values::emit_value_dynamic_object_to_string(ctx, value)?;
+            } else if matches!(miss, InterfaceDispatchMiss::ObjectNotArray) {
+                ctx.emitter.instruction("bl __rt_throw_object_not_array");      // the receiver is not ArrayAccess: raise php's Error, never returns
+            } else {
+                ctx.emitter.instruction("mov x0, #0");                          // defensive fallback for invalid interface metadata
+            }
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov r10, QWORD PTR [rdi]");                // load receiver class id for interface metadata lookup
@@ -2073,11 +2408,12 @@ pub(super) fn emit_interface_dispatch_call(
             ctx.emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");      // select this class's interface metadata block
             ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // load implemented interface count
             ctx.emitter.instruction("add r11, 8");                              // move to first [interface id, table] pair
+            // r8/r9 may already carry the fifth and sixth PHP ABI arguments.
             abi::emit_load_int_immediate(ctx.emitter, "rax", interface_id);
             ctx.emitter.label(&scan_loop);
             ctx.emitter.instruction("test r10, r10");                           // check whether implemented interfaces remain
             ctx.emitter.instruction(&format!("je {}", missing));                // stop when no implemented interface matched
-            ctx.emitter.instruction("cmp QWORD PTR [r11], rax");                // compare the current implemented interface id with the target
+            ctx.emitter.instruction("cmp QWORD PTR [r11], rax");                // compare interface ids without clobbering staged arguments
             ctx.emitter.instruction(&format!("je {}", found));                  // dispatch through this table when matched
             ctx.emitter.instruction("add r11, 16");                             // advance to next interface metadata entry
             ctx.emitter.instruction("sub r10, 1");                              // consume one interface entry
@@ -2091,16 +2427,54 @@ pub(super) fn emit_interface_dispatch_call(
                     &format!("mov r11, QWORD PTR [r11 + {}]", slot * 8)
                 );
             }
+            if eval_miss {
+                ctx.emitter.instruction("test r11, r11");                       // an abstract slot means an eval subclass owns the body
+                ctx.emitter.instruction(&format!("je {}", missing));            // ask the eval bridge instead of calling null
+            }
             ctx.emitter.instruction("call r11");                                // call resolved interface method implementation
             ctx.emitter.instruction(&format!("jmp {}", local_done));            // skip defensive missing-interface fallback
             ctx.emitter.label(&missing);
-            ctx.emitter.instruction("xor eax, eax");                            // defensive fallback for invalid interface metadata
+            if eval_miss {
+                emit_eval_interface_dispatch_miss(ctx, normalized, method_key, &return_ty, &local_done)?;
+            }
+            if let InterfaceDispatchMiss::DynamicToString(value) = miss {
+                super::output_values::emit_value_dynamic_object_to_string(ctx, value)?;
+            } else if matches!(miss, InterfaceDispatchMiss::ObjectNotArray) {
+                ctx.emitter.instruction("call __rt_throw_object_not_array");    // the receiver is not ArrayAccess: raise php's Error, never returns
+            } else {
+                ctx.emitter.instruction("xor eax, eax");                        // defensive fallback for invalid interface metadata
+            }
         }
     }
     if external_done.is_none() {
         ctx.emitter.label(&local_done);
     }
     Ok(return_ty)
+}
+
+/// Calls the interface method through the eval bridge for an eval-owned receiver, jumping to
+/// `done` with the result; any other receiver falls through to the native zero answer.
+///
+/// `foreach` over an eval-declared `Iterator` used to see `valid()` answer zero and iterate
+/// nothing, and an eval-declared `IteratorAggregate` kept its own object as the iterator.
+fn emit_eval_interface_dispatch_miss(
+    ctx: &mut FunctionContext<'_>,
+    interface_name: &str,
+    method_key: &str,
+    return_ty: &PhpType,
+    done: &str,
+) -> Result<()> {
+    let native_zero = ctx.next_label("interface_dispatch_native_zero");
+    super::builtins::eval::emit_eval_interface_method_on_miss(
+        ctx,
+        interface_name,
+        method_key,
+        return_ty,
+        &native_zero,
+    )?;
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&native_zero);
+    Ok(())
 }
 
 /// Returns the PHP type produced by a `Generator` iterator runtime helper.
@@ -2138,6 +2512,41 @@ fn emit_generator_iterator_runtime_call(
     abi::emit_call_label(ctx.emitter, helper);
     // Runtime generator keys and values already transfer an owned Mixed cell.
     crate::codegen::return_ownership::emit_status(ctx.emitter, true);
+}
+
+/// Frame offsets of every iterator state whose walk retains successor-key anchors.
+///
+/// Only a by-reference walk that names an origin captures them (see [`emit_capture_successor_keys`]),
+/// so an ordinary `foreach` is not listed and pays nothing at function exit.
+pub(in crate::codegen) fn anchored_iterator_state_offsets(ctx: &FunctionContext<'_>) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    for inst in &ctx.function.instructions {
+        if inst.op != Op::IterStart {
+            continue;
+        }
+        let Some(Immediate::IterStart(metadata)) = inst.immediate.as_ref() else {
+            continue;
+        };
+        if !metadata.is_by_ref() || metadata.origin().is_none() {
+            continue;
+        }
+        if let Ok(offset) = ctx.local_offset(metadata.state()) {
+            if !offsets.contains(&offset) {
+                offsets.push(offset);
+            }
+        }
+    }
+    offsets
+}
+
+/// Parks one state's anchors as "nothing retained", before any walk can have written them.
+pub(in crate::codegen) fn emit_clear_iterator_anchors(ctx: &mut FunctionContext<'_>, offset: usize) {
+    emit_clear_successor_keys(ctx, offset);
+}
+
+/// Releases the anchors a walk abandoned (a throw or an early return skips `iter_end`).
+pub(in crate::codegen) fn emit_release_iterator_anchors(ctx: &mut FunctionContext<'_>, offset: usize) {
+    emit_release_successor_keys(ctx, offset);
 }
 
 /// Lowers iterator cleanup for owned relocation anchors in the stack-resident state.
@@ -2485,13 +2894,21 @@ fn load_current_hash_value_as_mixed_x86_64(ctx: &mut FunctionContext<'_>, offset
 /// Boxes or retains an AArch64 hash payload as an owned `Mixed` value.
 fn box_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
     let inspect_tagged_box = ctx.next_label("iter_hash_value_inspect_box");
+    let ref_marker = ctx.next_label("iter_hash_value_ref_marker");
+    let after_tagged_box = ctx.next_label("iter_hash_value_after_tagged_box");
     let done = ctx.next_label("iter_hash_value_boxed");
     ctx.emitter.instruction("cmp x5, #7");                                      // does the hash entry use the Mixed-or-iterable runtime tag?
     ctx.emitter.instruction(&format!("b.eq {}", inspect_tagged_box));           // inspect tag-7 payloads because iterable hashes also use that tag
     emit_box_runtime_payload_as_mixed(ctx.emitter, "x5", "x3", "x4");
     ctx.emitter.instruction(&format!("b {}", done));                            // skip tag-7 inspection after boxing a concrete payload
     ctx.emitter.label(&inspect_tagged_box);
+    ctx.emitter.instruction("ldr x9, [x3]");                                    // inspect boxed hash entries for array-reference markers
+    emit_branch_if_invoker_ref_cell_tag(ctx, "x9", &ref_marker);
     box_tagged_hash_payload_as_mixed_aarch64(ctx);
+    abi::emit_jump(ctx.emitter, &after_tagged_box);
+    ctx.emitter.label(&ref_marker);
+    emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "x3");
+    ctx.emitter.label(&after_tagged_box);
     ctx.emitter.label(&done);
 }
 
@@ -2510,14 +2927,15 @@ fn box_tagged_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Iterable);
     ctx.emitter.instruction(&format!("b {}", done));                            // skip the existing Mixed retention path
     ctx.emitter.label(&reuse_box);
-    ctx.emitter.instruction("ldr x0, [sp], #16");                               // restore the existing Mixed box before retaining it
+    ctx.emitter.instruction("ldr x0, [sp], #16");                               // restore the existing Mixed box before detaching it
     ctx.emitter.instruction(&format!("cbz x0, {ordinary_box}"));                // null Mixed slots have no marker tag to inspect
     ctx.emitter.instruction("ldr x9, [x0]");                                    // inspect whether the Mixed box aliases caller reference storage
     ctx.emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"));   // descriptor markers must yield their referenced value
     ctx.emitter.instruction(&format!("b.eq {ref_cell}"));                       // box the current caller value instead of returning the marker
-    ctx.emitter.label(&ordinary_box);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    emit_detach_hash_value_box(ctx);
     ctx.emitter.instruction(&format!("b {done}"));                              // skip marker dereferencing for ordinary Mixed boxes
+    ctx.emitter.label(&ordinary_box);
+    ctx.emitter.instruction(&format!("b {done}"));                              // a null handle stays null: there is no payload to retain
     ctx.emitter.label(&ref_cell);
     super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "x0");
     ctx.emitter.label(&done);
@@ -2526,13 +2944,21 @@ fn box_tagged_hash_payload_as_mixed_aarch64(ctx: &mut FunctionContext<'_>) {
 /// Boxes or retains an x86_64 hash payload as an owned `Mixed` value.
 fn box_hash_payload_as_mixed_x86_64(ctx: &mut FunctionContext<'_>) {
     let inspect_tagged_box = ctx.next_label("iter_hash_value_inspect_box");
+    let ref_marker = ctx.next_label("iter_hash_value_ref_marker");
+    let after_tagged_box = ctx.next_label("iter_hash_value_after_tagged_box");
     let done = ctx.next_label("iter_hash_value_boxed");
     ctx.emitter.instruction("cmp r9, 7");                                       // does the hash entry use the Mixed-or-iterable runtime tag?
     ctx.emitter.instruction(&format!("je {}", inspect_tagged_box));             // inspect tag-7 payloads because iterable hashes also use that tag
     emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip tag-7 inspection after boxing a concrete payload
     ctx.emitter.label(&inspect_tagged_box);
+    ctx.emitter.instruction("mov r11, QWORD PTR [rcx]");                        // inspect boxed hash entries for array-reference markers
+    emit_branch_if_invoker_ref_cell_tag(ctx, "r11", &ref_marker);
     box_tagged_hash_payload_as_mixed_x86_64(ctx);
+    abi::emit_jump(ctx.emitter, &after_tagged_box);
+    ctx.emitter.label(&ref_marker);
+    emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "rcx");
+    ctx.emitter.label(&after_tagged_box);
     ctx.emitter.label(&done);
 }
 
@@ -2553,26 +2979,45 @@ fn box_tagged_hash_payload_as_mixed_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&reuse_box);
     abi::emit_pop_reg(ctx.emitter, "rax");
     ctx.emitter.instruction("test rax, rax");                                   // null Mixed slots have no marker tag to inspect
-    ctx.emitter.instruction(&format!("jz {ordinary_box}"));                     // retain the null handle through the common helper path
+    ctx.emitter.instruction(&format!("jz {ordinary_box}"));                     // a null handle stays null: there is no payload to retain
     ctx.emitter.instruction(&format!("cmp QWORD PTR [rax], {INVOKER_ARG_REF_CELL_TAG}")); // descriptor marker tag aliases caller reference storage
     ctx.emitter.instruction(&format!("je {ref_cell}"));                         // box the current caller value instead of returning the marker
-    ctx.emitter.label(&ordinary_box);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    emit_detach_hash_value_box(ctx);
     ctx.emitter.instruction(&format!("jmp {done}"));                            // skip marker dereferencing for ordinary Mixed boxes
+    ctx.emitter.label(&ordinary_box);
+    ctx.emitter.instruction(&format!("jmp {done}"));                            // the null handle is already the result
     ctx.emitter.label(&ref_cell);
     super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "rax");
     ctx.emitter.label(&done);
+}
+
+/// Re-boxes the hash slot's own Mixed cell (in the result register) into a fresh cell.
+///
+/// Retaining the slot's cell made the by-value binding an ALIAS of it: `foreach ($all as $tags)
+/// { $tags[0] = 'W'; }` wrote into `$all`, and so did every nested write through `$tags`.
+/// Symfony's `CachePoolPass` iterates `findTaggedServiceIds()` exactly like that and unsets tag
+/// attributes on its copy, which emptied the definitions' own tags. A fresh cell retains the
+/// payload, so the payload is visibly shared and the first write separates it -- the detach the
+/// indexed path already does (`indexed_iter_value_needs_detached_cell`).
+fn emit_detach_hash_value_box(ctx: &mut FunctionContext<'_>) {
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rsi, rdx");                                // adapt the unboxed high payload word to the boxing helper ABI
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
 }
 
 /// Loads a runtime-typed AArch64 indexed-array element and returns it as an owned `Mixed` box.
 fn load_current_dynamic_indexed_value_as_mixed_aarch64(
     ctx: &mut FunctionContext<'_>,
     offset: usize,
+    preserve_reference: bool,
 ) {
     let string_case = ctx.next_label("iter_dynamic_indexed_string");
     let loaded = ctx.next_label("iter_dynamic_indexed_loaded");
+    let box_value = ctx.next_label("iter_dynamic_indexed_box");
     let reuse_box = ctx.next_label("iter_dynamic_indexed_reuse_box");
-    let ref_cell = ctx.next_label("iter_dynamic_indexed_ref_cell");
+    let ref_marker = ctx.next_label("iter_dynamic_indexed_ref_marker");
     let done = ctx.next_label("iter_dynamic_indexed_done");
     abi::load_at_offset_scratch(ctx.emitter, "x11", offset - ITER_SOURCE_OFFSET_DELTA, "x9");
     abi::load_at_offset(ctx.emitter, "x0", offset - ITER_CURSOR_OFFSET_DELTA);
@@ -2595,19 +3040,30 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
 
     ctx.emitter.label(&loaded);
     ctx.emitter.instruction("cmp x5, #7");                                      // does the slot already hold a boxed Mixed value?
-    ctx.emitter.instruction(&format!("b.eq {}", reuse_box));                    // retain existing Mixed boxes instead of nesting them
+    ctx.emitter.instruction(&format!("b.ne {}", box_value));                    // concrete slots need ordinary boxing
+    ctx.emitter.instruction("ldr x9, [x3]");                                    // inspect a boxed value for an array-reference marker
+    emit_branch_if_invoker_ref_cell_tag(ctx, "x9", &ref_marker);
+    abi::emit_jump(ctx.emitter, &reuse_box);                                     // detach ordinary boxed Mixed values into the binding's own cell
+
+    ctx.emitter.label(&box_value);
     emit_box_runtime_payload_as_mixed(ctx.emitter, "x5", "x3", "x4");
     ctx.emitter.instruction(&format!("b {}", done));                            // skip the existing-box retention path
+
+    ctx.emitter.label(&ref_marker);
+    if preserve_reference {
+        // An argument unpack keeps the element's reference: the descriptor invoker binds a
+        // by-reference parameter to the marker's cell (`emit_share_indexed_reference_marker_or_detach`).
+        ctx.emitter.instruction("mov x0, x3");                                      // hand the marker box itself to the unpack slot
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);          // the unpack slot shares the element's marker box
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "x3");
+    ctx.emitter.instruction(&format!("b {}", done));                            // expose the referenced PHP value, not its internal marker
+
     ctx.emitter.label(&reuse_box);
-    ctx.emitter.instruction("mov x0, x3");                                      // pass the existing Mixed box to the retain helper
-    ctx.emitter.instruction(&format!("cbz x0, {done}"));                        // null Mixed slots have no marker tag to inspect or retain
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // inspect whether the Mixed box aliases caller reference storage
-    ctx.emitter.instruction(&format!("cmp x9, #{INVOKER_ARG_REF_CELL_TAG}"));   // descriptor markers must yield their referenced value
-    ctx.emitter.instruction(&format!("b.eq {ref_cell}"));                       // box the current caller value instead of returning the marker
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.instruction(&format!("b {done}"));                              // skip marker dereferencing for ordinary Mixed boxes
-    ctx.emitter.label(&ref_cell);
-    super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "x0");
+    ctx.emitter.instruction("mov x0, x3");                                      // pass the array's own boxed cell to the detaching pair
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");                      // expose the tag and payload words the re-box consumes
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");                 // a by-value binding gets its OWN cell, never the array's
     ctx.emitter.label(&done);
 }
 
@@ -2615,11 +3071,13 @@ fn load_current_dynamic_indexed_value_as_mixed_aarch64(
 fn load_current_dynamic_indexed_value_as_mixed_x86_64(
     ctx: &mut FunctionContext<'_>,
     offset: usize,
+    preserve_reference: bool,
 ) {
     let string_case = ctx.next_label("iter_dynamic_indexed_string");
     let loaded = ctx.next_label("iter_dynamic_indexed_loaded");
+    let box_value = ctx.next_label("iter_dynamic_indexed_box");
     let reuse_box = ctx.next_label("iter_dynamic_indexed_reuse_box");
-    let ref_cell = ctx.next_label("iter_dynamic_indexed_ref_cell");
+    let ref_marker = ctx.next_label("iter_dynamic_indexed_ref_marker");
     let done = ctx.next_label("iter_dynamic_indexed_done");
     abi::load_at_offset(ctx.emitter, "r11", offset - ITER_SOURCE_OFFSET_DELTA);
     abi::load_at_offset(ctx.emitter, "r10", offset - ITER_CURSOR_OFFSET_DELTA);
@@ -2642,19 +3100,31 @@ fn load_current_dynamic_indexed_value_as_mixed_x86_64(
 
     ctx.emitter.label(&loaded);
     ctx.emitter.instruction("cmp r9, 7");                                       // does the slot already hold a boxed Mixed value?
-    ctx.emitter.instruction(&format!("je {}", reuse_box));                      // retain existing Mixed boxes instead of nesting them
+    ctx.emitter.instruction(&format!("jne {}", box_value));                     // concrete slots need ordinary boxing
+    ctx.emitter.instruction("mov r11, QWORD PTR [rcx]");                        // inspect a boxed value for an array-reference marker
+    emit_branch_if_invoker_ref_cell_tag(ctx, "r11", &ref_marker);
+    abi::emit_jump(ctx.emitter, &reuse_box);                                     // detach ordinary boxed Mixed values into the binding's own cell
+
+    ctx.emitter.label(&box_value);
     emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip the existing-box retention path
+
+    ctx.emitter.label(&ref_marker);
+    if preserve_reference {
+        // An argument unpack keeps the element's reference: the descriptor invoker binds a
+        // by-reference parameter to the marker's cell (`emit_share_indexed_reference_marker_or_detach`).
+        ctx.emitter.instruction("mov rax, rcx");                                      // hand the marker box itself to the unpack slot
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);          // the unpack slot shares the element's marker box
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "rcx");
+    ctx.emitter.instruction(&format!("jmp {}", done));                          // expose the referenced PHP value, not its internal marker
+
     ctx.emitter.label(&reuse_box);
-    ctx.emitter.instruction("mov rax, rcx");                                    // pass the existing Mixed box to the retain helper
-    ctx.emitter.instruction("test rax, rax");                                   // null Mixed slots have no marker tag to inspect or retain
-    ctx.emitter.instruction(&format!("jz {done}"));                             // preserve the null handle without touching missing metadata
-    ctx.emitter.instruction(&format!("cmp QWORD PTR [rax], {INVOKER_ARG_REF_CELL_TAG}")); // descriptor marker tag aliases caller reference storage
-    ctx.emitter.instruction(&format!("je {ref_cell}"));                         // box the current caller value instead of returning the marker
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    ctx.emitter.instruction(&format!("jmp {done}"));                            // skip marker dereferencing for ordinary Mixed boxes
-    ctx.emitter.label(&ref_cell);
-    super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, "rax");
+    ctx.emitter.instruction("mov rax, rcx");                                    // pass the array's own boxed cell to the detaching pair
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");                      // expose the tag and payload words the re-box consumes
+    ctx.emitter.instruction("mov rsi, rdx");                                    // adapt the unboxed high payload word to the boxing helper ABI
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");                 // a by-value binding gets its OWN cell, never the array's
     ctx.emitter.label(&done);
 }
 
@@ -2889,7 +3359,11 @@ fn iterator_source_kind_from_type(
                 Ok(IteratorSourceKind::Indexed { elem: elem_repr })
             }
         }
-        PhpType::AssocArray { .. } => Ok(IteratorSourceKind::Hash),
+        // Array-producing APIs can preserve an associative checker shape while returning a
+        // compact indexed array at runtime (for example `array_unique()` followed by `sort()`).
+        // Dispatch on the actual heap kind so a stale shape never treats an indexed data pointer
+        // as a hash insertion-order slot.
+        PhpType::AssocArray { .. } => Ok(IteratorSourceKind::DynamicIterable),
         PhpType::Iterable => Ok(IteratorSourceKind::DynamicIterable),
         PhpType::Mixed | PhpType::Union(_) => Ok(IteratorSourceKind::DynamicMixed),
         PhpType::Object(class_name) => {
@@ -2921,6 +3395,13 @@ fn object_iterator_source(
     ctx: &FunctionContext<'_>,
     class_name: &str,
 ) -> IteratorSourceKind {
+    let normalized = class_name.trim_start_matches('\\');
+    if normalized.eq_ignore_ascii_case("Traversable")
+        || (interface_extends_interface(ctx, normalized, "Traversable")
+            && !interface_extends_interface(ctx, normalized, "Iterator"))
+    {
+        return IteratorSourceKind::DynamicIterable;
+    }
     if ctx.module.interface_infos.contains_key(class_name) {
         if class_name == "Iterator" || interface_extends_interface(ctx, class_name, "Iterator") {
             return IteratorSourceKind::Interface {
@@ -3056,3 +3537,4 @@ mod tests {
         assert_eq!(require_get_iterator_owner(Some(slot)).unwrap(), slot);
     }
 }
+

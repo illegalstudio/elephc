@@ -37,7 +37,7 @@ echo json_encode($object);
             | crate::codegen_support::sentinels::CANONICAL_SCALAR_PROPERTY_FLAG | 1;
         assert!(descriptor.contains(&format!("    .quad {tag}\n")), "{name}: string tag survives promotion");
         let mut emitter = Emitter::new(target);
-        super::emit_json_encode_object(&mut emitter);
+        super::emit_json_encode_object(&mut emitter, false);
         let runtime = emitter.output();
         let follow = if target.arch == Arch::AArch64 { "ldr x9, [x9]" }
             else { "mov rax, QWORD PTR [rax]" };

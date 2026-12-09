@@ -88,25 +88,24 @@ fn test_error_widening_combined_interface_parent_order() {
     );
 }
 
-/// A narrow caller fills its own omitted defaults before the adapter forwards them, so a
-/// widened body using `func_num_args()` behind an optional inherited prefix would count those
-/// defaults as passed; it keeps the exact-shape `func_args` diagnostic instead.
+/// php accepts an override that appends an optional parameter even when its body counts its
+/// arguments, so the checker accepts it too (the adapter forwards the caller's own count).
 #[test]
 fn test_error_widening_counting_override_behind_optional_prefix() {
-    expect_error(
+    expect_php_accepts(
         "<?php class P { public function f($a = 1) {} } class C extends P { public function f($a = 1, $b = 2) { return func_num_args(); } }",
         "func_num_args()/func_get_args()/func_get_arg() are not supported in C::f when overriding method",
     );
-    expect_error(
+    expect_php_accepts(
         "<?php interface I { public function f($a = 1); } class C implements I { public function f($a = 1, $b = 2) { return func_num_args(); } }",
         "func_num_args()/func_get_args()/func_get_arg() are not supported in C::f when implementing interface method",
     );
 }
 
-/// Static overrides keep their exact shape: late static binding has no adapter slot yet.
+/// php accepts a static override that appends an optional parameter.
 #[test]
 fn test_error_widening_static_override_is_not_supported() {
-    expect_error(
+    expect_php_accepts(
         "<?php class P { public static function f($a) {} } class C extends P { public static function f($a, $b = 1) {} }",
         "Cannot change parameter count when overriding static method: C::f",
     );

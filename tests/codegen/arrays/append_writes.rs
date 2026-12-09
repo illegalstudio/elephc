@@ -334,6 +334,30 @@ $a = 'A'; $b = 'B'; zero($a, $b, $c); echo $a, ':', $b, ':', $c;
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// A real string key written through an alias of a by-reference variadic collector keeps the
+/// collector readable and linked (php -n prints `3:Z:A|A:B|2:A:Z|A:Z`).
+#[test]
+fn test_append_variadic_collector_alias_string_key_write() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function put(&...$items): void {
+    $alias =& $items; $alias['k'] = 'Z';
+    echo count($items), ':', $items['k'], ':', $items[0], '|';
+}
+function put_numeric(&...$items): void {
+    $alias =& $items; $alias['1'] = 'Z';
+    echo count($items), ':', $items[0], ':', $items[1], '|';
+}
+$a = 'A'; $b = 'B';
+put($a, $b);
+echo $a, ':', $b, '|';
+put_numeric($a, $b);
+echo $a, ':', $b;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "3:Z:A|A:B|2:A:Z|A:Z");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Computed numeric string keys also write through reference cells via first-class calls.
 #[test]
 fn test_append_second_review_variadic_computed_string_key() {
@@ -1120,4 +1144,21 @@ restore_error_handler(); var_dump($items);
             assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
         }
     }
+}
+
+/// A by-reference variadic aliased with `=&` keeps its raw marker array: a store of another element
+/// type through the alias must not box the group, or `count($alias)` read a box over an array.
+#[test]
+fn test_append_reference_variadic_alias_keeps_marker_array() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function u1(&...$items) { $alias =& $items; $alias[-1] = [7]; echo count($alias), "|"; }
+$a = 'A'; $b = 'B'; u1($a, $b);
+function u2(&...$items) { $alias =& $items; $alias[1] = 5; echo count($alias), "|"; }
+u2($a, $b);
+function u4(&...$items) { $items[-1] = [7]; echo count($items), "|"; }
+u4($a, $b);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "3|2|3|");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

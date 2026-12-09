@@ -15,7 +15,7 @@ use crate::parser::ast::{BinOp, CastType, CType, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{
     class, closure, e_array, e_array_assoc, e_assign, e_binop, e_bool, e_call, e_cast, e_class_const,
     e_const, e_expr_call, e_float, e_index, e_int, e_method_call, e_neg, e_new, e_new_fq,
-    e_not, e_null, e_null_coalesce, e_prop, e_self_const, e_self_static_prop,
+    e_instance_of, e_not, e_null, e_null_coalesce, e_prop, e_self_const, e_self_static_prop,
     e_static_call, e_static_prop, e_str, e_ternary, e_this, e_this_prop, e_var, extern_fn,
     function, internal_declarations, method, s_array_assign, s_array_push, s_assign, s_break,
     s_continue, s_expr, s_for, s_foreach, s_global, s_if, s_nested_array_assign, s_prop_assign, s_return, s_static_prop_assign,
@@ -2751,13 +2751,29 @@ fn decl_class_ziparchive() -> Stmt {
                         vec![],
                         None,
                     ),
+                    // The bridge is stored on the archive, so it reaches the archive through a
+                    // WeakReference: capturing `$this` would make a cycle that keeps an
+                    // unreferenced ZipArchive (and its destructor) alive.
+                    s_assign("self_ref", e_static_call("\\WeakReference", "create", vec![e_this()])),
                     s_assign("bridge", closure()
                         .param_untyped("_ignored")
                         .param_untyped("progress")
+                        .captures("self_ref")
                         .returns(TypeExpr::Void)
                         .body(vec![
+                            s_assign("zip", e_method_call(e_var("self_ref"), "get", vec![])),
                             s_if(
-                                e_binop(e_this_prop("__elephc_pending_error"), BinOp::StrictNotEq, e_null()),
+                                // The instanceof test also types `$zip`, so its private properties
+                                // are read directly instead of through a runtime lookup.
+                                e_not(e_instance_of(e_var("zip"), "ZipArchive")),
+                                vec![
+                                    s_return_void(),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_if(
+                                e_binop(e_prop(e_var("zip"), "__elephc_pending_error"), BinOp::StrictNotEq, e_null()),
                                 vec![
                                     s_return_void(),
                                 ],
@@ -2770,11 +2786,11 @@ fn decl_class_ziparchive() -> Stmt {
                                     // capture named `callback` would resolve its callable
                                     // signature through the checker's name-keyed callable map and
                                     // pick up an unrelated top-level `$callback` closure.
-                                    s_expr(e_expr_call(e_this_prop("__elephc_progress_callback"), vec![e_var("progress")])),
+                                    s_expr(e_expr_call(e_prop(e_var("zip"), "__elephc_progress_callback"), vec![e_var("progress")])),
                                 ],
                                 vec![
                                     (vec!["\\Throwable"], Some("_error"), vec![
-                                        s_prop_assign(e_this(), "__elephc_pending_error", e_var("_error")),
+                                        s_prop_assign(e_var("zip"), "__elephc_pending_error", e_var("_error")),
                                     ]),
                                 ],
                                 None,
@@ -2804,12 +2820,23 @@ fn decl_class_ziparchive() -> Stmt {
                 .returns(TypeExpr::Bool)
                 .body(vec![
                     s_assign("handle", e_method_call(e_this(), "__elephc_require_mutable", vec![])),
+                    s_assign("self_ref", e_static_call("\\WeakReference", "create", vec![e_this()])),
                     s_assign("bridge", closure()
                         .param_untyped("_ignored")
+                        .captures("self_ref")
                         .returns(TypeExpr::Int)
                         .body(vec![
+                            s_assign("zip", e_method_call(e_var("self_ref"), "get", vec![])),
                             s_if(
-                                e_binop(e_this_prop("__elephc_pending_error"), BinOp::StrictNotEq, e_null()),
+                                e_not(e_instance_of(e_var("zip"), "ZipArchive")),
+                                vec![
+                                    s_return(e_int(0)),
+                                ],
+                                vec![],
+                                None,
+                            ),
+                            s_if(
+                                e_binop(e_prop(e_var("zip"), "__elephc_pending_error"), BinOp::StrictNotEq, e_null()),
                                 vec![
                                     s_return(e_int(1)),
                                 ],
@@ -2818,7 +2845,7 @@ fn decl_class_ziparchive() -> Stmt {
                             ),
                             s_try(
                                 vec![
-                                    s_assign("returned", e_expr_call(e_this_prop("__elephc_cancel_callback"), vec![])),
+                                    s_assign("returned", e_expr_call(e_prop(e_var("zip"), "__elephc_cancel_callback"), vec![])),
                                     s_if(
                                         e_call("is_bool", vec![e_var("returned")]),
                                         vec![
@@ -2830,7 +2857,7 @@ fn decl_class_ziparchive() -> Stmt {
                                     s_if(
                                         e_not(e_call("is_int", vec![e_var("returned")])),
                                         vec![
-                                            s_prop_assign(e_this(), "__elephc_pending_error", e_new_fq("TypeError", vec![e_binop(e_binop(e_str("Return value of callback provided to ZipArchive::registerCancelCallback() must be of type int, "), BinOp::Concat, e_call("gettype", vec![e_var("returned")])), BinOp::Concat, e_str(" returned"))])),
+                                            s_prop_assign(e_var("zip"), "__elephc_pending_error", e_new_fq("TypeError", vec![e_binop(e_binop(e_str("Return value of callback provided to ZipArchive::registerCancelCallback() must be of type int, "), BinOp::Concat, e_call("gettype", vec![e_var("returned")])), BinOp::Concat, e_str(" returned"))])),
                                             s_return(e_int(1)),
                                         ],
                                         vec![],
@@ -2840,7 +2867,7 @@ fn decl_class_ziparchive() -> Stmt {
                                 ],
                                 vec![
                                     (vec!["\\Throwable"], Some("_error"), vec![
-                                        s_prop_assign(e_this(), "__elephc_pending_error", e_var("_error")),
+                                        s_prop_assign(e_var("zip"), "__elephc_pending_error", e_var("_error")),
                                         s_return(e_int(1)),
                                     ]),
                                 ],

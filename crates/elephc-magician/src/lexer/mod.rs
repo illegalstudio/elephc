@@ -12,7 +12,9 @@
 //! - Double-quoted literal interpolation lives in `strings` and rewrites one literal into
 //!   a concatenation token stream the existing grammar already understands.
 
+mod binary;
 mod decode;
+mod php_tags;
 mod shared;
 mod strings;
 #[cfg(test)]
@@ -21,7 +23,9 @@ mod token;
 
 use crate::errors::EvalParseError;
 
-pub(crate) use shared::tokenize_script;
+pub(crate) use binary::normalize_binary_source;
+pub(crate) use php_tags::contains_php_open_tag;
+pub(crate) use shared::{tokenize_script, unterminated_comment_line};
 pub(crate) use token::{Token, TokenKind};
 
 /// Tokenizes a complete runtime fragment with Chopper.

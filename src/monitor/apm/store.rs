@@ -229,12 +229,27 @@ impl Store {
             .write(true)
             .open(&path)
             .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
-        file.try_lock_exclusive().map_err(|_| {
-            format!(
+        // An `flock` lives as long as ANY copy of the open file does, and a process another thread
+        // forks to spawn a command holds a copy from the fork until its exec (microseconds). A
+        // claim just released can therefore look held for that instant: retry for a short grace
+        // period before concluding another collector owns the store. A real second collector
+        // still holds the lock for the whole period and is refused.
+        let mut claimed = false;
+        for attempt in 0..20 {
+            if file.try_lock_exclusive().is_ok() {
+                claimed = true;
+                break;
+            }
+            if attempt < 19 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        if !claimed {
+            return Err(format!(
                 "another collector already stores {target} in {}; two would count every request twice",
                 self.dir.display()
-            )
-        })?;
+            ));
+        }
         // The claim says how long this collector keeps its history, so a
         // collector of another service sharing the store prunes no day this
         // one still keeps (`live_claims`).

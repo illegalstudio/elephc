@@ -10,6 +10,8 @@
 //! - Comparisons use the shared PHP comparator, and every target uses the same sort graph.
 
 mod asm;
+mod hash;
+mod int_str;
 mod range;
 mod small;
 #[cfg(test)]
@@ -28,6 +30,8 @@ pub fn emit_float_sort(emitter: &mut Emitter) {
     small::emit_small(&mut a);
     range::emit_range(&mut a);
     range::emit_insert(&mut a);
+    int_str::emit_int_str_sorts(&mut a);
+    hash::emit_hash_sort(&mut a);
 }
 
 /// Sorts `(array, descending)` while keeping temporary original positions outside the PHP heap.
@@ -35,6 +39,7 @@ fn emit_entry(a: &mut Asm<'_>, label: &str, ascending: &str, descending: &str) {
     a.begin(label);
     // -- preserve the receiver and avoid allocating for trivial arrays --
     a.save(8, 0);
+    a.save(56, 2);                                                              // optional word every comparator receives as its third argument
     a.cmp_imm(1, 0, Cond::Eq, &format!("{label}_ascending"));
     let comparator = a.reg(3);
     abi::emit_symbol_address(a.emitter, comparator, descending);
@@ -92,6 +97,8 @@ fn emit_compare(a: &mut Asm<'_>) {
     a.read(0, 4, 0);
     a.index(4, 3, 2);
     a.read(1, 4, 0);
+    a.load(2, 8);
+    a.read(2, 2, 24);
     a.load(3, 8);
     a.read(3, 3, 16);
     let comparator = a.reg(3);

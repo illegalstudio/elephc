@@ -45,8 +45,8 @@ pub(super) fn emit_throw_state_error_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_object_handle_acquire");                     // bind the new object to its PHP object handle
     abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_error_class_id", 0);   // r10 = runtime class id of FiberError
     emitter.instruction("mov QWORD PTR [rax], r10");                            // store FiberError class id at the object header
-    emitter.instruction("mov QWORD PTR [rax + 8], r12");                        // message property low half = bytes pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r13");                       // message property high half = byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r12");                        // message property low half = bytes pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r13");                       // message property high half = byte length
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // _exc_value = the freshly built FiberError
     emitter.instruction("call __rt_throw_current");                             // unwind into the active try/catch chain (no return)
     emitter.instruction("ud2");                                                 // defensive trap: __rt_throw_current must not return here

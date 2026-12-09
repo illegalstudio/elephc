@@ -1,11 +1,11 @@
 //! Purpose:
-//! Lowers a mutating builtin call whose by-reference array argument is a *place* other than
-//! a plain local — an object property, a static property, or a container element — as an
-//! explicit read/mutate/write-back sequence through a hidden temporary.
+//! Lowers by-reference arguments that need an explicit caller-visible read/mutate/write-back
+//! sequence through a hidden temporary. This covers non-local container places and gradual
+//! local storage whose runtime representation differs from a declared parameter.
 //!
 //! Called from:
-//! - `crate::ir_lower::expr::lower_function_call()`, before the builtin fast paths, so the
-//!   rewritten call re-enters the ordinary local-variable by-reference lowering.
+//! - Direct function, instance-method, nullsafe-method, and static-method call lowering before
+//!   their ordinary argument materialization.
 //!
 //! Key details:
 //! - Only a receiver the backend can resolve to a slot reaches its COW write-back
@@ -30,6 +30,10 @@
 //!   the place's scalar type cannot represent a builtin that re-types its argument. A property
 //!   whose receiver has widened to Mixed is the exception: its read is Mixed, so the temp can
 //!   carry any by-reference parameter and the rewrite is what keeps the place writable at all.
+//! - Declared scalar parameters may use a concrete temporary when their caller local has boxed
+//!   gradual storage. The shared gradual-boundary conversion validates or converts the current
+//!   payload before the call, and the post-call store publishes the result back into the boxed
+//!   caller slot.
 //! - Place types are resolved statically (no IR is emitted before the decision), so a shape
 //!   this module cannot resolve falls through to the pre-existing lowering unchanged.
 
@@ -50,8 +54,8 @@ use super::{
 /// One by-reference argument rewritten into a hidden temporary.
 ///
 /// `place` is the stabilized target expression written back after the call; `temp` is the
-/// hidden local holding the mutated array while the builtin runs.
-struct RefPlacePlan {
+/// hidden local holding the adapted or mutated value while the callee runs.
+pub(super) struct RefPlacePlan {
     index: usize,
     place: Expr,
     temp: String,
@@ -181,7 +185,32 @@ fn rewrite_property_ref_args(
             ExprKind::ArrayAccess { .. } if typed_element => {}
             _ => continue,
         }
-        let Some(place_ty) = static_place_type(ctx, place_arg) else {
+        // A property the checker promoted is passed as its own cell: a callee that keeps the
+        // reference, as `new OrderedHashMapIterator($this->managedCursors)` does, would otherwise
+        // keep one to the temporary, and the write-back undoes what it wrote later.
+        if super::call_arg_coercion::property_cell_serves_param(ctx, place_arg, &expected_ty) {
+            continue;
+        }
+        // A nullable property receiver raises php's write-context Error before the callee, which
+        // only the declared-property argument path emits.
+        if property_through_nullable_property_receiver(ctx, place_arg) {
+            continue;
+        }
+        // An undeclared (dynamic) property of a stdClass has no declared type: it holds whatever
+        // was stored, so a variadic tail carries it as a boxed Mixed cell and the write-back
+        // creates or replaces the entry, as php binds `f($o->dynamic)` by reference.
+        let dynamic_stdclass_property = variadic_by_ref
+            && index >= regular_count
+            && matches!(&place_arg.kind, ExprKind::PropertyAccess { object, property }
+                if place_object_class_name(ctx, object).is_some_and(|class| {
+                    (class.eq_ignore_ascii_case("stdClass")
+                        || crate::types::class_inherits_from(ctx.classes, &class, "stdClass"))
+                        && ctx.classes.get(class.as_str())
+                            .is_none_or(|info| info.visible_property(property).is_none())
+                }));
+        let Some(place_ty) = static_place_type(ctx, place_arg)
+            .or_else(|| dynamic_stdclass_property.then_some(PhpType::Mixed))
+        else {
             continue;
         };
         // The call ABI boxes typed references as Mixed; the write-back narrows the cell back
@@ -194,13 +223,36 @@ fn rewrite_property_ref_args(
             continue;
         }
         let place = stabilize_place(ctx, place_arg);
+        // PHP binds the property for WRITE: a null receiver raises its modification Error before
+        // the callee runs (`f($node->next->value)` with `$node->next === null`), instead of the
+        // read of the snapshot below degrading into a warning and a failed write-back. The guard
+        // is a no-op for a receiver typed as an object.
+        if let ExprKind::PropertyAccess { object, property } = &place.kind {
+            let receiver =
+                super::property_access::write_select::lower_property_write_receiver(ctx, object);
+            crate::ir_lower::stmt::property_write_receiver::guard_write_receiver_not_null(
+                ctx,
+                receiver,
+                property,
+                place_arg.span,
+            );
+            crate::ir_lower::ownership::release_if_owned(ctx, receiver, Some(place_arg.span));
+        }
         let property_place = matches!(
             place.kind,
             ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }
         );
-        let value_type = static_place_type(ctx, &place)
-            .map(normalize_value_php_type)
-            .unwrap_or(PhpType::Mixed);
+        // An UNTYPED property is php's ordinary writable zval: whatever the checker inferred from
+        // its writes, the slot holds any value, and the call boundary must see the CURRENT value to
+        // coerce it to the parameter or raise the call-site TypeError. A snapshot typed by the
+        // inference cast the value (`"abc"` became 0) before any check could look at it.
+        let value_type = if untyped_property_place(ctx, &place) {
+            PhpType::Mixed
+        } else {
+            static_place_type(ctx, &place)
+                .map(normalize_value_php_type)
+                .unwrap_or(PhpType::Mixed)
+        };
         let variadic_tail = variadic_by_ref && index >= regular_count;
         // A typed scalar, nullable-int or object element bound to a wider parameter travels as a
         // boxed cell too, so the write-back can check what the callee stored against the
@@ -788,55 +840,99 @@ fn emit_typed_reference_error(
     });
 }
 
-/// Lowers a builtin call whose by-reference array argument is a non-local place.
+/// Lowers a direct call whose by-reference argument needs a temporary place adapter.
 ///
-/// Returns `None` — leaving the call to the ordinary lowering — unless the callee is a
-/// registry builtin with a by-reference regular parameter and at least one such argument is a
-/// statically array-typed property, static property, or container element. On a rewrite the
+/// Returns `None` — leaving the call to the ordinary lowering — unless its signature has a
+/// by-reference regular parameter bound either to a statically array-typed non-local place or
+/// to gradual local storage that needs a declared concrete representation. On a rewrite the
 /// place is read into a hidden temporary, the call is re-lowered against that temporary, and
-/// the temporary is written back to the place so the caller's storage observes the mutation.
-pub(super) fn lower_builtin_ref_place_call(
+/// the temporary is written back so the caller's storage observes the mutation.
+pub(super) fn lower_ref_place_function_call(
     ctx: &mut LoweringContext<'_, '_>,
     name: &Name,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let canonical = name.as_str();
-    let prefer_extension = source_prefers_extension_builtin(canonical);
-    if !prefer_extension
-        && (ctx.functions.contains_key(canonical) || ctx.extern_functions.contains_key(canonical))
+    // A property with a cursor moves its pointer in place: a temporary would move a copy's.
+    // A stable place keeps a frame cursor of its own for the same reason, and a seek never
+    // writes the array, so there is nothing to write back.
+    if super::array_pointer_call_has_property_cursor(ctx, canonical, args)
+        || super::array_pointer_place_cursor_key(ctx, canonical, args).is_some()
     {
-        // User-defined and extern callees own a separate by-reference machine that already
-        // rejects non-local arguments with a named diagnostic.
         return None;
     }
+    let prefer_extension = source_prefers_extension_builtin(canonical);
     let sig = call_signature(ctx, canonical, prefer_extension)?;
+    // A builtin's by-reference container mutators (`sort`, `array_pop`, ...) take the array VALUE
+    // and write it back through the place; they cannot read a reference cell.
+    let builtin_callee = prefer_extension
+        || (!ctx.functions.contains_key(canonical) && !ctx.extern_functions.contains_key(canonical));
+    if builtin_callee && sig.ref_params.iter().any(|is_ref| *is_ref) {
+        if let Some(result) = array_push::lower_live_array_push_place(ctx, name, &sig, args, expr) {
+            return Some(result);
+        }
+    }
+    if let Some(result) = key_sort::lower_key_sort_ref_place_call(ctx, canonical, &sig, args, expr)
+    {
+        return Some(result);
+    }
     let mb_variables = canonical.eq_ignore_ascii_case("mb_convert_variables");
+    if sig.ref_params.iter().any(|is_ref| *is_ref) && !args.iter().any(is_spread_arg) {
+        if let Some(result) = lower_declared_array_usort_ref_place_call(
+            ctx,
+            name,
+            canonical,
+            &sig,
+            args,
+            expr,
+        ) {
+            return Some(result);
+        }
+    }
+    // The preparation checks a `mixed` variable bound to a scalar by-reference parameter, and
+    // its `TypeError` names the callee.
+    let outer_description = (!builtin_callee).then(|| ctx.call_description.replace(canonical.to_string()));
+    let prepared = prepare_ref_place_args_for(ctx, &sig, args, mb_variables, builtin_callee);
+    if let Some(previous) = outer_description {
+        ctx.call_description = previous;
+    }
+    let (call_args, plans) = prepared?;
+    let result = lower_function_call(ctx, name, &call_args, expr);
+    write_back_ref_place_args(ctx, plans);
+    Some(result)
+}
+
+/// Replaces supported by-reference places and storage adapters with ordinary hidden locals.
+///
+/// The returned arguments can use the regular call lowering. Each plan retains the stabilized
+/// place and hidden local needed by `write_back_ref_place_args()` after the call completes.
+/// Returns `None` when no supported place requires rewriting.
+pub(super) fn prepare_ref_place_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> Option<(Vec<Expr>, Vec<RefPlacePlan>)> {
+    prepare_ref_place_args_for(ctx, sig, args, false, false)
+}
+
+/// [`prepare_ref_place_args`], where `mb_variables` selects `mb_convert_variables()`'s shape: its
+/// by-reference variadic tail names the places, whichever form they are written in, and
+/// `builtin_callee` says the call reaches a builtin rather than a user function.
+fn prepare_ref_place_args_for(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    mb_variables: bool,
+    builtin_callee: bool,
+) -> Option<(Vec<Expr>, Vec<RefPlacePlan>)> {
     if !sig.ref_params.iter().any(|is_ref| *is_ref) {
         return None;
-    }
-    if let Some(result) = array_push::lower_live_array_push_place(ctx, name, &sig, args, expr) {
-        return Some(result);
     }
     if args.iter().any(is_spread_arg) {
         // A spread cannot be split into per-parameter places here; PHP also rejects spreading
         // into a by-reference parameter, and the checker already reports that.
         return None;
-    }
-    if let Some(result) = lower_declared_array_usort_ref_place_call(
-        ctx,
-        name,
-        canonical,
-        &sig,
-        args,
-        expr,
-    ) {
-        return Some(result);
-    }
-    if let Some(result) =
-        key_sort::lower_key_sort_ref_place_call(ctx, canonical, &sig, args, expr)
-    {
-        return Some(result);
     }
     let rewrite_indices: Vec<usize> = args
         .iter()
@@ -851,8 +947,10 @@ pub(super) fn lower_builtin_ref_place_call(
                 };
                 is_candidate_place_shape(place)
             } else {
-                ref_param_binding(&sig, *index, arg).is_some_and(|(param_index, place)| {
-                    is_array_place(ctx, place, &sig.params[param_index].1)
+                ref_param_binding(sig, *index, arg).is_some_and(|(param_index, place)| {
+                    sig.params.get(param_index).is_some_and(|(_, param_type)| {
+                        is_rewritable_non_local_ref_place(ctx, place, param_type, builtin_callee)
+                    }) || declared_local_ref_needs_adapter(ctx, sig, param_index, place)
                 })
             }
         })
@@ -862,18 +960,123 @@ pub(super) fn lower_builtin_ref_place_call(
         return None;
     }
     let mut call_args: Vec<Expr> = args.to_vec();
+    // php binds a reference when it reaches that argument, after the arguments written to its
+    // left ran. The places are read below before the call lowers any argument, so a user
+    // callee's earlier by-value arguments with effects are evaluated into hidden locals first:
+    // their effects on a place are then in the place's read, and not overwritten by the
+    // write-back.
+    if !builtin_callee && !mb_variables {
+        let last = rewrite_indices.iter().copied().max().unwrap_or(0);
+        for index in 0..last {
+            if rewrite_indices.contains(&index) || ref_param_binding(sig, index, &args[index]).is_some() {
+                continue;
+            }
+            let (named, value) = match &args[index].kind {
+                ExprKind::NamedArg { name, value } => (Some(name.clone()), value.as_ref()),
+                _ => (None, &args[index]),
+            };
+            if !argument_has_effects(value) {
+                continue;
+            }
+            let lowered = lower_expr(ctx, value);
+            let value_type = normalize_value_php_type(ctx.builder.value_php_type(lowered.value));
+            let temp = ctx.declare_synthetic_php_local(value_type.clone());
+            ctx.store_local(&temp, lowered, value_type, Some(value.span));
+            let variable = Expr::new(ExprKind::Variable(temp), value.span);
+            call_args[index] = match named {
+                Some(name) => Expr::new(
+                    ExprKind::NamedArg { name, value: Box::new(variable) },
+                    args[index].span,
+                ),
+                None => variable,
+            };
+        }
+    }
     let mut plans: Vec<RefPlacePlan> = Vec::with_capacity(rewrite_indices.len());
     for index in rewrite_indices {
         let arg = &args[index];
-        let place_arg = if mb_variables {
-            match &arg.kind {
+        let (param_index, place_arg) = if mb_variables {
+            let place = match &arg.kind {
                 ExprKind::NamedArg { value, .. } => value.as_ref(),
                 _ => arg,
-            }
-        } else { ref_param_place(&sig, index, arg)? };
+            };
+            (index.min(sig.params.len().saturating_sub(1)), place)
+        } else {
+            ref_param_binding(sig, index, arg)?
+        };
         let place = stabilize_place(ctx, place_arg);
-        let read = lower_expr(ctx, &place);
-        let value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+        // php reads a by-reference element or property WITHOUT a warning: a missing one is
+        // created as null by the binding itself. `??` is the quiet read with that same answer.
+        // Only for the shapes whose element may not exist yet in a way the typed path never
+        // meets: an element of a GRADUAL container and a property named at run time. A typed
+        // container keeps its plain read, whose ownership the heap-debug suite pins.
+        let quiet_read = match &place.kind {
+            ExprKind::DynamicPropertyAccess { .. } => true,
+            ExprKind::ArrayAccess { array, .. } => static_place_type(ctx, array)
+                .is_some_and(|ty| matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))),
+            _ => false,
+        };
+        let read = if quiet_read {
+            let quiet = Expr::new(
+                ExprKind::NullCoalesce {
+                    value: Box::new(place.clone()),
+                    default: Box::new(Expr::new(ExprKind::Null, place.span)),
+                },
+                place.span,
+            );
+            lower_expr(ctx, &quiet)
+        } else {
+            lower_expr(ctx, &place)
+        };
+        // A parameter that writes a raw value needs a raw temporary, whichever place it stands
+        // for: a boxed one would take the bare value and the write-back would store it as a box.
+        let raw_param_over_boxed_read = !builtin_callee
+            && !mb_variables
+            && sig.params.get(param_index).is_some_and(|(_, param_ty)| {
+                !matches!(param_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+                    && !(matches!(param_ty.codegen_repr(), PhpType::Object(_))
+                        && matches!(place_arg.kind, ExprKind::Variable(_)))
+            })
+            && matches!(
+                ctx.builder.value_php_type(read.value).codegen_repr(),
+                PhpType::Mixed | PhpType::Union(_)
+            );
+        let needs_adapter = raw_param_over_boxed_read
+            || declared_local_ref_needs_adapter(ctx, sig, param_index, place_arg);
+        let value_type = if needs_adapter {
+            normalize_value_php_type(sig.params.get(param_index)?.1.codegen_repr())
+        } else {
+            normalize_value_php_type(ctx.builder.value_php_type(read.value))
+        };
+        if needs_adapter && !builtin_callee && !mb_variables {
+            if let ExprKind::Variable(local) = &place_arg.kind {
+                super::call_arg_coercion::check_scalar_reference_local(
+                    ctx, sig, param_index, local, place_arg.span,
+                );
+            }
+        }
+        // A variable another reference alias can reach (a closure's `use (&$v)`, a handler the
+        // callee triggers) may change while the adapted copy is live; php's single reference
+        // keeps that write, so the copy is written back only while the variable still holds
+        // what the call started with. The snapshot keeps the variable's own value, taken before
+        // the adapter converts it: the write-back compares it with the variable, not the copy.
+        let snapshot = (needs_adapter && matches!(place.kind, ExprKind::Variable(_))).then(|| {
+            let original_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+            let snapshot = ctx.declare_synthetic_php_local(original_type.clone());
+            let copy = crate::ir_lower::ownership::acquire_if_refcounted(ctx, read, Some(place_arg.span));
+            ctx.store_local(&snapshot, copy, original_type, Some(place_arg.span));
+            snapshot
+        });
+        let read = if needs_adapter {
+            crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+                ctx,
+                read,
+                &value_type,
+                Some(place_arg.span),
+            )
+        } else {
+            read
+        };
         let temp = ctx.declare_synthetic_php_local(value_type.clone());
         ctx.store_local(&temp, read, value_type.clone(), Some(place_arg.span));
         let variable = Expr::new(ExprKind::Variable(temp.clone()), place_arg.span);
@@ -894,12 +1097,11 @@ pub(super) fn lower_builtin_ref_place_call(
             temp,
             temp_type: value_type,
             promoted: false,
-            snapshot: None,
+            snapshot,
         });
     }
-    // Every rewritten argument now names a plain local (directly, or as the value of the named
-    // argument it replaced), so the recursive call takes the ordinary by-reference path and
-    // this rewrite cannot re-fire.
+    // Every rewritten argument now names a plain local, directly or as a named argument's
+    // value, so recursive direct-call lowering cannot trigger this rewrite again.
     debug_assert!(plans.iter().all(|plan| {
         let rewritten = &call_args[plan.index];
         let place = match &rewritten.kind {
@@ -908,11 +1110,50 @@ pub(super) fn lower_builtin_ref_place_call(
         };
         matches!(place.kind, ExprKind::Variable(_))
     }));
-    let result = lower_function_call(ctx, name, &call_args, expr);
+    Some((call_args, plans))
+}
+
+/// Returns whether evaluating an argument can run user code or write a variable, so that its
+/// position relative to a by-reference place is observable.
+fn argument_has_effects(expr: &Expr) -> bool {
+    let mut found = false;
+    crate::parser::ast::visit::walk_expr_nodes(expr, &mut |node| {
+        if let crate::parser::ast::visit::Node::Expr(inner) = node {
+            found |= matches!(
+                inner.kind,
+                ExprKind::FunctionCall { .. }
+                    | ExprKind::MethodCall { .. }
+                    | ExprKind::NullsafeMethodCall { .. }
+                    | ExprKind::StaticMethodCall { .. }
+                    | ExprKind::NewObject { .. }
+                    | ExprKind::ExprCall { .. }
+                    | ExprKind::Assignment { .. }
+                    | ExprKind::PreIncrement(_)
+                    | ExprKind::PostIncrement(_)
+                    | ExprKind::PreDecrement(_)
+                    | ExprKind::PostDecrement(_)
+            );
+        }
+    });
+    found
+}
+
+/// Writes every mutated hidden local back to its stabilized caller-visible place.
+pub(super) fn write_back_ref_place_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    plans: Vec<RefPlacePlan>,
+) {
     for plan in plans {
         let writeback = |ctx: &mut LoweringContext<'_, '_>| {
+            let value_type = ctx.local_type(&plan.temp);
+            widen_local_container_place(ctx, &plan.place, value_type.clone());
             let value = Expr::new(ExprKind::Variable(plan.temp.clone()), plan.place.span);
-            lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
+            if let ExprKind::Variable(name) = &plan.place.kind {
+                let lowered = lower_expr(ctx, &value);
+                ctx.store_local(name, lowered, value_type, Some(plan.place.span));
+            } else {
+                lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
+            }
         };
         if let Some(snapshot) = &plan.snapshot {
             // A second path (for example `$this->n = 7` inside the callee) may have changed
@@ -943,20 +1184,19 @@ pub(super) fn lower_builtin_ref_place_call(
             });
             ctx.builder.position_at_end(write);
             writeback(ctx);
-            release_plan_local(ctx, &plan.temp, &plan.temp_type, expr.span);
-            release_plan_local(ctx, snapshot, &plan.temp_type, expr.span);
+            release_plan_local(ctx, &plan.temp, &plan.temp_type, plan.place.span);
+            release_plan_local(ctx, snapshot, &plan.temp_type, plan.place.span);
             super::merge_temps::branch_to(ctx, merge);
             ctx.builder.position_at_end(skip);
-            release_plan_local(ctx, &plan.temp, &plan.temp_type, expr.span);
-            release_plan_local(ctx, snapshot, &plan.temp_type, expr.span);
+            release_plan_local(ctx, &plan.temp, &plan.temp_type, plan.place.span);
+            release_plan_local(ctx, snapshot, &plan.temp_type, plan.place.span);
             super::merge_temps::branch_to(ctx, merge);
             ctx.builder.position_at_end(merge);
         } else {
             writeback(ctx);
-            release_plan_local(ctx, &plan.temp, &plan.temp_type, expr.span);
+            release_plan_local(ctx, &plan.temp, &plan.temp_type, plan.place.span);
         }
     }
-    Some(result)
 }
 
 /// Releases one hidden reference/snapshot local after its write-back path is done.
@@ -979,12 +1219,57 @@ fn release_plan_local(
     );
 }
 
-/// Normalizes an unrestricted declared-array property before `usort()` mutates it.
+/// Publishes a rewritten element's post-call representation in its local root type.
 ///
-/// Declared `array` storage is a boxed indexed-or-associative value, while the existing user-sort
-/// runtime permutes one dense indexed layout. `array_values()` already owns the target-neutral
-/// normalization needed by `usort`, whose PHP contract discards keys. The normalized value then
-/// follows the ordinary hidden-local mutation and place writeback path.
+/// A declared bare `array` by-reference parameter widens a concrete `Array(T)` argument to
+/// `Array(Mixed)` before the call. When that argument came from `$map[$key]`, future reads of
+/// the child must use the widened element layout too; otherwise they interpret boxed Mixed
+/// cells as raw scalar slots. Property-rooted chains keep their declared class metadata and are
+/// left unchanged here.
+fn widen_local_container_place(
+    ctx: &mut LoweringContext<'_, '_>,
+    place: &Expr,
+    value_type: PhpType,
+) {
+    let ExprKind::ArrayAccess { array, .. } = &place.kind else {
+        return;
+    };
+    if let Some((name, root_type)) = widened_local_container_type(ctx, array, value_type) {
+        ctx.set_local_type(&name, root_type);
+    }
+}
+
+/// Rebuilds the type of a local-rooted container chain after one element changes layout.
+fn widened_local_container_type(
+    ctx: &LoweringContext<'_, '_>,
+    container: &Expr,
+    child_type: PhpType,
+) -> Option<(String, PhpType)> {
+    let container_type = static_place_type(ctx, container)?.codegen_repr();
+    let widened = match container_type {
+        PhpType::Array(_) => PhpType::Array(Box::new(child_type)),
+        PhpType::AssocArray { key, .. } => PhpType::AssocArray {
+            key,
+            value: Box::new(child_type),
+        },
+        _ => return None,
+    };
+    match &container.kind {
+        ExprKind::Variable(name) => Some((name.clone(), widened)),
+        ExprKind::ArrayAccess { array, .. } => {
+            widened_local_container_type(ctx, array, widened)
+        }
+        _ => None,
+    }
+}
+
+/// Normalizes an unrestricted array place before `usort()` or `shuffle()` mutates it.
+///
+/// Declared `array` storage is a boxed indexed-or-associative value, and an UNTYPED array
+/// property is hash storage (`normalize_untyped_instance_storage_for_eir`), while the user-sort
+/// and shuffle runtimes permute one dense indexed layout. `array_values()` already owns the
+/// target-neutral normalization both need, and both discard keys in PHP. The normalized value
+/// then follows the ordinary hidden-local mutation and place writeback path.
 fn lower_declared_array_usort_ref_place_call(
     ctx: &mut LoweringContext<'_, '_>,
     name: &Name,
@@ -997,7 +1282,9 @@ fn lower_declared_array_usort_ref_place_call(
     if !matches!(
         definition.spec.semantics.lowering,
         crate::builtins::semantics::BuiltinLowering::Runtime(
-            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Usort)
+            crate::ir::RuntimeCallTarget::Function(
+                crate::ir::RuntimeFnId::Usort | crate::ir::RuntimeFnId::Shuffle
+            )
         )
     ) {
         return None;
@@ -1006,14 +1293,134 @@ fn lower_declared_array_usort_ref_place_call(
         .iter()
         .enumerate()
         .find_map(|(index, arg)| ref_param_place(sig, index, arg).map(|place| (index, arg, place)))?;
+    let place_type = static_place_type(ctx, place_arg)?;
+    // A list place of concrete element type is only taken for `usort`, which sorts it through
+    // zend_sort below; `shuffle` and the other typed lists keep the generic hidden-local path.
+    let concrete_list_for_usort = canonical == "usort"
+        && matches!(place_type.codegen_repr(), PhpType::Array(element)
+            if element.codegen_repr() != PhpType::Mixed);
     if !is_candidate_place_shape(place_arg)
-        || !static_place_type(ctx, place_arg)?.is_php_array()
+        || !(place_type.is_php_array()
+            || concrete_list_for_usort
+            || matches!(place_type.codegen_repr(), PhpType::AssocArray { .. }))
     {
         return None;
     }
 
     let place = stabilize_place(ctx, place_arg);
     let source = lower_expr(ctx, &place);
+    // A place of concrete element type (`array<int>`, `array<int, string>`) is sorted through
+    // php's own zend_sort order and rebuilt in the place's own layout, so the write-back stores
+    // the type the place declares: the `array<mixed>` normalization below cannot be stored into
+    // typed storage (a static or instance property of `array<int, T>` crashed on it).
+    if canonical == "usort"
+        && args.len() == 2
+        && !crate::types::call_args::has_named_args(args)
+        && !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+    {
+        let layout = place_type.codegen_repr();
+        let element = match &layout {
+            PhpType::Array(element) => Some(element.as_ref().clone()),
+            PhpType::AssocArray { key, value } if key.codegen_repr() == PhpType::Int => {
+                Some(value.as_ref().clone())
+            }
+            _ => None,
+        };
+        if let Some(element) = element.filter(|element| element.codegen_repr() != PhpType::Mixed) {
+            use crate::synthetic_class::{
+                e_call, e_index, e_str, e_var, s_assign, s_foreach,
+            };
+            let values_ty = PhpType::Array(Box::new(element));
+            let values_value = super::emit_builtin_call_value(
+                ctx,
+                "array_values",
+                vec![source.value],
+                values_ty.clone(),
+                place_arg.span,
+                None,
+            );
+            let values = ctx.declare_synthetic_php_local(values_ty.clone());
+            ctx.store_local(&values, values_value, values_ty.clone(), Some(place_arg.span));
+            // A list place takes the sorted elements through the ordinary typed element write
+            // (`place[$slot] = $values[$position]`): rebuilding a list local and storing it back
+            // retyped it to `array<mixed>`, which a static property's exact-type store rejects.
+            // The first write separates the place from `$values`, so reads still see the
+            // unsorted list.
+            if matches!(layout, PhpType::Array(_)) {
+                let order = format!("{values}_zs_order");
+                let callback =
+                    super::compat_preludes::runtime_named_comparator_wrapper_args(ctx, args)
+                        [1 - index]
+                        .clone();
+                let int = |name: &str| {
+                    crate::synthetic_class::e_cast(crate::parser::ast::CastType::Int, e_var(name))
+                };
+                let stmts = vec![
+                    s_assign(
+                        &order,
+                        e_call(
+                            crate::array_gradual_prelude::ZS_ORDER_NAME,
+                            vec![e_var(&values), callback, e_str("usort")],
+                        ),
+                    ),
+                    s_foreach(
+                        e_var(&order),
+                        Some("__elephc_zs_slot"),
+                        "__elephc_zs_position",
+                        vec![crate::synthetic_class::s_expr(crate::synthetic_class::e_assign(
+                            e_index(place.clone(), int("__elephc_zs_slot")),
+                            e_index(e_var(&values), int("__elephc_zs_position")),
+                        ))],
+                    ),
+                ];
+                for stmt in stmts {
+                    crate::ir_lower::stmt::lower_stmt(ctx, &stmt);
+                }
+                return Some(super::scalar_literals::lower_bool_literal(ctx, true, expr));
+            }
+            // The sorted list starts as a copy of the values and is overwritten slot by slot, so
+            // it keeps the place's element layout (building it with `$sorted = []` and pushes
+            // retypes the local to `array<mixed>`, which a typed store rejects). The first write
+            // separates the copy, so the reads still see the unsorted list.
+            let sorted = format!("{values}_zs_sorted");
+            ctx.declare_local(&sorted, values_ty.clone());
+            let stored = sorted.clone();
+            let order = format!("{values}_zs_order");
+            let callback =
+                super::compat_preludes::runtime_named_comparator_wrapper_args(ctx, args)
+                    [1 - index]
+                    .clone();
+            let int = |name: &str| {
+                crate::synthetic_class::e_cast(crate::parser::ast::CastType::Int, e_var(name))
+            };
+            let stmts = vec![
+                s_assign(
+                    &order,
+                    e_call(
+                        crate::array_gradual_prelude::ZS_ORDER_NAME,
+                        vec![e_var(&values), callback, e_str("usort")],
+                    ),
+                ),
+                s_assign(&sorted, e_var(&values)),
+                s_foreach(
+                    e_var(&order),
+                    Some("__elephc_zs_slot"),
+                    "__elephc_zs_position",
+                    vec![crate::synthetic_class::s_array_assign(
+                        &sorted,
+                        int("__elephc_zs_slot"),
+                        e_index(e_var(&values), int("__elephc_zs_position")),
+                    )],
+                ),
+            ];
+            for stmt in stmts {
+                crate::ir_lower::stmt::lower_stmt(ctx, &stmt);
+            }
+            let value = Expr::new(ExprKind::Variable(stored), place.span);
+            lower_non_local_assignment_write(ctx, &place, &value, place.span);
+            return Some(super::scalar_literals::lower_bool_literal(ctx, true, expr));
+        }
+    }
     let normalized_ty = PhpType::Array(Box::new(PhpType::Mixed));
     let normalized = super::emit_builtin_call_value(
         ctx,
@@ -1072,16 +1479,167 @@ fn ref_param_binding<'a>(
     Some((param_index, place))
 }
 
-/// Returns only the bound place for consumers that do not need parameter metadata.
-fn ref_param_place<'a>(sig: &FunctionSig, index: usize, arg: &'a Expr) -> Option<&'a Expr> {
+/// Returns just the by-reference place bound to one argument position.
+///
+/// `ref_param_binding` also hands back the resolved PARAMETER index, which the adapter decision
+/// needs; the key-sort specializations only ever ask about parameter 0's place, so this keeps
+/// their call sites reading as the question they are actually asking.
+pub(super) fn ref_param_place<'a>(
+    sig: &FunctionSig,
+    index: usize,
+    arg: &'a Expr,
+) -> Option<&'a Expr> {
     ref_param_binding(sig, index, arg).map(|(_, place)| place)
 }
 
-/// Returns whether a by-reference argument is a non-local place holding array storage.
+/// Returns whether a boxed caller local needs a concrete temporary for this declared ref param.
+fn declared_local_ref_needs_adapter(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    param_index: usize,
+    place: &Expr,
+) -> bool {
+    if !sig
+        .declared_params
+        .get(param_index)
+        .copied()
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let ExprKind::Variable(name) = &place.kind else {
+        return false;
+    };
+    let Some((_, expected)) = sig.params.get(param_index) else {
+        return false;
+    };
+    let storage = ctx.local_storage_type(name).codegen_repr();
+    let expected = expected.codegen_repr();
+    // A by-reference object parameter checks its class at callee entry, after every argument ran
+    // (php's RECV order), so the caller hands it the boxed cell instead of a pre-checked copy.
+    if matches!(expected, PhpType::Object(_)) {
+        return false;
+    }
+    // A `?ptr<T> &$p` parameter reads and writes the local's own pointer-word slot (address 0 is
+    // null), so there is no boxed cell to adapt: a temporary written back would box the word.
+    if matches!(expected, PhpType::Pointer(_)) {
+        return false;
+    }
+    (matches!(storage, PhpType::Mixed | PhpType::Union(_))
+        || ctx.local_awaits_boxed_reference_promotion(name))
+        && !matches!(expected, PhpType::Mixed | PhpType::Union(_))
+}
+
+/// Returns whether a by-reference argument is a non-local mutable container place.
 ///
 /// Plain locals are excluded because the existing lowering already writes the separated array
-/// back to their frame slot. Scalar places are excluded so builtins that re-type their
-/// by-reference argument keep their current lowering and diagnostics.
+/// back to their frame slot. Gradual property and element values are included because their
+/// runtime array shape is intentionally hidden behind `Mixed` until the mutator validates it.
+fn is_rewritable_non_local_ref_place(
+    ctx: &LoweringContext<'_, '_>,
+    arg: &Expr,
+    param_type: &PhpType,
+    builtin_callee: bool,
+) -> bool {
+    if !is_candidate_place_shape(arg) {
+        return false;
+    }
+    // A property bound to a user callee's by-reference parameter keeps main's shape: the
+    // typed-property rewrite (`rewrite_typed_property_ref_args`) plus the call-boundary guard
+    // read its CURRENT value strictly. The gradual-local adapter below would weakly coerce that
+    // value first (a `mixed` property holding 3 into `float &`), hiding php's TypeError.
+    if !builtin_callee
+        && matches!(
+            arg.kind,
+            ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }
+        )
+    {
+        return false;
+    }
+    // A reference-promoted property is passed as its own cell to a user callee
+    // (`call_arg_coercion::lower_by_ref_property_arg_with_signature`); a copy written back after
+    // the call would give the callee a reference to the temporary instead.
+    if !builtin_callee && super::call_arg_coercion::property_cell_serves_param(ctx, arg, param_type) {
+        return false;
+    }
+    // A property the checker recorded a call-boundary type check for is judged by its CURRENT
+    // value there (`call_arg_coercion::lower_signature_argument`). Copying it into a hidden
+    // local typed by the parameter first would cast the value (`"abc"` to `0`) before the
+    // check could see it.
+    if !builtin_callee
+        && matches!(
+            ctx.throw_access_site(arg.span).map(|info| &info.kind),
+            Some(crate::types::ThrowAccessKind::ReferenceArgumentType { .. })
+        )
+    {
+        return false;
+    }
+    // A property reached through a NULLABLE property receiver (`$node->next->value`) binds for
+    // WRITE in php: a null hop raises "Attempt to modify property" before the callee runs. The
+    // declared-property argument path selects the receiver in write context and raises it; a
+    // hidden local read would answer null with a warning and a tagged-scalar temporary the
+    // write-back cannot restore.
+    if !builtin_callee && property_through_nullable_property_receiver(ctx, arg) {
+        return false;
+    }
+    // An element of a local hash, boxed array or boxed list binds the element's managed cell
+    // (`lower_by_ref_array_element_arg_with_signature`). Copying it into a hidden local and
+    // writing it back afterwards loses aliasing: `f($a["k"], $a["k"])` gave each parameter its
+    // own copy, so a write through one was invisible through the other and the second
+    // write-back undid the first.
+    //
+    // A builtin is the exception: its container mutators lower against the array value and a
+    // writable receiver place (`ReceiverPlace`), not a reference cell. Handing `sort($m["k"])` the
+    // cell made the backend refuse "sort for PHP type Pointer", and Symfony's
+    // `Console\Helper\Table` (`array_pop` on an element) fell back to the interpreter.
+    if let (false, ExprKind::ArrayAccess { array, .. }) = (builtin_callee, &arg.kind) {
+        if let ExprKind::Variable(name) = &array.kind {
+            // A concretely typed list element takes the cell path too: it widens the list to
+            // boxed slots before exposing the element when the parameter is boxed. Through the
+            // hidden local instead, the write-back published `array<mixed>` as the list's type
+            // while its other slots still held raw values -- `f($a[0])` on `[[1, 2], [3, 4]]`
+            // then read `$a[1]` as a float.
+            if ctx.local_slots.contains_key(name)
+                && matches!(
+                    ctx.local_type(name).codegen_repr(),
+                    PhpType::AssocArray { .. }
+                        | PhpType::Mixed
+                        | PhpType::Union(_)
+                        | PhpType::Array(_)
+                )
+            {
+                return false;
+            }
+        }
+    }
+    // The same holds for an element of an addressable PROPERTY or STATIC property: the user
+    // callee must receive the element's own cell (`prepare_scoped_addressable_ref_array_receiver`
+    // reifies the receiver as an alias first). Through the hidden local, a callee that KEEPS the
+    // reference -- Symfony's `AttributeBag::initialize(array &$a) { $this->a = &$a; }` fed
+    // `$this->data[$key]` by `MockArraySessionStorage::loadSession()` -- aliased the temporary,
+    // which has no cell: "Cannot return a reference to storage that has no independent reference
+    // cell", and the demo's login redirect killed the worker.
+    if !builtin_callee && element_of_addressable_receiver(ctx, arg) {
+        return false;
+    }
+    if static_place_type(ctx, arg).is_some_and(|php_type| {
+        php_type.is_php_array() || matches!(
+            php_type.codegen_repr(),
+            PhpType::Array(_)
+                | PhpType::AssocArray { .. }
+                | PhpType::Mixed
+                | PhpType::Union(_)
+        )
+    }) {
+        return true;
+    }
+    stable_untyped_receiver_property(ctx, arg, param_type)
+}
+
+/// Returns whether a by-reference argument is a statically array-typed non-local place.
+///
+/// The narrow form of [`is_rewritable_non_local_ref_place`] for a builtin callee: it leaves
+/// `Mixed`/`Union` places to the caller, which handles them through the live-place path.
 fn is_array_place(ctx: &LoweringContext<'_, '_>, arg: &Expr, param_type: &PhpType) -> bool {
     if super::call_arg_coercion::is_native_selection_reference_argument(ctx, arg) {
         return false;
@@ -1098,6 +1656,33 @@ fn is_array_place(ctx: &LoweringContext<'_, '_>, arg: &Expr, param_type: &PhpTyp
         return true;
     }
     stable_untyped_receiver_property(ctx, arg, param_type)
+}
+
+/// Returns whether `arg` is an element (at any depth) of a property or static property that
+/// `prepare_addressable_ref_array_receiver` can reify as an alias. Mirrors that function's
+/// shape tests without emitting IR.
+fn element_of_addressable_receiver(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
+    // `inside_array` is true once at least one element level sits between the root and the
+    // argument: a plain local is then an addressable root (`$outer[0]["k"]`, which
+    // `prepare_scoped_addressable_ref_array_receiver` reifies level by level), but the flat
+    // `$local["k"]` keeps its own cell path.
+    fn addressable_root(ctx: &LoweringContext<'_, '_>, expr: &Expr, inside_array: bool) -> bool {
+        match &expr.kind {
+            ExprKind::Variable(name) => inside_array && ctx.local_slots.contains_key(name),
+            ExprKind::PropertyAccess { object, property } => {
+                super::property_fetch_for_write::by_ref_foreach_property_source_is_addressable(
+                    ctx, object, property,
+                )
+            }
+            ExprKind::StaticPropertyAccess { .. } => true,
+            ExprKind::ArrayAccess { array, .. } => addressable_root(ctx, array, true),
+            _ => false,
+        }
+    }
+    match &arg.kind {
+        ExprKind::ArrayAccess { array, .. } => addressable_root(ctx, array, false),
+        _ => false,
+    }
 }
 
 /// Accepts a direct stable property whose receiver type no longer names a single class.
@@ -1126,7 +1711,7 @@ fn stable_untyped_receiver_property(
     let ExprKind::PropertyAccess { object, .. } = &arg.kind else {
         return false;
     };
-    if !matches!(object.kind, ExprKind::Variable(_) | ExprKind::This) {
+    if !is_stable_property_receiver_chain(object) {
         return false;
     }
     matches!(
@@ -1135,11 +1720,26 @@ fn stable_untyped_receiver_property(
     )
 }
 
+/// Returns whether a receiver is a local, `$this`, or a plain property chain rooted at one.
+///
+/// `sort($o->inner->items)` with an untyped `$inner` reads the receiver as Mixed too; refusing
+/// the chain left the call on the by-value path, where the sort ran on a copy and was silently
+/// lost. A plain chain has no call or index expression, so reading it again for the write-back
+/// evaluates nothing twice that php would evaluate once, magic accessors aside.
+fn is_stable_property_receiver_chain(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::Variable(_) | ExprKind::This => true,
+        ExprKind::PropertyAccess { object, .. } => is_stable_property_receiver_chain(object),
+        _ => false,
+    }
+}
+
 /// Returns whether an argument has one of the place shapes this rewrite can read and write.
 fn is_candidate_place_shape(arg: &Expr) -> bool {
     matches!(
         arg.kind,
         ExprKind::PropertyAccess { .. }
+            | ExprKind::DynamicPropertyAccess { .. }
             | ExprKind::StaticPropertyAccess { .. }
             | ExprKind::ArrayAccess { .. }
     )
@@ -1187,10 +1787,39 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
                 .find(|(name, _)| name == property)
                 .map(|(_, ty)| ty.clone())
         }
+        // A property named at run time has no declared type to read; it is whatever the object
+        // holds. Only a receiver this module can re-read qualifies.
+        ExprKind::DynamicPropertyAccess { object, .. } => {
+            let receiver = static_place_type(ctx, object)?;
+            // A SimpleXML selection is a view into the document: it is bound through the native
+            // reference protocol, never read and written back as a place. The receiver may be a
+            // native XML class or, in a program that links SimpleXML, any erased value.
+            if ctx.classes.contains_key("SimpleXMLElement") {
+                let may_be_xml = match receiver.codegen_repr() {
+                    PhpType::Mixed | PhpType::Union(_) => true,
+                    PhpType::Object(class) => {
+                        class.is_empty()
+                            || ctx.interfaces.contains_key(&class)
+                            || crate::types::builtin_classes::has_native_dimensions(&class, ctx.classes)
+                    }
+                    _ => false,
+                };
+                if may_be_xml {
+                    return None;
+                }
+            }
+            Some(PhpType::Mixed)
+        }
         ExprKind::ArrayAccess { array, .. } => {
             match static_place_type(ctx, array)?.codegen_repr() {
                 PhpType::Array(elem_ty) => Some(normalize_value_php_type(*elem_ty)),
                 PhpType::AssocArray { value, .. } => Some(normalize_value_php_type(*value)),
+                // A gradual container -- an untyped `&$target` parameter, say -- holds an array
+                // at run time or becomes one: `f($target[$k])` passes that element by reference,
+                // and the element is whatever the array holds. Without this the call took the
+                // plain path and the callee's write never reached `$target`, so Laravel's
+                // recursive `data_set($target[$segment], ...)` returned an empty result.
+                PhpType::Mixed | PhpType::Union(_) => Some(PhpType::Mixed),
                 _ => None,
             }
         }
@@ -1202,6 +1831,32 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
 ///
 /// Returns `None` for a receiver whose static type is not a single known class — `Mixed`,
 /// a union, or an unresolved local — so the caller leaves the argument on its existing path.
+/// Whether `arg` is `$a->b->c` whose receiver `$a->b` is a nullable property.
+fn property_through_nullable_property_receiver(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
+    let ExprKind::PropertyAccess { object, .. } = &arg.kind else {
+        return false;
+    };
+    matches!(object.kind, ExprKind::PropertyAccess { .. })
+        && static_place_type(ctx, object).is_some_and(
+            |ty| matches!(&ty, PhpType::Union(members) if members.contains(&PhpType::Void)),
+        )
+}
+
+/// Whether `place` is an instance property whose slot carries no declared type.
+fn untyped_property_place(ctx: &LoweringContext<'_, '_>, place: &Expr) -> bool {
+    let ExprKind::PropertyAccess { object, property } = &place.kind else {
+        return false;
+    };
+    let Some(class_name) = place_object_class_name(ctx, object) else {
+        return false;
+    };
+    let Some(info) = ctx.classes.get(class_name.as_str()) else {
+        return false;
+    };
+    info.visible_property_index(property)
+        .is_some_and(|index| !info.property_slot_is_declared(index, property))
+}
+
 fn place_object_class_name(ctx: &LoweringContext<'_, '_>, object: &Expr) -> Option<String> {
     if let Some(PhpType::Object(class_name)) =
         static_place_type(ctx, object).map(|ty| ty.codegen_repr())
@@ -1241,6 +1896,18 @@ pub(super) fn stabilize_place(ctx: &mut LoweringContext<'_, '_>, place: &Expr) -
                 ExprKind::PropertyAccess {
                     object: Box::new(object),
                     property: property.clone(),
+                },
+                place.span,
+            )
+        }
+        // The name is evaluated once, like an index: `f($o->{next_name()})` names one property.
+        ExprKind::DynamicPropertyAccess { object, property } => {
+            let object = stabilize_place(ctx, object);
+            let property = stabilize_index(ctx, property);
+            Expr::new(
+                ExprKind::DynamicPropertyAccess {
+                    object: Box::new(object),
+                    property: Box::new(property),
                 },
                 place.span,
             )

@@ -92,10 +92,7 @@ pub fn emit_array_new(emitter: &mut Emitter) {
     // -- fatal error: requested array size cannot be represented --
     emitter.label("__rt_array_cap_overflow");
     if emitter.phpext_output { abi::emit_cdylib_exit_escape(emitter); }
-    emitter.instruction("mov x0, #2");                                          // fd = stderr
-    abi::emit_symbol_address(emitter, "x1", "_arr_cap_err_msg");
-    emitter.instruction(&format!("mov x2, #{}", ARRAY_ALLOC_SIZE_MSG.len()));   // pass the exact array-size diagnostic byte count
-    emitter.syscall(4);
+    abi::emit_fatal_write_raw(emitter, "_arr_cap_err_msg", ARRAY_ALLOC_SIZE_MSG.len()); // shown where display_errors says
     abi::emit_cdylib_exit_escape(emitter);
     emitter.instruction("mov x0, #1");                                          // exit code 1
     emitter.syscall(1);
@@ -165,11 +162,7 @@ fn emit_array_new_linux_x86_64(emitter: &mut Emitter) {
     // -- fatal error: requested array size cannot be represented --
     emitter.label("__rt_array_cap_overflow");
     if emitter.phpext_output { abi::emit_cdylib_exit_escape(emitter); }
-    emitter.instruction("mov edi, 2");                                          // fd = stderr for the array-size fatal error message
-    abi::emit_symbol_address(emitter, "rsi", "_arr_cap_err_msg");
-    emitter.instruction(&format!("mov edx, {}", ARRAY_ALLOC_SIZE_MSG.len()));   // pass the exact array-size diagnostic byte count
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // print the fatal array-size message to stderr
+    abi::emit_fatal_write_raw(emitter, "_arr_cap_err_msg", ARRAY_ALLOC_SIZE_MSG.len()); // shown where display_errors says
     abi::emit_cdylib_exit_escape(emitter);
     emitter.instruction("mov edi, 1");                                          // exit code 1 for an unrepresentable array size
     emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit

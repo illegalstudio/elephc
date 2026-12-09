@@ -27,7 +27,9 @@ echo ":done";
 "#);
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "buffered:done");
-    assert_eq!(output.stderr.matches("Warning: header(): Cannot modify header information - headers already sent").count(), 1, "{}", output.stderr);
+    // php's wording: no function prefix, and the line where the output started (the flush, line 8).
+    assert_eq!(output.stderr.matches("Warning: Cannot modify header information - headers already sent by (output started at ").count(), 1, "{}", output.stderr);
+    assert!(output.stderr.contains(".php:8) in "), "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 

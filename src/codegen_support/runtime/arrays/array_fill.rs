@@ -47,23 +47,10 @@ pub fn emit_array_fill(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #16]");                                   // save new array pointer
 
     // -- fill array with the value --
-    emitter.instruction("add x3, x0, #24");                                     // x3 = data base of new array
-    emitter.instruction("ldr x4, [sp, #0]");                                    // x4 = count
-    emitter.instruction("ldr x5, [sp, #8]");                                    // x5 = fill value
-    emitter.instruction("mov x6, #0");                                          // x6 = i = 0
-
-    emitter.label("__rt_array_fill_loop");
-    emitter.instruction("cmp x6, x4");                                          // compare i with count
-    emitter.instruction("b.ge __rt_array_fill_done");                           // if i >= count, filling complete
-    emitter.instruction("str x5, [x3, x6, lsl #3]");                            // data[i] = fill value
-    emitter.instruction("add x6, x6, #1");                                      // i += 1
-    emitter.instruction("b __rt_array_fill_loop");                              // continue loop
-
-    // -- set length and return --
-    emitter.label("__rt_array_fill_done");
-    emitter.instruction("ldr x0, [sp, #16]");                                   // x0 = new array pointer
-    emitter.instruction("ldr x9, [sp, #0]");                                    // x9 = count
-    emitter.instruction("str x9, [x0]");                                        // set array length = count
+    emitter.instruction("ldr x1, [sp, #0]");                                    // x1 = count
+    emitter.instruction("ldr x2, [sp, #8]");                                    // x2 = fill value
+    emitter.instruction("mov x3, #0");                                          // scalar payload: nothing to retain
+    emitter.instruction("bl __rt_array_fill_run");                              // append count copies and publish the length (x0 = array)
 
     // -- tear down stack frame and return --
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -96,20 +83,11 @@ fn emit_array_fill_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because this helper fills scalar indexed arrays
     emitter.instruction("call __rt_array_new");                                 // allocate the destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the destination indexed-array pointer while the fill loop writes payload slots
-    emitter.instruction("lea r8, [rax + 24]");                                  // compute the destination indexed-array payload base address once before the fill loop starts
-    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the requested element count before entering the fill loop
-    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the scalar fill payload before entering the fill loop
-    emitter.instruction("xor rcx, rcx");                                        // initialize the fill loop index to the first destination payload slot
-    emitter.label("__rt_array_fill_loop_x86");
-    emitter.instruction("cmp rcx, r9");                                         // compare the current fill loop index against the requested element count
-    emitter.instruction("jge __rt_array_fill_done_x86");                        // stop once every requested destination payload slot has been initialized
-    emitter.instruction("mov QWORD PTR [r8 + rcx * 8], r10");                   // write the scalar fill payload into the current destination indexed-array slot
-    emitter.instruction("add rcx, 1");                                          // advance the fill loop index after initializing one destination payload slot
-    emitter.instruction("jmp __rt_array_fill_loop_x86");                        // continue filling scalar payload slots until the requested count is satisfied
-    emitter.label("__rt_array_fill_done_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the destination indexed-array pointer before publishing the filled logical length
-    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the requested element count before publishing the filled logical length
-    emitter.instruction("mov QWORD PTR [rax], r9");                             // publish the filled logical length in the destination indexed-array header
+    emitter.instruction("mov rdi, rax");                                        // the empty destination array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // the requested element count
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // the scalar fill payload
+    emitter.instruction("xor ecx, ecx");                                        // scalar payload: nothing to retain
+    emitter.instruction("call __rt_array_fill_run");                            // append count copies and publish the length (rax = array)
     emitter.instruction("add rsp, 32");                                         // release the scalar fill spill slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return the filled destination indexed-array pointer in rax

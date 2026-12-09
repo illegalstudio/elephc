@@ -34,6 +34,9 @@ pub(super) fn lower_assoc_array_literal_as(
     guarded: bool,
     hash_ty: PhpType,
 ) -> LoweredValue {
+    if !guarded && assoc_literal_cannot_throw(pairs, expr) {
+        return lower_assoc_array_literal_direct(ctx, pairs, expr, hash_ty);
+    }
     let hash = ctx.emit_value(
         Op::HashNew,
         Vec::new(),
@@ -42,6 +45,9 @@ pub(super) fn lower_assoc_array_literal_as(
         Op::HashNew.default_effects(),
         Some(expr.span),
     );
+    // The literal is the only owner of the entries already inserted, so a key or value
+    // expression that throws (`['a' => 1, 'b' => bad()]`) would strand it: publish it in an
+    // unwind-visible slot for the whole construction.
     let owner = publish_constructed_container(ctx, hash, expr.span);
     if guarded { guard_descriptor_container(ctx, hash, expr.span); }
     for (key, value) in pairs {
@@ -53,7 +59,12 @@ pub(super) fn lower_assoc_array_literal_as(
         let value_expr = reference_source.unwrap_or(value);
         let key_value = lower_expr(ctx, key);
         let key = root_array_literal_item(ctx, key_value, key.span, &mut roots);
-        let value_operand = if reference_source.is_some() {
+        // `&$a[$k]` / `&$o->p` / by-reference `foreach` values arrive as owning markers
+        // (`ExprKind::ArrayReference`); a plain `&$name` binds the entry to the variable's cell.
+        let marker_entry = matches!(value.kind, ExprKind::ArrayReference(_));
+        let value_operand = if marker_entry {
+            lower_array_reference_or_value(ctx, value)
+        } else if reference_source.is_some() {
             // A reference bind creates an undefined variable silently in PHP.
             ctx.begin_quiet_undefined_reads(value_expr);
             let value = lower_reference_literal_value(ctx, value_expr)
@@ -73,7 +84,10 @@ pub(super) fn lower_assoc_array_literal_as(
         };
         let value = root_array_literal_item(ctx, value_operand, value.span, &mut roots);
         let hash = load_published_container(ctx, owner, hash_ty.clone(), expr.span);
-        ctx.emit_void(Op::HashSetValue, vec![hash.value, key.value, value.value], None, Op::HashSetValue.default_effects(), Some(expr.span));
+        // A marker entry is stored as the reference itself; every other value replaces whatever
+        // the key held, detaching a reference an earlier element installed.
+        let store_op = if marker_entry { Op::HashSet } else { Op::HashSetValue };
+        ctx.emit_void(store_op, vec![hash.value, key.value, value.value], None, store_op.default_effects(), Some(expr.span));
         if let Some(source) = reference_source {
             let hash = load_published_container(ctx, owner, hash_ty.clone(), expr.span);
             bind_reference_literal_entry(ctx, hash.value, key.value, source, value_expr.span);
@@ -86,6 +100,196 @@ pub(super) fn lower_assoc_array_literal_as(
     take_published_container(ctx, owner, hash_ty, expr.span)
 }
 
+/// Whether no key or value of an associative literal can throw, so nothing can strand the
+/// partially built hash or an entry evaluated ahead of its insertion.
+fn assoc_literal_cannot_throw(pairs: &[(Expr, Expr)], expr: &Expr) -> bool {
+    !crate::ir_lower::function::contains_deferred_error(expr)
+        && pairs.iter().all(|(key, value)| {
+            !matches!(value.kind, ExprKind::ArrayReference(_) | ExprKind::Reference(_))
+                && !crate::optimize::expr_may_throw(key)
+                && !crate::optimize::expr_may_throw(value)
+        })
+}
+
+/// Lowers an associative literal none of whose entries can throw, in the direct SSA form the
+/// indexed and mixed literals use: no unwind-visible construction slot for the hash and no rooted
+/// slot per entry. Publishing them cost every nested literal an owner push, pop, retire and throw
+/// check: the 1,306 `symfony/intl` data files (`return ['Names' => ['AED' => ['AED', '…'], …]]`)
+/// were 10.3 M of the Symfony demo console's assembly lines.
+fn lower_assoc_array_literal_direct(
+    ctx: &mut LoweringContext<'_, '_>,
+    pairs: &[(Expr, Expr)],
+    expr: &Expr,
+    hash_ty: PhpType,
+) -> LoweredValue {
+    let hash = ctx.emit_value(
+        Op::HashNew,
+        Vec::new(),
+        Some(Immediate::Capacity(pairs.len() as u32)),
+        hash_ty.clone(),
+        Op::HashNew.default_effects(),
+        Some(expr.span),
+    );
+    for (key, value) in pairs {
+        let key = lower_expr(ctx, key);
+        let value_span = value.span;
+        let value = lower_expr(ctx, value);
+        // A packed record address or `null` stored as a pointer value is the pointer word.
+        let value = match &hash_ty {
+            PhpType::AssocArray { value: value_ty, .. } => {
+                ctx.retype_packed_address_for_pointer_sink(value, value_ty, Some(value_span))
+            }
+            _ => value,
+        };
+        ctx.emit_void(
+            Op::HashSet,
+            vec![hash.value, key.value, value.value],
+            None,
+            Op::HashSet.default_effects(),
+            Some(expr.span),
+        );
+        release_string_after_hash_insert(ctx, value, expr.span);
+        release_key_after_hash_insert(ctx, key, expr.span);
+    }
+    hash
+}
+
+/// Releases an owned string a `HashSet` has just stored.
+///
+/// The hash writer persists a string value -- it takes its own reference -- whatever the
+/// container's value type, while every other owned payload is absorbed. So a call's string
+/// result inserted by a literal (`['date' => $d->format('Y'), 'n' => 1]`, every
+/// `DateTimeImmutable::__serialize()`) leaked one block per evaluation.
+pub(super) fn release_string_after_hash_insert(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: crate::span::Span,
+) {
+    if ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Str
+        && ctx.value_is_owning_temporary(value)
+    {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+}
+
+/// Releases a computed key a `HashSet` has just used.
+///
+/// The hash copies the key it stores, so an owned key -- a boxed `$alias ?? 'name'`, a call's
+/// string -- is still the literal's to release, exactly as `unset($a[$key])` releases its own.
+/// Doctrine's DQL parser builds `[$fieldAlias ?? $field => $arg]`; each evaluation leaked the box
+/// and its string.
+pub(super) fn release_key_after_hash_insert(
+    ctx: &mut LoweringContext<'_, '_>,
+    key: LoweredValue,
+    span: crate::span::Span,
+) {
+    if ctx.value_is_owning_temporary(key) {
+        crate::ir_lower::ownership::release_if_owned(ctx, key, Some(span));
+    } else {
+        crate::ir_lower::stmt::release_persisted_string_operand(ctx, key, span);
+    }
+}
+
+/// Lowers an ordinary array value or an owning marker for a referenced variable.
+pub(in crate::ir_lower) fn lower_array_reference_or_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: &Expr,
+) -> LoweredValue {
+    let ExprKind::ArrayReference(inner) = &value.kind else {
+        return lower_expr(ctx, value);
+    };
+    if matches!(inner.kind, ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. }) {
+        return lower_element_reference_marker(ctx, inner, value.span);
+    }
+    let ExprKind::Variable(name) = &inner.kind else {
+        unreachable!("array reference markers require a variable or element source");
+    };
+    // A by-reference `foreach` value variable that was NOT promoted to a shared cell aliases the
+    // element's raw storage: there is no cell to hand out, and wrapping that address as one
+    // corrupted the heap. Store the value instead -- the reference is lost, the memory is not.
+    if ctx.is_interior_ref_local(name) {
+        return lower_expr(ctx, inner);
+    }
+    if crate::superglobals::is_superglobal(name) {
+        let data = ctx.intern_global_storage_name(name);
+        return ctx.emit_value(
+            Op::InvokerRefArg,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Mixed,
+            Op::InvokerRefArg.default_effects(),
+            Some(value.span),
+        );
+    }
+    // A PHP reference stored in an array can subsequently receive any PHP value, irrespective
+    // of the source variable's current value. Promote through Mixed before emitting the marker:
+    // the marker records its referenced storage tag once, so preserving an initial null tag would
+    // make a later closure/callable assignment read back as null.
+    if ctx.is_typed_local_alias_of_cell(name) {
+        // Promoting the shared cell to a box here would store a box into storage its other
+        // alias still reads raw: the same refusal the literal element gives a typed reference.
+        crate::ir_lower::diagnostics::refuse(
+            value.span,
+            &format!(
+                "A typed by-reference variable cannot back an array reference element: \
+                 ${name} aliases another variable's typed reference cell, but the array entry \
+                 needs a managed `mixed` reference cell. Use an untyped (`mixed`) reference for \
+                 the array element."
+            ),
+        );
+    }
+    ctx.promote_local_mixed_ref_cell(name, Some(value.span));
+    local_ref_cell_marker(ctx, name, value.span)
+}
+
+/// Emits the owning array marker over the reference cell local `name` is bound to.
+fn local_ref_cell_marker(ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span) -> LoweredValue {
+    let local_type = ctx.local_type(name);
+    let slot = ctx.declare_local(name, local_type);
+    ctx.emit_value(
+        Op::ArrayLocalRefCell,
+        Vec::new(),
+        Some(Immediate::LocalSlot(slot)),
+        PhpType::Mixed,
+        Op::ArrayLocalRefCell.default_effects(),
+        Some(span),
+    )
+}
+
+/// Lowers `&$a[$k]` or `&$o->p` inside an array literal: the place becomes a reference, and the
+/// literal stores a marker over that same reference.
+///
+/// A hidden local is bound to the place exactly as `$t = &$a[$k]` (or `$t = &$o->p`) would bind
+/// it -- which makes the place a shared reference and gives the local one share -- the marker
+/// takes its own share from the local, and the hidden binding ends, leaving the place and the
+/// literal's slot as the reference's holders. A property's storage was widened to a boxed cell by
+/// the checker (`widen_property_for_element_reference`).
+fn lower_element_reference_marker(
+    ctx: &mut LoweringContext<'_, '_>,
+    element: &Expr,
+    span: Span,
+) -> LoweredValue {
+    let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    if matches!(element.kind, ExprKind::PropertyAccess { .. }) {
+        crate::ir_lower::expr::lower_ref_assign_property(ctx, &temp, element, span);
+    } else {
+        crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, &temp, element, span);
+    }
+    let marker = lower_array_reference_or_value(
+        ctx,
+        &Expr::new(
+            ExprKind::ArrayReference(Box::new(Expr::new(
+                ExprKind::Variable(temp.clone()),
+                span,
+            ))),
+            span,
+        ),
+    );
+    let null = lower_null(ctx, element);
+    ctx.unset_local(&temp, null, Some(span));
+    marker
+}
+
 /// Lowers the value inserted for one `&$name` literal element.
 ///
 /// A variable that already owns a reference cell stores the cell's current payload, not the
@@ -96,6 +300,7 @@ pub(super) fn lower_reference_literal_value(
     source: &Expr,
 ) -> Option<LoweredValue> {
     let ExprKind::Variable(name) = &source.kind else { return None; };
+    bind_loop_carried_reference_source(ctx, name, source);
     if !ctx.is_ref_bound_local(name) {
         return None;
     }
@@ -108,6 +313,38 @@ pub(super) fn lower_reference_literal_value(
         Op::LoadRefCellValue.default_effects(),
         Some(source.span),
     ))
+}
+
+/// Gives a loop's `&$name` literal source its shared boxed cell before the loop body reads it.
+///
+/// Lowering is one pass: a plain store to `$name` that comes before the literal in the body is
+/// emitted while the local is still an ordinary slot, but from the second iteration on the slot
+/// holds the cell the previous iteration shared with an earlier entry, so php's write-through
+/// (`$v = $k` reaching every array that holds `&$v`) needs the slot to be a boxed reference
+/// local from the start. `promote_local_mixed_ref_cell` widens the slot for the whole frame, so
+/// the earlier stores box too, exactly as for a by-reference closure capture. An undefined
+/// source is created as null, as php does for a reference bind.
+fn bind_loop_carried_reference_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    source: &Expr,
+) {
+    if ctx.loop_stack.is_empty()
+        || !ctx.local_can_own_reference_cell(name)
+        || (ctx.is_ref_bound_local(name) && ctx.local_type(name).codegen_repr() == PhpType::Mixed)
+    {
+        return;
+    }
+    let initialized = ctx
+        .local_slots
+        .get(name)
+        .copied()
+        .is_some_and(|slot| ctx.slot_is_initialized(slot));
+    if !initialized {
+        let null = lower_boxed_null(ctx, source);
+        ctx.store_local(name, null, PhpType::Mixed, Some(source.span));
+    }
+    ctx.promote_local_mixed_ref_cell(name, Some(source.span));
 }
 
 /// Binds one `&$name` literal element to reference storage.
@@ -144,8 +381,14 @@ pub(super) fn bind_reference_literal_entry(
             // The value slot is a dynamic alias (it may hold either a raw value or a cell),
             // so `LoadLocal` would project the payload. `LoadLocalRefCellPtr` reads the raw
             // managed-cell pointer without boxing the slot word.
+            // `is_ref_bound_local` is a lowering-order fact: an earlier literal in another
+            // branch may have promoted the variable, leaving its owner slot empty on this
+            // path. The promotion is idempotent at run time, so every path reaches a cell.
+            if !ctx.is_foreach_ref_local(name) {
+                ctx.promote_local_ref_cell(name, Some(span));
+            }
             let slot = ctx
-                .ref_cell_owner_slot(name)
+                .ref_cell_ptr_slot(name)
                 .or_else(|| ctx.local_slots.get(name).copied());
             if let Some(slot) = slot {
                 let cell = ctx.emit_value(
@@ -360,6 +603,7 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
             target: CastType::Array,
             expr: inner,
         } => array_cast_literal_element_type(ctx, inner),
+        ExprKind::ArrayReference(_) => PhpType::Mixed,
         ExprKind::Ternary { .. }
         | ExprKind::ShortTernary { .. }
         | ExprKind::Match { .. }
@@ -377,6 +621,13 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         // value-type stamp would diverge from the lowered value and corrupt reads.
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_value_type_for_ir(ctx, receiver, name, value)
+        }
+        ExprKind::DynamicScopedConstantAccess { .. } => PhpType::Mixed,
+        // `$o->$name` lowers to a boxed `Mixed` read whatever the class declares: the syntactic
+        // fallback typed it `int`, so `[0 => $o->$p]` stamped its hash `array<int, int>` and read
+        // the stored box back as an integer (symfony/property-access's `readProperty()`).
+        ExprKind::DynamicPropertyAccess { .. } | ExprKind::NullsafeDynamicPropertyAccess { .. } => {
+            PhpType::Mixed
         }
         // A nested literal must be typed by the same context-aware function that will lower
         // it, not by the syntactic fallback: `infer_expr_type_syntactic` cannot see a local's
@@ -398,6 +649,11 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
                 .cloned())
                 .unwrap_or_else(|| infer_expr_type_syntactic(value)),
         ),
+        ExprKind::This => ctx
+            .current_class
+            .as_ref()
+            .map(|class_name| PhpType::Object(class_name.clone()))
+            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
         ExprKind::FunctionCall { name, .. } => {
             let canonical = name.as_str();
             if let Some(sig) = ctx.functions.get(canonical) {
@@ -459,6 +715,24 @@ pub(super) fn scoped_constant_value_type_for_ir(
     member: &str,
     value: &Expr,
 ) -> PhpType {
+    scoped_constant_value_type_at_depth(ctx, receiver, member, value, 0)
+}
+
+/// Bound on following a class constant whose value is another constant.
+const MAX_SCOPED_CONSTANT_TYPE_DEPTH: usize = 16;
+
+/// `scoped_constant_value_type_for_ir`, following a constant that reads another constant.
+///
+/// `const FORM_D = \Normalizer::FORM_D;` is a constant whose value is a scoped constant: the
+/// syntactic type of that value is `string`, so `[N::FORM_D]` was stamped `array<string>` over
+/// an `int` and the loop variable read back `"4"` (symfony/polyfill-intl-normalizer).
+fn scoped_constant_value_type_at_depth(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    member: &str,
+    value: &Expr,
+    depth: usize,
+) -> PhpType {
     let class_name = scoped_constant_receiver_name(ctx, receiver);
     let normalized = class_name.trim_start_matches('\\');
     // An enum case lowers to the case *object* singleton (see `lower_scoped_constant`),
@@ -483,6 +757,15 @@ pub(super) fn scoped_constant_value_type_for_ir(
             ExprKind::ArrayLiteralMixed(entries) => {
                 assoc_array_literal_type_from_entries(ctx, entries, &const_expr)
             }
+            ExprKind::ScopedConstantAccess { receiver, name }
+                if depth < MAX_SCOPED_CONSTANT_TYPE_DEPTH =>
+            {
+                scoped_constant_value_type_at_depth(ctx, receiver, name, &const_expr, depth + 1)
+            }
+            ExprKind::ConstRef(name) => ctx
+                .constant_value(name.as_str())
+                .map(|(_, ty)| ir_array_storage_type(ty))
+                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(&const_expr))),
             _ => ir_array_storage_type(infer_expr_type_syntactic(&const_expr)),
         };
     }
@@ -504,6 +787,21 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         }
         ExprKind::ArrayLiteral(items) => Some(array_literal_type_for_ir(ctx, items, array)),
         ExprKind::ArrayLiteralAssoc(pairs) => Some(assoc_array_literal_type_for_ir(ctx, pairs, array)),
+        // A nested read (`$tags[0]['reset']`) takes the element type of the inner read. Without
+        // it the literal fell back to the syntactic guess, whose unknown is `int`, and
+        // `['method' => $tags[0]['reset']]` was stamped `array<string, int>` over a string --
+        // Symfony's CachePoolPass tag attribute then read back as `0`.
+        ExprKind::ArrayAccess { array: inner, .. } => {
+            array_access_expr_value_type_for_ir(ctx, inner)
+        }
+        // A static property's DECLARED type, as for an instance property above. Without it a
+        // nested read through one (`static::$formats[$format][0]`) fell back to the syntactic
+        // guess, whose unknown is `int`: a ternary merging that read with `null` then stored the
+        // inner string's POINTER in a `null|int` slot, and Symfony's `Request::getMimeType()`
+        // answered `"4396328192"` -- every cached response went out with that as its Content-Type.
+        ExprKind::StaticPropertyAccess { receiver, property } => Some(
+            super::property_access::static_property_result_type(ctx, receiver, property, array),
+        ),
         // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
@@ -524,7 +822,10 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
             nullable_aware_branch_merge_type(&normalize_value_php_type(*element), &PhpType::Void),
         ),
         PhpType::Str => Some(PhpType::Str),
-        PhpType::Mixed | PhpType::Union(_) => Some(PhpType::Mixed),
+        // An `ArrayAccess` object answers through `offsetGet()`, of any type. The syntactic guess
+        // is `int`: `['.' => $options['first_name']]` kept `0`, the rule Symfony's repeated field
+        // maps its errors with.
+        PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_) => Some(PhpType::Mixed),
         // A packed buffer element reads as its record address, which the checker types `ptr<T>`.
         // A scalar element keeps its own type: the syntactic fallback answers `int`, which
         // truncated a `buffer<float>` element in merges and literals.
@@ -555,7 +856,7 @@ fn buffer_receiver_type_for_ir(ctx: &LoweringContext<'_, '_>, receiver: &Expr) -
 ///
 /// Covers a packed buffer element, a nested packed field read, a `ptr<T>` to a packed record or
 /// an extern struct returned by a call, and a local holding any of them.
-fn record_class_of_expr(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<String> {
+pub(in crate::ir_lower) fn record_class_of_expr(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<String> {
     let ty = match &expr.kind {
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array),
         ExprKind::PropertyAccess { object, property } => {
@@ -623,8 +924,16 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         // must match that result rather than stamp a raw object payload over the cell.
         return Some(PhpType::Mixed);
     }
+    if super::property_access::undeclared_read_may_hit_dynamic_storage(class_info, property) {
+        return Some(PhpType::Mixed);
+    }
+    if !property_is_accessible_for_ir(ctx, normalized, class_info, property) {
+        return magic_get_result_type(ctx, normalized).map(normalize_value_php_type);
+    }
     if let Some((_, ty)) = class_info.properties.iter().find(|(name, _)| name == property) {
-        return Some(normalize_value_php_type(ty.codegen_repr()));
+        // Keep nullable nominal types available to receiver/isset analysis; storage
+        // erasure belongs to the consumer that actually chooses an EIR layout.
+        return Some(normalize_value_php_type(ty.clone()));
     }
     // A magic getter's result is whatever `__get()` returns. Without this fallback a property
     // read inside a literal fell back to the syntactic `int` stamp, which cast a CData/object

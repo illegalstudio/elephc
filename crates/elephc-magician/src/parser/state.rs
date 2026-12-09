@@ -17,6 +17,17 @@ use crate::lexer::{Token, TokenKind};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Marker call the lowering emits for `yield`, `yield VALUE` and `yield KEY => VALUE`.
+pub(crate) const EVAL_YIELD_INTRINSIC: &str = "__elephc_eval_yield";
+
+/// Marker call the lowering emits for `yield from EXPR`.
+///
+/// Delegation needs its own marker rather than a flag on the plain one, because the two differ
+/// in what they do to the generator's key counter: `php -n` 8.5.6 preserves the inner keys of a
+/// delegated array or generator and leaves the OUTER auto-increment counter untouched, so
+/// `yield 0; yield from [10, 20]; yield 99;` produces the keys 0, 0, 1, 1.
+pub(crate) const EVAL_YIELD_FROM_INTRINSIC: &str = "__elephc_eval_yield_from";
+
 static ANONYMOUS_CLASS_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static CLOSURE_FUNCTION_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -30,6 +41,8 @@ pub(super) struct FragmentInput {
     pub(super) source_len: usize,
     pub(super) namespace: String,
     pub(super) imports: NamespaceImports,
+    /// Whether statements carry `EvalStmt::SourceLine` markers (a file or an eval'd fragment).
+    pub(super) track_lines: bool,
 }
 
 /// Import alias tables active for the current namespace declaration region.
@@ -94,7 +107,15 @@ impl NamespaceImports {
 impl FragmentInput {
     /// Creates a parser over tokens produced from a source fragment.
     pub(super) fn new(tokens: Vec<Token>, source_len: usize) -> Self {
-        let tokens = super::docblocks::apply(tokens);
+        Self::from_rewritten(super::docblocks::apply(tokens), source_len)
+    }
+
+    /// Creates a parser over tokens whose docblock annotations were already rewritten.
+    ///
+    /// A retained template replays tokens captured after the rewrite, with the template's own
+    /// slots substituted by concrete types. Rewriting them again would read the unchanged
+    /// `@template`/`@param` text and make the specialization generic once more.
+    pub(super) fn from_rewritten(tokens: Vec<Token>, source_len: usize) -> Self {
         let token_phpdoc = tokens.iter().map(Token::phpdoc).collect();
         let token_lines = tokens.iter().map(Token::line).collect();
         let tokens = tokens.into_iter().map(Token::into_kind).collect();
@@ -106,7 +127,29 @@ impl FragmentInput {
             source_len,
             namespace: String::new(),
             imports: NamespaceImports::default(),
+            track_lines: false,
         }
+    }
+
+    /// Turns on `EvalStmt::SourceLine` markers for a file or an eval'd fragment.
+    pub(super) const fn tracking_source_lines(mut self) -> Self {
+        self.track_lines = true;
+        self
+    }
+
+    /// Names the token a failure stopped on, the way php words `unexpected ...`.
+    pub(super) fn diagnostic(
+        &self,
+        error: crate::errors::EvalParseError,
+        ordinal: Option<usize>,
+    ) -> crate::errors::EvalParseDiagnostic {
+        let last = self.tokens.len().saturating_sub(1);
+        let pos = ordinal.map_or(last, |ordinal| ordinal.saturating_sub(1).min(last));
+        crate::errors::EvalParseDiagnostic::new(
+            error,
+            self.token_lines.get(pos).copied().unwrap_or(1),
+            self.tokens.get(pos).map_or_else(String::new, TokenKind::php_description),
+        )
     }
 
     /// Preserves token-based metadata for EvalIR produced by Chopper.
@@ -114,6 +157,7 @@ impl FragmentInput {
         let program = EvalProgram::new(self.source_len, statements);
         program.with_cli_superglobals(self.named_cli_superglobals())
             .with_scope_access_mask(self.scope_access_mask())
+            .with_implicit_nullable_notes(crate::lower::implicit_nullable::take_notes())
             .with_strict_types(self.strict_types)
     }
 

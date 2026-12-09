@@ -13,7 +13,9 @@
 //! - `child_blocks` and `child_blocks_mut` define the one child order both the analysis and the
 //!   rewrite number blocks by. They must list the same bodies in the same order.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::parser::ast::{Stmt, StmtKind};
 

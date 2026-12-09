@@ -41,13 +41,13 @@ fn tokenizer_function_nested_spread_skips_static_arity_error() {
         .expect("a nested unpack must not be counted as a positional argument");
 }
 
-/// Tokenizer string and integer parameters reject array input.
+/// Tokenizer string and integer parameters reject array input when the call RUNS, as php does:
+/// the program compiles, and `tests/codegen/tokenizer.rs` asserts php's exact `TypeError`.
 #[test]
 fn tokenizer_function_argument_type_errors() {
     for source in ["<?php token_get_all([]);", "<?php token_name([]);"] {
-        let error = check_source(source).expect_err("invalid type must fail");
-        assert!(!error.contains("Undefined"), "{error}");
-        assert!(error.contains("token_") && (error.contains("string") || error.contains("int")), "{error}");
+        let result = check_source(source);
+        assert!(result.is_ok(), "php defers this to a run-time TypeError; got: {result:?}");
     }
 }
 

@@ -119,7 +119,7 @@ fn variadic_reference_writeback_releases_owned_element_reads() {
         let key = values.int(0).unwrap();
         let array = values.array_new(1).unwrap();
         let array = values.array_set(array, key, replacement).unwrap();
-        let target_scope: *mut ElephcEvalScope = if reject { std::ptr::null_mut() } else { &mut caller };
+        let target_scope = if reject { crate::scope::EvalScopeRef::dangling() } else { crate::scope::EvalScopeRef::new(&mut caller) };
         let bound = BoundMethodArg {
             value: array,
             ref_target: None,
@@ -132,7 +132,9 @@ fn variadic_reference_writeback_releases_owned_element_reads() {
         let before = values.cell_owners[&(replacement.as_ptr() as usize)];
         let result = write_back_method_ref_args(&["values".into()], std::slice::from_ref(&bound),
             &callee, &mut context, &mut values);
-        assert_eq!(result, if reject { Err(EvalStatus::RuntimeFatal) } else { Ok(()) });
+        // A binding whose activation already returned has nothing left to update: php just drops
+        // the reference (a closure's `use (&$x)` outliving its function), so it is not an error.
+        assert_eq!(result, Ok(()));
         assert_eq!(values.cell_owners[&(replacement.as_ptr() as usize)], before + usize::from(!reject));
         assert_eq!(values.releases.iter().filter(|value| **value == replacement).count(), 1,
             "the acquired array read must retire independently of publication");
@@ -157,7 +159,7 @@ fn native_nullable_integer_reference_staging_preserves_payload_and_tag() {
         let mut bound = bind_evaluated_native_function_args(&function, vec![EvaluatedCallArg {
             evaluation_owner: None,
             name: None, value: original.borrowed(),
-            ref_target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: "value".into() }),
+            ref_target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: "value".into() }),
         }], &mut context, &mut values).unwrap();
         let BoundNativeFunctionRefSlot::TaggedScalar { slot, .. } = &mut bound.ref_slots[0] else {
             panic!("nullable integers must expose a full payload/tag slot");
@@ -201,7 +203,7 @@ fn native_scalar_reference_staging_reserves_a_full_marker_slot() {
             name: None,
             value: original.borrowed(),
             ref_target: Some(EvalReferenceTarget::Variable {
-                scope: &mut scope,
+                scope: crate::scope::EvalScopeRef::new(&mut scope),
                 name: "value".into(),
             }),
         }],
@@ -244,7 +246,7 @@ fn native_iterable_reference_staging_reserves_a_full_marker_slot() {
             name: None,
             value: original.borrowed(),
             ref_target: Some(EvalReferenceTarget::Variable {
-                scope: &mut scope,
+                scope: crate::scope::EvalScopeRef::new(&mut scope),
                 name: "value".into(),
             }),
         }],
@@ -310,7 +312,7 @@ fn native_array_reference_staging_owns_a_boxed_slot() {
         vec![EvaluatedCallArg {
             evaluation_owner: None,
             name: None, value: array.borrowed(),
-            ref_target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: "items".into() }),
+            ref_target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: "items".into() }),
         }],
         &mut context, &mut values,
     ).unwrap();
@@ -509,7 +511,7 @@ fn native_function_staging_releases_partial_markers_and_payloads() {
             arguments.push(EvaluatedCallArg {
                 evaluation_owner: None,
                 name: None, value,
-                ref_target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: position.to_string() }),
+                ref_target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: position.to_string() }),
             });
         }
         let caller_values: Vec<_> = arguments.iter().map(|argument| argument.value).collect();
@@ -591,11 +593,11 @@ fn native_ref_writeback_preserves_published_values_and_finishes_later_slots() {
         ref_slots: vec![
             BoundNativeFunctionRefSlot::Mixed {
                 original: old_first, slot: Box::new(first.as_ptr()),
-                target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: "first".into() }),
+                target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: "first".into() }),
             },
             BoundNativeFunctionRefSlot::Mixed {
                 original: old_second, slot: Box::new(second.as_ptr()),
-                target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: "second".into() }),
+                target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: "second".into() }),
             },
         ],
     };
@@ -642,7 +644,7 @@ fn native_function_discards_result_and_all_slots_when_writeback_fails() {
         ref_slots: vec![
             BoundNativeFunctionRefSlot::Mixed {
                 original, slot: Box::new(first.as_ptr()),
-                target: Some(EvalReferenceTarget::Variable { scope: std::ptr::null_mut(), name: "missing".into() }),
+                target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::dangling(), name: "missing".into() }),
             },
             BoundNativeFunctionRefSlot::Mixed {
                 original: later, slot: Box::new(later.as_ptr()), target: None,
@@ -703,7 +705,7 @@ fn native_reference_staging_preserves_typed_alias_on_rejection() {
     let mut bound = bind_evaluated_native_function_args(&function, vec![EvaluatedCallArg {
         evaluation_owner: None,
         name: None, value: original.borrowed(),
-        ref_target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: "b".into() }),
+        ref_target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: "b".into() }),
     }], &mut context, &mut values).unwrap();
     let BoundNativeFunctionRefSlot::Mixed { slot, .. } = &mut bound.ref_slots[0] else {
         panic!("array reference must use boxed staging");
@@ -744,7 +746,7 @@ fn native_reference_staging_keeps_duplicate_persistent_aliases_shared() {
     let mut arguments = Vec::new();
     for name in ["a", "b"] {
         arguments.push(EvaluatedCallArg { evaluation_owner: None, name: None, value: original.borrowed(),
-            ref_target: Some(EvalReferenceTarget::Variable { scope: &mut scope, name: name.into() }) });
+            ref_target: Some(EvalReferenceTarget::Variable { scope: crate::scope::EvalScopeRef::new(&mut scope), name: name.into() }) });
     }
     let mut bound = bind_evaluated_native_function_args(&function, arguments, &mut context, &mut values).unwrap();
     assert_eq!(bound.ref_slots.len(), 1, "one owner and one writeback for the shared binding");

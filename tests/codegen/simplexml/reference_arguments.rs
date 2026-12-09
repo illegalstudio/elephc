@@ -266,3 +266,223 @@ echo $plain->value, '|';
     assert_eq!(out.stdout, expected);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+
+/// Every callable form (closures, first-class callables, bound methods, names, arrays, invokable
+/// objects, builtins, variadics, named arguments, `__call` trampolines), by value and by
+/// reference, over array elements, properties and SimpleXML selections prints what `php -n`
+/// prints, leaks nothing, and -- the program being a closed world -- answers the passing-mode
+/// query from the callable's own descriptor instead of linking the interpreter.
+#[test]
+fn test_callable_parameter_query_answers_every_callable_form_natively() {
+    if skip_without_xml_native("test_callable_parameter_query_answers_every_callable_form_natively") { return; }
+    let source = include_str!("../../fixtures/callable_by_ref_forms.php");
+    let path = std::env::temp_dir().join(format!("elephc_by_ref_forms_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!asm.contains("__elephc_eval_callable_parameter_is_by_ref"), "the query must not reach the bridge");
+    assert!(asm.contains("__rt_callable_param_is_by_ref"), "the shared native routine answers it");
+}
+
+/// The Symfony Demo's passing-mode query shapes (an unknown callable handed an array element or a
+/// property, SimpleXMLElement in the program, compiler `usort`/`uasort` helpers) compile as a
+/// closed world, which never silently falls back to the interpreter: the harness compiles closed
+/// first and links the interpreter only on need, so a bridge symbol in the assembly means the
+/// fallback happened. Output matches `php -n` and the heap stays clean.
+#[test]
+fn test_closed_world_demo_query_shapes_link_no_interpreter() {
+    if skip_without_xml_native("test_closed_world_demo_query_shapes_link_no_interpreter") { return; }
+    let source = include_str!("../../fixtures/closed_world_by_ref_demo_shapes.php");
+    let path = std::env::temp_dir().join(format!("elephc_by_ref_demo_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    for forbidden in ["__elephc_eval_callable_parameter_is_by_ref", "__elephc_eval_execute", "elephc_magician"] {
+        assert!(!asm.contains(forbidden), "closed-world assembly mentions {forbidden}");
+    }
+}
+
+/// An unknown callable called with an erased element or property argument inside loops, while
+/// SimpleXMLElement is in the program: scalar, string, array, object and null elements, nested
+/// dimensions, property receivers, ArrayAccess and SimpleXML receivers, by-value and by-reference
+/// callees and a throwing callee. Each execution of a call site starts from a fresh selection
+/// cell (a retired cell used to be reused: free-list corruption, or a leaked cell).
+#[test]
+fn test_descriptor_element_arguments_in_loops_match_php_with_a_clean_heap() {
+    if skip_without_xml_native("test_descriptor_element_arguments_in_loops_match_php_with_a_clean_heap") { return; }
+    let source = include_str!("../../fixtures/descriptor_element_arguments_in_loops.php");
+    let path = std::env::temp_dir().join(format!("elephc_elem_loops_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, _asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A by-reference callee reached through a callable resolved only at run time writes through the
+/// array elements (nested, missing keys vivified, typed lists), properties (typed, dynamic,
+/// static), named and variadic arguments it was handed, and a readonly property or an
+/// ArrayAccess object is refused/notified like php. No SimpleXMLElement is in the program, and
+/// the program is a closed world.
+#[test]
+fn test_by_ref_write_back_through_callables_matches_php_with_a_clean_heap() {
+    let source = include_str!("../../fixtures/by_ref_write_back_through_callables.php");
+    let path = std::env::temp_dir().join(format!("elephc_write_back_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, expected_without_notice(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    for forbidden in ["__elephc_eval_callable_parameter_is_by_ref", "__elephc_eval_execute", "elephc_magician"] {
+        assert!(!asm.contains(forbidden), "closed-world assembly mentions {forbidden}");
+    }
+}
+
+/// Places (typed list and hash locals, nested lists, a call-computed key, properties) handed to a
+/// run-time callable whose callee takes them by value read exactly as ordinary arguments, with the
+/// local's storage normalized once before the passing mode splits the control flow.
+#[test]
+fn test_places_through_by_value_callables_read_like_php_with_a_clean_heap() {
+    let source = include_str!("../../fixtures/by_ref_places_through_by_value_callables.php");
+    let path = std::env::temp_dir().join(format!("elephc_by_value_places_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, _asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Inside an integer loop (`$i`, `$s` kept unboxed around a place argument), a callee that takes the
+/// element by reference still writes it back, a by-value callee reads it, a loop alternating both
+/// modes does each, and an accumulator that overflows into a float still matches php.
+#[test]
+fn test_by_reference_place_argument_writes_back_inside_an_integer_loop() {
+    let source = include_str!("../../fixtures/by_ref_place_loop_write_back.php");
+    let path = std::env::temp_dir().join(format!("elephc_place_loop_{}.php", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let php = std::process::Command::new("php").arg("-n").arg(&path).output().expect("php -n reference");
+    let _ = std::fs::remove_file(&path);
+    let (out, _asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, String::from_utf8_lossy(&php.stdout));
+    assert!(out.stdout.starts_with("9 [1,2,3] 3\n60 [10,20,30] 3\n106 [1,102,3] 3\n"), "{}", out.stdout);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An element of an untyped static property list (inferred as an int list) bound by a run-time
+/// callable keeps whatever the callee writes, as php does (`php -n`: `[1,7]`, `[1,"W"]`,
+/// `[1,1.5]`, `[1,[3]]`, `[1,9]`): the property's storage is widened because a run-time callee may
+/// write any type, instead of raising a TypeError or coercing the value. A declared `array`
+/// property behaves the same.
+#[test]
+fn test_untyped_static_list_element_through_a_callable_stores_what_the_callee_writes() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class Box { public static $st = [1, 2]; public static array $declared = [1, 2]; }
+function through(callable $f, mixed $x) {
+    try { $f(Box::$st[1], $x); echo json_encode(Box::$st), "\n"; }
+    catch (TypeError $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+function throughDeclared(callable $f, mixed $x) {
+    try { $f(Box::$declared[0], $x); echo json_encode(Box::$declared), "\n"; }
+    catch (TypeError $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+$set = function (&$v, $x) { $v = $x; };
+through($set, 7);
+through($set, 'W');
+through($set, 1.5);
+through($set, [3]);
+through($set, 9);
+throughDeclared($set, 'D');
+throughDeclared($set, 2.5);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout,
+        "[1,7]\n[1,\"W\"]\n[1,1.5]\n[1,[3]]\n[1,9]\n[\"D\",2]\n[2.5,2]\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// elephc-164j: a property named at run time on a class whose properties are all typed `int`
+/// reads as `int`, and the owned cell the name ladder produced was never retired (two boxes leaked
+/// per bound argument; one untyped property made the read `mixed` and hid it).
+#[test]
+fn test_dynamic_property_of_an_all_int_class_bound_through_a_callable_leaks_nothing() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+final class Frozen { public function __construct(public readonly int $fixed = 4, public int $free = 5) {} }
+function viaDynamic(callable $bump, string $name) { $f = new Frozen; $bump($f->$name); echo $f->$name, "\n"; }
+function peek(string $name) { $f = new Frozen; echo $f->$name + 1, "\n"; var_dump($f->$name); }
+$write = static function (&$v) { $v = 9; };
+$read = static function ($v) { echo "by value ", $v, "\n"; };
+viaDynamic($write, "free");
+viaDynamic($read, "free");
+viaDynamic($read, "fixed");
+peek("free");
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "9\nby value 5\n5\nby value 4\n4\n6\nint(5)\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// php prints its Notice on stdout; elephc prints diagnostics on stderr, so the reference drops it.
+fn expected_without_notice(php_stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(php_stdout).into_owned();
+    let mut kept = String::new();
+    let mut skip = false;
+    for line in text.split_inclusive('\n') {
+        if line == "\n" { skip = true; continue; }
+        if skip && line.starts_with("Notice: ") { skip = false; continue; }
+        if skip { kept.push('\n'); skip = false; }
+        kept.push_str(line);
+    }
+    kept
+}
+
+/// The size contract of the passing-mode query: one call of the shared routine per place argument
+/// of a run-time callable, none for plain values, a known callee, `call_user_func` or an array
+/// builtin, and the routine's body is emitted once however many sites there are.
+#[test]
+fn test_passing_mode_query_costs_one_shared_call_per_place_argument() {
+    let source = r#"<?php
+class Box { public $p = 1; public static $s = 2; public $items = [1]; }
+function known(&$v) { $v = 1; }
+function placeArguments(callable $cb, array $a, Box $o) {
+    $cb($a['k']);
+    $cb($o->p);
+    $cb(Box::$s);
+    $cb($o->items[0], $a[1]);
+}
+function noPlaceArguments(callable $cb, array $a, Box $o) {
+    $x = 1;
+    $cb($x);
+    $cb(1 + 2, 'lit', $a);
+    call_user_func($cb, $a['k'], $o->p);
+    usort($a, fn ($l, $r) => $l <=> $r);
+    array_map($cb, $a);
+}
+function knownCallee(array $a, Box $o) { known($a[0]); known($o->p); }
+placeArguments(fn ($v) => $v, ['k' => 1, 1 => 2], new Box);
+noPlaceArguments(fn ($v) => $v, [3, 1], new Box);
+knownCallee([1], new Box);
+echo "done\n";
+"#;
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done\n");
+    let call = if cfg!(target_arch = "x86_64") { "call __rt_callable_param_is_by_ref" } else { "bl __rt_callable_param_is_by_ref" };
+    let calls = asm.matches(call).count() + asm.matches(&call.replace("__rt", "___rt")).count();
+    assert_eq!(calls, 5, "one shared call per place argument of an unknown callable, none elsewhere");
+}

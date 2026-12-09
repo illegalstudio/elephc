@@ -24,13 +24,22 @@ pub(super) fn scan_tokens_in_source(
     source_id: u32,
 ) -> Result<Vec<SpannedToken>, CompileError> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    // A leading `#!` line is removed by PHP's CLI SAPI before scanning, in every file it
+    // compiles, and kept by a web SAPI, which echoes it like any other text before `<?php`.
+    // `first_line` carries the numbering across the removal so diagnostics still name the
+    // physical line (`crate::syntax::sapi`).
+    let (source, first_line) = if mode.requires_open_tag() && !crate::syntax::parser::validation_only() {
+        crate::syntax::sapi::strip_leading_shebang(source)
+    } else {
+        (source, 1)
+    };
     let projection = scan_compiler(
         source.as_bytes(),
         mode.requires_open_tag(),
         mode == SourceMode::Lfc,
         crate::syntax::parser::validation_only(),
         Projection {
-            cursor: Cursor::new_in_source(source, source_id),
+            cursor: Cursor::new_at_line_in_source(source, first_line, source_id),
             tokens: Vec::new(),
             error: None,
             pending_close_tag: false,
@@ -42,8 +51,77 @@ pub(super) fn scan_tokens_in_source(
     }
     cursor.skip_bytes(cursor.remaining().len());
     tokens.push(spanned(Token::Eof, cursor.span()));
+    // A docblock that closes a block (`return $x; /** @phpstan-ignore y */ }`) documents nothing:
+    // `retain_declaration_doc_comment` keeps it because a `;` precedes it, but no declaration
+    // follows, and the statement loops would otherwise parse it as the start of one. The same
+    // holds in front of a token that continues the construct before it rather than starting a
+    // statement (`} /** x */ else`, `} /** x */ catch`, `do {} /** x */ while`, `default:`).
+    drop_undocumenting_doc_comments(&mut tokens);
     super::qualified_names::identify_reserved_name_segments(&mut tokens);
     Ok(tokens)
+}
+
+/// Removes every retained docblock that sits in front of a token documenting nothing.
+pub(crate) fn drop_undocumenting_doc_comments(tokens: &mut Vec<SpannedToken>) {
+    let mut index = 0;
+    while index + 1 < tokens.len() {
+        if matches!(tokens[index].0, Token::DocComment(_))
+            && doc_comment_documents_nothing_before(&tokens[index + 1].0)
+        {
+            tokens.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// Whether a retained docblock directly in front of `next` can be dropped: `next` closes a block
+/// or continues the statement before it, so no declaration the docblock could document follows.
+///
+/// `case` is not listed: in an enum body it starts a documented case declaration, so a docblock
+/// before a `switch` arm is skipped by the switch parser instead.
+fn doc_comment_documents_nothing_before(next: &Token) -> bool {
+    matches!(
+        next,
+        Token::RBrace
+            | Token::Eof
+            | Token::Else
+            | Token::ElseIf
+            | Token::Catch
+            | Token::Finally
+            | Token::While
+            | Token::Default
+            | Token::EndIf
+            | Token::EndWhile
+            | Token::EndFor
+            | Token::EndForeach
+            | Token::EndSwitch
+            | Token::EndDeclare
+            | Token::Semicolon
+            | Token::RParen
+            | Token::RBracket
+            | Token::Comma
+    )
+}
+
+/// Retains a doc comment only where PHP can begin a declaration statement.
+///
+/// PHP treats doc comments as whitespace in expression and parameter positions. The parser only
+/// consumes them as declaration metadata, so retaining them after an open tag, statement
+/// terminator, or block boundary preserves class reflection while avoiding synthetic syntax in
+/// ordinary PHP constructs such as `function (/** @var T */ T $value)`.
+pub(crate) fn retain_declaration_doc_comment(tokens: &mut Vec<SpannedToken>, doc_comment: SpannedToken) {
+    match tokens.last().map(|(token, _)| token) {
+        Some(Token::DocComment(_)) => {
+            // PHP exposes the nearest contiguous docblock as declaration metadata.
+            tokens.pop();
+            tokens.push(doc_comment);
+        }
+        Some(Token::OpenTag | Token::Semicolon | Token::LBrace | Token::RBrace) => {
+            tokens.push(doc_comment);
+        }
+        _ => {}
+    }
 }
 
 /// Tracks physical positions and produces one syntax token stream.
@@ -103,6 +181,19 @@ impl Projection<'_> {
                 return Ok(());
             }
             CompilerLexeme::Echo => Token::Echo,
+            CompilerLexeme::EchoTag => {
+                // `<?=` is PHP's short echo tag: an `echo` for the expression that follows.
+                self.tokens.push(spanned(Token::Echo, span));
+                return Ok(());
+            }
+            CompilerLexeme::ReopenTag => return Ok(()),
+            CompilerLexeme::DocComment => {
+                retain_declaration_doc_comment(
+                    &mut self.tokens,
+                    spanned(Token::DocComment(text.to_owned()), span),
+                );
+                return Ok(());
+            }
             CompilerLexeme::DoubleQuoted => {
                 self.tokens.extend(literals::decode_double_quoted_body(&mut self.cursor, span)?);
                 return Ok(());

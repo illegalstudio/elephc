@@ -74,10 +74,18 @@ mod lstat;
 mod mkdir;
 mod opendir;
 mod path;
+mod parse_ini;
+mod parse_ini_file;
+mod parse_ini_string;
 mod pathinfo;
 mod pclose;
 mod pfsockopen;
 mod popen;
+mod proc_close;
+mod proc_get_status;
+mod proc_nice;
+mod proc_open;
+mod proc_terminate;
 mod readdir;
 mod readfile;
 mod readlink;
@@ -150,6 +158,9 @@ mod user_wrapper_streams;
 mod values_dispatch;
 mod vfprintf;
 
+pub(in crate::interpreter) use parse_ini::*;
+pub(in crate::interpreter) use parse_ini_file::*;
+pub(in crate::interpreter) use parse_ini_string::*;
 pub(in crate::interpreter) use path::*;
 pub(in crate::interpreter) use streams::*;
 pub(in crate::interpreter) use csv::{eval_csv_controls, eval_csv_fields_array, eval_csv_parse};
@@ -165,7 +176,8 @@ pub(in crate::interpreter) use user_wrapper_stat::*;
 pub(in crate::interpreter) use user_wrapper_streams::*;
 pub(in crate::interpreter) use direct_dispatch::eval_builtin_filesystem_call;
 pub(in crate::interpreter) use values_dispatch::eval_filesystem_values_result;
-pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result};
+pub(in crate::interpreter) use flock::{eval_builtin_flock, eval_flock_result, eval_flock_would_block_value};
+pub(in crate::interpreter) use proc_open::eval_builtin_proc_open_call;
 pub(in crate::interpreter) use fsockopen::{
     eval_builtin_fsockopen_call, eval_fsockopen_with_error_result,
 };
@@ -175,6 +187,8 @@ pub(in crate::interpreter) use stream_select::{
 pub(in crate::interpreter) use stream_socket_accept::{
     eval_builtin_stream_socket_accept_call, eval_stream_socket_accept_with_peer_result,
 };
+pub(in crate::interpreter) use stream_socket_client::eval_builtin_stream_socket_client_call;
+pub(in crate::interpreter) use stream_socket_server::eval_builtin_stream_socket_server_call;
 pub(in crate::interpreter) use stream_socket_recvfrom::{
     eval_builtin_stream_socket_recvfrom_call, eval_stream_socket_recvfrom_with_address_result,
 };

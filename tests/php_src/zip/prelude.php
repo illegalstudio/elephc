@@ -1062,12 +1062,15 @@ class ZipArchive implements \Countable {
     public function registerProgressCallback(float $rate, callable $callback): bool {
         $handle = $this->__elephc_require_mutable();
         if ($rate < 0.0 || $rate > 1.0) { return false; }
-        $bridge = function ($_ignored, $progress): void {
-            if ($this->__elephc_pending_error !== null) { return; }
+        $self_ref = \WeakReference::create($this);
+        $bridge = function ($_ignored, $progress) use ($self_ref): void {
+            $zip = $self_ref->get();
+            if (!($zip instanceof ZipArchive)) { return; }
+            if ($zip->__elephc_pending_error !== null) { return; }
             try {
-                ($this->__elephc_progress_callback)($progress);
+                ($zip->__elephc_progress_callback)($progress);
             } catch (\Throwable $_error) {
-                $this->__elephc_pending_error = $_error;
+                $zip->__elephc_pending_error = $_error;
             }
         };
         $descriptor = __elephc_callable_ptr(__elephc_normalize_callable($bridge));
@@ -1081,18 +1084,21 @@ class ZipArchive implements \Countable {
     }
     public function registerCancelCallback(callable $callback): bool {
         $handle = $this->__elephc_require_mutable();
-        $bridge = function ($_ignored): int {
-            if ($this->__elephc_pending_error !== null) { return 1; }
+        $self_ref = \WeakReference::create($this);
+        $bridge = function ($_ignored) use ($self_ref): int {
+            $zip = $self_ref->get();
+            if (!($zip instanceof ZipArchive)) { return 0; }
+            if ($zip->__elephc_pending_error !== null) { return 1; }
             try {
-                $returned = ($this->__elephc_cancel_callback)();
+                $returned = ($zip->__elephc_cancel_callback)();
                 if (is_bool($returned)) { return $returned ? 1 : 0; }
                 if (!is_int($returned)) {
-                    $this->__elephc_pending_error = new \TypeError('Return value of callback provided to ZipArchive::registerCancelCallback() must be of type int, ' . gettype($returned) . ' returned');
+                    $zip->__elephc_pending_error = new \TypeError('Return value of callback provided to ZipArchive::registerCancelCallback() must be of type int, ' . gettype($returned) . ' returned');
                     return 1;
                 }
                 return $returned;
             } catch (\Throwable $_error) {
-                $this->__elephc_pending_error = $_error;
+                $zip->__elephc_pending_error = $_error;
                 return 1;
             }
         };

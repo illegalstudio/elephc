@@ -82,8 +82,10 @@ impl Checker {
                     Ok(PhpType::Mixed)
                 } else if **elem_ty == PhpType::Never {
                     // Never is the element type of an empty indexed array, not a non-returning
-                    // read. Nested write-back may still autovivify that selected slot.
-                    Ok(PhpType::Void)
+                    // read. Nested write-back may still autovivify that selected slot. A plain read
+                    // is `mixed`: a missing offset yields null, and later writes can also populate
+                    // the same runtime container.
+                    Ok(if for_write { PhpType::Void } else { PhpType::Mixed })
                 } else if matches!(&array.kind, ExprKind::Variable(name)
                     if self.is_promotable_array_local(name)
                         && super::super::super::promotable_arrays::promotable_element(elem_ty))
@@ -107,6 +109,15 @@ impl Checker {
                 } else if self.awaits_generic_instantiation(class_name) {
                     // `new Bag([...])` inferred `Bag<string, int>` this round; the class
                     // is spliced by the next one, which checks this read properly.
+                    Ok(PhpType::Mixed)
+                } else if self.object_type_may_gain_array_access(class_name)
+                    || crate::closed_world::is_enabled()
+                {
+                    // The static type (a contract, a non-final base) does not say whether the
+                    // object behind it is indexable; lowering reads it through the same boxed
+                    // run-time dispatch a `mixed` receiver uses. A closed world also holds code
+                    // over a dependency that is not installed (flex's `Downloader` over Composer),
+                    // whose types are guesses from same-named methods.
                     Ok(PhpType::Mixed)
                 } else {
                     Err(CompileError::new(expr.span, "Cannot index non-array"))
@@ -134,6 +145,8 @@ impl Checker {
                                 // String key on indexed array: PHP promotes
                                 // to hash at runtime; element may be Mixed.
                                 result_members.push(PhpType::Mixed);
+                            } else if matches!(elem_ty.as_ref(), PhpType::Never) {
+                                result_members.push(if for_write { PhpType::Void } else { PhpType::Mixed });
                             } else {
                                 result_members.push(*elem_ty.clone());
                             }
@@ -147,6 +160,9 @@ impl Checker {
                                 saw_indexable_member = true;
                                 result_members
                                     .push(self.array_access_offset_get_type(class_name));
+                            } else if self.object_type_may_gain_array_access(class_name) {
+                                saw_indexable_member = true;
+                                result_members.push(PhpType::Mixed);
                             }
                         }
                         PhpType::Buffer(elem_ty) => {
@@ -170,7 +186,9 @@ impl Checker {
                 }
                 let has_concrete_result =
                     result_members.iter().any(|member| *member != PhpType::Void);
-                if !has_concrete_result && saw_indexable_member {
+                if crate::closed_world::is_enabled() && !has_concrete_result {
+                    Ok(PhpType::Mixed)
+                } else if !has_concrete_result && saw_indexable_member {
                     Err(CompileError::new(
                         expr.span,
                         first_index_error.unwrap_or("Cannot index non-array"),
@@ -205,6 +223,12 @@ impl Checker {
             // "undefined index" warning behavior for this very
             // common idiom (e.g. `json_decode($json, true)["k"]`).
             PhpType::Mixed => Ok(PhpType::Mixed),
+            // A variadic that received named arguments is typed `iterable` (its storage is a list
+            // or a hash). Refusing the read here failed the specialized re-check silently and left
+            // the first pass's `int` placeholder as the function's return type: Laravel's
+            // `literal(...$arguments)` returned `$arguments[0]` as an int and cast its `(object)`
+            // result to one.
+            PhpType::Iterable => Ok(PhpType::Mixed),
             // Only a writable chain may promote false/null at an already selected array slot.
             // Index expressions and ordinary reads never inherit this allowance.
             PhpType::Bool | PhpType::False | PhpType::Void
@@ -216,6 +240,9 @@ impl Checker {
             // answer `false` / the default; only a probe context may do so.
             PhpType::Void | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Resource(_)
                 if self.null_probe_depth > 0 => Ok(PhpType::Void),
+            // Code over a dependency that is not installed: its types are guesses (flex's
+            // `Downloader` over Composer), and php decides when the read runs.
+            _ if crate::closed_world::is_enabled() => Ok(PhpType::Mixed),
             _ => Err(CompileError::new(expr.span, "Cannot index non-array")),
         }
     }

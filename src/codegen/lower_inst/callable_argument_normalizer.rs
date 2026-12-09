@@ -55,7 +55,7 @@ pub(in crate::codegen) fn emit_callable_argument_normalizer(
         let offset = ctx.local_offset(slot)?;
         abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
     }
-    super::callables::emit_runtime_mixed_callable_descriptor_value_with_type_error(
+    super::callables::emit_runtime_normalizer_descriptor_value(
         &mut ctx, helper_value(), "callable argument",
         "Argument must be a valid callback",
     )?;
@@ -69,14 +69,16 @@ pub(in crate::codegen) fn emit_callable_argument_normalizer(
 mod tests {
     use crate::codegen_support::platform::Target;
 
-    /// Multiple unrestricted boxed invocation sites reuse one complete candidate resolver.
+    /// Multiple unrestricted boxed invocation sites reuse one complete candidate resolver in a
+    /// program that links the eval bridge (the scope-aware open dispatcher serves the others).
     #[test]
     fn boxed_descriptor_invocations_share_candidate_tables_on_every_target() {
         let source = "<?php function sharedBoxedFirst(mixed $callback, array $args): mixed { \
             return call_user_func_array($callback, $args); } \
             function sharedBoxedSecond(mixed $callback, array $args): mixed { \
             return call_user_func_array($callback, $args); } \
-            function sharedBoxedTarget(string $value): string { return $value; }";
+            function sharedBoxedTarget(string $value): string { return $value; } \
+            $code = $argc > 0 ? 'return 1;' : ''; eval($code);";
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let module = crate::ir_lower::tests::lower_source_at_for_target(
                 source, std::path::Path::new("main.php"), std::path::Path::new("."),
@@ -122,7 +124,10 @@ mod tests {
             let string_miss = helper.lines().skip_while(|line|
                 !(line.contains("_mixed_string_descriptor_missing_") && line.ends_with(':')))
                 .skip(1).take_while(|line| !line.ends_with(':')).collect::<Vec<_>>().join("\n");
-            assert!(string_miss.contains("mixed_callable_value_not_callable"),
+            // The miss reaches the eval probe through the closure fallback's fatal label or, when
+            // the bridge can also declare plain functions, through the by-name eval adapter label.
+            assert!(string_miss.contains("mixed_callable_value_not_callable")
+                || string_miss.contains("mixed_callable_value_string_eval"),
                 "{name}: an unknown native name must reach the eval callback probe: {string_miss}");
     }
 

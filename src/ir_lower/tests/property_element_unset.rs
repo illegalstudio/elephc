@@ -10,8 +10,8 @@
 //! - Both instance shapes fetch the property with `PropGetForWrite` and remove in place, with no
 //!   acquired copy in flight and no `PropSet` after the removal: the removed value's destructor
 //!   may throw or write the property again.
-//! - A packed-list property and an untyped static array are refused, naming the declared `array`
-//!   type as the fix.
+//! - A packed-list instance property is refused, naming the declared `array` type as the fix; an
+//!   untyped static hash removes the key and stores it back; a static packed list is left to the backend.
 
 use crate::codegen::platform::Target;
 use crate::ir::{Function, Immediate, LocalKind, Op, RuntimeCallTarget, RuntimeFnId};
@@ -236,26 +236,63 @@ $l->drop(1);
     assert_eq!(error.span.line, 4, "the refusal names the unset line");
 }
 
-/// An untyped static array property has no separated-cell path, so its element removal is
-/// refused with the declared-`array` fix.
+/// An untyped static PACKED list has no element-removal lowering, but it is no source refusal:
+/// lowering succeeds and the backend's unsupported-shape error is what remains, which the
+/// pipeline turns into a deferral of a vendor class file instead of a failed build (Laravel's
+/// `HasTimestamps::$ignoreTimestampsOn`).
 #[test]
-fn untyped_static_array_element_unset_is_refused() {
-    let error = refusal(
+fn untyped_static_packed_list_element_unset_is_left_to_the_backend() {
+    let module = super::try_lower_source_at_for_target(
         r#"<?php
+class Cache {
+    public static $list = [10, 20, 30];
+    public static function drop(int $i): void { unset(self::$list[$i]); }
+}
+Cache::drop(1);
+"#,
+        Path::new("main.php"),
+        Path::new("."),
+        Target::detect_host(),
+    )
+    .unwrap_or_else(|error| panic!("lowering must not refuse the source: {error:?}"));
+    let error = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+        .expect_err("the backend has no packed static element removal");
+    assert!(format!("{error:?}").contains("store_static_property"), "{error:?}");
+}
+
+/// An untyped static hash property is no refusal: the key is removed and the hash stored back
+/// (Laravel's `Queue\Worker::popUsing()`), on every target.
+#[test]
+fn untyped_static_array_element_unset_lowers_on_every_target() {
+    let source = r#"<?php
 class Cache {
     public static $untyped = ["a" => "x", "b" => "y"];
     public static function forget(string $k): void { unset(self::$untyped[$k]); }
 }
 Cache::forget("a");
-"#,
-    );
-    assert!(
-        error.message.contains("an element of static property `$untyped`")
-            && error.message.contains("declared `array`"),
-        "{}",
-        error.message
-    );
-    assert_eq!(error.span.line, 4, "the refusal names the unset line");
+"#;
+    for name in TARGETS {
+        let module = super::lower_source_at_for_target(
+            source,
+            Path::new("main.php"),
+            Path::new("."),
+            Target::parse(name).unwrap(),
+        );
+        let function = module
+            .class_methods
+            .iter()
+            .find(|function| function.name == "Cache::forget")
+            .unwrap_or_else(|| panic!("{name}: Cache::forget was not lowered"));
+        let ops = ops(function);
+        let removal = ops.iter().position(|op| *op == Op::HashUnset);
+        let store = ops.iter().position(|op| *op == Op::StoreStaticProperty);
+        assert!(
+            matches!((removal, store), (Some(removal), Some(store)) if removal < store),
+            "{name}: the key is removed, then the slot stored back: {ops:?}"
+        );
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    }
 }
 
 /// XML adapters coexist with upstream property storage removal on all five target ABIs.

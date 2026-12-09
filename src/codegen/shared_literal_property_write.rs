@@ -38,10 +38,34 @@ pub(super) struct WritePlan {
     labels: HashMap<WriteKey, String>,
 }
 
+impl WritePlan {
+    /// What a codegen worker needs: the labels to call. The helper bodies are emitted once, by
+    /// the serial pass, before the workers start and before any body is released.
+    pub(super) fn labels_only(&self) -> Self {
+        Self { helpers: Vec::new(), labels: self.labels.clone() }
+    }
+}
+
 /// Selects only already evaluated literal writes with a supported borrowed argument ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<(DataId, ValueId)> {
+    // A body that carries its scope at RUN time (a closure `Closure::bind` rebinds, an erased
+    // write) names the class whose visibility applies in a hidden local, and a shared helper
+    // keyed by the LEXICAL class would write under the wrong one: two closures writing the same
+    // property shared one helper, and the bound scope never reached the write.
+    if function.params.iter().any(|param| {
+        param.name == crate::names::CLOSURE_SCOPE_LOCAL || param.name == crate::names::ERASED_WRITE_SCOPE_LOCAL
+    }) { return None; }
+    // Any shared helper body is exempt, not only this pass's own: the keyed named-property setter
+    // (`_eir_shared_named_prop_set_*`) writes the literal property itself, and routing that write
+    // back through this pass made the two helpers call each other until the stack guard fired (the
+    // read side's `literal_site` has the same exemption).
     if function.name.starts_with(PREFIX)
+        || function.name.starts_with("_eir_shared_")
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
+        // A body with a RUNTIME scope (the hidden scope capture) resolves names as the declaring
+        // class would and gates the access on the stamped scope; the helper has neither.
+        || function.locals.iter().any(|local|
+            local.name.as_deref() == Some(crate::names::CLOSURE_SCOPE_LOCAL))
         || !function.value(*inst.operands.first()?).is_some_and(|value| value.php_type == PhpType::Mixed)
     { return None; }
     let (data, value) = match inst.op {
@@ -160,16 +184,6 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, object: ValueId, value: V
     // store would, including when the store throws; the caller keeps no cleanup for it.
     abi::emit_call_label(ctx.emitter, label);
     Ok(())
-}
-
-/// Loads the caller's captured diagnostic line without consulting globals changed by a callback.
-pub(super) fn emit_source_line(ctx: &mut FunctionContext<'_>, register: &str, fallback: u32) {
-    if ctx.function.name.starts_with(PREFIX) {
-        let offset = ctx.local_offset(LocalSlotId::from_raw(2)).expect("write helper has a source-line parameter");
-        abi::load_at_offset(ctx.emitter, register, offset);
-    } else {
-        abi::emit_load_int_immediate(ctx.emitter, register, i64::from(fallback));
-    }
 }
 
 /// Builds an ordinary EIR frame around exactly the original write opcode and value type.
@@ -343,11 +357,27 @@ mod tests {
                 function.values[value.as_raw() as usize].ownership = Ownership::Owned;
                 let mut release = inst.clone();
                 release.op = Op::Release;
-                release.operands = vec![value];
+                release.operands = vec![value].into();
                 function.instructions.push(release);
                 assert!(!adopts_owned_box(&function, value, inst_id), "an EIR release keeps the retain body");
             }
         }
+    }
+
+    /// A store inside another shared helper body (the keyed `_eir_shared_named_prop_set_*`) never
+    /// routes back through this pass: the two helpers called each other until the stack guard
+    /// fired.
+    #[test]
+    fn stores_inside_other_shared_helpers_are_not_shared_again() {
+        let mut module = Module::new(Target::parse("linux-x86_64").unwrap());
+        let data = module.data.intern_string("value");
+        let key = WriteKey { scope: None, property: "value".into(), dynamic: false,
+            value_type: PhpType::Mixed, value_ir: IrType::Heap(IrHeapKind::Mixed), adopt: false };
+        let mut function = helper_function(&key, data, "write_site");
+        let inst = function.instructions.iter().find(|inst| inst.op == Op::PropSet).unwrap().clone();
+        assert!(literal_site(&function, &inst).is_some());
+        function.name = "_eir_shared_named_prop_set_0".into();
+        assert!(literal_site(&function, &inst).is_none());
     }
 
     /// Shared literal write helpers keep their keys and emit on Linux x86_64.

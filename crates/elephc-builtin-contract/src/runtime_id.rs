@@ -209,6 +209,30 @@ pub enum RuntimeBuiltinId {
     Unserialize = 95,
     /// Internal byte-preserving query parser behind `parse_str()`.
     ParseStr = 96,
+    /// PHP `headers_sent` with no arguments.
+    ///
+    /// The flag lives in generated-runtime storage, so an interpreted caller has to ask the
+    /// compiled side for it: an eval-local answer would report "not sent" for output the
+    /// compiled program had already flushed.
+    HeadersSent = 97,
+    /// PHP `headers_list`.
+    ///
+    /// The pending headers live in the web bridge the compiled runtime writes through, so an
+    /// interpreted caller reads the same list the compiled `header()` fills.
+    HeadersList = 98,
+    /// PHP `header_remove` with no argument (clear all) or one header name.
+    ///
+    /// Removal has to act on the same bridge list: an eval-local copy would leave the header
+    /// that `SessionUtils::popSessionCookie()`-style code removes in the response.
+    HeaderRemove = 99,
+    /// PHP `header` with a line and optional replace flag and response code.
+    ///
+    /// The response head belongs to the web bridge the compiled runtime writes through, and the
+    /// refusal after output (php's "headers already sent" warning) is raised by that runtime, so
+    /// an interpreted caller reaches the same implementation as a compiled one.
+    Header = 100,
+    /// PHP `http_response_code` with no argument (read) or one status code (set).
+    HttpResponseCode = 101,
 }
 
 /// Status returned by `__elephc_runtime_builtin_call_v1`.
@@ -240,7 +264,7 @@ impl RuntimeBuiltinStatus {
 
 impl RuntimeBuiltinId {
     /// Every version-one runtime builtin in stable ABI order.
-    pub const ALL: [Self; 96] = [
+    pub const ALL: [Self; 101] = [
         Self::Boolval,
         Self::Floatval,
         Self::Intval,
@@ -337,6 +361,11 @@ impl RuntimeBuiltinId {
         Self::MemoryResetPeakUsage,
         Self::Serialize,
         Self::Unserialize,
+        Self::HeadersSent,
+        Self::HeadersList,
+        Self::HeaderRemove,
+        Self::Header,
+        Self::HttpResponseCode,
     ];
 
     /// Every operation currently implemented by the optional mbstring engine.
@@ -525,6 +554,11 @@ impl RuntimeBuiltinId {
             Self::MbSendMail => "mb_send_mail",
             Self::MbEncodeNumericentity => "mb_encode_numericentity",
             Self::MbDecodeNumericentity => "mb_decode_numericentity",
+            Self::HeadersSent => "headers_sent",
+            Self::HeadersList => "headers_list",
+            Self::HeaderRemove => "header_remove",
+            Self::Header => "header",
+            Self::HttpResponseCode => "http_response_code",
         };
         BuiltinId::from_canonical_name(name)
     }
@@ -633,6 +667,11 @@ impl RuntimeBuiltinId {
             94 => Some(Self::Serialize),
             95 => Some(Self::Unserialize),
             96 => Some(Self::ParseStr),
+            97 => Some(Self::HeadersSent),
+            98 => Some(Self::HeadersList),
+            99 => Some(Self::HeaderRemove),
+            100 => Some(Self::Header),
+            101 => Some(Self::HttpResponseCode),
 
             _ => None,
         }
@@ -710,7 +749,11 @@ impl RuntimeBuiltinId {
             | Self::ObClean
             | Self::ObFlush
             | Self::ObEndClean
-            | Self::ObEndFlush => arg_count == 0,
+            | Self::ObEndFlush
+            | Self::HeadersSent
+            | Self::HeadersList => arg_count == 0,
+            Self::HeaderRemove | Self::HttpResponseCode => arg_count <= 1,
+            Self::Header => arg_count >= 1 && arg_count <= 3,
         }
     }
 }
@@ -749,7 +792,10 @@ mod tests {
                 | RuntimeBuiltinId::ObClean
                 | RuntimeBuiltinId::ObFlush
                 | RuntimeBuiltinId::ObEndClean
-                | RuntimeBuiltinId::ObEndFlush => 0,
+                | RuntimeBuiltinId::ObEndFlush
+                | RuntimeBuiltinId::HeadersSent
+                | RuntimeBuiltinId::HeadersList => 0,
+                RuntimeBuiltinId::Header => 1,
                 RuntimeBuiltinId::MbEncodeNumericentity | RuntimeBuiltinId::MbDecodeNumericentity | RuntimeBuiltinId::MbConvertEncoding => 2,
                 RuntimeBuiltinId::MbStrimwidth | RuntimeBuiltinId::MbSendMail | RuntimeBuiltinId::MbConvertVariables => 3,
                 RuntimeBuiltinId::MbSubstr => 2,
@@ -789,6 +835,8 @@ mod tests {
         assert_eq!(RuntimeBuiltinId::from_u32(0), None);
         let next = RuntimeBuiltinId::ALL.iter().map(|id| id.as_u32()).max().unwrap() + 1;
         assert_eq!(RuntimeBuiltinId::from_u32(next), None);
+        assert!(RuntimeBuiltinId::HeaderRemove.supports_arity(0));
+        assert!(!RuntimeBuiltinId::HeaderRemove.supports_arity(2));
         assert_eq!(
             RuntimeBuiltinStatus::from_i32(0),
             Some(RuntimeBuiltinStatus::Success)

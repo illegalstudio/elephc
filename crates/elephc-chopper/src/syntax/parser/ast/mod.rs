@@ -12,12 +12,14 @@ mod expr;
 mod ffi;
 mod operators;
 mod oop;
+pub use oop::array_pointer_cursor_property;
 mod runtime;
 mod stmt;
 mod types;
+pub mod visit;
 
 pub use expr::{
-    is_compound_assignment_self_read, is_compound_property_assignment_self_read, ArrayEntry,
+    incdec_step_direction, incdec_step_literal, is_compound_assignment_self_read, is_compound_property_assignment_self_read, ArrayEntry,
     CallableTarget, CastType, Expr, ExprKind,
     InstanceOfTarget, MagicConstant, StaticReceiver,
 };
@@ -25,12 +27,18 @@ pub use ffi::{
     c_width_type_names, is_c_width_type_name, CIntWidth, CType, ExternField, ExternParam, PackedField,
 };
 pub use operators::BinOp;
-pub use runtime::{MemberArguments, RuntimeClassMember, RuntimeClassReceiver, RuntimeExpr, RuntimeWrite};
+pub use runtime::{
+    MemberArguments, RuntimeClassMember, RuntimeClassReceiver, RuntimeDestructureSlot,
+    RuntimeDestructureTarget, RuntimeExpr, RuntimeWrite,
+};
 pub use oop::{
     Attribute, AttributeGroup, ClassConst, ClassMethod, ClassProperty, EnumCaseDecl,
     PropertyHooks, TraitAdaptation, TraitUse, Visibility,
 };
-pub use stmt::{class_binding_mark_class, class_binding_mark_label, CatchClause, Program, Stmt, StmtKind, UseItem, UseKind};
+pub use stmt::{
+    class_binding_mark_class, class_binding_mark_label, CatchClause, ClassLikeKind, Program, Stmt,
+    StmtKind, UseItem, UseKind,
+};
 pub use types::{GenericDecl, NativeHint, TypeExpr, TypeParam, Variance};
 
 /// Name prefix of the temporary a nested append (`$a[$k][] = $v`) reads its bucket into.
@@ -45,6 +53,15 @@ pub use types::{GenericDecl, NativeHint, TypeExpr, TypeParam, Variance};
 /// what keeps it out of `get_defined_vars()` and eval scope synchronization; the prefix match
 /// here is unaffected by that suffix.
 pub const NESTED_APPEND_TEMP_PREFIX: &str = "__elephc_napp_";
+
+/// Name prefix of the hidden local `$values[$key] = &$object->property` binds to the property's
+/// reference cell before storing that local's reference into the array element.
+///
+/// The parser mints it in `stmt::assign::postfix::parse_complex_ref_assignment`, and the checker
+/// recognizes it to refuse the shape: an array element that aliases a typed property cell is not
+/// something the native backend lays out (the element read back null), so the class that writes it
+/// is handed to the runtime autoloader (or the build is refused) instead of miscompiling.
+pub const ARRAY_PROPERTY_REF_TEMP_PREFIX: &str = "__elephc_refsrc_";
 
 /// Captures introduced by statement write planners, owned only until that statement ends.
 pub const SCOPED_WRITE_TEMP_PREFIX: &str = "__elephc_scoped_write_";

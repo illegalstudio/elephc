@@ -16,10 +16,8 @@
 //!   throws PHP's conversion `Error`), and an array warns and matches as `"Array"`.
 //! - Entry keys and values are leased temporaries, and a throwing `__toString()` releases
 //!   the partial result before the exception propagates.
-//! - Unlike the other eval `preg_*` builtins, which treat a malformed pattern as a runtime
-//!   fatal, an invalid pattern returns `false` with `PREG_INTERNAL_ERROR`, like the AOT
-//!   prelude and PHP. A valid modifier eval does not implement (`A`, `D`, `S`, `X`, `J`,
-//!   `n`) stays the explicit runtime error the other eval `preg_*` builtins raise.
+//! - A pattern php rejects warns and answers `false` (with `PREG_INTERNAL_ERROR`), like the
+//!   compiled `preg_grep()`; every PHP modifier is implemented, so none is refused here.
 
 use super::super::super::*;
 use super::*;
@@ -59,6 +57,13 @@ pub(in crate::interpreter) fn eval_preg_grep_values_result(
         [pattern, array, flags] => (*pattern, *array, Some(*flags)),
         _ => return Err(EvalStatus::RuntimeFatal),
     };
+    if !eval_preg_is_array(array, values)? {
+        return eval_throw_type_error(
+            "preg_grep(): Argument #2 ($array) must be of type array",
+            context,
+            values,
+        );
+    }
     let flags = flags.map_or(Ok(0), |flags| eval_int_value(flags, values))?;
     eval_preg_grep_result(pattern, array, flags & EVAL_PREG_GREP_INVERT != 0, context, values)
 }
@@ -71,11 +76,13 @@ pub(in crate::interpreter) fn eval_preg_grep_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let regex = match eval_preg_callback_pattern(pattern, values)? {
-        EvalPregCallbackPattern::Compiled(regex) => regex,
-        // An invalid pattern is PHP `false` with `PREG_INTERNAL_ERROR`, not a fatal.
-        EvalPregCallbackPattern::Invalid => return values.bool_value(false),
-        EvalPregCallbackPattern::UnsupportedModifier => return Err(EvalStatus::RuntimeFatal),
+    let pattern = values.cast_string(pattern)?;
+    let regex = eval_preg_regex(pattern, "preg_grep", values);
+    // The cast box is this call's own; the compiled regex no longer needs it.
+    values.release(pattern)?;
+    // A pattern php rejects warned already: false, with `PREG_INTERNAL_ERROR` recorded.
+    let Some(regex) = regex? else {
+        return values.bool_value(false);
     };
     let len = values.array_len(array)?;
     let mut result = values.assoc_new(len)?;

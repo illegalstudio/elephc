@@ -32,6 +32,22 @@ fn test_emit_branch_helpers_use_long_range_aarch64_sequence() {
     );
 }
 
+/// Verifies named long-range calls use relocation-safe address materialization plus `blr`.
+#[test]
+fn test_emit_call_label_long_range_uses_indirect_aarch64_sequence() {
+    let mut emitter = test_emitter();
+    emit_call_label_long_range(&mut emitter, "_shared_helper");
+
+    assert_eq!(
+        emitter.output(),
+        concat!(
+            "    adrp x9, _shared_helper@PAGE\n",
+            "    add x9, x9, _shared_helper@PAGEOFF\n",
+            "    blr x9\n",
+        )
+    );
+}
+
 /// Verifies equality dispatch uses the wide unconditional transfer on AArch64 and a direct
 /// conditional branch on x86_64 after the caller has emitted its comparison.
 #[test]
@@ -150,12 +166,15 @@ fn test_emit_preserve_and_restore_return_value_for_strings() {
 #[test]
 fn test_web_exit_tells_the_hook_the_exit_status() {
     for (target, stash, argument, hook_call) in [
-        (Target::new(Platform::MacOS, Arch::AArch64), "mov x19, x0", "mov x0, x19", "bl _elephc_probe_apm_flush"),
-        (Target::new(Platform::Linux, Arch::X86_64), "mov rbx, rax", "mov edi, ebx", "call elephc_probe_apm_flush"),
+        (Target::new(Platform::MacOS, Arch::AArch64), "mov x19, x0", "mov x0, x19", "bl __rt_run_exit_hook"),
+        (Target::new(Platform::Linux, Arch::X86_64), "mov rbx, rdi", "mov edi, ebx", "call __rt_run_exit_hook"),
     ] {
         let mut emitter = Emitter::new(target);
-        emitter.exit_hook = Some(hook_call.split_whitespace().last().unwrap().to_string());
+        // The exit sequence lives in the shared `__rt_exit_code` tail the web entry branches to.
+        // It calls the hook the program's entry published through `__rt_run_exit_hook`, so the
+        // tail is the same for programs with and without an APM flush or hosted extensions.
         emit_exit_with_result_reg(&mut emitter);
+        emit_exit_code_helper(&mut emitter);
         let asm = emitter.output();
         let lines: Vec<&str> = asm.lines().map(str::trim).collect();
         let hook = lines.iter().position(|line| line.starts_with(hook_call)).expect("the hook is called");

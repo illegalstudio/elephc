@@ -32,7 +32,7 @@ pub(super) fn lower(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str,
     index: LoweredValue, value: LoweredValue, span: Span, diagnosed: bool,
 ) -> bool {
-    dispatch(ctx, object, property, span, FetchMode::Write, false, false, |ctx, receiver, _| {
+    dispatch(ctx, object, property, span, FetchMode::Write, false, false, None, |ctx, receiver, _| {
         lower_property_array_assign_value_direct(ctx, receiver, property, index, value, span, diagnosed);
     })
 }
@@ -42,7 +42,7 @@ pub(super) fn lower_append(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str,
     value: LoweredValue, span: Span,
 ) -> bool {
-    dispatch(ctx, object, property, span, FetchMode::Write, false, true, |ctx, receiver, selected| {
+    dispatch(ctx, object, property, span, FetchMode::Write, false, true, Some(value), |ctx, receiver, selected| {
         if selected {
             if !magic_append::lower(ctx, receiver, property, value, span) {
                 lower_property_array_push_value_direct(ctx, receiver, property, value, span);
@@ -75,14 +75,14 @@ pub(super) fn has_dynamic_slot(
 pub(super) fn guard_readwrite(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, span: Span,
 ) {
-    dispatch(ctx, object, property, span, FetchMode::ReadWrite, true, false, |_, _, _| {});
+    dispatch(ctx, object, property, span, FetchMode::ReadWrite, true, false, None, |_, _, _| {});
 }
 
 /// Refuses invalid null initialization before append or nested write traversal selects storage.
 pub(super) fn guard_write(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, span: Span,
 ) {
-    dispatch(ctx, object, property, span, FetchMode::Write, true, false, |_, _, _| {});
+    dispatch(ctx, object, property, span, FetchMode::Write, true, false, None, |_, _, _| {});
 }
 
 /// Recognizes work for one fetch mode without evaluating any PHP input.
@@ -116,7 +116,8 @@ fn slot_guard(
             action: SlotAction::InitializeArray, nullable: false, object_only: false,
         });
     }
-    let nullable = matches!(storage, PhpType::Mixed | PhpType::TaggedScalar);
+    // A nullable object keeps its declared union as storage metadata; it is boxed all the same.
+    let nullable = matches!(storage.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar);
     let object_only = info.readonly_properties.contains(property) || inaccessible;
     if mode == FetchMode::ReadWrite && !nullable && !object_only { return None; }
     let (exception, message) = null_write_error(ctx, class, info, property, declared);
@@ -161,7 +162,7 @@ pub(super) fn has_declared_readwrite_candidate(
 /// Shares exact-class selection between final stores and guards that precede element reads.
 fn dispatch(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, span: Span,
-    mode: FetchMode, guard_only: bool, include_dynamic: bool,
+    mode: FetchMode, guard_only: bool, include_dynamic: bool, append_value: Option<LoweredValue>,
     mut apply: impl FnMut(&mut LoweringContext<'_, '_>, LoweredValue, bool),
 ) -> bool {
     let ty = ctx.builder.value_php_type(object.value);
@@ -186,6 +187,8 @@ fn dispatch(
         return false;
     }
     let mut classes: Vec<_> = ctx.classes.iter().filter_map(|(name, info)| {
+        // An interface has no instances: `get_class()` never names it.
+        if ctx.interfaces.contains_key(name) { return None; }
         if concrete_class.as_ref().is_some_and(|base|
             name != base && !crate::types::class_inherits_from(ctx.classes, name, base)) {
             return None;
@@ -200,10 +203,77 @@ fn dispatch(
     }).collect();
     classes.sort_by(|a, b| a.0.cmp(&b.0));
     if classes.is_empty() { return false; }
+    // A class that inherits the slot, with the same type and the same refusals, is written by the
+    // very code of the class that declares it (a descendant's layout extends its parent's), so one
+    // arm serves the whole group: Symfony has a factory class per service, all inheriting the
+    // container's `privates`, and an arm per class made the helper 200 000 instructions.
+    let mut groups: Vec<(String, Option<SlotGuard>, bool, Vec<String>)> = Vec::new();
+    let mut by_key: crate::fast_hash::FastMap<String, usize> = Default::default();
+    // Classes written through their own dynamic hash cell, and whether each is overloaded.
+    let mut special: crate::fast_hash::FastMap<String, bool> = Default::default();
+    for (class, null_error, writable) in classes {
+        let info = &ctx.classes[&class];
+        let key = if include_dynamic && (dynamic_slot(info, &class, property)
+            || magic_append::is_candidate(ctx, &class, info, property)) {
+            // Dynamic storage and overloaded names are written by name through the runtime, but the
+            // hash sits at an offset of the class layout and the creation diagnostic names the
+            // class, so each such class fetches its own hash cell; the append that follows is ONE
+            // shared block (`park_hash_cell`). A name no hash can hold is refused alike by all.
+            let hashed = info.dynamic_property_hash_is_name_addressable()
+                || crate::types::checker::builtin_stdclass::is_stdclass(&class);
+            let dynamic = dynamic_slot(info, &class, property);
+            if append_value.is_some() && (dynamic || hashed) {
+                special.insert(class.clone(), !dynamic);
+                Some(format!("class|{class}"))
+            } else {
+                Some("magic-bare".to_string())
+            }
+        } else {
+            let declaring = info.property_declaring_classes.get(property).cloned().unwrap_or_else(|| class.clone());
+            let shape = object_type_property_type(ctx, &PhpType::Object(class.clone()), property);
+            let guard = match &null_error {
+                None => "-".to_string(),
+                Some(guard) => format!("{}:{}:{}", guard.nullable, guard.object_only, match &guard.action {
+                    SlotAction::Reject { exception, message } => format!("R{exception}:{message}"),
+                    SlotAction::InitializeArray => "I".to_string(),
+                }),
+            };
+            // Classes that have no wording of their own to raise here (no refusal naming the
+            // declaring class) and keep the slot at the same place with the same storage run the
+            // very same code, whoever declares it: one arm serves them all.
+            let slot = match (&null_error, info.property_offsets.get(property)) {
+                (Some(guard), _) if matches!(guard.action, SlotAction::Reject { .. }) => declaring,
+                (_, Some(offset)) => format!("@{offset}"),
+                _ => declaring,
+            };
+            // A slot that holds a reference cell is written through it: the arm is its own.
+            let by_reference = info.reference_properties.contains(property)
+                || info.visible_property(property).is_some_and(|(index, _)|
+                    info.owned_reference_property_slots.contains(&index)
+                        || info.property_slot_is_reference(index, property));
+            Some(format!("{slot}|{shape:?}|{guard}|{writable}|{by_reference}"))
+        };
+        match key.as_ref().and_then(|key| by_key.get(key)).copied() {
+            Some(at) => groups[at].3.push(class),
+            None => {
+                if let Some(key) = key { by_key.insert(key, groups.len()); }
+                groups.push((class.clone(), null_error, writable, vec![class]));
+            }
+        }
+    }
+    // The class that declares the slot represents its group (any member when several declare it).
+    for group in &mut groups {
+        let declaring = ctx.classes[&group.0].property_declaring_classes.get(property).cloned();
+        if let Some(declaring) = declaring.filter(|declaring| group.3.contains(declaring)) { group.0 = declaring; }
+    }
 
-    let name = ctx.declare_owned_hidden_temp(PhpType::Str);
-    let name_slot = ctx.local_slots[&name];
-    crate::ir_lower::expr::register_owned_call_operand(ctx, name_slot, span);
+    // A program that loads no code at run time knows every class: an object's exact class is its
+    // class id, one load, where `get_class()` builds a string and each arm compares one. An
+    // interpreted subclass shares its compiled parent's layout, so such programs keep the names.
+    let by_id = !ctx.program_loads_code_at_run_time();
+    let name = if by_id { String::new() } else { ctx.declare_owned_hidden_temp(PhpType::Str) };
+    let name_slot = (!by_id).then(|| ctx.local_slots[&name]);
+    if let Some(slot) = name_slot { crate::ir_lower::expr::register_owned_call_operand(ctx, slot, span); }
     let ordinary = ctx.builder.create_named_block("property.array.runtime_class", vec![]);
     let missing = ctx.builder.create_named_block("property.array.runtime_fallback", vec![]);
     let done = ctx.builder.create_named_block("property.array.runtime_done", vec![]);
@@ -214,28 +284,102 @@ fn dispatch(
     ctx.builder.terminate(Terminator::CondBr { cond: is_object.value,
         then_target: ordinary, then_args: vec![], else_target: missing, else_args: vec![] });
     ctx.builder.position_at_end(ordinary);
-    let target = crate::ir::RuntimeFnId::GetClass;
-    let class = ctx.emit_value(Op::RuntimeCall, vec![object.value],
-        Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(target))),
-        PhpType::Str, target.effects(), Some(span));
-    crate::ir_lower::expr::store_value_into_temp(ctx, &name, PhpType::Str, class, span);
+    let mut unboxed_object = None;
+    let class_id = if by_id {
+        let generic = PhpType::Object(String::new());
+        let unboxed = if matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            ctx.emit_value(Op::MixedUnbox, vec![object.value], None, generic.clone(),
+                Op::mixed_unbox_effects(&generic), Some(span))
+        } else {
+            ctx.emit_value(Op::Borrow, vec![object.value], None, generic,
+                Op::Borrow.default_effects(), Some(span))
+        };
+        ctx.builder.set_value_ownership(unboxed.value, Ownership::Borrowed);
+        unboxed_object = Some(unboxed);
+        Some(ctx.emit_value(Op::ObjectClassId, vec![unboxed.value], None, PhpType::Int,
+            Op::ObjectClassId.default_effects(), Some(span)))
+    } else {
+        let target = crate::ir::RuntimeFnId::GetClass;
+        let class = ctx.emit_value(Op::RuntimeCall, vec![object.value],
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(target))),
+            PhpType::Str, target.effects(), Some(span));
+        crate::ir_lower::expr::store_value_into_temp(ctx, &name, PhpType::Str, class, span);
+        None
+    };
     let mut merged = initial.clone();
-    for (class, null_error, writable) in classes {
+    // The slot the fetched hash cell is parked in, the block that appends to it, and the block
+    // that refuses an overloaded name with no stored entry.
+    let mut hash_cell: Option<(String, crate::ir::LocalSlotId, BlockId)> = None;
+    let mut hash_cell_state = None;
+    let mut refusal: Option<BlockId> = None;
+    for (class, null_error, writable, members) in groups {
         let matched = ctx.builder.create_named_block("property.array.declared", vec![]);
         let next = ctx.builder.create_named_block("property.array.next_class", vec![]);
-        let current = ctx.load_local(&name, Some(span));
-        ctx.builder.set_value_ownership(current.value, Ownership::Borrowed);
-        let data = ctx.intern_string(class.trim_start_matches('\\'));
-        let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
-            Op::ConstStr.default_effects(), Some(span));
-        let condition = ctx.emit_value(Op::StrictEq, vec![current.value, expected.value], None,
-            PhpType::Bool, Op::StrictEq.default_effects(), Some(span));
         let before = ctx.initialized_slots_snapshot();
-        ctx.builder.terminate(Terminator::CondBr { cond: condition.value,
-            then_target: matched, then_args: vec![], else_target: next, else_args: vec![] });
+        // The tests of the members, in order: a run of consecutive class ids is two comparisons.
+        enum Test { Id(i64, i64), Name(String) }
+        let mut tests = Vec::new();
+        if class_id.is_some() {
+            let mut ids: Vec<i64> = members.iter().map(|member| ctx.classes[member].class_id as i64).collect();
+            ids.sort_unstable();
+            for id in ids {
+                match tests.last_mut() {
+                    Some(Test::Id(_, last)) if *last + 1 == id => *last = id,
+                    _ => tests.push(Test::Id(id, id)),
+                }
+            }
+        } else {
+            tests.extend(members.iter().map(|member| Test::Name(member.trim_start_matches('\\').to_string())));
+        }
+        let count = tests.len();
+        for (at, test) in tests.into_iter().enumerate() {
+            let miss = if at + 1 == count { next } else {
+                ctx.builder.create_named_block("property.array.member", vec![])
+            };
+            let compare = |ctx: &mut LoweringContext<'_, '_>, id: crate::ir::ValueId, bound: i64,
+                predicate, then_target, else_target| {
+                let bound = ctx.emit_value(Op::ConstI64, vec![], Some(Immediate::I64(bound)),
+                    PhpType::Int, Op::ConstI64.default_effects(), Some(span));
+                let hit = ctx.emit_value(Op::ICmp, vec![id, bound.value],
+                    Some(Immediate::CmpPredicate(predicate)), PhpType::Bool,
+                    Op::ICmp.default_effects(), Some(span));
+                ctx.builder.terminate(Terminator::CondBr { cond: hit.value,
+                    then_target, then_args: vec![], else_target, else_args: vec![] });
+            };
+            match test {
+                Test::Id(first, last) => {
+                    let id = class_id.expect("class ids select the arms").value;
+                    if first == last {
+                        compare(ctx, id, first, crate::ir::CmpPredicate::Eq, matched, miss);
+                    } else {
+                        let upper = ctx.builder.create_named_block("property.array.member_upper", vec![]);
+                        compare(ctx, id, first, crate::ir::CmpPredicate::Sge, upper, miss);
+                        ctx.builder.position_at_end(upper);
+                        compare(ctx, id, last, crate::ir::CmpPredicate::Sle, matched, miss);
+                    }
+                }
+                Test::Name(member) => {
+                    let current = ctx.load_local(&name, Some(span));
+                    ctx.builder.set_value_ownership(current.value, Ownership::Borrowed);
+                    let data = ctx.intern_string(&member);
+                    let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
+                        Op::ConstStr.default_effects(), Some(span));
+                    let hit = ctx.emit_value(Op::StrictEq, vec![current.value, expected.value], None,
+                        PhpType::Bool, Op::StrictEq.default_effects(), Some(span));
+                    ctx.builder.terminate(Terminator::CondBr { cond: hit.value,
+                        then_target: matched, then_args: vec![], else_target: miss, else_args: vec![] });
+                }
+            }
+            if miss != next { ctx.builder.position_at_end(miss); }
+        }
         ctx.builder.position_at_end(matched);
+        let own_hash = special.get(&class).copied();
         let concrete = PhpType::Object(class);
-        let receiver = if matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        // The object was unboxed once to read its class id; an arm views that same object as its class.
+        let receiver = if let Some(unboxed) = unboxed_object {
+            ctx.emit_value(Op::Borrow, vec![unboxed.value], None, concrete,
+                Op::Borrow.default_effects(), Some(span))
+        } else if matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
             ctx.emit_value(Op::MixedUnbox, vec![object.value], None, concrete.clone(),
                 Op::mixed_unbox_effects(&concrete), Some(span))
         } else {
@@ -243,6 +387,45 @@ fn dispatch(
                 Op::Borrow.default_effects(), Some(span))
         };
         ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
+        if let (Some(value), Some(overloaded)) = (append_value, own_hash) {
+            let _ = value;
+            let property_name = {
+                let data = ctx.intern_string(property);
+                ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
+                    Op::ConstStr.default_effects(), Some(span))
+            };
+            if overloaded {
+                // An entry that is not stored yet would be read through __get: refused.
+                let present = ctx.emit_value(Op::RuntimeCall, vec![receiver.value, property_name.value],
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::PropertyHashContains)), PhpType::Bool,
+                    effects_lookup::runtime_effects(), Some(span));
+                let stored = ctx.builder.create_named_block("property.array.dynamic_stored", vec![]);
+                let refuse = *refusal.get_or_insert_with(||
+                    ctx.builder.create_named_block("property.array.getter_refused", vec![]));
+                ctx.builder.terminate(Terminator::CondBr { cond: present.value,
+                    then_target: stored, then_args: vec![], else_target: refuse, else_args: vec![] });
+                ctx.builder.position_at_end(stored);
+            }
+            let (cell, cell_slot, mutation) = match &hash_cell {
+                Some((cell, slot, mutation)) => (cell.clone(), *slot, *mutation),
+                None => {
+                    let cell = ctx.declare_hidden_temp(PhpType::Mixed);
+                    let slot = ctx.local_slots[&cell];
+                    let mutation = ctx.builder.create_named_block("property.array.hash_mutation", vec![]);
+                    hash_cell = Some((cell.clone(), slot, mutation));
+                    (cell, slot, mutation)
+                }
+            };
+            let array = ctx.emit_owned_value(Op::RuntimeCall, vec![receiver.value, property_name.value],
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::PropertyHashFetchForWrite)), PhpType::Mixed,
+                effects_lookup::runtime_effects(), Some(span));
+            magic_index::park_hash_cell(ctx, &cell, cell_slot, array, span);
+            hash_cell_state.get_or_insert_with(|| ctx.initialized_slots_snapshot());
+            ctx.builder.terminate(Terminator::Br { target: mutation, args: vec![] });
+            ctx.builder.position_at_end(next);
+            ctx.restore_initialized_slots(before);
+            continue;
+        }
         if let Some(guard) = null_error {
             apply_slot_guard(ctx, receiver, property, &guard, span, mode);
         }
@@ -255,6 +438,21 @@ fn dispatch(
         ctx.restore_initialized_slots(before);
     }
     ctx.builder.terminate(Terminator::Br { target: missing, args: vec![] });
+    if let (Some((cell, slot, mutation)), Some(state), Some(value)) = (&hash_cell, hash_cell_state, append_value) {
+        // The one append of every fetched dynamic property hash cell.
+        ctx.builder.position_at_end(*mutation);
+        ctx.restore_initialized_slots(state);
+        let array = ctx.load_local(cell, Some(span));
+        ctx.builder.set_value_ownership(array.value, Ownership::Borrowed);
+        native_xml::append_to_hash_cell(ctx, array, value, span);
+        crate::ir_lower::expr::retire_owned_call_operand(ctx, *slot, span);
+        merged = merged.intersection(&ctx.initialized_slots_snapshot()).copied().collect();
+        ctx.builder.terminate(Terminator::Br { target: done, args: vec![] });
+    }
+    if let Some(refuse) = refusal {
+        ctx.builder.position_at_end(refuse);
+        magic_append::refuse_missing_getter(ctx, span);
+    }
     ctx.builder.position_at_end(missing);
     ctx.restore_initialized_slots(initial);
     apply(ctx, object, false);
@@ -262,7 +460,7 @@ fn dispatch(
     ctx.builder.terminate(Terminator::Br { target: done, args: vec![] });
     ctx.builder.position_at_end(done);
     ctx.restore_initialized_slots(merged);
-    crate::ir_lower::expr::retire_owned_call_operand(ctx, name_slot, span);
+    if let Some(slot) = name_slot { crate::ir_lower::expr::retire_owned_call_operand(ctx, slot, span); }
     true
 }
 
@@ -429,6 +627,15 @@ fn skip_guard_for_null_receiver(
     ctx.builder.position_at_end(probe);
 }
 
+/// Lets a null receiver skip an autovivification probe, so its fetch-for-write raises PHP's
+/// `Attempt to modify property` instead of the probe's store reporting an assignment.
+pub(super) fn skip_initialization_for_null_receiver(
+    ctx: &mut LoweringContext<'_, '_>, object: ValueId, ready: crate::ir::BlockId, span: Span,
+) {
+    let receiver = LoweredValue { value: object, ir_type: crate::ir::IrType::I64 };
+    skip_guard_for_null_receiver(ctx, receiver, ready, "property.array.receiver_probe", span);
+}
+
 /// Returns whether a write receiver is a concrete class value other than a load of `$this`.
 ///
 /// Interface-typed and classless object values travel boxed, where null is not the sentinel.
@@ -485,11 +692,40 @@ pub(super) fn fallback(
     index: LoweredValue, value: LoweredValue, span: Span,
 ) {
     let mut roots = Vec::new();
-    let object = box_opaque_receiver(ctx, object, span, &mut roots);
+    let object = box_receiver_for_slot(ctx, object, Some(property), span, &mut roots);
     let data = ctx.intern_string(property);
+    // A property that holds an `ArrayAccess` object (`object $slots = new ArrayObject()` behind a
+    // bare `object` or boxed receiver) is mutated in place through `offsetSet`: the runtime
+    // property writer only understands array and stdClass storage and drops the element. This
+    // was the read/modify/write `lower_generic_object_mixed_property_array_write` of the
+    // pre-merge branch.
+    let name = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
+        Op::ConstStr.default_effects(), Some(span));
+    let current = ctx.emit_value(Op::DynamicPropGet, vec![object.value, name.value],
+        Some(Immediate::PropertyFetchMode(crate::ir::PropertyFetchMode::Probe)), PhpType::Mixed,
+        Op::DynamicPropGet.default_effects(), Some(span));
+    let is_object = ctx.emit_value(Op::TypePredicate, vec![current.value],
+        Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Object)), PhpType::Bool,
+        Op::TypePredicate.default_effects(), Some(span));
+    let container = ctx.builder.create_named_block("property.array.container_object", vec![]);
+    let plain = ctx.builder.create_named_block("property.array.container_plain", vec![]);
+    let done = ctx.builder.create_named_block("property.array.container_done", vec![]);
+    let slots = ctx.initialized_slots_snapshot();
+    ctx.builder.terminate(Terminator::CondBr { cond: is_object.value,
+        then_target: container, then_args: vec![], else_target: plain, else_args: vec![] });
+    ctx.builder.position_at_end(container);
+    super::super::array_write_core::lower_boxed_array_set_values(ctx, current, index, value, span, false);
+    ctx.builder.terminate(Terminator::Br { target: done, args: vec![] });
+    ctx.builder.position_at_end(plain);
+    ctx.restore_initialized_slots(slots.clone());
+    crate::ir_lower::ownership::release_if_owned(ctx, current, Some(span));
     ctx.emit_void(Op::RuntimeCall, vec![object.value, index.value, value.value],
         Some(Immediate::Data(data)), effects_lookup::runtime_effects(), Some(span));
+    ctx.builder.terminate(Terminator::Br { target: done, args: vec![] });
+    ctx.builder.position_at_end(done);
+    ctx.restore_initialized_slots(slots);
     retire_property_write_roots(ctx, roots, span);
+
 }
 
 /// Boxes erased object handles once and roots the box across the ordinary runtime fallback.
@@ -497,8 +733,22 @@ pub(super) fn box_opaque_receiver(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span,
     roots: &mut Vec<LocalSlotId>,
 ) -> LoweredValue {
+    box_receiver_for_slot(ctx, object, None, span, roots)
+}
+
+/// [`box_opaque_receiver`], also boxing a known class that declares no slot named `property`.
+fn box_receiver_for_slot(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: Option<&str>, span: Span,
+    roots: &mut Vec<LocalSlotId>,
+) -> LoweredValue {
     let ty = ctx.builder.value_php_type(object.value);
-    if matches!(&ty, PhpType::Object(class)
+    // A receiver typed with a class that declares no such slot may still hold a subclass that does
+    // (`f(ClientState $c) { $c->hosts[$k] = 1; }` with `hosts` declared by `NativeClientState`):
+    // the runtime writer finds the slot by name on the object's real class, so it gets the box.
+    let slot_unknown = property.is_some_and(|property| matches!(&ty, PhpType::Object(class)
+        if ctx.classes.contains_key(class.trim_start_matches('\\'))
+            && object_property_type(ctx, object.value, property).is_none()));
+    if slot_unknown || matches!(&ty, PhpType::Object(class)
         if class.is_empty() || ctx.interfaces.contains_key(class)) {
         let borrowed = ctx.emit_value(Op::Borrow, vec![object.value], None, ty,
             Op::Borrow.default_effects(), Some(span));

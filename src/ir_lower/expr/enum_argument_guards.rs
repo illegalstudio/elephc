@@ -65,14 +65,15 @@ fn guard_parameter_at(
         Expr::new(ExprKind::StringLiteral(" given".to_string()), span), span), span);
     throw_message(ctx, "TypeError", message, span);
     ctx.builder.position_at_end(ok);
-    bind_implicit_integer(ctx, ty, variable, span);
+    bind_implicit_integer(ctx, ty, variable, span, true, false);
 }
 
 /// Diagnoses and snapshots a selected integer conversion before a union erases its source tag.
 fn bind_implicit_integer(
-    ctx: &mut LoweringContext<'_, '_>, ty: &PhpType, variable: &Expr, span: Span,
+    ctx: &mut LoweringContext<'_, '_>, ty: &PhpType, variable: &Expr, span: Span, store: bool,
+    force_weak: bool,
 ) {
-    if crate::source::current_strict_types() { return; }
+    if crate::source::current_strict_types() && !force_weak { return; }
     let Some(condition) = crate::types::param_binding::runtime_int_binding_needs_diagnostics(ty, variable)
         else { return; };
     let ExprKind::Variable(name) = &variable.kind else {
@@ -89,7 +90,12 @@ fn bind_implicit_integer(
     let source = lower_expr(ctx, variable);
     let converted = ctx.emit_value(Op::Cast, vec![source.value], Some(Immediate::ImplicitIntCast),
         PhpType::Int, Op::Cast.default_effects(), Some(span));
-    store_value_into_temp(ctx, name, PhpType::Mixed, converted, span);
+    if store {
+        store_value_into_temp(ctx, name, PhpType::Mixed, converted, span);
+    } else {
+        // Diagnose only: the caller's own conversion binds the value afterwards.
+        crate::ir_lower::ownership::release_if_owned(ctx, converted, Some(span));
+    }
     ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
     ctx.builder.position_at_end(done);
 }
@@ -465,8 +471,58 @@ pub(crate) fn guard_reference_argument_value(
     ty: &PhpType,
     suffix: &str,
 ) {
+    with_exact_type_fast_path(ctx, ty, local, |ctx| {
+        check_reference_argument_value_slow(ctx, function, position, name, local, ty, suffix);
+        coerce_reference_scalar_in_place(ctx, ty, local, Span::synthetic());
+    });
+}
+
+/// Skips a by-reference scalar parameter's whole acceptance and conversion chain when the cell
+/// already holds exactly the declared type: one tag test instead of a dozen cell reads (each
+/// authenticating the cell), which a widened `int &$x` paid on every call.
+fn with_exact_type_fast_path(
+    ctx: &mut LoweringContext<'_, '_>, ty: &PhpType, local: &str,
+    slow: impl FnOnce(&mut LoweringContext<'_, '_>),
+) {
+    let already = match ty {
+        PhpType::Int => "is_int",
+        PhpType::Float => "is_float",
+        PhpType::Str => "is_string",
+        PhpType::Bool => "is_bool",
+        _ => return slow(ctx),
+    };
     let span = Span::synthetic();
     let variable = Expr::new(ExprKind::Variable(local.to_string()), span);
+    let exact = lower_expr(ctx, &predicate(already, &variable, span));
+    let slow_block = ctx.builder.create_named_block("ref.param.type.check", Vec::new());
+    let done = ctx.builder.create_named_block("ref.param.type.exact", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: exact.value, then_target: done, then_args: Vec::new(),
+        else_target: slow_block, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(slow_block);
+    slow(ctx);
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
+    }
+    ctx.builder.position_at_end(done);
+}
+
+/// The acceptance check of `guard_reference_argument_value`, without the in-place conversion.
+fn check_reference_argument_value_slow(
+    ctx: &mut LoweringContext<'_, '_>,
+    function: &str,
+    position: usize,
+    name: &str,
+    local: &str,
+    ty: &PhpType,
+    suffix: &str,
+) {
+    let span = Span::synthetic();
+    let variable = Expr::new(ExprKind::Variable(local.to_string()), span);
+    // The callee-entry check serves calls no caller-side guard converted (callbacks, dynamic
+    // calls): php binds those weakly whatever this file declares, as the engine is the caller.
+    // A direct call is guarded in the caller under the caller's own `strict_types`.
     let Some(accepted) = accepts_type(ty, &variable, span) else { return; };
     let accepted = lower_expr(ctx, &accepted);
     let ok = ctx.builder.create_named_block("ref.param.type.ok", Vec::new());
@@ -485,4 +541,40 @@ pub(crate) fn guard_reference_argument_value(
         literal(format!(" given{suffix}")), span), span);
     throw_message(ctx, "TypeError", message, span);
     ctx.builder.position_at_end(ok);
+    // A fractional float bound to `int &$x` converts the variable with php's deprecation.
+    if matches!(ty, PhpType::Int) {
+        let site = super::scalar_param_guards::param_decl_site(function, position.saturating_sub(1)).unwrap_or(span);
+        bind_implicit_integer(ctx, ty, &variable, site, false, true);
+    }
+}
+
+/// Whether a by-reference parameter declared as plain scalar `ty` checks and converts the value
+/// its caller's variable holds when that variable is `mixed`.
+pub(crate) fn reference_scalar_needs_entry_guard(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+}
+
+/// Converts the value `local` holds to the scalar `ty` a by-reference parameter declares, in
+/// place, once the acceptance check passed: php binds `int &$x` to a variable holding `"12"` or
+/// `2.0` by converting the VARIABLE, so the caller reads `int(12)` afterwards.
+pub(crate) fn coerce_reference_scalar_in_place(
+    ctx: &mut LoweringContext<'_, '_>, ty: &PhpType, local: &str, span: Span,
+) {
+    let (already, target) = match ty {
+        PhpType::Int => ("is_int", CastType::Int),
+        PhpType::Float => ("is_float", CastType::Float),
+        PhpType::Str => ("is_string", CastType::String),
+        PhpType::Bool => ("is_bool", CastType::Bool),
+        _ => return,
+    };
+    let variable = Expr::new(ExprKind::Variable(local.to_string()), span);
+    let convert = Stmt::new(StmtKind::If {
+        condition: Expr::new(ExprKind::Not(Box::new(predicate(already, &variable, span))), span),
+        then_body: vec![Stmt::assign(local, Expr::new(ExprKind::Cast {
+            target, expr: Box::new(variable.clone()),
+        }, span))],
+        elseif_clauses: Vec::new(),
+        else_body: None,
+    }, span);
+    crate::ir_lower::stmt::lower_stmt(ctx, &convert);
 }

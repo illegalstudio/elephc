@@ -84,8 +84,28 @@ impl Checker {
                 ),
             ));
         }
+        // A php-internal function the prelude supplies refuses a surplus argument
+        // (`xml_parse($p, $d, true, 4)` is an `ArgumentCountError`) even when the backtrace pass
+        // gave its declaration the hidden surplus collector: that collector is an ABI detail of
+        // frame capture, not a variadic php declares, so the call is counted against the
+        // PHP-visible signature.
+        // The count-only hidden argc (a signature with optional parameters and no variadic) is the
+        // same kind of ABI detail: it must neither widen the accepted range nor show in the message.
+        let internal_surplus_refused = (crate::func_args::sig_collects_surplus_args(effective_sig)
+            || crate::func_args::sig_carries_count_only_argc(effective_sig))
+            && self.callee_is_php_internal(name);
+        let visible_sig;
+        let (required, effective_sig_params_len) = if internal_surplus_refused {
+            visible_sig = crate::func_args::php_visible_signature(effective_sig);
+            (
+                visible_sig.defaults.iter().filter(|d| d.is_none()).count(),
+                visible_sig.params.len(),
+            )
+        } else {
+            (required, effective_sig.params.len())
+        };
         if !has_spread {
-            if effective_sig.variadic.is_some() {
+            if effective_sig.variadic.is_some() && !internal_surplus_refused {
                 if effective_arg_count < required {
                     return Err(CompileError::new(
                         span,
@@ -96,14 +116,22 @@ impl Checker {
                     ));
                 }
             } else if effective_arg_count < required
-                || effective_arg_count > effective_sig.params.len()
+                || effective_arg_count > effective_sig_params_len
             {
                 return Err(CompileError::new(
                     span,
                     &format!(
                         "Function '{}' expects {} arguments, got {}",
                         name,
-                        Self::format_fixed_or_range_arity(required, effective_sig.params.len()),
+                        Self::format_fixed_or_range_arity(
+                            required,
+                            // The count-only hidden argc is an ABI detail, not a php parameter.
+                            effective_sig_params_len
+                                - usize::from(
+                                    !internal_surplus_refused
+                                        && crate::func_args::sig_carries_count_only_argc(effective_sig),
+                                ),
+                        ),
                         effective_arg_count
                     ),
                 ));
@@ -190,7 +218,16 @@ impl Checker {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);
-                    let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
+                    // A by-reference parameter a named argument SKIPPED receives its own
+                    // declared default, which is no caller expression at all: php binds it to a
+                    // fresh variable. `f(1, c: 2)` over `function f($a, &$b = null, $c = 1)`
+                    // refused to compile.
+                    let injected_default = super::super::call_validation::is_injected_declared_default(
+                        &effective_sig,
+                        param_idx,
+                        arg,
+                    );
+                    let lvalue = !injected_default && self.is_by_ref_argument_lvalue(arg, caller_env)?;
                     let expected_ty = if effective_sig
                         .declared_params
                         .get(param_idx)
@@ -217,7 +254,11 @@ impl Checker {
                         }
                         None => false,
                     };
-                    if !property_place && !lvalue {
+                    if !injected_default
+                        && !property_place
+                        && !lvalue
+                        && !self.record_by_ref_call_result(arg)
+                    {
                         let param_name = effective_sig
                             .params
                             .get(param_idx)
@@ -233,6 +274,22 @@ impl Checker {
                     }
                 }
                 if let Some((param_name, expected_ty)) = effective_sig.params.get(param_idx) {
+                    self.binding_position = param_idx + 1;
+                    self.forget_definite_param_mismatch(arg);
+                    // A literal name handed to a `string` parameter of a callable-returning
+                    // function, or to a `mixed` one that may forward it to a `callable`
+                    // parameter, is a callable name php calls: the runtime dispatch has to link
+                    // its builtin. The first call of a function records it in `check_function_call`;
+                    // every later call reaches this resolved path.
+                    if !supplied_reference
+                        && matches!(arg.kind, ExprKind::StringLiteral(_))
+                        && (expected_ty.codegen_repr() == PhpType::Mixed
+                            || (expected_ty.codegen_repr() == PhpType::Str
+                                && (sig.return_type.is_callable_like()
+                                    || sig.return_type.declares_callable())))
+                    {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
                     let runtime_unboxed_callable = expected_ty.codegen_repr() == PhpType::Callable
                         && actual_ty.codegen_repr() == PhpType::Mixed
                         && descriptor_projected
@@ -335,38 +392,73 @@ impl Checker {
                         false,
                     )?;
                 }
+                self.binding_position = 0;
                 if let (Some(vname), Some(expected_ty)) =
                     (effective_sig.variadic.as_ref(), variadic_elem_ty.as_ref())
                 {
+                    // Same split as a regular parameter: PHP's binding coercion applies only to a
+                    // DECLARED variadic type hint, so an inferred one keeps the plain
+                    // compatibility check. The collector's own slot is the one
+                    // `variadic_param_index` names.
                     if variadic_index
                         .and_then(|index| effective_sig.declared_params.get(index))
                         .copied()
                         .unwrap_or(false)
                     {
-                        self.require_strict_types_param_binding(
+                        // A mismatch php throws when the call runs is recorded; no later
+                        // compile-time check may refuse the same argument.
+                        let deferred = self.require_strict_types_param_binding_deferred(
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            &format!("Function '{}' variadic parameter ${}", name, vname),
+                            param_idx + 1,
+                        )?;
+                        if !deferred {
+                        self.require_declared_callable_variadic_arg(
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            caller_env,
+                            &format!("Function '{}' variadic parameter ${}", name, vname),
+                            variadic_index
+                                .and_then(|index| effective_sig.ref_params.get(index))
+                                .copied()
+                                .unwrap_or(false),
+                        )?;
+                        self.require_bound_param_arg_type(
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            caller_env,
+                            &format!("Function '{}' variadic parameter ${}", name, vname),
+                            None,
+                            variadic_index
+                                .and_then(|index| effective_sig.ref_params.get(index))
+                                .copied()
+                                .unwrap_or(false),
+                            0,
+                        )?;
+                        }
+                    } else {
+                        self.require_declared_callable_variadic_arg(
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            caller_env,
+                            &format!("Function '{}' variadic parameter ${}", name, vname),
+                            variadic_index
+                                .and_then(|index| effective_sig.ref_params.get(index))
+                                .copied()
+                                .unwrap_or(false),
+                        )?;
+                        self.require_compatible_arg_type(
                             expected_ty,
                             &actual_ty,
                             arg.span,
                             &format!("Function '{}' variadic parameter ${}", name, vname),
                         )?;
                     }
-                    self.require_declared_callable_variadic_arg(
-                        expected_ty,
-                        &actual_ty,
-                        arg,
-                        caller_env,
-                        &format!("Function '{}' variadic parameter ${}", name, vname),
-                        variadic_index
-                            .and_then(|index| effective_sig.ref_params.get(index))
-                            .copied()
-                            .unwrap_or(false),
-                    )?;
-                    self.require_compatible_arg_type(
-                        expected_ty,
-                        &actual_ty,
-                        arg.span,
-                        &format!("Function '{}' variadic parameter ${}", name, vname),
-                    )?;
                     let declared = variadic_index
                         .and_then(|index| effective_sig.declared_params.get(index))
                         .copied()

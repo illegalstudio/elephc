@@ -1364,9 +1364,18 @@ fn lazy_enum_singletons_are_heap_exact() {
         ),
     );
     assert!(
-        one_case.contains("live_blocks=1"),
-        "200 reads of one pure case must leave exactly one live block, got:\n{one_case}"
+        one_case.contains("live_blocks=0") && one_case.contains("leak summary: clean"),
+        "200 reads of one pure case must leave its singleton retired at shutdown, got:\n{one_case}"
     );
+    // The singleton is materialized once: the transient `name` copy each read persists and frees
+    // never accumulates, so the peak stays at the one case object plus one copy at any read count.
+    let peak: u64 = one_case
+        .split("peak_live_bytes=")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse().ok())
+        .expect("heap debug reports peak_live_bytes");
+    assert!(peak <= 256, "200 reads must not accumulate live bytes (peak {peak}), got:\n{one_case}");
 
     let all_cases = run_php_heap_debug(
         "handle_enum_heap_backed",
@@ -1381,8 +1390,8 @@ fn lazy_enum_singletons_are_heap_exact() {
         ),
     );
     assert!(
-        all_cases.contains("live_blocks=3"),
-        "600 reads of a three-case backed enum must leave exactly three live blocks, got:\n{all_cases}"
+        all_cases.contains("live_blocks=0") && all_cases.contains("leak summary: clean"),
+        "600 reads of a three-case backed enum must retire its three singletons at shutdown, got:\n{all_cases}"
     );
 }
 

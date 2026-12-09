@@ -30,9 +30,6 @@ pub(crate) fn lower_fopen(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             box_stream_fd_or_false_result(ctx, "fopen");
             return store_if_result(ctx, inst);
         }
-        if path.starts_with("data://") {
-            return lower_literal_data_fopen(ctx, inst, path);
-        }
         if path.starts_with("ftp://") {
             return lower_literal_ftp_fopen(ctx, inst, path);
         }
@@ -125,9 +122,6 @@ pub(super) fn emit_literal_fopen_result(
         box_stream_fd_or_false_result(ctx, "fopen");
         return Ok(());
     }
-    if path.starts_with("data://") {
-        return emit_literal_data_fopen_result(ctx, path);
-    }
     if path.starts_with("ftp://") {
         return emit_literal_ftp_fopen_result(ctx, path);
     }
@@ -186,17 +180,68 @@ pub(super) fn lower_literal_php_filter_fopen(
         box_stream_fd_or_false_result(ctx, "fopen_php_filter");
         return store_if_result(ctx, inst);
     };
+    // The inner open is quiet: php reports a failing resource once, as the filter wrapper's
+    // own `operation failed`, never with the inner wrapper's reason.
+    let scratch = if ctx.emitter.target.arch == Arch::AArch64 { "x9" } else { "r10" };
+    emit_wrapper_open_fn(ctx, scratch, 5);
     emit_literal_fopen_result(ctx, inst, &resource)?;
+    emit_wrapper_open_fn(ctx, scratch, 0);
+    emit_filter_open_failure_report(ctx, path);
     if mode_bits != 0 {
         emit_php_filter_table_stamps(ctx, mode_bits, filter_id);
     }
     store_if_result(ctx, inst)
 }
 
+/// Selects the opener wording of the shared open-failure formatter (0 fopen, 5 quiet).
+fn emit_wrapper_open_fn(ctx: &mut FunctionContext<'_>, scratch: &str, code: i64) {
+    abi::emit_load_int_immediate(ctx.emitter, scratch, code);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_wrapper_open_fn", 0);
+}
+
+/// When the boxed `fopen()` result in the result register is `false`, reports php's
+/// `fopen(<url>): Failed to open stream: operation failed` for the whole filter URL.
+fn emit_filter_open_failure_report(ctx: &mut FunctionContext<'_>, url: &str) {
+    let (label, len) = ctx.data.add_string(url.as_bytes());
+    let done = ctx.next_label("filter_open_ok");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_push_reg_pair(ctx.emitter, "x0", "x0");
+            ctx.emitter.instruction("ldr x9, [x0]");                           // the boxed result's runtime tag
+            ctx.emitter.instruction("cmp x9, #3");                              // tag 3 is a boolean false: the open failed
+            ctx.emitter.instruction(&format!("b.ne {}", done));                 // a stream opened: nothing to report
+            abi::emit_symbol_address(ctx.emitter, "x1", &label);
+            ctx.emitter.instruction(&format!("mov x2, #{}", len));              // the filter URL's byte length
+            abi::emit_symbol_address(ctx.emitter, "x3", "_diag_wo_r_op");
+            ctx.emitter.instruction("mov x4, #17");                             // strlen("operation failed\n")
+            abi::emit_call_label(ctx.emitter, "__rt_open_failed");
+            ctx.emitter.label(&done);
+            abi::emit_pop_reg_pair(ctx.emitter, "x0", "x9");
+        }
+        Arch::X86_64 => {
+            abi::emit_push_reg_pair(ctx.emitter, "rax", "rax");
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // the boxed result's runtime tag
+            ctx.emitter.instruction("cmp r10, 3");                              // tag 3 is a boolean false: the open failed
+            ctx.emitter.instruction(&format!("jne {}", done));                  // a stream opened: nothing to report
+            abi::emit_symbol_address(ctx.emitter, "rdi", &label);
+            ctx.emitter.instruction(&format!("mov rsi, {}", len));              // the filter URL's byte length
+            abi::emit_symbol_address(ctx.emitter, "rdx", "_diag_wo_r_op");
+            ctx.emitter.instruction("mov ecx, 17");                             // strlen("operation failed\n")
+            abi::emit_call_label(ctx.emitter, "__rt_open_failed");
+            ctx.emitter.label(&done);
+            abi::emit_pop_reg_pair(ctx.emitter, "rax", "r10");
+        }
+    }
+}
+
 /// Parses `php://filter/[read=|write=]filter/resource=path` for literal `fopen`.
 pub(super) fn parse_php_filter_url(path: &str) -> Option<(u8, u8, String)> {
     let spec = path.strip_prefix("php://filter/")?;
-    let (filter_part, resource) = spec.split_once("/resource=")?;
+    // `php://filter/resource=<url>` names no filter at all: the resource follows the prefix directly.
+    let (filter_part, resource) = match spec.strip_prefix("resource=") {
+        Some(resource) => ("", resource),
+        None => spec.split_once("/resource=")?,
+    };
     if resource.is_empty() || resource.starts_with("php://filter") {
         return None;
     }

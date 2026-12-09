@@ -30,6 +30,8 @@ pub(super) fn fetch(
     let known = crate::ir_lower::expr::singular_object_class(&ty).and_then(|(class, _)|
         (!class.is_empty() && !ctx.interfaces.contains_key(class)).then(|| class.to_string()));
     let mut classes = ctx.classes.iter().filter_map(|(class, info)| {
+        // An interface has no instances: `get_class()` never names it.
+        if ctx.interfaces.contains_key(class) { return None; }
         if known.as_ref().is_some_and(|base|
             class != base && !crate::types::class_inherits_from(ctx.classes, class, base)) { return None; }
         storage(ctx, class, info, property).map(|storage| (class.clone(), storage))
@@ -148,7 +150,7 @@ pub(super) fn fetch(
 fn select_child(
     ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, expression: &Expr,
     property: &str, storage: Storage, read_miss: BlockId, missing: BlockId,
-    result: &str, done: BlockId, merged: &mut Option<std::collections::HashSet<LocalSlotId>>, span: Span,
+    result: &str, done: BlockId, merged: &mut Option<crate::fast_hash::FastSet<LocalSlotId>>, span: Span,
 ) {
     let child = read(ctx, receiver, expression, property, storage, read_miss, span);
     let child = ctx.box_value_as_mixed(child, PhpType::Mixed, Some(span));
@@ -299,8 +301,8 @@ fn read(
 
 /// Intersects only reachable arm snapshots after each arm has stored its selected value.
 fn merge_slots(
-    merged: &mut Option<std::collections::HashSet<LocalSlotId>>,
-    state: std::collections::HashSet<LocalSlotId>,
+    merged: &mut Option<crate::fast_hash::FastSet<LocalSlotId>>,
+    state: crate::fast_hash::FastSet<LocalSlotId>,
 ) {
     *merged = Some(match merged.take() {
         Some(previous) => previous.intersection(&state).copied().collect(), None => state,

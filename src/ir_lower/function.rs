@@ -31,14 +31,14 @@ use crate::types::{
 };
 
 mod builtin_wrappers;
-pub(in crate::ir_lower) use builtin_wrappers::lower_builtin_callable_body;
+pub(in crate::ir_lower) use builtin_wrappers::{lower_builtin_callable_body, lower_synthetic_body_in_scope};
 mod closure_defaults;
 pub(crate) use crate::types::deferred_defaults::contains_deferred_error;
 mod object_comparisons;
-pub(super) use object_comparisons::lower_object_comparison_dispatch;
+pub(super) use object_comparisons::{lower_object_comparison_dispatch, lower_order_comparison_dispatch, ORDER_COMPARE_FUNCTION};
 mod user_wrapper_context;
 pub(super) use user_wrapper_context::lower_user_wrapper_context_dispatch;
-pub(crate) use builtin_wrappers::{lower_array_merge_callable, lower_boxed_usort_callable, lower_prepared_builtin_callable};
+pub(crate) use builtin_wrappers::{lower_array_merge_callable, lower_boxed_usort_callable, lower_direct_call_callable, lower_prepared_builtin_callable, lower_checked_builtin_callable};
 mod interface_adapters;
 pub(crate) use interface_adapters::lower_optional_interface_adapters;
 mod narrowed_vtable_adapters;
@@ -73,8 +73,8 @@ pub(crate) fn lower_main(
     program: &Program,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let web = module.web;
     let mut function = Function::new(
@@ -83,7 +83,8 @@ pub(crate) fn lower_main(
         PhpType::Void,
     );
     function.flags.is_main = true;
-    let all_global_var_names = collect_global_var_names(program);
+    let mut all_global_var_names = collect_global_var_names(program);
+    drop_unboxable_widened_global_names(&mut all_global_var_names, program, &check_result.global_env);
     let mut function_global_names =
         crate::ir_lower::program::collect_function_global_names(program);
     crate::ir_lower::program::close_function_global_names_over_calls(
@@ -93,6 +94,8 @@ pub(crate) fn lower_main(
     );
     let top_level_env = web_gated_global_env(&check_result.global_env, web);
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
@@ -119,16 +122,21 @@ pub(crate) fn lower_main(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
@@ -177,25 +185,61 @@ fn web_gated_global_env(global_env: &TypeEnv, web: bool) -> TypeEnv {
     env
 }
 
-/// Collects PHP variable names that any function-like STATEMENT body declares with `global`.
+/// Collects PHP variable names that must live in program-global storage.
 ///
-/// Shared with the CHECKER (`crate::global_decls`), which vetoes ending a top-level binding of one
-/// of these names for the same reason lowering refuses to abandon its slot: `global $x;` in some
-/// other body reaches the very storage the top-level name uses. One walk keeps the two sides
-/// identical, blind spots included — and the blind spots are load-bearing here. This set decides
-/// STORAGE CLASS: a name in it moves out of main's frame slot into the `_eir_global_*` symbol,
-/// which types it `Mixed`, and the array builtins have pre-existing `Mixed`-array backend gaps, so
-/// widening the walk to closure bodies or enum methods broke programs that compile and print PHP's
-/// output today (`implode` crashed, `array_sum`/`sort`/`in_array` and friends became a hard backend
-/// error). `crate::global_decls`' preamble carries those measurements, the matching reason the
-/// checker's veto must not be widened on its own either, and the pre-existing closure-`global`
-/// write loss both sides preserve.
-fn collect_global_var_names(statements: &[Stmt]) -> std::collections::HashSet<String> {
-    crate::global_decls::collect_global_var_names(statements)
+/// The `global` walk itself is shared with the CHECKER (`crate::global_decls`), which vetoes ending
+/// a top-level binding of one of these names for the same reason lowering refuses to abandon its
+/// slot: `global $x;` in some other body reaches the very storage the top-level name uses. One walk
+/// keeps the two sides identical, blind spots included — and the blind spots are load-bearing here.
+/// This set decides STORAGE CLASS: a name in it moves out of main's frame slot into the
+/// `_eir_global_*` symbol, which types it `Mixed`, and the array builtins have pre-existing
+/// `Mixed`-array backend gaps, so widening the walk to closure bodies or enum methods broke programs
+/// that compile and print PHP's output today (`implode` crashed, `array_sum`/`sort`/`in_array` and
+/// friends became a hard backend error). `crate::global_decls`' preamble carries those measurements,
+/// the matching reason the checker's veto must not be widened on its own either, and the
+/// pre-existing closure-`global` write loss both sides preserve.
+///
+/// LOWERING additionally folds in every `$GLOBALS['x']` alias the program reaches. An explicit
+/// `global $x` declaration and `$GLOBALS['x']` name the same slot, so collecting both keeps a
+/// top-level `$x` from staying frame-local while a function reads the global. Only the STORAGE
+/// decision reads the widened set; the checker's `unset`-kill veto still reads `crate::global_decls`
+/// alone, because an alias read never forces a binding to end.
+fn collect_global_var_names(statements: &[Stmt]) -> crate::fast_hash::FastSet<String> {
+    let mut names = crate::global_decls::collect_global_var_names(statements);
+    let mut usage = crate::ast_usage::Usage::default();
+    for stmt in statements {
+        usage.merge(crate::ast_usage::collect_stmt(stmt));
+    }
+    names.extend(usage.globals_keys);
+    names
+}
+
+/// Keeps a top-level buffer, pointer or packed value in its frame slot.
+///
+/// A body that runs `eval` widens every top-level name into boxed `Mixed` global storage, but a
+/// buffer, a pointer and a packed record have no boxed form: boxing one and reading it back is a
+/// dead handle (`use of buffer after buffer_free()`). A name the program itself never declares
+/// `global` or reaches through `$GLOBALS` stays in its slot instead; eval still reaches it through
+/// the scope bridge, which refuses a value it cannot represent rather than inventing one.
+fn drop_unboxable_widened_global_names(
+    names: &mut crate::fast_hash::FastSet<String>, statements: &[Stmt], global_env: &TypeEnv,
+) {
+    let mut explicit = crate::global_decls::collect_declared_global_var_names(statements);
+    let mut usage = crate::ast_usage::Usage::default();
+    for stmt in statements {
+        usage.merge(crate::ast_usage::collect_stmt(stmt));
+    }
+    explicit.extend(usage.globals_keys);
+    names.retain(|name| {
+        explicit.contains(name)
+            || !global_env.get(name).is_some_and(|ty| {
+                matches!(ty.codegen_repr(), PhpType::Buffer(_) | PhpType::Packed(_) | PhpType::Pointer(_))
+            })
+    });
 }
 
 /// Collects the literal `$GLOBALS['name']` write targets in one body.
-fn collect_global_write_names(statements: &[Stmt]) -> std::collections::HashSet<String> {
+fn collect_global_write_names(statements: &[Stmt]) -> crate::fast_hash::FastSet<String> {
     crate::global_decls::collect_global_write_names(statements)
 }
 
@@ -203,7 +247,7 @@ fn collect_global_write_names(statements: &[Stmt]) -> std::collections::HashSet<
 ///
 /// Literal eval fragments are not part of the outer program AST, so their `$GLOBALS`
 /// assignments have to be merged into the shared set before the fragment is lowered.
-fn merged_global_write_names(module: &Module, body: &[Stmt]) -> std::collections::HashSet<String> {
+fn merged_global_write_names(module: &Module, body: &[Stmt]) -> crate::fast_hash::FastSet<String> {
     let mut names = module.program_global_write_names.clone();
     names.extend(collect_global_write_names(body));
     names
@@ -219,8 +263,8 @@ pub(crate) fn lower_user_function(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let web = module.web;
     let fallback = signature_from_ast(params, return_type);
@@ -253,7 +297,7 @@ pub(crate) fn lower_user_function(
     function.params = function_params(&eir_signature);
     function.flags.is_internal = is_internal;
     function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
-    function.flags.by_ref_return = signature.by_ref_return;
+    function.flags.by_ref_return = signature.by_ref_return && !signature.is_generator;
     function.flags.is_null_return = is_null_only_return_type(return_type);
     // A typed promotable clone is the original function to PHP: backtraces and introspection
     // name the original, and `function_exists()` never lists the clone.
@@ -278,6 +322,8 @@ pub(crate) fn lower_user_function(
         signature.is_generator,
     );
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
@@ -304,16 +350,21 @@ pub(crate) fn lower_user_function(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
@@ -326,7 +377,7 @@ pub(crate) fn lower_user_function(
         None,
         body_return_type.clone(),
         signature.declared_return,
-        &eir_signature.params,
+        &body_signature.params,
         None,
         false,
         collect_global_var_names(body),
@@ -350,8 +401,8 @@ pub(crate) fn lower_class_method(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let web = module.web;
     let fallback = signature_from_ast(params, return_type);
@@ -383,7 +434,7 @@ pub(crate) fn lower_class_method(
         is_method: true,
         is_static,
         is_synthetic: ftp_implementation,
-        by_ref_return: signature.by_ref_return,
+        by_ref_return: signature.by_ref_return && !signature.is_generator,
         is_null_return: is_null_only_return_type(return_type),
         ..FunctionFlags::default()
     };
@@ -425,6 +476,8 @@ pub(crate) fn lower_class_method(
         signature.is_generator,
     );
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
@@ -451,16 +504,21 @@ pub(crate) fn lower_class_method(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
@@ -472,7 +530,11 @@ pub(crate) fn lower_class_method(
         constants,
         Some(class_name.to_string()),
         method_body_return_type.clone(),
-        signature.declared_return,
+        // A `: void` override of an untyped ancestor keeps the ancestor's `mixed` return ABI, and
+        // falling off its end must return null, not throw "must be of type mixed, none
+        // returned": Doctrine's `PersistentCollection::doInitialize(): void` overrides the
+        // untyped abstract `AbstractLazyCollection::doInitialize()`.
+        signature.declared_return && !matches!(return_type, Some(crate::parser::ast::TypeExpr::Void)),
         &body_params,
         None,
         false,
@@ -501,20 +563,20 @@ pub(crate) fn lower_class_method(
 /// at 2:1, an eval string's own `$b = 9;` sat at 2:1 of that string, and the mixed pre-declare gave
 /// the fragment's unrelated local boxed storage nothing had asked for.
 fn eval_aot_decision_maps() -> (
-    std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    std::collections::HashMap<(String, Span), std::collections::HashSet<String>>,
+    crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    crate::fast_hash::FastMap<(String, Span), crate::fast_hash::FastSet<String>>,
 ) {
     (
-        std::collections::HashMap::new(),
-        std::collections::HashMap::new(),
-        std::collections::HashMap::new(),
-        std::collections::HashMap::new(),
-        std::collections::HashMap::new(),
-        std::collections::HashMap::new(),
+        crate::fast_hash::FastMap::default(),
+        crate::fast_hash::FastMap::default(),
+        crate::fast_hash::FastMap::default(),
+        crate::fast_hash::FastMap::default(),
+        crate::fast_hash::FastMap::default(),
+        crate::fast_hash::FastMap::default(),
     )
 }
 
@@ -524,11 +586,11 @@ pub(crate) fn lower_eval_aot_function(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let return_type = PhpType::Mixed;
-    let signature = FunctionSig {
+    let signature = FunctionSig { decl_line: 0,
         params: Vec::new(),
         param_type_exprs: Vec::new(),
         param_attributes: Vec::new(),
@@ -557,16 +619,18 @@ pub(crate) fn lower_eval_aot_function(
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
-    let array_layout_change_sites = std::collections::HashMap::new();
+    let array_layout_change_sites = crate::fast_hash::FastMap::default();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let global_write_names = merged_global_write_names(module, body);
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
         body,
-        TypeEnv::new(),
+        TypeEnv::default(),
         check_result.global_env.clone(),
         &check_result.functions,
         &check_result.extern_functions,
@@ -588,16 +652,21 @@ pub(crate) fn lower_eval_aot_function(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &bind_kill_sites,
         &ref_detach_sites,
         &retype_sites,
@@ -633,8 +702,8 @@ pub(crate) fn lower_eval_aot_scope_function(
     scope_flush_writes: &std::collections::BTreeSet<String>,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let return_type = PhpType::Mixed;
     let use_read_params =
@@ -647,7 +716,7 @@ pub(crate) fn lower_eval_aot_scope_function(
     } else {
         vec![(EVAL_AOT_SCOPE_PARAM.to_string(), PhpType::Int)]
     };
-    let signature = FunctionSig {
+    let signature = FunctionSig { decl_line: 0,
         params,
         param_type_exprs: Vec::new(),
         param_attributes: Vec::new(),
@@ -683,7 +752,7 @@ pub(crate) fn lower_eval_aot_scope_function(
     function.params = function_params(&signature);
     function.source_signature = Some(source_signature(name, &signature));
     function.signature = Some(eir_runtime_metadata_signature(&signature));
-    let mut env = TypeEnv::new();
+    let mut env = TypeEnv::default();
     for (param_name, param_type) in &signature.params {
         env.insert(param_name.clone(), param_type.clone());
     }
@@ -703,11 +772,13 @@ pub(crate) fn lower_eval_aot_scope_function(
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
-    let array_layout_change_sites = std::collections::HashMap::new();
+    let array_layout_change_sites = crate::fast_hash::FastMap::default();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let global_write_names = merged_global_write_names(module, body);
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
@@ -734,16 +805,21 @@ pub(crate) fn lower_eval_aot_scope_function(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &bind_kill_sites,
         &ref_detach_sites,
         &retype_sites,
@@ -801,17 +877,72 @@ pub(crate) fn lower_property_init_thunk(
     class_info: &ClassInfo,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     if !super::property_initializers::needs_initializer(class_info) {
         return;
     }
+    lower_property_default_thunk(
+        format!("_class_propinit_{}", class_info.class_id),
+        Vec::new(),
+        Some(class_info),
+        class_name,
+        module,
+        check_result,
+        constants,
+        fiber_return_sigs,
+    );
+}
+
+/// Lowers a synthetic `_class_propinit_private_<id>` function: the defaults of the private
+/// properties the class declares itself, assigned in its own scope.
+///
+/// A by-name allocation of a descendant that hides one of those slots behind a same-named
+/// declaration runs this after its own thunk, which cannot name the hidden slot.
+pub(crate) fn lower_private_property_init_thunk(
+    class_name: &str,
+    class_info: &ClassInfo,
+    module: &mut Module,
+    check_result: &CheckResult,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
+) {
+    let body = property_init_body(class_info, |index| {
+        class_info.property_slot_in_private_init_thunk(index, class_name)
+    });
+    lower_property_default_thunk(
+        format!("_class_propinit_private_{}", class_info.class_id),
+        body,
+        None,
+        class_name,
+        module,
+        check_result,
+        constants,
+        fiber_return_sigs,
+    );
+}
+
+/// Lowers one property-default thunk body into a `$this`-only synthetic function.
+fn lower_property_default_thunk(
+    function_name: String,
+    body: Vec<Stmt>,
+    property_initializers: Option<&ClassInfo>,
+    class_name: &str,
+    module: &mut Module,
+    check_result: &CheckResult,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
+) {
     let web = module.web;
-    let function_name = format!("_class_propinit_{}", class_info.class_id);
     let this_type = PhpType::Object(class_name.to_string());
     let mut function = Function::new(function_name.clone(), IrType::Void, PhpType::Void);
     function.flags.is_synthetic = true;
+    // The defaults are assigned in the class's own scope. Codegen resolves a property name
+    // against this scope: without it, a private slot the class declares counted as invisible
+    // global-scope access, and the private thunk of a class whose descendant hides that slot
+    // wrote the default into a dynamic-property hash the object does not have.
+    function.lexical_class = Some(class_name.trim_start_matches('\\').to_string());
     function.params.push(FunctionParam {
         name: "this".to_string(),
         ir_type: value_ir_type(&this_type),
@@ -819,7 +950,7 @@ pub(crate) fn lower_property_init_thunk(
         by_ref: false,
         variadic: false,
     });
-    let sig = FunctionSig {
+    let sig = FunctionSig { decl_line: 0,
         params: vec![("this".to_string(), this_type.clone())],
         param_type_exprs: vec![None],
         param_attributes: Vec::new(),
@@ -835,14 +966,16 @@ pub(crate) fn lower_property_init_thunk(
     };
     function.source_signature = Some(source_signature(&function_name, &sig));
     function.signature = Some(eir_runtime_metadata_signature(&sig));
-    let mut env = TypeEnv::new();
+    let mut env = TypeEnv::default();
     env.insert("this".to_string(), this_type.clone());
     let params = vec![("this".to_string(), this_type)];
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
-        Some(class_info),
+        property_initializers,
         &mut module.data,
-        &[],
+        &body,
         env,
         web_gated_global_env(&check_result.global_env, web),
         &check_result.functions,
@@ -865,16 +998,21 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
@@ -890,8 +1028,8 @@ pub(crate) fn lower_property_init_thunk(
         &params,
         None,
         false,
-        std::collections::HashSet::new(),
-        std::collections::HashSet::new(),
+        crate::fast_hash::FastSet::default(),
+        crate::fast_hash::FastSet::default(),
         None,
         module.source_path.clone(),
         None,
@@ -1009,39 +1147,27 @@ fn coercible_or_throw_stmt(
 /// arguments the site did not provide, which a dynamic call site cannot know.
 pub(crate) fn lower_dynamic_constructor_thunk(
     class_name: &str,
-    class_info: &ClassInfo,
+    class_id: u64,
+    constructor: &FunctionSig,
     provided_args: usize,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
+    existing_thunks: &mut crate::fast_hash::FastSet<String>,
 ) {
-    let function_name = dynamic_constructor_thunk_name(class_info.class_id, provided_args);
-    if module
-        .functions
-        .iter()
-        .any(|function| function.name == function_name)
-    {
+    let function_name = dynamic_constructor_thunk_name(class_id, provided_args);
+    // `existing_thunks` holds every thunk name the module already defines. Searching the
+    // module's functions instead compared each name against every body of the program, for every
+    // (class, argument count) pair: about 600 samples of a sampled one-core Symfony demo build.
+    if existing_thunks.contains(&function_name) {
         return;
     }
-    // A runtime-selected descendant of a private constructor carries no `__construct` entry of
-    // its own; PHP still runs the ancestor's. Resolve the owner here too, otherwise the child has
-    // no thunk and `new $class()` falls back to constructor-less allocation despite an allowed
-    // scope.
-    let Some((constructor_class_name, constructor_class_info)) =
-        crate::types::constructor_owner(&module.class_infos, class_name)
-    else {
-        return;
-    };
-    let constructor_class_name = constructor_class_name.to_string();
-    let Some(constructor) = constructor_class_info
-        .methods
-        .get(&php_symbol_key("__construct"))
-        .cloned()
-    else {
-        return;
-    };
-    let regular = crate::types::call_args::regular_param_count(&constructor);
+    // The padded constructor is the owner's (`dynamic_constructor_thunk_owner` resolved it from the
+    // runtime-selected class): a descendant of a private constructor carries no `__construct`
+    // entry of its own, and PHP still runs the ancestor's.
+    let constructor_class_name = class_name.to_string();
+    let regular = crate::types::call_args::regular_param_count(constructor);
     let is_variadic = constructor.variadic.is_some();
     if is_variadic {
         // A VARIADIC constructor needs a thunk at EVERY arity, including its declared one. The
@@ -1065,6 +1191,10 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         // Only the padding case: an exact arity needs no thunk, and a site passing MORE arguments
         // than a non-collecting constructor declares is not a candidate at all.
         if provided_args >= constructor.params.len() {
+            return;
+        }
+        // The count-only argc is no argument a site can pass.
+        if crate::func_args::sig_carries_count_only_argc(constructor) && provided_args > regular {
             return;
         }
         // Every omitted parameter must have a default to splice. One without is a call PHP would
@@ -1170,7 +1300,17 @@ pub(crate) fn lower_dynamic_constructor_thunk(
     } else {
         constructor.params.len()
     };
-    if provided_args < pad_upto {
+    // A constructor with a hidden argument collector (the builtin Exception and Error) is called
+    // with exactly what the site passed: the method call plans the omitted defaults itself, and
+    // splicing them here would raise the argument count the collector reports, so `new $c()`
+    // would look like `new $c("", 0, null)` and replace a redeclared `$message` default.
+    // A constructor carrying only the count-only argc is the same: the call lowering plans the
+    // omitted defaults and passes the number of arguments the thunk forwards, so a trace lists
+    // what the site passed.
+    if provided_args < pad_upto
+        && !crate::func_args::sig_collects_surplus_args(constructor)
+        && !crate::func_args::sig_carries_count_only_argc(constructor)
+    {
         for default in &constructor.defaults[provided_args..pad_upto] {
             args.push(default.clone().expect("padding requires a default"));
         }
@@ -1210,7 +1350,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
             variadic: false,
         });
     }
-    let sig = FunctionSig {
+    let sig = FunctionSig { decl_line: 0,
         params: params.clone(),
         param_type_exprs: vec![None; params.len()],
         param_attributes: Vec::new(),
@@ -1226,12 +1366,14 @@ pub(crate) fn lower_dynamic_constructor_thunk(
     };
     function.source_signature = Some(source_signature(&function_name, &sig));
     function.signature = Some(eir_runtime_metadata_signature(&sig));
-    let mut env = TypeEnv::new();
+    let mut env = TypeEnv::default();
     for (name, php_type) in &params {
         env.insert(name.clone(), php_type.clone());
     }
     let web = module.web;
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
@@ -1258,16 +1400,21 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
-
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
@@ -1283,14 +1430,15 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &params,
         None,
         false,
-        std::collections::HashSet::new(),
-        std::collections::HashSet::new(),
+        crate::fast_hash::FastSet::default(),
+        crate::fast_hash::FastSet::default(),
         None,
         module.source_path.clone(),
         None,
         web,
     );
     add_closures(module, closures);
+    existing_thunks.insert(function.name.clone());
     module.add_function(function);
 }
 
@@ -1318,11 +1466,11 @@ pub(crate) fn lower_clone_override_function(
     body: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    functions: &std::collections::HashMap<String, FunctionSig>,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    functions: &crate::fast_hash::FastMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) -> FunctionSig {
-    let sig = FunctionSig {
+    let sig = FunctionSig { decl_line: 0,
         params: params.to_vec(),
         param_type_exprs: vec![None; params.len()],
         param_attributes: Vec::new(),
@@ -1361,12 +1509,14 @@ pub(crate) fn lower_clone_override_function(
     }
     function.source_signature = Some(source_signature(function_name, &sig));
     function.signature = Some(eir_runtime_metadata_signature(&sig));
-    let mut env = TypeEnv::new();
+    let mut env = TypeEnv::default();
     for (name, php_type) in params {
         env.insert(name.clone(), php_type.clone());
     }
     let web = module.web;
     let closures = lower_body_into_function(
+        module.shared_source_catalog(),
+        module.runtime_bound_functions.clone(),
         &mut function,
         None,
         &mut module.data,
@@ -1393,15 +1543,21 @@ pub(crate) fn lower_clone_override_function(
         &check_result.scalar_guard_arg_sites,
         &check_result.array_push_property_plans,
         &check_result.member_receiver_types,
+        &check_result.flow_typed_property_accesses,
         &check_result.array_append_element_types,
         &check_result.element_value_views,
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
         &check_result.generic_call_sites,
+        &check_result.doc_return_sites,
+        &check_result.doc_inline_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
         &check_result.typed_scalar_store_sites,
+        &check_result.pointer_word_locals,
+        &check_result.by_ref_local_storage_types,
+        &check_result.dynamic_ref_local_types,
         &check_result.local_bind_kill_sites,
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
@@ -1417,8 +1573,8 @@ pub(crate) fn lower_clone_override_function(
         params,
         None,
         false,
-        std::collections::HashSet::new(),
-        std::collections::HashSet::new(),
+        crate::fast_hash::FastSet::default(),
+        crate::fast_hash::FastSet::default(),
         None,
         module.source_path.clone(),
         None,
@@ -1429,9 +1585,41 @@ pub(crate) fn lower_clone_override_function(
     sig
 }
 
+/// The class whose constructor body a padding thunk for `class_name` calls: the class that
+/// IMPLEMENTS the constructor, not the instantiated one.
+///
+/// A subclass that inherits its constructor runs the very same body with the very same
+/// arguments, so a thunk per (instantiated class, argc) was the same function emitted once per
+/// descendant. Symfony's `new $class(...)` sites reach about 660 classes that inherit one
+/// variadic constructor, at eight arities each: 4915 thunks and 2.7 M instructions where one per
+/// (implementing class, argc) says the same. The object is still the descendant's; the thunk is
+/// typed with the ancestor, whose layout is a prefix of it.
+pub(crate) fn dynamic_constructor_thunk_owner<'a>(
+    classes: &'a crate::fast_hash::FastMap<String, ClassInfo>,
+    class_name: &str,
+) -> Option<(&'a str, &'a ClassInfo)> {
+    let (owner_name, owner) = crate::types::constructor_owner(classes, class_name)?;
+    let key = php_symbol_key("__construct");
+    if let Some(implementing) = owner.method_impl_classes.get(&key) {
+        if let Some((name, info)) = classes.get_key_value(implementing.as_str()) {
+            // A built-in implementation keeps one thunk per descendant: its dynamic-new
+            // eligibility is decided per class name, not by the constructor body.
+            if info.methods.contains_key(&key) && !info.is_internal {
+                return Some((name.as_str(), info));
+            }
+        }
+    }
+    Some((owner_name, owner))
+}
+
 /// The symbol a dynamic-new candidate calls when it has to pad the constructor with defaults.
 pub(crate) fn dynamic_constructor_thunk_name(class_id: u64, provided_args: usize) -> String {
-    format!("_class_ctor_{}_{}", class_id, provided_args)
+    format!("{}{}_{}", dynamic_constructor_thunk_name_prefix(), class_id, provided_args)
+}
+
+/// The prefix every `dynamic_constructor_thunk_name` starts with.
+pub(crate) fn dynamic_constructor_thunk_name_prefix() -> &'static str {
+    "_class_ctor_"
 }
 
 /// Returns the internal function name that materializes one native eval parameter default.
@@ -1464,8 +1652,8 @@ pub(crate) fn eval_native_default_helper_name(
 pub(crate) fn lower_eval_native_default_helpers(
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
 ) {
     let uses_eval = super::program::all_lowered_functions(module).any(|function| {
         function.locals.iter().any(|local| {
@@ -1574,7 +1762,7 @@ pub(crate) fn lower_eval_native_default_helpers(
         function.flags.is_synthetic = true;
         function.lexical_class = default_scope.clone();
         function.callable_default = Some(default.clone());
-        let signature = FunctionSig {
+        let signature = FunctionSig { decl_line: 0,
             params: Vec::new(),
             param_type_exprs: Vec::new(),
             param_attributes: Vec::new(),
@@ -1602,11 +1790,13 @@ pub(crate) fn lower_eval_native_default_helpers(
         // The helper inherits class scope through `current_class` below. It must not enter the
         // separate property-initializer path, which skips `body` and expects an object receiver.
         let lower = || lower_body_into_function(
+            module.shared_source_catalog(),
+            module.runtime_bound_functions.clone(),
             &mut function,
             None,
             &mut module.data,
             &body,
-            TypeEnv::new(),
+            TypeEnv::default(),
             web_gated_global_env(&check_result.global_env, module.web),
             &check_result.functions,
             &check_result.extern_functions,
@@ -1628,15 +1818,21 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.scalar_guard_arg_sites,
             &check_result.array_push_property_plans,
             &check_result.member_receiver_types,
+            &check_result.flow_typed_property_accesses,
             &check_result.array_append_element_types,
             &check_result.element_value_views,
             &check_result.local_value_read_types,
             &check_result.boxed_reference_promotion_sites,
             &check_result.first_class_builtin_call_types,
             &check_result.generic_call_sites,
+            &check_result.doc_return_sites,
+            &check_result.doc_inline_sites,
             &check_result.loop_storage_types,
             &check_result.string_incdec_locals,
             &check_result.typed_scalar_store_sites,
+            &check_result.pointer_word_locals,
+            &check_result.by_ref_local_storage_types,
+            &check_result.dynamic_ref_local_types,
             &check_result.local_bind_kill_sites,
             &check_result.local_ref_detach_sites,
             &check_result.local_retype_sites,
@@ -1652,8 +1848,8 @@ pub(crate) fn lower_eval_native_default_helpers(
             &[],
             None,
             false,
-            std::collections::HashSet::new(),
-            std::collections::HashSet::new(),
+            crate::fast_hash::FastSet::default(),
+            crate::fast_hash::FastSet::default(),
             None,
             module.source_path.clone(),
             None,
@@ -1701,6 +1897,48 @@ fn eval_native_default_helper_literal(expr: &ExprKind) -> bool {
     }
 }
 
+/// Builds `$this->property = <default>;` statements for property-default initialization.
+///
+/// A null default whose slot type cannot represent null (a scalar slot rebound by
+/// constructor-argument propagation) is skipped: those slots are always overwritten
+/// before an observable read, and the store would be unrepresentable.
+fn property_init_body(class_info: &ClassInfo, include: impl Fn(usize) -> bool) -> Vec<Stmt> {
+    let span = Span::dummy();
+    class_info
+        .defaults
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| include(*index))
+        .filter_map(|(index, default)| {
+            let default = default.as_ref()?;
+            let (name, php_type) = class_info.properties.get(index)?;
+            if matches!(default.kind, ExprKind::Null) && !php_type.null_property_default_required() {
+                return None;
+            }
+            let property = name.clone();
+            Some(Stmt::new(
+                StmtKind::ExprStmt(Expr::new(
+                    ExprKind::Assignment {
+                        target: Box::new(Expr::new(
+                            ExprKind::PropertyAccess {
+                                object: Box::new(Expr::new(ExprKind::This, span)),
+                                property,
+                            },
+                            span,
+                        )),
+                        value: Box::new(default.clone()),
+                        result_target: None,
+                        prelude: Vec::new(),
+                        conditional_value_temp: None,
+                    },
+                    span,
+                )),
+                span,
+            ))
+        })
+        .collect()
+}
+
 /// Lowers one closure literal into an EIR function plus any nested closure functions.
 pub(crate) fn lower_closure_function(
     parent: &mut LoweringContext<'_, '_>,
@@ -1715,9 +1953,12 @@ pub(crate) fn lower_closure_function(
     signature_captures: &[(String, PhpType, bool)],
     self_ref_callable_capture: Option<&str>,
     by_ref_return: bool,
+    is_static: bool,
     loop_storage_scope: String,
     source_is_generator: bool,
 ) -> FunctionSig {
+    // The checker recorded this closure's builtin result types under ITS scope, not the parent's.
+    parent.closure_signature_scope = Some(loop_storage_scope.clone());
     let mut signature = closure_signature_from_ast(
         params,
         variadic,
@@ -1728,6 +1969,7 @@ pub(crate) fn lower_closure_function(
         parent,
         source_is_generator,
     );
+    parent.closure_signature_scope = None;
     signature.by_ref_return = by_ref_return;
     lower_closure_function_with_signature(
         parent,
@@ -1738,6 +1980,7 @@ pub(crate) fn lower_closure_function(
         captures,
         logical_captures,
         self_ref_callable_capture,
+        is_static,
         loop_storage_scope,
         None,
     )
@@ -1767,9 +2010,12 @@ pub(crate) fn lower_closure_function_with_context(
     contextual_return_type: Option<&PhpType>,
     self_ref_callable_capture: Option<&str>,
     by_ref_return: bool,
+    is_static: bool,
     loop_storage_scope: String,
     source_is_generator: bool,
 ) -> FunctionSig {
+    // The checker recorded this closure's builtin result types under ITS scope, not the parent's.
+    parent.closure_signature_scope = Some(loop_storage_scope.clone());
     let mut signature = closure_signature_from_ast(
         params,
         variadic,
@@ -1780,6 +2026,7 @@ pub(crate) fn lower_closure_function_with_context(
         parent,
         source_is_generator,
     );
+    parent.closure_signature_scope = None;
     signature.by_ref_return = by_ref_return;
     if let Some(contextual_return_type) = contextual_return_type {
         if !signature.declared_return {
@@ -1804,6 +2051,7 @@ pub(crate) fn lower_closure_function_with_context(
         captures,
         logical_captures,
         self_ref_callable_capture,
+        is_static,
         loop_storage_scope,
         None,
     )
@@ -1819,6 +2067,7 @@ fn lower_closure_function_with_signature(
     captures: &[(String, PhpType, bool)],
     logical_captures: &[(String, PhpType, bool)],
     self_ref_callable_capture: Option<&str>,
+    is_static: bool,
     loop_storage_scope: String,
     callable_default: Option<Expr>,
 ) -> FunctionSig {
@@ -1836,10 +2085,16 @@ fn lower_closure_function_with_signature(
     function.lexical_class = parent.current_class.clone();
     function.callable_default = callable_default;
     function.display_name = parent.take_closure_display_name(name);
+    // A closure declared where no `$this` exists (a static method, a static closure) shows `::`
+    // in a trace even when it is not itself `static`.
+    let enclosing_flags = &parent.builder.function().flags;
+    let enclosing_has_no_this = enclosing_flags.is_static || enclosing_flags.closure_without_this;
     function.flags = FunctionFlags {
         is_closure: true,
+        closure_without_this: is_static || enclosing_has_no_this,
         is_synthetic: function.callable_default.is_some(),
-        by_ref_return: signature.by_ref_return,
+        is_static,
+        by_ref_return: signature.by_ref_return && !signature.is_generator,
         ..FunctionFlags::default()
     };
     function.params = function_params(&signature);
@@ -1866,15 +2121,21 @@ fn lower_closure_function_with_signature(
         return_alias: crate::types::summarize_callable_return_alias(
             params
                 .iter()
-                .map(|(name, hint, _, _)| (name.as_str(), hint.as_ref())),
+                .map(|(name, hint, _, by_ref)| (name.as_str(), hint.as_ref(), *by_ref)),
             None,
             signature.by_ref_return,
-            // Closures keep the conservative summary.
+            // Closures keep the conservative return-type summary.
             None,
+            params.iter().any(|(_, _, _, by_ref)| *by_ref),
             body,
         ),
     });
+    let nested_constants = parent.constants.nested();
+    let constants = nested_constants.as_ref().unwrap_or(parent.constants.base());
+    let outer_speculation = INHERITED_SPECULATION.with(|flag| flag.replace(parent.is_speculating()));
     let closures = lower_body_into_function(
+        parent.source_catalog.clone(),
+        parent.runtime_bound_functions.clone(),
         &mut function,
         None,
         parent.data,
@@ -1901,16 +2162,21 @@ fn lower_closure_function_with_signature(
         parent.scalar_guard_arg_sites,
         parent.array_push_property_plans,
         parent.member_receiver_types,
+        parent.flow_typed_property_accesses,
         parent.array_append_element_types,
         parent.element_value_views,
         parent.local_value_read_types,
-
         parent.boxed_reference_promotion_sites,
         parent.first_class_builtin_call_types,
         parent.generic_call_sites,
+        parent.doc_return_sites,
+        parent.doc_inline_sites,
         parent.loop_storage_types,
         parent.string_incdec_locals,
         parent.typed_scalar_store_sites,
+        parent.pointer_word_locals,
+        parent.by_ref_local_storage_types,
+        parent.dynamic_ref_local_types,
         parent.bind_kill_sites,
         parent.ref_detach_sites,
         parent.retype_sites,
@@ -1919,7 +2185,7 @@ fn lower_closure_function_with_signature(
         parent.array_layout_change_sites,
         parent.promotable_arrays,
         loop_storage_scope,
-        &parent.constants,
+        constants,
         parent.current_class.clone(),
         closure_body_return_type.clone(),
         signature.declared_return,
@@ -1933,89 +2199,134 @@ fn lower_closure_function_with_signature(
         None,
         parent.web,
     );
+    INHERITED_SPECULATION.with(|flag| flag.set(outer_speculation));
     parent.extend_closures(std::iter::once(function).chain(closures));
     signature
 }
 
+thread_local! {
+    /// Whether the body about to be lowered belongs to a parent that is in a speculative
+    /// discovery pass; read once when its lowering context is created.
+    static INHERITED_SPECULATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Reports functions whose lowering is slow: `ELEPHC_LOWER_TIMES=<ms>` prints every body that takes
+/// at least that long (closures count in their enclosing body), so a lowering blow-up names the
+/// PHP function that triggers it. Costs one environment lookup per body otherwise.
+struct LoweringTiming {
+    running: Option<(String, u128, std::time::Instant)>,
+    /// Footprint and live heap at the start of the body, when `ELEPHC_MEM_STATS` is on.
+    memory: Option<crate::mem_stats::BodyMark>,
+}
+
+impl LoweringTiming {
+    /// Starts timing `name` when the report is asked for.
+    fn start(name: &str) -> Self {
+        let running = std::env::var("ELEPHC_LOWER_TIMES").ok().map(|limit| {
+            (name.to_string(), limit.parse().unwrap_or(1000), std::time::Instant::now())
+        });
+        Self { running, memory: crate::mem_stats::body_start(name) }
+    }
+}
+
+impl Drop for LoweringTiming {
+    fn drop(&mut self) {
+        if let Some(mark) = self.memory.take() {
+            crate::mem_stats::body_end(mark);
+        }
+        if let Some((name, limit, started)) = self.running.take() {
+            let elapsed = started.elapsed().as_millis();
+            if elapsed >= limit {
+                eprintln!("[lower] {elapsed} ms {name}");
+            }
+        }
+    }
+}
+
 /// Lowers the supplied statements into `function` and appends a default terminator if needed.
 fn lower_body_into_function(
+    source_catalog: Option<std::sync::Arc<crate::ir::SourceCatalog>>,
+    runtime_bound_functions: std::sync::Arc<crate::fast_hash::FastSet<String>>,
     function: &mut Function,
     property_initializers: Option<&ClassInfo>,
     data: &mut crate::ir::DataPool,
     body: &[Stmt],
     env: TypeEnv,
     top_level_env: TypeEnv,
-    functions: &std::collections::HashMap<String, FunctionSig>,
-    extern_functions: &std::collections::HashMap<String, crate::types::ExternFunctionSig>,
-    extern_globals: &std::collections::HashMap<String, PhpType>,
-    callable_param_sigs: &std::collections::HashMap<(String, String), FunctionSig>,
+    functions: &crate::fast_hash::FastMap<String, FunctionSig>,
+    extern_functions: &crate::fast_hash::FastMap<String, crate::types::ExternFunctionSig>,
+    extern_globals: &crate::fast_hash::FastMap<String, PhpType>,
+    callable_param_sigs: &crate::fast_hash::FastMap<(String, String), FunctionSig>,
     return_alias_summaries: &crate::types::ReturnAliasSummaries,
-    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
-    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
-    enums: &std::collections::HashMap<String, crate::types::EnumInfo>,
-    interfaces: &std::collections::HashMap<String, crate::types::InterfaceInfo>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, FunctionSig>,
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
+    enums: &crate::fast_hash::FastMap<String, crate::types::EnumInfo>,
+    interfaces: &crate::fast_hash::FastMap<String, crate::types::InterfaceInfo>,
     declared_trait_names: &[String],
-    declared_trait_methods: &std::collections::HashMap<
+    declared_trait_methods: &crate::fast_hash::FastMap<
         String,
-        std::collections::HashMap<String, crate::ir::TraitMethodInfo>,
+        crate::fast_hash::FastMap<String, crate::ir::TraitMethodInfo>,
     >,
-    declared_trait_properties: &std::collections::HashMap<String, Vec<crate::parser::ast::ClassProperty>>,
-    packed_classes: &std::collections::HashMap<String, PackedClassInfo>,
-    extern_classes: &std::collections::HashMap<String, crate::types::ExternClassInfo>,
-    throw_access_sites: &std::collections::HashMap<
-        (String, Span),
-        crate::types::ThrowAccessInfo,
-    >,
-    builtin_call_types: &std::collections::HashMap<Span, PhpType>,
-    closure_generator_spans: &std::collections::HashSet<Span>,
-    scalar_guard_arg_sites: &std::collections::HashSet<Span>,
-    array_push_property_plans: &std::collections::HashMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
-    member_receiver_types: &std::collections::HashMap<(String, Span), Option<PhpType>>,
-    array_append_element_types: &std::collections::HashMap<(String, Span), Option<PhpType>>,
+    declared_trait_properties: &crate::fast_hash::FastMap<String, Vec<crate::parser::ast::ClassProperty>>,
+    packed_classes: &crate::fast_hash::FastMap<String, PackedClassInfo>,
+    extern_classes: &crate::fast_hash::FastMap<String, crate::types::ExternClassInfo>,
+    throw_access_sites: &crate::fast_hash::FastMap<(String, Span), crate::types::ThrowAccessInfo>,
+    builtin_call_types: &crate::fast_hash::FastMap<(String, Span), PhpType>,
+    closure_generator_spans: &crate::fast_hash::FastSet<Span>,
+    scalar_guard_arg_sites: &crate::fast_hash::FastSet<Span>,
+    array_push_property_plans: &crate::fast_hash::FastMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
+    member_receiver_types: &crate::fast_hash::FastMap<(String, Span), Option<PhpType>>,
+    flow_typed_property_accesses: &crate::fast_hash::FastMap<(String, Span), PhpType>,
+    array_append_element_types: &crate::fast_hash::FastMap<(String, Span), Option<PhpType>>,
     element_value_views: &crate::types::ElementValueViews,
     local_value_read_types: &crate::types::LocalValueReadTypes,
-
-    boxed_reference_promotion_sites: &std::collections::HashMap<
+    boxed_reference_promotion_sites: &crate::fast_hash::FastMap<
         (String, Span),
-        std::collections::HashSet<String>,
+        crate::fast_hash::FastSet<String>,
     >,
-    first_class_builtin_call_types: &std::collections::HashMap<Span, PhpType>,
-    generic_call_sites: &std::collections::HashMap<(String, Span), String>,
+    first_class_builtin_call_types: &crate::fast_hash::FastMap<Span, PhpType>,
+    generic_call_sites: &crate::fast_hash::FastMap<(String, Span), String>,
+    doc_return_sites: &crate::fast_hash::FastMap<(String, Span), crate::types::PhpType>,
+    doc_inline_sites: &crate::fast_hash::FastMap<(String, Span), crate::types::PhpType>,
     loop_storage_types: &crate::types::LoopStorageTypes,
-    string_incdec_locals: &std::collections::HashSet<(String, String)>,
-    typed_scalar_store_sites: &std::collections::HashMap<(String, Span), PhpType>,
-    bind_kill_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    ref_detach_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    retype_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    mixed_storage_store_sites: &std::collections::HashMap<
+    string_incdec_locals: &crate::fast_hash::FastSet<(String, String)>,
+    typed_scalar_store_sites: &crate::fast_hash::FastMap<(String, Span), PhpType>,
+    pointer_word_locals: &crate::fast_hash::FastSet<(String, String)>,
+    by_ref_local_storage_types: &crate::fast_hash::FastMap<(String, String), PhpType>,
+    dynamic_ref_local_types: &crate::fast_hash::FastMap<(String, String), PhpType>,
+    bind_kill_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    ref_detach_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    retype_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    mixed_storage_store_sites: &crate::fast_hash::FastMap<
         Span,
-        std::collections::HashSet<String>,
+        crate::fast_hash::FastSet<String>,
     >,
-    sparse_key_write_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
-    array_layout_change_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
+    sparse_key_write_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
+    array_layout_change_sites: &crate::fast_hash::FastMap<Span, crate::fast_hash::FastSet<String>>,
     promotable_arrays: &crate::types::PromotableArrays,
     loop_storage_scope: String,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
     current_class: Option<String>,
     return_php_type: PhpType,
     return_type_is_declared: bool,
     params: &[(String, PhpType)],
     recursive_closure_binding: Option<RecursiveClosureBinding>,
     in_main: bool,
-    all_global_var_names: std::collections::HashSet<String>,
-    global_write_names: std::collections::HashSet<String>,
+    all_global_var_names: crate::fast_hash::FastSet<String>,
+    global_write_names: crate::fast_hash::FastSet<String>,
     function_global_names: Option<
-        std::collections::HashMap<String, Option<std::collections::HashSet<String>>>,
+        crate::fast_hash::FastMap<String, Option<crate::fast_hash::FastSet<String>>>,
     >,
     source_path: Option<String>,
     eval_scope_reads: Option<(
         String,
-        std::collections::HashSet<String>,
-        std::collections::HashSet<String>,
+        crate::fast_hash::FastSet<String>,
+        crate::fast_hash::FastSet<String>,
         std::collections::BTreeSet<String>,
     )>,
     web: bool,
 ) -> Vec<Function> {
+    let _timing = LoweringTiming::start(&function.name);
     // The constructor calls this ordinary EIR function before allocating a coroutine.
     // Reuse full lowering so reference/collector validation and exception cleanup stay shared.
     let mut eager_validators = Vec::new();
@@ -2037,16 +2348,20 @@ fn lower_body_into_function(
             signature.by_ref_return = false;
         }
         eager_validators.extend(lower_body_into_function(
+            source_catalog.clone(), runtime_bound_functions.clone(),
             &mut validator, None, data, &[], env.clone(), top_level_env.clone(), functions,
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
             fiber_return_sigs, classes, enums, interfaces, declared_trait_names,
             declared_trait_methods, declared_trait_properties, packed_classes, extern_classes,
             throw_access_sites, builtin_call_types, closure_generator_spans, scalar_guard_arg_sites,
-            array_push_property_plans, member_receiver_types, array_append_element_types, element_value_views,
-            local_value_read_types,
+            array_push_property_plans, member_receiver_types, flow_typed_property_accesses,
+            array_append_element_types, element_value_views, local_value_read_types,
             boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
-            loop_storage_types, string_incdec_locals, typed_scalar_store_sites, bind_kill_sites,
-            ref_detach_sites,
+            doc_return_sites,
+            doc_inline_sites,
+            loop_storage_types, string_incdec_locals, typed_scalar_store_sites,
+            pointer_word_locals, by_ref_local_storage_types,
+            dynamic_ref_local_types, bind_kill_sites, ref_detach_sites,
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
@@ -2058,6 +2373,7 @@ fn lower_body_into_function(
     let owner_name = function.name.clone();
     let eager_parameters = function.flags.is_generator;
     let function_by_ref_return = function.flags.by_ref_return;
+    let function_is_generator = function.flags.is_generator;
     let by_ref_params = function
         .params
         .iter()
@@ -2108,6 +2424,22 @@ fn lower_body_into_function(
             }
             if by_ref && crate::ir_lower::expr::reference_parameter_needs_entry_guard(php_type) {
                 guards.push((display.clone(), position, name.clone(), php_type.clone()));
+            } else if let Some(scalar) = by_ref
+                .then(|| function.signature.as_ref())
+                .flatten()
+                .filter(|_| !variadic && *php_type == PhpType::Mixed)
+                .and_then(|signature| {
+                    // A plain scalar by-reference parameter the program widened to a boxed cell
+                    // (`int &$x` stored a string by another path) keeps its declaration: the
+                    // referenced value is checked, and converted in place, on entry.
+                    let at = signature.params.iter().position(|(candidate, _)| candidate == name)?;
+                    let expr = signature.param_type_exprs.get(at)?.as_ref()?;
+                    let declared = crate::ir_lower::context::type_expr_to_php_type(expr);
+                    crate::ir_lower::expr::enum_argument_guards::reference_scalar_needs_entry_guard(&declared)
+                        .then_some(declared)
+                })
+            {
+                guards.push((display.clone(), position, name.clone(), scalar));
             } else if !variadic && php_type.declares_callable() {
                 // A declared `callable` keeps the PHP value it received, so PHP's binding
                 // check (`must be of type callable, T given`) runs here, on entry. A by-reference
@@ -2155,16 +2487,21 @@ fn lower_body_into_function(
         scalar_guard_arg_sites,
         array_push_property_plans,
         member_receiver_types,
+        flow_typed_property_accesses,
         array_append_element_types,
         element_value_views,
         local_value_read_types,
-
         boxed_reference_promotion_sites,
         first_class_builtin_call_types,
         generic_call_sites,
+        doc_return_sites,
+        doc_inline_sites,
         loop_storage_types,
         string_incdec_locals,
         typed_scalar_store_sites,
+        pointer_word_locals,
+        by_ref_local_storage_types,
+        dynamic_ref_local_types,
         bind_kill_sites,
         ref_detach_sites,
         retype_sites,
@@ -2184,6 +2521,12 @@ fn lower_body_into_function(
         source_path,
         web,
     );
+    ctx.source_catalog = source_catalog;
+    // A body lowered while the enclosing region is only DISCOVERING conversions is thrown away
+    // with that pass, so it runs no fixed point of its own (see `lower_region_at_type_fixpoint`).
+    ctx.set_speculating(INHERITED_SPECULATION.with(|flag| flag.get()));
+    ctx.runtime_bound_functions = runtime_bound_functions;
+    ctx.body_contains_eval = crate::ir_lower::body_contains_eval_call(body);
     if let Some(function_global_names) = function_global_names {
         ctx.set_function_global_names(function_global_names);
     }
@@ -2196,6 +2539,15 @@ fn lower_body_into_function(
     ctx.eval_reference_snapshots = crate::ir_lower::body_contains_eval_call(body)
         || eval_scope_reads.is_some() || property_initializers.is_some();
     ctx.by_ref_return = function_by_ref_return;
+    ctx.runtime_global_bindings = crate::global_decls::collect_global_var_names(body);
+    if in_main {
+        let local_types = ctx.local_types.clone();
+        drop_unboxable_widened_global_names(&mut ctx.runtime_global_bindings, body, &local_types);
+    }
+    ctx.reference_bound_statics =
+        crate::ir_lower::static_refs::reference_bound_statics(body, ctx.functions);
+    ctx.reassigned_statics = crate::ir_lower::static_refs::reassigned_statics(body);
+    ctx.array_referenced_locals = crate::ir_lower::array_ref_scan::array_referenced_locals(body);
     ctx.return_type_is_declared = return_type_is_declared;
     if let Some((scope_param, read_names, write_names, flush_names)) = eval_scope_reads {
         ctx.enable_eval_scope_access(scope_param, read_names, write_names, flush_names);
@@ -2230,18 +2582,47 @@ fn lower_body_into_function(
     // cell payload. The resource-aware clone preserves shared resource identity.
     // By-reference parameters are excluded by definition: `array &$a` must alias, not copy.
     // `$this` is excluded because it is an object, never a container.
+    //
+    // NOT when the body can hand its scope to code the compiler does not see (`eval`, a runtime
+    // `include`/`require`). The shadow slot is named `{name}#cow`, and both the eval-scope bridge
+    // and the prologue find a parameter's slot BY NAME, so included code read the ORIGINAL slot:
+    // `$file .= '.php'; require $dir.$file;` showed the included file the pre-write `$file`, and in
+    // Symfony's generated `Container::load()` the stale slot fed `$class::do($this, $lazyLoad)` a
+    // dangling reference that crashed `--web` workers depending on memory layout.
+    let exposes_scope = crate::ir_lower::body_contains_eval_call(body);
+    // An `iterable` parameter is not owned by its callee (see `FunctionSig::param_is_callee_owned`), but
+    // `foreach ($items as &$v)` rebuilds an array argument in place: the loop would free or rewrite the
+    // caller's array. Such a parameter takes the same owning shadow as an array parameter, so the
+    // conversion splits at refcount two and the caller keeps its value (php passes arrays by value).
+    let by_ref_iterated = by_ref_foreach_sources(body);
     for (index, (name, php_type)) in params.iter().enumerate() {
+        if exposes_scope {
+            continue;
+        }
         if name == "this" {
             continue;
         }
-        if !FunctionSig::parameter_needs_owned_shadow(
-            php_type, by_ref_params.get(index).copied().unwrap_or(false),
-        ) {
+        // An outlined property-write helper only borrows its operands and never writes one: the
+        // shadow would clone the receiver's box on every call.
+        if ctx.owner_name().starts_with(crate::names::ERASED_WRITE_HELPER_PREFIX) {
+            continue;
+        }
+        let by_ref_param = by_ref_params.get(index).copied().unwrap_or(false);
+        let iterated_by_ref = php_type.codegen_repr() == PhpType::Iterable
+            && !by_ref_param
+            && by_ref_iterated.contains(name.as_str());
+        if !FunctionSig::parameter_needs_owned_shadow(php_type, by_ref_param) && !iterated_by_ref {
             continue;
         }
         ctx.privatize_container_param(name, php_type, None);
     }
     seed_recursive_closure_binding(&mut ctx, recursive_closure_binding);
+    // Before any statement: the `static` declaration's storage decision reads this, and it is
+    // the first statement of the bodies that have one.
+    ctx.record_non_integer_keyed_locals(body);
+    seed_vivified_array_locals(&mut ctx, body, params);
+    box_array_reference_sources(&mut ctx, body, params);
+    predeclare_extract_targets(&mut ctx, body);
     ctx.lower_with_final_string_storage(|ctx| {
         if !eager_parameters {
             super::object_boundaries::guard_parameters(ctx, &reference_entry_guards);
@@ -2253,7 +2634,7 @@ fn lower_body_into_function(
         }
         if let Some(class) = property_initializers {
             super::property_initializers::lower(ctx, class);
-        } else if !super::throwable_constructors::lower(ctx) && !super::core_methods::lower(ctx, body) {
+        } else if !super::throwable_constructors::lower(ctx, body) && !super::core_methods::lower(ctx, body) {
             if eager_parameters {
                 // Generators check their parameters eagerly elsewhere; these keep their
                 // place at the start of the body. A declared `callable` is checked once, at
@@ -2270,7 +2651,7 @@ fn lower_body_into_function(
             crate::ir_lower::numeric_storage::lower_body(ctx, body);
         }
     });
-    terminate_open_block(&mut ctx);
+    terminate_open_block(&mut ctx, function_is_generator);
     // Cleanup-only loads must follow the final frame representation after every
     // source-order store has had a chance to widen its local slot.
     ctx.builder.repair_owned_local_cleanup_load_types();
@@ -2282,6 +2663,11 @@ fn lower_body_into_function(
     // Likewise, erase provisional releases for concrete local loads unless a
     // later store widened their final frame slot to Mixed (issue #538).
     ctx.builder.prune_borrowed_local_load_release_ops();
+    // And retype the ones that SURVIVE but only ever named a slot's occupant: a
+    // later store can have widened the slot to Mixed after the release was
+    // lowered, and codegen would otherwise unbox+retain and hand the retain
+    // straight back, leaking the box that owns the value being overwritten.
+    ctx.builder.retype_stale_local_load_release_ops();
     // Provisional exception guards obey the same final-storage boundary. A
     // concrete slot remains the owner and must survive a throwing call.
     ctx.builder.prune_borrowed_local_load_guard_ops();
@@ -2291,7 +2677,136 @@ fn lower_body_into_function(
     ctx.finalize_value_ownership_metadata();
     let mut closures = ctx.into_closures();
     closures.extend(eager_validators);
+    // The body is finished: give back the doubling growth now, not at validation, or every body
+    // lowered so far carries it through the rest of lowering (1.2 GB of the Symfony Demo's peak).
+    function.shrink_to_fit();
+    for closure in &mut closures {
+        closure.shrink_to_fit();
+    }
     closures
+}
+
+/// The plain locals a `foreach (... as &$v)` in `body` iterates by reference, at any depth.
+fn by_ref_foreach_sources(body: &[Stmt]) -> crate::fast_hash::FastSet<&str> {
+    let mut sources = crate::fast_hash::FastSet::default();
+    crate::parser::ast::visit::walk_nodes(body, &mut |node| {
+        if let crate::parser::ast::visit::Node::Stmt(stmt) = node {
+            if let StmtKind::Foreach { array, value_by_ref: true, .. } = &stmt.kind {
+                if let ExprKind::Variable(name) = &array.kind {
+                    sources.insert(name.as_str());
+                }
+            }
+        }
+    });
+    sources
+}
+
+/// Stores an empty array into every local this scope CREATES with an array element write.
+///
+/// `$keys[] = $k` against a name nothing has assigned yet is how PHP makes the array, so the
+/// storage has to exist before the write runs. The store is emitted here, in the still-open entry
+/// block, rather than at the write: the write is usually inside a loop, and initializing it there
+/// would discard the previous iterations' elements.
+///
+/// A name backed by global storage is skipped — `global $rows;` and the `$GLOBALS` aliases already
+/// have a home, and re-seeding it would clear what another scope put there.
+fn seed_vivified_array_locals(
+    ctx: &mut LoweringContext<'_, '_>,
+    body: &[Stmt],
+    params: &[(String, PhpType)],
+) {
+    let names = crate::append_vivify::vivified_array_locals(
+        body,
+        params.iter().map(|(name, _)| name.as_str()),
+    );
+    if names.is_empty() {
+        return;
+    }
+    let span = body.first().map_or_else(|| Span::new(0, 0), |stmt| stmt.span);
+    for name in names {
+        if ctx.uses_global_storage_for_seeding(&name) {
+            continue;
+        }
+        let seed = Stmt::new(
+            StmtKind::Assign {
+                name,
+                value: Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
+            },
+            span,
+        );
+        crate::ir_lower::stmt::lower_stmt(ctx, &seed);
+    }
+}
+
+/// Gives every local the body stores into an array as a reference (`$a[$k] = &$v`, `[&$v]`)
+/// boxed storage from the entry on.
+///
+/// Such a local ends up as a Mixed reference cell, and when the promotion sits in a loop it is
+/// lowered once but runs every iteration: re-boxing a slot that is already a cell leaked one box
+/// per extra iteration. With the slot boxed from the start, the promotion is only the idempotent
+/// `PromoteLocalRefCell`. Parameters keep their calling convention, and names backed by global
+/// storage have their own home.
+fn box_array_reference_sources(
+    ctx: &mut LoweringContext<'_, '_>,
+    body: &[Stmt],
+    params: &[(String, PhpType)],
+) {
+    let mut names: Vec<String> = crate::ast_usage::array_reference_sources(body)
+        .into_iter()
+        .filter(|name| !params.iter().any(|(param, _)| param == name))
+        .filter(|name| !crate::superglobals::is_superglobal(name))
+        .collect();
+    names.sort();
+    for name in names {
+        if ctx.uses_global_storage_for_seeding(&name) || ctx.local_slots.contains_key(&name) {
+            continue;
+        }
+        ctx.declare_local(&name, PhpType::Mixed);
+    }
+}
+
+/// Declares every variable a body names before a closed-world `extract()` in it is lowered.
+///
+/// The native `extract()` assigns the frame's compiled locals, and a local gets its slot when
+/// lowering first reaches it: `$n = extract($a); return $x ?? '';` reached the call before `$x`
+/// had one, so the key was never imported. Declaring the names up front (as gradual, unassigned
+/// locals) gives the call every variable the body can read.
+fn predeclare_extract_targets(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
+    if !crate::closed_world::is_enabled() {
+        return;
+    }
+    let mut calls_extract = false;
+    let mut names: Vec<String> = Vec::new();
+    crate::parser::ast::visit::walk_nodes(body, &mut |node| {
+        let crate::parser::ast::visit::Node::Expr(expr) = node else {
+            return;
+        };
+        match &expr.kind {
+            ExprKind::FunctionCall { name, .. }
+                if php_symbol_key(name.as_str().trim_start_matches('\\')) == "extract" =>
+            {
+                calls_extract = true;
+            }
+            ExprKind::Variable(name) => names.push(name.clone()),
+            _ => {}
+        }
+    });
+    if !calls_extract {
+        return;
+    }
+    names.sort();
+    names.dedup();
+    for name in names {
+        if name == "this"
+            || crate::superglobals::is_superglobal(&name)
+            || crate::names::is_generated_local_name(&name)
+            || ctx.uses_global_storage_for_seeding(&name)
+            || ctx.local_slots.contains_key(&name)
+        {
+            continue;
+        }
+        ctx.declare_local(&name, PhpType::Mixed);
+    }
 }
 
 /// Seeds a self-recursive closure capture as a static callable local inside its body.
@@ -2325,7 +2840,17 @@ fn seed_recursive_closure_binding(
 
 /// Appends lowered closure functions to the module with stable closure-table ids.
 fn add_closures(module: &mut Module, closures: Vec<Function>) {
-    for closure in closures {
+    for mut closure in closures {
+        // A binding-error thunk is an ordinary named function called by name, labelled like the
+        // callee it stands in for.
+        if closure.name.starts_with(super::expr::BIND_ERROR_THUNK_PREFIX) {
+            closure.flags.is_closure = false;
+            closure.flags.is_synthetic = true;
+            closure.lexical_class = None;
+            closure.source_name = closure.display_name.clone();
+            module.add_function(closure);
+            continue;
+        }
         module.add_closure(closure);
     }
 }
@@ -2383,8 +2908,38 @@ fn generator_body_return_type(
     }
 }
 
+/// Throws php's `TypeError` for a declared return type the body fell off the end of.
+fn throw_none_returned(ctx: &mut LoweringContext<'_, '_>) {
+    let owner = ctx.owner_name();
+    let callee = if owner.starts_with("__eir_closure") || owner.is_empty() {
+        "{closure}".to_string()
+    } else {
+        owner.to_string()
+    };
+    let declared = crate::types::checker::php_declared_type_spelling(
+        &ctx.return_php_type,
+    );
+    let span = Span::dummy();
+    let error_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("TypeError"),
+            args: vec![Expr::new(
+                ExprKind::StringLiteral(format!(
+                    "{}(): Return value must be of type {}, none returned",
+                    callee, declared
+                )),
+                span,
+            )],
+        },
+        span,
+    );
+    let error = crate::ir_lower::expr::lower_expr(ctx, &error_expr);
+    ctx.builder
+        .terminate(Terminator::Throw { value: error.value });
+}
+
 /// Adds a default function terminator when the current block can still fall through.
-fn terminate_open_block(ctx: &mut LoweringContext<'_, '_>) {
+fn terminate_open_block(ctx: &mut LoweringContext<'_, '_>, is_generator: bool) {
     if ctx.builder.insertion_block_is_terminated() {
         return;
     }
@@ -2421,6 +2976,36 @@ fn terminate_open_block(ctx: &mut LoweringContext<'_, '_>) {
             &message,
             crate::span::Span::dummy(),
         );
+        return;
+    }
+    // A by-reference function with no declared type whose return inferred `Mixed` returns a cell
+    // ADDRESS (I64), not a boxed value: it takes the fail-closed by-reference path below.
+    let undeclared_by_ref = ctx.by_ref_return && !ctx.return_type_is_declared && !is_generator;
+    if matches!(ctx.return_php_type, PhpType::Mixed) && !undeclared_by_ref {
+        ctx.emit_eval_scope_finalizer(None);
+        // Only a DECLARED `: mixed` refuses to fall off the end. A function with no return type
+        // whose paths the checker merged into `mixed` returns null there, as php does: Laravel's
+        // `Container::getContextualConcrete()` ends in a `foreach` and threw this TypeError out
+        // of every `make()`.
+        if is_generator || !ctx.return_type_is_declared {
+            let value = emit_default_return_value(ctx);
+            ctx.builder
+                .terminate(Terminator::Return { value: Some(value) });
+            return;
+        }
+        throw_none_returned(ctx);
+        return;
+    }
+    // Every other DECLARED value type refuses to fall off the end the same way. The checker used
+    // to refuse the whole program instead, which php never does: `TagAwareAdapter::getItem():
+    // CacheItem` returns from inside a `foreach` and has nothing after it.
+    if ctx.return_type_is_declared
+        && !is_generator
+        && !ctx.by_ref_return
+        && ctx.return_type != IrType::Void
+    {
+        ctx.emit_eval_scope_finalizer(None);
+        throw_none_returned(ctx);
         return;
     }
     if ctx.return_type == IrType::Void {
@@ -2569,7 +3154,7 @@ fn function_params(signature: &FunctionSig) -> Vec<FunctionParam> {
 pub(crate) fn eir_signature_with_php_param_contracts(
     owner_name: &str,
     signature: &FunctionSig,
-    callable_param_sigs: &std::collections::HashMap<(String, String), FunctionSig>,
+    callable_param_sigs: &crate::fast_hash::FastMap<(String, String), FunctionSig>,
 ) -> FunctionSig {
     let mut eir_signature = eir_signature_with_object_reference_contracts(signature);
     let mut has_dynamic_untyped_param = false;
@@ -2594,14 +3179,17 @@ pub(crate) fn eir_signature_with_php_param_contracts(
             has_dynamic_untyped_param = true;
             continue;
         }
-        if declared && index == 1
+        if index == 1
             && owner_name.rsplit_once("::").is_some_and(|(_, method)|
                 php_symbol_key(method) == "__callstatic")
-            && matches!(php_type, PhpType::Array(element)
-                if matches!(element.as_ref(), PhpType::Never | PhpType::Void))
         {
-            // Eval-only static hooks still require materialized mixed array elements.
+            // Every route into `__callStatic()` passes the array it holds with ITS element layout:
+            // a typed site specialized the checker's element type, while a call through a `mixed`
+            // receiver (and eval-only static hooks) passes whatever array it has, unconverted.
+            // A body specialized to one layout read the other's words as values. The declared
+            // `array` contract is the one every caller can meet.
             *php_type = PhpType::Array(Box::new(PhpType::Mixed));
+            continue;
         }
         if !declared && !by_ref && !variadic {
             if preserve_untyped_eir_param_contract(
@@ -2685,7 +3273,7 @@ fn preserve_untyped_eir_param_contract(
     param_index: usize,
     param_name: &str,
     php_type: &PhpType,
-    callable_param_sigs: &std::collections::HashMap<(String, String), FunctionSig>,
+    callable_param_sigs: &crate::fast_hash::FastMap<(String, String), FunctionSig>,
 ) -> bool {
     magic_method_param_keeps_eir_contract(owner_name, param_index, php_type)
         || matches!(php_type.codegen_repr(), PhpType::Callable)
@@ -2708,6 +3296,14 @@ fn magic_method_param_keeps_eir_contract(
         }
         "__set" => {
             param_index == 0 && matches!(php_type.codegen_repr(), PhpType::Str)
+        }
+        // The unserialize runtime calls a user `__unserialize($data)` with the bare hash it
+        // parsed, whatever the declaration says: the checker types the first parameter as that
+        // hash (`build_method_sig`), and boxing an UNDECLARED one as `mixed` here made the body
+        // read the hash header as a Mixed cell -- `gettype($data)` answered "string" and every
+        // `$data['key']` was null. A declared `array $data` already kept its contract.
+        "__unserialize" => {
+            param_index == 0 && matches!(php_type.codegen_repr(), PhpType::AssocArray { .. })
         }
         "__call" | "__callstatic" => {
             // The $args array keeps its contract only once call sites have
@@ -2817,13 +3413,43 @@ fn closure_signature_from_ast(
     ctx: &LoweringContext<'_, '_>,
     source_is_generator: bool,
 ) -> FunctionSig {
-    let mut signature =
-        signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
-    let owner = ctx.current_class.as_deref();
-    let parent = owner.and_then(|owner| ctx.classes.get(owner))
-        .and_then(|class| class.parent.as_deref());
+    let current_class = ctx.current_class.as_deref();
+    let classes = ctx.classes;
+    let parent_class = current_class.and_then(|class_name| {
+        classes
+            .get(class_name)
+            .and_then(|class_info| class_info.parent.as_deref())
+    });
+    let resolved_params = current_class.map(|class_name| {
+        params
+            .iter()
+            .map(|(name, type_ann, default, by_ref)| {
+                (
+                    name.clone(),
+                    type_ann.as_ref().map(|type_ann| {
+                        type_ann.substitute_relative_class_types(class_name, parent_class)
+                    }),
+                    default.clone(),
+                    *by_ref,
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    let resolved_return_type = current_class.and_then(|class_name| {
+        return_type.map(|return_type| {
+            return_type.substitute_relative_class_types(class_name, parent_class)
+        })
+    });
+    let signature_params = resolved_params.as_deref().unwrap_or(params);
+    let signature_return_type = resolved_return_type.as_ref().or(return_type);
+    let mut signature = signature_from_ast_with_variadic(
+        signature_params,
+        signature_return_type,
+        variadic,
+        variadic_by_ref,
+    );
     for default in &mut signature.defaults {
-        *default = crate::types::checker::normalize_lexical_callable_default(default, owner, parent)
+        *default = crate::types::checker::normalize_lexical_callable_default(default, current_class, parent_class)
             .expect("closure defaults passed lexical validation before EIR lowering");
     }
     signature.is_generator = source_is_generator
@@ -2895,7 +3521,7 @@ fn direct_closure_return_expr_type(
         return storage;
     }
     if let ExprKind::FunctionCall { name, .. } = &expr.kind {
-        if let Some(ty) = ctx.builtin_call_types.get(&expr.span) {
+        if let Some(ty) = ctx.builtin_call_type_at(expr.span) {
             return ty.clone();
         }
         // A USER function is not in `builtin_call_types` -- that map only records builtin call
@@ -3013,6 +3639,106 @@ fn direct_closure_return_expr_type(
         if let Some((_, php_type)) = params.iter().find(|(param_name, _)| param_name == name) {
             return php_type.clone();
         }
+        // Neither a capture nor a parameter: a local the return expression assigns itself
+        // (`is_dir($d = path()) ? $d : ...`), which this signature cannot type. The syntactic
+        // default answers `int`, and the body then converted the string it returned to `0` --
+        // Laravel's bootstrap path became "0".
+        return PhpType::Mixed;
+    }
+    // `&`, `|` and `^` are byte-wise on TWO strings and integer operations otherwise, so a string
+    // or boxed operand pair decides the result type. The syntactic default answered `int`, and the
+    // body then converted the string it computed: `fn ($a, $b) => $a | $b` returned `int(0)` for
+    // `"abc" | "ab"`, where php answers `"abc"`.
+    if let ExprKind::BinaryOp { left, op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor, right } = &expr.kind {
+        let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);
+        let right_ty = direct_closure_return_expr_type(right, captures, params, ctx);
+        if left_ty == PhpType::Str && right_ty == PhpType::Str {
+            return PhpType::Str;
+        }
+        let may_be_string = |ty: &PhpType| match ty {
+            PhpType::Str | PhpType::Mixed => true,
+            PhpType::Union(members) => members.iter().any(|m| matches!(m, PhpType::Str | PhpType::Mixed)),
+            _ => false,
+        };
+        if may_be_string(&left_ty) && may_be_string(&right_ty) {
+            return PhpType::Mixed;
+        }
+    }
+    // `~` complements the bytes of a string and the bits of a number: a string operand keeps the
+    // string, a boxed one decides at run time.
+    if let ExprKind::BitNot(inner) = &expr.kind {
+        match direct_closure_return_expr_type(inner, captures, params, ctx) {
+            PhpType::Str => return PhpType::Str,
+            PhpType::Mixed => return PhpType::Mixed,
+            PhpType::Union(members) if members.iter().any(|m| matches!(m, PhpType::Str | PhpType::Mixed)) => {
+                return PhpType::Mixed;
+            }
+            _ => {}
+        }
+    }
+    // A conditional's arms are typed the way a whole return is, so a local assigned in the
+    // condition reaches the arm as the `Mixed` above rather than as the syntactic `int`.
+    let arms = match &expr.kind {
+        ExprKind::Ternary {
+            then_expr,
+            else_expr,
+            ..
+        } => Some((then_expr, else_expr)),
+        ExprKind::ShortTernary { value, default } => Some((value, default)),
+        _ => None,
+    };
+    if let Some((first, second)) = arms {
+        let first = direct_closure_return_expr_type(
+            first,
+            captures,
+            params,
+            ctx,
+        );
+        let second = direct_closure_return_expr_type(
+            second,
+            captures,
+            params,
+            ctx,
+        );
+        if first == second {
+            return first;
+        }
+        // A ternary whose arm is read at run time (an untyped parameter, an element, a property)
+        // can yield that arm's own type, so the syntactic join -- where a string arm absorbs the
+        // other -- would convert it: `fn ($v) => $v instanceof Closure ? 'closure' : $v` answered
+        // `string`, and the boolean `true` came back as the byte `"` (`array_map` over an options
+        // array, in Symfony's OptionsResolver). Arms that agree keep their type, an unknown arm
+        // makes the whole expression `Mixed`, and two known, different arms keep the syntactic
+        // coercion rule. The arms are typed once: typing them again per decision made a nest of
+        // ternaries cost 2^depth.
+        let unknown = |ty: &PhpType| matches!(ty, PhpType::Mixed | PhpType::Union(_));
+        if unknown(&first) || unknown(&second) {
+            return PhpType::Mixed;
+        }
+    }
+    // `$a ?? null` answers whatever `$a` holds, or null: with an arm read at run time (an untyped
+    // parameter, an element, a property) or a null default, the result is `Mixed`. The syntactic
+    // join typed `fn ($a) => $a['k'] ?? null` as `null`, and every call returned `int(0)`.
+    // An assignment's value is the value assigned. The syntactic default answered `int`, so
+    // `fn () => $this->value = $r` returned `int(1)` with an "Object of class Ref could not be
+    // converted to int" warning. A form whose result is read back from its target (a compound
+    // assignment) can widen, so it is read at run time.
+    if let ExprKind::Assignment { value, result_target, .. } = &expr.kind {
+        if result_target.is_some() {
+            return PhpType::Mixed;
+        }
+        return direct_closure_return_expr_type(value, captures, params, ctx);
+    }
+    if let ExprKind::NullCoalesce { value, default } = &expr.kind {
+        let value_ty = direct_closure_return_expr_type(value, captures, params, ctx);
+        let default_ty = direct_closure_return_expr_type(default, captures, params, ctx);
+        if value_ty == default_ty && !matches!(value_ty, PhpType::Void) {
+            return value_ty;
+        }
+        let unknown = |ty: &PhpType| matches!(ty, PhpType::Mixed | PhpType::Union(_) | PhpType::Void);
+        if unknown(&value_ty) || unknown(&default_ty) {
+            return PhpType::Mixed;
+        }
     }
     if let ExprKind::BinaryOp { left, op, right } = &expr.kind {
         let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);
@@ -3065,6 +3791,42 @@ fn direct_closure_return_expr_type(
                 _ => {}
             }
         }
+        // A property this signature cannot type is read at run time and can hold anything.
+        // The syntactic default answers `int`, and the body then converted the value on its way
+        // out: `fn ($t) => $t->name` over an untyped `$t` returned `0` for every string name.
+        return PhpType::Mixed;
+    }
+    if matches!(
+        expr.kind,
+        ExprKind::NullsafePropertyAccess { .. }
+            | ExprKind::DynamicPropertyAccess { .. }
+            | ExprKind::NullsafeDynamicPropertyAccess { .. }
+    ) {
+        return PhpType::Mixed;
+    }
+    // An element read is typed by its container when the signature knows it, and read at run
+    // time otherwise. The syntactic default answers `int` here too: `fn ($r) => $r["n"]` over an
+    // untyped `$r` cast every string element to `0`.
+    if let ExprKind::ArrayAccess { array, .. } = &expr.kind {
+        if let ExprKind::Variable(name) = &array.kind {
+            let receiver_ty = captures
+                .iter()
+                .find(|(capture_name, _, _)| capture_name == name)
+                .map(|(_, ty, _)| ty)
+                .or_else(|| {
+                    params
+                        .iter()
+                        .find(|(param_name, _)| param_name == name)
+                        .map(|(_, ty)| ty)
+                });
+            match receiver_ty.map(PhpType::codegen_repr) {
+                Some(PhpType::Array(elem)) => return elem.codegen_repr(),
+                Some(PhpType::AssocArray { value, .. }) => return value.codegen_repr(),
+                Some(PhpType::Str) => return PhpType::Str,
+                _ => {}
+            }
+        }
+        return PhpType::Mixed;
     }
     crate::types::checker::infer_expr_type_syntactic(expr)
 }
@@ -3350,7 +4112,7 @@ fn signature_from_ast_with_variadic(
     variadic: Option<&str>,
     variadic_by_ref: bool,
 ) -> FunctionSig {
-    let mut signature = FunctionSig {
+    let mut signature = FunctionSig { decl_line: 0,
         params: params
             .iter()
             .map(|(name, ty, _, _)| {

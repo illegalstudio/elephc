@@ -26,7 +26,7 @@
 //! - A skipped requirement still checks the inherited signature against it
 //!   (`validate_inherited_implementation`), with the rules enums apply to trait requirements.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -76,10 +76,10 @@ pub(crate) fn collect_trait_method_requirements(
     program: &Program,
     classes: &[FlattenedClass],
 ) -> HashMap<String, TraitMethodRequirements> {
-    let mut traits = HashMap::new();
+    let mut traits = HashMap::default();
     collect_trait_shapes(program, &mut traits);
-    let mut walk = RequirementWalk { traits: &traits, done: HashMap::new(), visiting: HashSet::new() };
-    let mut requirements = HashMap::new();
+    let mut walk = RequirementWalk { traits: &traits, done: HashMap::default(), visiting: HashSet::default() };
+    let mut requirements = HashMap::default();
     collect_class_requirements(program, classes, &mut walk, &mut requirements);
     requirements
 }

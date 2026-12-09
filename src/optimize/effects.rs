@@ -17,6 +17,7 @@ mod calls;
 
 use aliases::apply_stmt_callable_aliases;
 pub(super) use calls::{
+    builtin_string_param_may_reject,
     callable_alias_effect,
     expr_call_effect,
     function_call_effect,
@@ -174,6 +175,24 @@ pub(super) fn stmt_effect(stmt: &Stmt) -> Effect {
                 .with_side_effects()
                 .with_may_throw()
         }
+        StmtKind::StaticPropertyElementRefAssign { index, source, .. } => {
+            expr_effect(index)
+                .combine(expr_effect(source))
+                .with_side_effects()
+                .with_may_throw()
+        }
+        StmtKind::DynamicStaticPropertyWrite {
+            property,
+            index,
+            value,
+            ..
+        } => {
+            let mut effect = expr_effect(property).combine(expr_effect(value));
+            if let Some(index) = index {
+                effect = effect.combine(expr_effect(index));
+            }
+            effect.with_side_effects().with_may_throw()
+        }
         StmtKind::NestedArrayAssign { target, value } => {
             expr_effect(target)
                 .combine(expr_effect(value))
@@ -183,6 +202,12 @@ pub(super) fn stmt_effect(stmt: &Stmt) -> Effect {
         StmtKind::PropertyAssign { object, value, .. } => {
             expr_effect(object)
                 .combine(expr_effect(value))
+                .with_side_effects()
+                .with_may_throw()
+        }
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            expr_effect(object)
+                .combine(expr_effect(source))
                 .with_side_effects()
                 .with_may_throw()
         }
@@ -298,6 +323,7 @@ pub(super) fn stmt_effect(stmt: &Stmt) -> Effect {
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
         | StmtKind::ExternGlobalDecl { .. } => Effect::PURE,
+        StmtKind::ClassLikeActivate { .. } => Effect::PURE.with_side_effects().with_may_throw().with_writes_globals(),
         StmtKind::FunctionVariantGroup { .. } => Effect::PURE,
         StmtKind::FunctionVariantMark { .. } => Effect::PURE.with_side_effects(),
         StmtKind::Include { .. } => Effect::PURE.with_side_effects().with_may_throw(),
@@ -366,6 +392,17 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         ExprKind::IncludeValue { .. } => unreachable!(
             "ExprKind::IncludeValue must be expanded by the resolver"
         ),
+        // A read may throw `Undefined constant` unless the catalog defines the name here: a name
+        // restricted to other platforms (`PHP_WINDOWS_VERSION_*`) or one nothing defines throws,
+        // so a `try` around it keeps its catch and a bare `FOO;` statement stays. A user constant
+        // with a literal value was folded away before this pass, so little else is left here.
+        ExprKind::ConstRef(name)
+            if crate::types::predefined_constants::target_restricted_type(name.as_str())
+                .is_some()
+                || !crate::types::predefined_constants::is_registered_constant(name.as_str()) =>
+        {
+            Effect::PURE.with_may_throw()
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -471,7 +508,15 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
             .combine(callable_value_binding_effect(&Expr::var(var), args)),
         ExprKind::ExprCall { callee, args } => expr_effect(callee)
             .combine(combine_effects(args.iter().map(expr_effect)))
-            .combine(expr_call_effect(callee))
+            .combine(match &callee.kind {
+                // `(strlen(...))("abc")`: the call's own arguments are known, and a builtin's
+                // effects depend on them (`strlen` of a string is pure, of an unknown type can
+                // coerce and throw), so resolve it like a direct call instead of with no arguments.
+                ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+                    function_call_effect(name.as_str(), args)
+                }
+                _ => expr_call_effect(callee),
+            })
             .combine(scalar_guard_effect(args))
             .combine(callable_value_binding_effect(callee, args)),
         ExprKind::NullsafeDynamicMethodCall {
@@ -530,6 +575,7 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 .iter()
                 .map(|(key, value)| expr_effect(key).combine(expr_effect(value))),
         ),
+        ExprKind::ArrayReference(value) => expr_effect(value).with_side_effects(),
         ExprKind::ArrayLiteralMixed(entries) => {
             let effect = combine_effects(
                 entries
@@ -600,6 +646,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                     .with_writes_globals(),
             }),
         ExprKind::StaticPropertyAccess { .. } => Effect::PURE.with_may_throw(),
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+            expr_effect(property).with_may_throw()
+        }
         ExprKind::FirstClassCallable(target) => callable_target_effect(target),
         ExprKind::BufferNew { len, .. } => expr_effect(len).with_side_effects(),
         ExprKind::ScopedConstantAccess { name, .. }
@@ -609,6 +658,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
             Effect::PURE.with_side_effects().with_may_throw().with_writes_globals()
         }
         ExprKind::ClassConstant { .. } | ExprKind::ScopedConstantAccess { .. } => Effect::PURE,
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+            expr_effect(receiver).with_may_throw()
+        }
         // `$value::class` throws a TypeError for a non-object: `Cannot use "::class" on null`
         // for a nullable or `mixed` receiver, and an implicit string or array callable held in
         // a `callable` slot.
@@ -719,7 +771,7 @@ fn output_effect(effect: Effect) -> Effect {
 pub(super) fn deprecation_reading_class_constants(program: &[Stmt]) -> HashSet<String> {
     let mut constants: Vec<(String, Expr)> = Vec::new();
     collect_class_constants(program, &mut constants);
-    let mut reading: HashSet<String> = HashSet::new();
+    let mut reading: HashSet<String> = HashSet::default();
     loop {
         let before = reading.len();
         for (name, value) in &constants {

@@ -13,7 +13,9 @@
 //! - PCNTL operations are refused because a hosted library must not mutate or
 //!   replace the embedding process or its signal dispositions.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{VecDeque};
+use crate::fast_hash::FastMap as HashMap;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::codegen::callable_reachability::CallableReachabilityAnalysis;
 use crate::errors::CompileError;
@@ -91,7 +93,7 @@ fn validate_call_graph(
     for export in exports.values() {
         let root = php_symbol_key(&export.name);
         let mut queue = VecDeque::from([(root.clone(), vec![export.name.clone()])]);
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some((function_key, path)) = queue.pop_front() {
             if !visited.insert(function_key.clone()) {
                 continue;
@@ -199,7 +201,7 @@ fn validate_call_graph(
                 }
 
                 if instruction.op == Op::MethodCall
-                    && enqueue_fixed_array_access_method(
+                    && enqueue_fixed_implicit_hook_method(
                         module,
                         function,
                         instruction,
@@ -213,6 +215,9 @@ fn validate_call_graph(
 
                 if phpext && enqueue_exported_class_method(module, function, instruction,
                     &functions, &mut queue, &path) { continue; }
+                if is_throwable_payload_read(module, function, instruction) {
+                    continue;
+                }
                 let private_allocation = phpext && instruction.op == Op::DynamicObjectNewWithoutConstructorMixed
                     && crate::phpext::class_helpers::is_allocation_helper(function);
                 if opaque_dynamic_dispatch(instruction.op) && !private_allocation {
@@ -571,10 +576,12 @@ fn runtime_call_is_proven_safe(
             .first()
             .and_then(|value| const_str(module, function, *value))
             .is_some_and(|mode| matches!(mode, "a" | "s" | "n" | "r" | "v" | "m")),
-        RuntimeFnId::Printf
-        | RuntimeFnId::Sprintf
-        | RuntimeFnId::Vprintf
-        | RuntimeFnId::Vsprintf => instruction
+        RuntimeFnId::Sprintf | RuntimeFnId::Printf => instruction
+            .operands
+            .first()
+            .and_then(|value| const_str(module, function, *value))
+            .is_some_and(|format| format_conversions_are_typed_safe(function, format, &instruction.operands[1..])),
+        RuntimeFnId::Vprintf | RuntimeFnId::Vsprintf => instruction
             .operands
             .first()
             .and_then(|value| const_str(module, function, *value))
@@ -630,6 +637,37 @@ fn defining_instruction(
     function.instruction(inst)
 }
 
+/// Returns true when every conversion of a constant printf-style format is a plain `%d` fed by a
+/// statically `int` operand or a plain `%s` fed by a statically `string` operand, and the operand
+/// count matches the conversion count exactly, so no argument-count or type error can be raised.
+/// This is the shape the builtin Throwable constructor and `__clone` bodies build their messages with.
+fn format_conversions_are_typed_safe(function: &Function, format: &str, operands: &[ValueId]) -> bool {
+    let mut bytes = format.bytes();
+    let mut next = 0usize;
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            continue;
+        }
+        let expected = match bytes.next() {
+            Some(b'%') => continue,
+            Some(b'd') => PhpType::Int,
+            Some(b's') => PhpType::Str,
+            _ => return false,
+        };
+        let Some(operand) = operands.get(next) else {
+            return false;
+        };
+        if !function
+            .value(*operand)
+            .is_some_and(|value| value.php_type.codegen_repr() == expected)
+        {
+            return false;
+        }
+        next += 1;
+    }
+    next == operands.len()
+}
+
 /// Returns true only when a printf-style format contains literals or escaped percent signs.
 fn format_has_no_conversions(format: &str) -> bool {
     let mut bytes = format.bytes();
@@ -658,9 +696,11 @@ fn enqueue_user_body<'a>(
     true
 }
 
-/// Resolves the synthetic ArrayAccess existence/removal calls that lowering emits as
-/// `MethodCall`, while leaving every other virtual method call on the opaque-reject path.
-fn enqueue_fixed_array_access_method<'a>(
+/// Resolves the synthetic implicit-hook calls that lowering emits as `MethodCall` — the
+/// ArrayAccess existence/removal calls and the `getIterator()` a typed `foreach` over an
+/// `IteratorAggregate` makes (`ir_lower::stmt::typed_foreach`) — while leaving every other
+/// virtual method call on the opaque-reject path.
+fn enqueue_fixed_implicit_hook_method<'a>(
     module: &'a Module,
     function: &Function,
     instruction: &crate::ir::Instruction,
@@ -671,7 +711,10 @@ fn enqueue_fixed_array_access_method<'a>(
     let Some(method) = immediate_string(module, instruction.immediate.as_ref()) else {
         return false;
     };
-    if !matches!(php_symbol_key(method).as_str(), "offsetexists" | "offsetunset") {
+    if !matches!(
+        php_symbol_key(method).as_str(),
+        "offsetexists" | "offsetunset" | "getiterator"
+    ) {
         return false;
     }
     let Some(receiver) = instruction.operands.first().copied() else {
@@ -687,6 +730,34 @@ fn enqueue_fixed_array_access_method<'a>(
         return false;
     };
     enqueue_user_body(functions, queue, path, &body.name)
+}
+
+/// Returns whether a method call reads the compact Throwable payload instead of dispatching.
+///
+/// `getMessage()`, `getFile()`, `getLine()`, `getTrace()`, `getPrevious()` and `getCode()` are
+/// final in php and lowered to a read of the Throwable's own fields
+/// (`codegen::lower_inst::is_throwable_standard_method_call_in`), so no method body is reached
+/// and nothing can terminate the process. `Exception::__toString()`, which every thrown exception
+/// makes reachable, renders itself through exactly these calls.
+fn is_throwable_payload_read(
+    module: &Module,
+    function: &Function,
+    instruction: &crate::ir::Instruction,
+) -> bool {
+    if !matches!(instruction.op, Op::MethodCall | Op::NullsafeMethodCall) {
+        return false;
+    }
+    let Some(method) = immediate_string(module, instruction.immediate.as_ref()) else {
+        return false;
+    };
+    let Some(receiver) = instruction.operands.first().copied() else {
+        return false;
+    };
+    let class_name = match function.value(receiver).map(|value| value.php_type.codegen_repr()) {
+        Some(PhpType::Object(class_name)) => class_name,
+        _ => return false,
+    };
+    crate::codegen::lower_inst::is_throwable_standard_method_call_in(module, &class_name, method)
 }
 
 /// Resolves a fixed-class allocation to one emitted lifecycle method implementation body.

@@ -10,7 +10,7 @@
 //! - A counter whose checked seed (`$j = $i + 1`) was proven integer replays with that seed
 //!   recorded as `int` (`LoweringContext::int_seed_bindings`), like an ordinary `$j = 0` seed.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{BlockId, Function, Immediate, InstId, IrType, LocalKind, LocalSlotId,
     MixedNumericOp, Op, RuntimeCallTarget, RuntimeFnId, ValueDef, ValueId};
@@ -27,17 +27,19 @@ fn loop_carried(ctx: &LoweringContext<'_, '_>) -> HashMap<String, HashSet<usize>
     // with handlers, including a loop whose body always reaches its backedge via catch.
     let exceptional = function.instructions.iter().any(|inst| matches!(inst.op,
         Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter));
-    let cyclic_blocks: HashSet<_> = if exceptional {
+    // Only a checked operation can carry a float around a backedge, and most bodies have none.
+    if !function.instructions.iter().any(|inst| is_numeric_carrier(inst.op)) {
+        return HashMap::default();
+    }
+    let cyclic_blocks = if exceptional {
         function.blocks.iter().map(|block| block.id).collect()
     } else {
-        let edges: Vec<Vec<usize>> = function.blocks.iter().map(|block| {
-            block.terminator.as_ref().map(crate::ir_passes::successors)
-                .unwrap_or_default().into_iter().map(|id| id.as_raw() as usize).collect()
-        }).collect();
-        cycles::cyclic_blocks(&edges).into_iter()
-            .map(|index| BlockId::from_raw(index as u32)).collect()
+        cycles::cyclic_blocks(&block_successors(function))
+            .into_iter()
+            .map(|index| function.blocks[index].id)
+            .collect::<HashSet<_>>()
     };
-    let mut local_writers: HashMap<LocalSlotId, Vec<ValueId>> = HashMap::new();
+    let mut local_writers: HashMap<LocalSlotId, Vec<ValueId>> = HashMap::default();
     for inst in &function.instructions {
         if inst.op == Op::StoreLocal {
             if let (Some(Immediate::LocalSlot(slot)), Some(&source)) = (&inst.immediate, inst.operands.first()) {
@@ -45,7 +47,7 @@ fn loop_carried(ctx: &LoweringContext<'_, '_>) -> HashMap<String, HashSet<usize>
             }
         }
     }
-    let mut writers = HashSet::new();
+    let mut writers = HashSet::default();
     for block in &function.blocks {
         if !cyclic_blocks.contains(&block.id) { continue; }
         for &id in &block.instructions {
@@ -57,8 +59,8 @@ fn loop_carried(ctx: &LoweringContext<'_, '_>) -> HashMap<String, HashSet<usize>
             }
         }
     }
-    if writers.is_empty() { return HashMap::new(); }
-    let mut narrow = HashSet::new();
+    if writers.is_empty() { return HashMap::default(); }
+    let mut narrow = HashSet::default();
     for block in &function.blocks {
         let loads: Vec<_> = block.instructions.iter().filter_map(|id| {
             let inst = &function.instructions[id.as_raw() as usize];
@@ -73,7 +75,7 @@ fn loop_carried(ctx: &LoweringContext<'_, '_>) -> HashMap<String, HashSet<usize>
         }
         narrow.extend(loads);
     }
-    let mut bindings: HashMap<String, HashSet<usize>> = HashMap::new();
+    let mut bindings: HashMap<String, HashSet<usize>> = HashMap::default();
     for local in &function.locals {
         if !narrow.contains(&local.id) || local.kind != LocalKind::PhpLocal
             || local.php_type.codegen_repr() != PhpType::Mixed
@@ -89,7 +91,7 @@ fn loop_carried(ctx: &LoweringContext<'_, '_>) -> HashMap<String, HashSet<usize>
 /// Follows assignment ownership wrappers to arithmetic that can promote to a PHP float.
 fn numeric_writer(function: &Function, writers: &HashMap<LocalSlotId, Vec<ValueId>>, value: ValueId) -> bool {
     let mut pending = vec![value];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(value) = pending.pop() {
         if !seen.insert(value) { continue; }
         let Some(ValueDef::Instruction { inst, .. }) = function.value(value).map(|value| value.def) else {
@@ -97,8 +99,7 @@ fn numeric_writer(function: &Function, writers: &HashMap<LocalSlotId, Vec<ValueI
         };
         let inst = &function.instructions[inst.as_raw() as usize];
         match inst.op {
-            Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedPow
-                | Op::MixedNumericBinop | Op::MixedMinMax | Op::StrIncDec => return true,
+            op if is_numeric_carrier(op) => return true,
             Op::Acquire | Op::MixedClone | Op::Move | Op::Borrow | Op::EnsureOwned => {
                 pending.extend(inst.operands.first().copied());
             }
@@ -110,6 +111,26 @@ fn numeric_writer(function: &Function, writers: &HashMap<LocalSlotId, Vec<ValueI
         }
     }
     false
+}
+
+/// Whether an operation can leave a promoted float in its result.
+fn is_numeric_carrier(op: Op) -> bool {
+    matches!(op, Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::ICheckedPow
+        | Op::MixedNumericBinop | Op::MixedMinMax | Op::StrIncDec)
+}
+
+/// Reads explicit edges only; exceptional edges cannot invalidate a conservative storage widening.
+fn block_successors(function: &Function) -> Vec<Vec<usize>> {
+    let position: HashMap<BlockId, usize> =
+        function.blocks.iter().enumerate().map(|(index, block)| (block.id, index)).collect();
+    function.blocks.iter()
+        .map(|block| {
+            block.terminator.as_ref().map(crate::ir_passes::successors).unwrap_or_default()
+                .into_iter()
+                .filter_map(|target| position.get(&target).copied())
+                .collect()
+        })
+        .collect()
 }
 
 /// Replays numeric loop reads and admitted closure calls against their final Mixed storage.
@@ -124,8 +145,27 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
-    let checkpoint = ctx.snapshot();
+    let base = ctx.snapshot();
+    super::local_definedness::begin_body(ctx, body);
+    let mut checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
+    // A read that found a local possibly unassigned needs that local's every write to set its
+    // definedness flag, the writes lowered before the read included: lower the body again with
+    // the flag installed. Bodies whose reads all see a stored slot never get here.
+    super::local_definedness::stats::body();
+    let tracked_before = super::local_definedness::tracked_count(ctx);
+    let first_pass_instructions = ctx.builder.function().instructions.len();
+    if super::local_definedness::take_replay_request(ctx) {
+        super::local_definedness::stats::replay(
+            super::local_definedness::tracked_count(ctx) - tracked_before,
+            first_pass_instructions,
+        );
+        ctx.restore(base);
+        super::local_definedness::begin_body(ctx, body);
+        checkpoint = ctx.snapshot();
+        lower_stmts(ctx, body);
+        let _ = super::local_definedness::take_replay_request(ctx);
+    }
     let scalar_force = loop_carried(ctx);
     let sites = ctx.numeric_closure_sites.clone();
     let tracked = ctx.numeric_tracked_locals.clone();
@@ -156,7 +196,7 @@ pub(crate) fn lower_body(
         return;
     }
     let mut final_force = if suppress { scalar_force } else { force };
-    let mut int_seeds: HashMap<String, HashSet<usize>> = HashMap::new();
+    let mut int_seeds: HashMap<String, HashSet<usize>> = HashMap::default();
     ctx.restore(checkpoint.clone());
     replay(ctx, body, &sites, suppress, &final_force, &int_seeds);
     // Every trial sees all not-yet-proven recurrences widened. A promoted float bound

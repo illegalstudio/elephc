@@ -43,10 +43,10 @@
 //! - Objects (tag 6) render their full body — see `super::var_dump_object` for
 //!   the per-class descriptor, the initialized-property count, and the
 //!   `*RECURSION*` guard, plus why PHP's `#id` handle is deliberately absent.
-//! - REMAINING GAP: resources (tag 9) nested inside a container render as
-//!   `NULL` rather than PHP's `resource(N) of type (...)`.
+//! - Resources (tag 9) nested inside a container render through
+//!   `__rt_var_dump_emit_resource_line` as `resource(N) of type (...)`.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch, ref_markers};
 use crate::codegen_support::abi;
 
 /// `__rt_var_dump_array_int`: emit one `[N]=>\n  int(VAL)\n` block per
@@ -757,6 +757,70 @@ pub fn emit_var_dump_emit_null_line(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 }
 
+/// `__rt_var_dump_emit_resource_line`: emit `<indent>resource(ID) of type (NAME)\n` for a
+/// resource element of a container. Input: AArch64 x0 = payload, x3 = subtype / x86_64
+/// rax = payload, rcx = subtype (the registers `__rt_resource_type_name` reads).
+pub fn emit_var_dump_emit_resource_line(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: var_dump_emit_resource_line ---");
+    emitter.label_global("__rt_var_dump_emit_resource_line");
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("push rbp");                                        // save caller frame pointer
+        emitter.instruction("mov rbp, rsp");                                    // establish runtime frame pointer
+        emitter.instruction("sub rsp, 16");                                     // spill slots for the payload and subtype
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // keep the resource payload across the formatting calls
+        emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                   // keep the resource subtype across the formatting calls
+        emitter.instruction("call __rt_vd_pad");                                // write `_vd_indent` spaces before the value
+        abi::emit_symbol_address(emitter, "rsi", "_vd_resource_prefix");        // load runtime data address
+        emitter.instruction("mov edx, 9");                                      // len("resource(") = 9
+        emitter.instruction("call __rt_vd_write");                              // write rsi/rdx through the ob/web-aware stdout sink
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // reload the payload for the id registry
+        emitter.instruction("call __rt_resource_id_of");                        // the PHP-visible resource id
+        emitter.instruction("call __rt_itoa");                                  // format the id
+        emitter.instruction("mov rsi, rax");                                    // string pointer for the sink
+        emitter.instruction("call __rt_vd_write");                              // write the id
+        abi::emit_symbol_address(emitter, "rsi", "_vd_resource_mid");           // load runtime data address
+        emitter.instruction("mov edx, 11");                                     // len(") of type (") = 11
+        emitter.instruction("call __rt_vd_write");                              // write the separator
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // reload the payload for the type name
+        emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                   // reload the subtype for the type name
+        emitter.instruction("call __rt_resource_type_name");                    // stream, stream-context, stream filter or Unknown
+        emitter.instruction("mov rsi, rax");                                    // string pointer for the sink
+        emitter.instruction("call __rt_vd_write");                              // write the type name
+        abi::emit_symbol_address(emitter, "rsi", "_vd_close_paren");            // load runtime data address
+        emitter.instruction("mov edx, 2");                                      // len(")\n") = 2
+        emitter.instruction("call __rt_vd_write");                              // close the line
+        emitter.instruction("add rsp, 16");                                     // release runtime stack frame
+        emitter.instruction("pop rbp");                                         // restore caller frame pointer
+        emitter.instruction("ret");                                             // return to caller
+        return;
+    }
+    emitter.instruction("sub sp, sp, #32");                                     // allocate runtime stack frame
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish runtime frame pointer
+    emitter.instruction("stp x0, x3, [sp, #0]");                                // keep the payload and subtype across the formatting calls
+    emitter.instruction("bl __rt_vd_pad");                                      // write `_vd_indent` spaces before the value
+    abi::emit_symbol_address(emitter, "x1", "_vd_resource_prefix");
+    emitter.instruction("mov x2, #9");                                          // len("resource(") = 9
+    emitter.instruction("bl __rt_vd_write");                                    // write x1/x2 through the ob/web-aware stdout sink
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the payload for the id registry
+    emitter.instruction("bl __rt_resource_id_of");                              // the PHP-visible resource id
+    emitter.instruction("bl __rt_itoa");                                        // format the id
+    emitter.instruction("bl __rt_vd_write");                                    // write the id
+    abi::emit_symbol_address(emitter, "x1", "_vd_resource_mid");
+    emitter.instruction("mov x2, #11");                                         // len(") of type (") = 11
+    emitter.instruction("bl __rt_vd_write");                                    // write the separator
+    emitter.instruction("ldp x0, x3, [sp, #0]");                                // reload the payload and subtype for the type name
+    emitter.instruction("bl __rt_resource_type_name");                          // stream, stream-context, stream filter or Unknown
+    emitter.instruction("bl __rt_vd_write");                                    // write the type name
+    abi::emit_symbol_address(emitter, "x1", "_vd_close_paren");
+    emitter.instruction("mov x2, #2");                                          // len(")\n") = 2
+    emitter.instruction("bl __rt_vd_write");                                    // close the line
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release runtime stack frame
+    emitter.instruction("ret");                                                 // return to caller
+}
+
 /// Emits a callable descriptor as an empty PHP `Closure` object with its shared object handle.
 ///
 /// Input: AArch64 x0 / x86_64 rdi = callable descriptor pointer.
@@ -890,6 +954,14 @@ pub fn emit_var_dump_pad(emitter: &mut Emitter) {
     emitter.instruction("b __rt_vd_pad_loop");                                  // continue padding
 
     emitter.label("__rt_vd_pad_done");
+    abi::emit_symbol_address(emitter, "x1", "_vd_ref_pending");                 // is the value on this line a shared reference?
+    emitter.instruction("ldr x0, [x1]");                                        // load the pending flag
+    emitter.instruction("cbz x0, __rt_vd_pad_return");                          // an ordinary value prints no marker
+    emitter.instruction("str xzr, [x1]");                                       // the marker belongs to this line only
+    abi::emit_symbol_address(emitter, "x1", "_vd_ampersand");                   // php prints `&` before a shared reference's type
+    emitter.instruction("mov x2, #1");                                          // len("&") = 1
+    emitter.instruction("bl __rt_vd_write");                                    // write it after the indent
+    emitter.label("__rt_vd_pad_return");
     // -- print a pending reference marker on the value line this pad opens --
     abi::emit_symbol_address(emitter, "x0", "_vd_ref_prefix");                  // resolve the pending reference-marker flag
     emitter.instruction("ldr x1, [x0]");                                        // load the requested marker state
@@ -902,6 +974,40 @@ pub fn emit_var_dump_pad(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the pad frame
     emitter.instruction("ret");                                                 // return to caller
+}
+
+/// Sets `_vd_ref_pending` when the `(tag, cell, source)` triple in x0/x1/x2 is a reference element
+/// whose cell has more than one holder, which is when php's var_dump prints `&`.
+///
+/// The count read is the cell's: bound locals and the markers that own it. A marker shared only
+/// by copies of one array counts once here, so that case prints no `&` yet.
+fn emit_flag_shared_reference_aarch64(emitter: &mut Emitter) {
+    emitter.instruction("cmp x0, #12");                                         // a reference element that owns a global cell?
+    emitter.instruction("b.eq __rt_vd_val_ref_count");                          // count its holders
+    emitter.instruction("cmp x0, #13");                                         // a reference element that owns a local cell?
+    emitter.instruction("b.ne __rt_vd_val_ref_counted");                        // nothing to flag
+    emitter.label("__rt_vd_val_ref_count");
+    emitter.instruction("ldr w9, [x1, #-12]");                                  // the cell's holder count
+    emitter.instruction("cmp w9, #1");                                          // held more than once?
+    emitter.instruction("b.ls __rt_vd_val_ref_counted");                        // a lone reference prints as a value
+    abi::emit_symbol_address(emitter, "x9", "_vd_ref_pending");                 // flag the line
+    emitter.instruction("mov x10, #1");                                         // pending = true
+    emitter.instruction("str x10, [x9]");                                       // `__rt_vd_pad` prints the `&`
+    emitter.label("__rt_vd_val_ref_counted");
+}
+
+/// x86_64 variant of `emit_flag_shared_reference_aarch64` (triple in rax/rsi/rdx).
+fn emit_flag_shared_reference_x86_64(emitter: &mut Emitter) {
+    emitter.instruction("cmp rax, 12");                                         // a reference element that owns a global cell?
+    emitter.instruction("je __rt_vd_val_ref_count_x86");                        // count its holders
+    emitter.instruction("cmp rax, 13");                                         // a reference element that owns a local cell?
+    emitter.instruction("jne __rt_vd_val_ref_counted_x86");                     // nothing to flag
+    emitter.label("__rt_vd_val_ref_count_x86");
+    emitter.instruction("cmp DWORD PTR [rsi - 12], 1");                         // held more than once?
+    emitter.instruction("jbe __rt_vd_val_ref_counted_x86");                     // a lone reference prints as a value
+    abi::emit_symbol_address(emitter, "r10", "_vd_ref_pending");                // flag the line
+    emitter.instruction("mov QWORD PTR [r10], 1");                              // `__rt_vd_pad` prints the `&`
+    emitter.label("__rt_vd_val_ref_counted_x86");
 }
 
 /// Emits the Linux x86_64 variant of `__rt_vd_pad`.
@@ -931,6 +1037,14 @@ fn emit_var_dump_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_vd_pad_loop_x86");                            // continue padding
 
     emitter.label("__rt_vd_pad_done_x86");
+    abi::emit_symbol_address(emitter, "rax", "_vd_ref_pending");                // is the value on this line a shared reference?
+    emitter.instruction("cmp QWORD PTR [rax], 0");                              // an ordinary value prints no marker
+    emitter.instruction("je __rt_vd_pad_return_x86");                           // skip the marker
+    emitter.instruction("mov QWORD PTR [rax], 0");                              // the marker belongs to this line only
+    abi::emit_symbol_address(emitter, "rsi", "_vd_ampersand");                  // php prints `&` before a shared reference's type
+    emitter.instruction("mov rdx, 1");                                          // len("&") = 1
+    emitter.instruction("call __rt_vd_write");                                  // write it after the indent
+    emitter.label("__rt_vd_pad_return_x86");
     // -- print a pending reference marker on the value line this pad opens --
     abi::emit_symbol_address(emitter, "rax", "_vd_ref_prefix");                 // resolve the pending reference-marker flag
     emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the requested marker state
@@ -1114,6 +1228,7 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #0]");                                    // save the value low word
     emitter.instruction("str x2, [sp, #8]");                                    // save the value high word
 
+    emitter.label("__rt_vd_val_dispatch");
     emitter.instruction("cmp x0, #7");                                          // boxed Mixed cell?
     emitter.instruction("b.eq __rt_vd_val_mixed");                              // unbox then redispatch
     emitter.instruction("cmp x0, #0");                                          // tag 0 = int
@@ -1130,9 +1245,29 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_vd_val_hash");                               // recurse into the hash walker
     emitter.instruction("cmp x0, #6");                                          // tag 6 = object
     emitter.instruction("b.eq __rt_vd_val_obj");                                // recurse into the object walker
+    emitter.instruction("cmp x0, #9");                                          // tag 9 = resource
+    emitter.instruction("b.eq __rt_vd_val_resource");                           // render the `resource(N) of type (T)` line
     emitter.instruction("cmp x0, #10");                                         // tag 10 = callable descriptor
     emitter.instruction("b.eq __rt_vd_val_callable");                           // render the descriptor as a Closure object
-    emitter.instruction("b __rt_vd_val_null");                                  // unsupported or null tags render NULL
+    emit_flag_shared_reference_aarch64(emitter);
+    ref_markers::emit_follow_ref_marker_triple(
+        emitter,
+        ("x0", "x1", "x2"),
+        "__rt_vd_val_ref",
+        "__rt_vd_val_null",
+        "__rt_vd_val",
+    );                                                                          // a reference element renders its value; others render NULL
+
+    emitter.label("__rt_vd_val_ref");
+    emitter.instruction("str x1, [sp, #0]");                                    // save the referenced value's low word
+    emitter.instruction("str x2, [sp, #8]");                                    // save the referenced value's high word
+    emitter.instruction("b __rt_vd_val_dispatch");                              // render the referenced value
+
+    emitter.label("__rt_vd_val_resource");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the resource payload
+    emitter.instruction("ldr x3, [sp, #8]");                                    // reload the resource subtype
+    emitter.instruction("bl __rt_var_dump_emit_resource_line");                 // emit `<indent>resource(N) of type (T)\n`
+    emitter.instruction("b __rt_vd_val_done");                                  // value rendered
 
     emitter.label("__rt_vd_val_int");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the integer payload
@@ -1225,6 +1360,23 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.label("__rt_vd_val_mixed");
     emitter.instruction("ldr x0, [sp, #0]");                                    // boxed Mixed cell pointer
     emitter.instruction("cbz x0, __rt_vd_val_null");                            // defensive: a null cell renders NULL
+    // A reference element unboxes as its value, so its `&` is decided here, from the box.
+    emitter.instruction("ldr x9, [x0]");                                        // the box's tag
+    emitter.instruction("cmp x9, #12");                                         // a reference element that owns a global cell?
+    emitter.instruction("b.eq __rt_vd_val_mixed_ref");                          // count its holders
+    emitter.instruction("cmp x9, #13");                                         // a reference element that owns a local cell?
+    emitter.instruction("b.ne __rt_vd_val_mixed_unbox");                        // an ordinary box prints no marker
+    emitter.label("__rt_vd_val_mixed_ref");
+    emitter.instruction("ldr w9, [x0, #-12]");                                  // containers holding this marker
+    emitter.instruction("ldr x10, [x0, #8]");                                   // the marker's cell
+    emitter.instruction("ldr w10, [x10, #-12]");                                // holders of the cell (markers and bound locals)
+    emitter.instruction("add w9, w9, w10");                                     // every holder of the reference, counting this marker twice
+    emitter.instruction("cmp w9, #2");                                          // held more than once?
+    emitter.instruction("b.ls __rt_vd_val_mixed_unbox");                        // a lone reference prints as a value
+    abi::emit_symbol_address(emitter, "x9", "_vd_ref_pending");                 // flag the line
+    emitter.instruction("mov x10, #1");                                         // pending = true
+    emitter.instruction("str x10, [x9]");                                       // `__rt_vd_pad` prints the `&`
+    emitter.label("__rt_vd_val_mixed_unbox");
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=inner tag, x1=lo, x2=hi
     emitter.instruction("bl __rt_var_dump_value");                              // redispatch the unboxed scalar/container
     emitter.instruction("b __rt_vd_val_done");                                  // value rendered
@@ -1253,6 +1405,7 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the value high word
     emitter.instruction("mov rax, rdi");                                        // tag → dispatch register
 
+    emitter.label("__rt_vd_val_dispatch_x86");
     emitter.instruction("cmp rax, 7");                                          // boxed Mixed cell?
     emitter.instruction("je __rt_vd_val_mixed_x86");                            // unbox then redispatch
     emitter.instruction("cmp rax, 0");                                          // tag 0 = int
@@ -1269,9 +1422,29 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_vd_val_hash_x86");                             // recurse into the hash walker
     emitter.instruction("cmp rax, 6");                                          // tag 6 = object
     emitter.instruction("je __rt_vd_val_obj_x86");                              // recurse into the object walker
+    emitter.instruction("cmp rax, 9");                                          // tag 9 = resource
+    emitter.instruction("je __rt_vd_val_resource_x86");                         // render the `resource(N) of type (T)` line
     emitter.instruction("cmp rax, 10");                                         // tag 10 = callable descriptor
     emitter.instruction("je __rt_vd_val_callable_x86");                         // render the descriptor as a Closure object
-    emitter.instruction("jmp __rt_vd_val_null_x86");                            // unsupported or null tags render NULL
+    emit_flag_shared_reference_x86_64(emitter);
+    ref_markers::emit_follow_ref_marker_triple(
+        emitter,
+        ("rax", "rsi", "rdx"),
+        "__rt_vd_val_ref_x86",
+        "__rt_vd_val_null_x86",
+        "__rt_vd_val_x86",
+    );                                                                          // a reference element renders its value; others render NULL
+
+    emitter.label("__rt_vd_val_ref_x86");
+    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the referenced value's low word
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the referenced value's high word
+    emitter.instruction("jmp __rt_vd_val_dispatch_x86");                        // render the referenced value
+
+    emitter.label("__rt_vd_val_resource_x86");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the resource payload
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // reload the resource subtype
+    emitter.instruction("call __rt_var_dump_emit_resource_line");               // emit `<indent>resource(N) of type (T)\n`
+    emitter.instruction("jmp __rt_vd_val_done_x86");                            // value rendered
 
     emitter.label("__rt_vd_val_int_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the integer payload
@@ -1371,6 +1544,21 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // boxed Mixed cell pointer → RAX
     emitter.instruction("test rax, rax");                                       // defensive null-cell check
     emitter.instruction("jz __rt_vd_val_null_x86");                             // a null cell renders NULL
+    // A reference element unboxes as its value, so its `&` is decided here, from the box.
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // the box's tag
+    emitter.instruction("cmp r10, 12");                                         // a reference element that owns a global cell?
+    emitter.instruction("je __rt_vd_val_mixed_ref_x86");                        // count its holders
+    emitter.instruction("cmp r10, 13");                                         // a reference element that owns a local cell?
+    emitter.instruction("jne __rt_vd_val_mixed_unbox_x86");                     // an ordinary box prints no marker
+    emitter.label("__rt_vd_val_mixed_ref_x86");
+    emitter.instruction("mov r10d, DWORD PTR [rax - 12]");                      // containers holding this marker
+    emitter.instruction("mov r11, QWORD PTR [rax + 8]");                        // the marker's cell
+    emitter.instruction("add r10d, DWORD PTR [r11 - 12]");                      // every holder of the reference, counting this marker twice
+    emitter.instruction("cmp r10d, 2");                                         // held more than once?
+    emitter.instruction("jbe __rt_vd_val_mixed_unbox_x86");                     // a lone reference prints as a value
+    abi::emit_symbol_address(emitter, "r10", "_vd_ref_pending");                // flag the line
+    emitter.instruction("mov QWORD PTR [r10], 1");                              // `__rt_vd_pad` prints the `&`
+    emitter.label("__rt_vd_val_mixed_unbox_x86");
     emitter.instruction("call __rt_mixed_unbox");                               // rax=inner tag, rdi=lo, rdx=hi
     emitter.instruction("mov rsi, rdi");                                        // unboxed lo → value low argument
     emitter.instruction("mov rdi, rax");                                        // unboxed tag → value tag argument
@@ -1702,6 +1890,10 @@ fn emit_var_dump_emit_string_key_linux_x86_64(emitter: &mut Emitter) {
 /// to `__rt_var_dump_value`, which unboxes Mixed cells and recurses into nested
 /// arrays/hashes, so a hash nests to arbitrary depth. Objects still render as
 /// `NULL` (see the module preamble).
+/// An entry that a by-reference `foreach` joined to a reference set holds tag 11 and a managed
+/// reference cell; the walk reads it raw, notes whether the cell has another holder, and then
+/// dereferences it, so `foreach ($a as &$v) { $b[] = &$v; }` prints `&` on `$a`'s entries as php
+/// does. The flag is published only after the key line, whose indent would otherwise consume it.
 /// Input: AArch64 x0 / x86_64 rdi = hash table pointer.
 pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
@@ -1715,7 +1907,7 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
 
     // Frame (96 bytes): [0]=hash ptr, [8]=cursor, [16]=count, [24]=items,
     //   [32]=key_ptr, [40]=key_len, [48]=val_lo, [56]=val_hi, [64]=val_tag,
-    //   [80]=x29, [88]=x30.
+    //   [72]=shared-reference flag, [80]=x29, [88]=x30.
     emitter.instruction("sub sp, sp, #96");                                     // allocate the hash-walk frame
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish runtime frame pointer
@@ -1734,7 +1926,17 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload hash pointer
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload iterator cursor
-    emitter.instruction("bl __rt_hash_iter_next");                              // raw tuple: keep tag 11 so shared references can be marked
+    emitter.instruction("bl __rt_hash_iter_next");                              // x0=next cursor, x1=key ptr, x2=key len, x3=val_lo, x4=val_hi, x5=raw val_tag
+    emitter.instruction("str xzr, [sp, #72]");                                  // assume the entry is not a shared reference
+    emitter.instruction("cmp x5, #11");                                         // does the entry hold a hash-entry reference cell?
+    emitter.instruction("b.ne __rt_vd_hash_deref");                             // ordinary entries carry no reference marker
+    emitter.instruction("ldr w9, [x3, #-12]");                                  // the reference cell's holder count
+    emitter.instruction("cmp w9, #1");                                          // held by anything besides this entry?
+    emitter.instruction("b.ls __rt_vd_hash_deref");                             // a lone reference prints as a value
+    emitter.instruction("mov x9, #1");                                          // shared reference
+    emitter.instruction("str x9, [sp, #72]");                                   // print `&` on this entry's value line
+    emitter.label("__rt_vd_hash_deref");
+    emitter.instruction("bl __rt_hash_entry_deref");                            // replace a reference-cell payload with the value it owns
     emitter.instruction("str x0, [sp, #8]");                                    // save the next iterator cursor
     emitter.instruction("str x1, [sp, #32]");                                   // save key ptr (or integer payload)
     emitter.instruction("str x2, [sp, #40]");                                   // save key len (-1 sentinel for integer keys)
@@ -1775,6 +1977,7 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_var_dump_emit_indexed_key");                   // emit `<indent>[N]=>\n`
 
     emitter.label("__rt_vd_hash_after_key");
+    emitter.label("__rt_vd_hash_value");
     // -- render the value line; __rt_var_dump_value unboxes Mixed cells (tag 7)
     //    and recurses into nested arrays/hashes (tags 4/5) on its own --
     emitter.instruction("ldr x9, [sp, #72]");                                   // reload the reference-marker request
@@ -1807,7 +2010,8 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_var_dump_hash");
 
     // rbp-relative frame: [-8]=hash ptr, [-16]=cursor, [-24]=count, [-32]=items,
-    //   [-40]=key_ptr, [-48]=key_len, [-56]=val_lo, [-64]=val_hi, [-72]=val_tag.
+    //   [-40]=key_ptr, [-48]=key_len, [-56]=val_lo, [-64]=val_hi, [-72]=val_tag,
+    //   [-80]=shared-reference flag.
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish runtime frame pointer
     emitter.instruction("sub rsp, 96");                                         // allocate the hash-walk frame
@@ -1826,7 +2030,15 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload iterator cursor
-    emitter.instruction("call __rt_hash_iter_next");                            // raw tuple: keep tag 11 so shared references can be marked
+    emitter.instruction("call __rt_hash_iter_next");                            // rax=next cursor, rdi=key ptr, rdx=key len, rcx=val_lo, r8=val_hi, r9=raw val_tag
+    emitter.instruction("mov QWORD PTR [rbp - 80], 0");                         // assume the entry is not a shared reference
+    emitter.instruction("cmp r9, 11");                                          // does the entry hold a hash-entry reference cell?
+    emitter.instruction("jne __rt_vd_hash_deref_x86");                          // ordinary entries carry no reference marker
+    emitter.instruction("cmp DWORD PTR [rcx - 12], 1");                         // held by anything besides this entry?
+    emitter.instruction("jbe __rt_vd_hash_deref_x86");                          // a lone reference prints as a value
+    emitter.instruction("mov QWORD PTR [rbp - 80], 1");                         // print `&` on this entry's value line
+    emitter.label("__rt_vd_hash_deref_x86");
+    emitter.instruction("call __rt_hash_entry_deref");                          // replace a reference-cell payload with the value it owns
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the next iterator cursor
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save key ptr (or integer payload)
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save key len (-1 sentinel for integer keys)
@@ -1865,6 +2077,7 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_var_dump_emit_indexed_key");                 // emit `<indent>[N]=>\n`
 
     emitter.label("__rt_vd_hash_after_key_x86");
+    emitter.label("__rt_vd_hash_value_x86");
     // -- render the value line; __rt_var_dump_value unboxes Mixed cells (tag 7)
     //    and recurses into nested arrays/hashes (tags 4/5) on its own --
     emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // is a reference marker requested?

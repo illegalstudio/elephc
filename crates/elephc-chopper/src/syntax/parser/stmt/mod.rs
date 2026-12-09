@@ -31,26 +31,74 @@ use crate::syntax::span::Span;
 
 pub use ffi::parse_extern_stmts;
 pub use blocks::{parse_block, parse_body};
+pub(crate) use blocks::parse_executable_block;
 pub use oop::parse_anonymous_class;
 pub use params::{
-    looks_like_typed_param, parse_inherited_name, parse_inherited_name_at, parse_type_arguments_only,
-    parse_type_expr,
-    type_arguments_end,
+    looks_like_typed_param, parse_inherited_name, parse_inherited_name_at,
+    parse_type_arguments_only, parse_type_expr, type_arguments_end,
 };
 pub(crate) use params::parameter_error_span;
 pub(in crate::syntax::parser) use params::parse_type_param_list;
 pub use assign::assignment_target_store_stmt;
 pub(crate) use assign::{
-    lower_nested_append_assignment,
-    can_replay_assignment_target, lower_postfix_incdec_assignment, lower_scoped_instance_dimension_incdec,
+    assignment_target_append_stmt, lower_nested_append_assignment,
+    can_replay_assignment_target, is_valid_reference_source, vivify_reference_root, lower_postfix_incdec_assignment,
+    lower_scoped_instance_dimension_incdec,
     update_dimension_base_is_snapshotted, update_index_needs_snapshot,
 };
 pub use blocks::{expect_semicolon, expect_token};
 pub(in crate::syntax::parser) use simple::try_parse_value_include;
 pub use names::{name_part_from_token, name_starts_at, parse_name, parse_unqualified_name};
-pub use assign::{parse_destructuring_pattern_unpack, starts_destructuring_pattern};
+pub(crate) use assign::{
+    lower_destructuring_assignment_expression,
+    parse_destructuring_pattern_unpack,
+    starts_destructuring_pattern,
+    try_parse_destructuring_assignment_expression_pattern,
+};
 pub use namespace_use::token_as_import_name;
 pub use recovery::recover_to_statement_boundary;
+
+/// Doc comments of interface, trait and enum declarations, keyed by declaration span and SHORT
+/// name.
+///
+/// `ClassDecl` keeps its `/** ... */` block in the node; the other class-like kinds have no slot
+/// for one, and giving them one touches every construction and pattern of those nodes. Without it
+/// `ReflectionClass::getDocComment()` answered `false` for every interface, and Symfony's
+/// `debug:autowiring` describes each service interface from exactly that comment. The short name
+/// survives namespace resolution; with the span it is unique across the files one build parses.
+/// A mutex rather than a thread-local: included files can be parsed on worker threads.
+static CLASSLIKE_DOC_COMMENTS: std::sync::Mutex<
+    Option<crate::fast_hash::FastMap<(crate::syntax::span::Span, String), String>>,
+> = std::sync::Mutex::new(None);
+
+/// Forgets every recorded doc comment; a compile calls it before its first file is parsed.
+///
+/// Source identities restart at every compile, so a span recorded by an earlier compile in the
+/// same process could otherwise be answered for an undocumented declaration at the same place.
+pub fn reset_classlike_doc_comments() {
+    if let Ok(mut table) = CLASSLIKE_DOC_COMMENTS.lock() {
+        *table = None;
+    }
+}
+
+/// Records the doc comment written before one interface, trait or enum declaration.
+fn record_classlike_doc_comment(span: crate::syntax::span::Span, name: &str, doc_comment: String) {
+    let short = name.rsplit('\\').next().unwrap_or(name).to_ascii_lowercase();
+    if let Ok(mut table) = CLASSLIKE_DOC_COMMENTS.lock() {
+        table.get_or_insert_with(Default::default).insert((span, short), doc_comment);
+    }
+}
+
+/// Returns the doc comment recorded for a declaration, given its span and (qualified) name.
+pub fn classlike_doc_comment(span: crate::syntax::span::Span, name: &str) -> Option<String> {
+    let short = name.rsplit('\\').next().unwrap_or(name).to_ascii_lowercase();
+    CLASSLIKE_DOC_COMMENTS
+        .lock()
+        .ok()?
+        .as_ref()?
+        .get(&(span, short))
+        .cloned()
+}
 
 /// Appends one parsed statement to a file or namespace statement list.
 ///
@@ -86,6 +134,13 @@ pub fn parse_file_or_namespace_scope_item(
 
 /// Parses a single PHP statement, including optional PHP 8 attribute groups.
 pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, CompileError> {
+    let doc_comment = match tokens.get(*pos).map(|(token, _)| token) {
+        Some(Token::DocComment(doc_comment)) => {
+            *pos += 1;
+            Some(doc_comment.clone())
+        }
+        _ => None,
+    };
     // PHP attribute groups (`#[...]`) may decorate any statement-level
     // declaration. We capture them here and attach the result to the parsed
     // statement; non-declaration kinds reject non-empty attribute lists below.
@@ -111,8 +166,19 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
 
     // Counts statement nesting, so a namespace declaration can tell it is not at the top level.
     let _nesting = crate::syntax::parser::enter_statement();
-    let stmt = parse_stmt_dispatch(tokens, pos, span)?;
-    attach_attributes_to_stmt(stmt, attributes, span)
+    let mut stmt = attach_attributes_to_stmt(parse_stmt_dispatch(tokens, pos, span)?, attributes, span)?;
+    match &mut stmt.kind {
+        StmtKind::ClassDecl { doc_comment: slot, .. } => *slot = doc_comment,
+        StmtKind::InterfaceDecl { name, .. }
+        | StmtKind::TraitDecl { name, .. }
+        | StmtKind::EnumDecl { name, .. } => {
+            if let Some(doc_comment) = doc_comment {
+                record_classlike_doc_comment(stmt.span, name, doc_comment);
+            }
+        }
+        _ => {}
+    }
+    Ok(stmt)
 }
 
 /// Returns whether the token at `pos` begins an anonymous function or arrow-function expression.
@@ -192,8 +258,11 @@ fn stmt_kind_supports_attributes(kind: &StmtKind) -> bool {
             | StmtKind::TraitDecl { .. }
             | StmtKind::EnumDecl { .. }
             | StmtKind::FunctionDecl { .. }
-            | StmtKind::ConstDecl { .. }
             | StmtKind::PackedClassDecl { .. }
+            // php 8.5 accepts attributes on global constants (`#[\Deprecated] const X = 1;`,
+            // symfony/polyfill-uuid's `bootstrap85.php`). They are kept on the statement; the
+            // deprecation such an attribute raises on read is not modelled yet.
+            | StmtKind::ConstDecl { .. }
     )
 }
 
@@ -226,6 +295,8 @@ fn parse_stmt_dispatch(
             *pos += 1;
             Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span))
         }
+        // A bare `{ ... }` block. PHP gives it no scope of its own, so its statements simply run
+        // in place.
         Token::LBrace => {
             // Runtime bodies consume their own delimiters. A standalone block
             // is outside the grammar accepted by Magician's eval entry point.
@@ -241,6 +312,12 @@ fn parse_stmt_dispatch(
         // whose result is discarded. Without an arm here the leading keyword reached the
         // catch-all below and a standalone clone was a parse error rather than a no-op copy.
         Token::Clone => simple::parse_expr_stmt(tokens, pos, span),
+        // `!isset($x['port']) || throw new E(...);` -- a guard whose only effect is the `throw`
+        // on the right of a short-circuit operator. The leading unary operator is an ordinary
+        // expression start, exactly like the parenthesized spelling already accepted.
+        Token::Bang | Token::Tilde | Token::Minus | Token::Plus => {
+            simple::parse_expr_stmt(tokens, pos, span)
+        }
         Token::At => simple::parse_error_suppressed_stmt(tokens, pos, span),
         Token::Variable(_) => assign::parse_variable_stmt(tokens, pos, span),
         Token::This => simple::parse_this_stmt(tokens, pos, span),
@@ -380,14 +457,6 @@ fn parse_stmt_dispatch(
         }
         Token::Identifier(_)
         | Token::Enum
-        | Token::Self_
-        | Token::Parent
-        | Token::Backslash
-        | Token::Question
-        | Token::New
-        | Token::LParen
-        | Token::LBracket
-        | Token::Match
         | Token::StringLiteral(_)
         | Token::IntLiteral(_)
         | Token::FloatLiteral(_)
@@ -408,6 +477,14 @@ fn parse_stmt_dispatch(
         | Token::MPi4
         | Token::MLog2e
         | Token::MLog10e
+        | Token::Self_
+        | Token::Parent
+        | Token::Backslash
+        | Token::Question
+        | Token::New
+        | Token::LParen
+        | Token::LBracket
+        | Token::Match
         | Token::Stdin
         | Token::Stdout
         | Token::Stderr
@@ -421,11 +498,7 @@ fn parse_stmt_dispatch(
         | Token::DunderClass
         | Token::DunderMethod
         | Token::DunderNamespace
-        | Token::DunderTrait
-        | Token::Bang
-        | Token::Tilde
-        | Token::Minus
-        | Token::Plus => parse_expression_led_stmt(tokens, pos, span),
+        | Token::DunderTrait => parse_expression_led_stmt(tokens, pos, span),
         // Control flow — delegated to control.rs
         Token::Switch => control::parse_switch(tokens, pos, span),
         Token::If => control::parse_if(tokens, pos, span),
@@ -465,6 +538,9 @@ fn parse_stmt_dispatch(
         Token::OpenTag => {
             *pos += 1;
             Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span))
+        }
+        Token::Dollar => {
+            crate::syntax::parser::variable_variables::parse_assignment_statement(tokens, pos, span)
         }
         other => Err(CompileError::new(
             span,
@@ -543,7 +619,7 @@ fn parse_loop_exit_level(
     tokens: &[SpannedToken],
     pos: &mut usize,
 ) -> Result<usize, CompileError> {
-    if crate::syntax::parser::runtime_fragment() || tokens[*pos].0 == Token::Semicolon {
+    if tokens[*pos].0 == Token::Semicolon {
         return Ok(1);
     }
 
@@ -607,4 +683,36 @@ fn statement_lhs_contains_double_colon(tokens: &[SpannedToken], start: usize) ->
         }
     }
     false
+}
+
+#[cfg(test)]
+mod classlike_doc_comment_tests {
+    //! Purpose:
+    //! Unit tests for the process-global interface/trait/enum doc comment table.
+
+    use super::*;
+
+    /// A compile starts from an empty table: a doc comment recorded by an earlier compile in the
+    /// same process is not answered for a declaration at the same span.
+    #[test]
+    fn reset_forgets_the_doc_comments_of_an_earlier_compile() {
+        let source = "<?php\n/** documented */\ninterface RecordedByTheResetTest {}\n";
+        let tokens = crate::syntax::lexer::tokenize(source).expect("source must lex");
+        let program = crate::syntax::parser::parse(&tokens).expect("source must parse");
+        let span = program
+            .iter()
+            .find_map(|stmt| match &stmt.kind {
+                StmtKind::InterfaceDecl { .. } => Some(stmt.span),
+                _ => None,
+            })
+            .expect("the interface must be parsed");
+        assert_eq!(
+            classlike_doc_comment(span, "RecordedByTheResetTest").as_deref(),
+            Some("/** documented */")
+        );
+
+        reset_classlike_doc_comments();
+
+        assert_eq!(classlike_doc_comment(span, "RecordedByTheResetTest"), None);
+    }
 }

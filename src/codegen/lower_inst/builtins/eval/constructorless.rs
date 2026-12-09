@@ -62,12 +62,12 @@ pub(in crate::codegen::lower_inst) fn lower_pgsql_runtime_fetch(
     }
     let stack_bytes = eval_function_call_stack_bytes(inst.operands.len());
     abi::emit_reserve_temporary_stack(ctx.emitter, stack_bytes);
-    store_eval_function_call_args(ctx, inst, EVAL_STACK_BYTES)?;
+    let boxed = store_eval_function_call_args(ctx, inst, EVAL_STACK_BYTES)?;
     let target = ctx.emitter.target;
     abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(target, 0), EVAL_STACK_BYTES);
     abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(target, 1), 0);
     abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_pgsql_runtime_fetch_v1"));
-    retire_eval_call_argument_boxes(ctx, &inst.operands, EVAL_STACK_BYTES)?;
+    emit_release_eval_boxed_operands_keeping_int_answer(ctx, &boxed);
     let missing = ctx.next_label("pgsql_runtime_class_missing");
     let done = ctx.next_label("pgsql_runtime_class_done");
     emit_branch_if_eval_c_int_negative(ctx, &missing);

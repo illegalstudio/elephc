@@ -167,7 +167,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
         RuntimeFnId::JsonEncodeStr,
     )));
     call.result_type = IrType::Str;
-    call.result_php_type = PhpType::Str;
+    call.result_php_type = (PhpType::Str).into();
     call.result_ownership = Ownership::Owned;
     call.effects = RuntimeFnId::JsonEncodeStr.intrinsic_effects();
     if let Some(value) = function.value_mut(result) {
@@ -177,7 +177,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
     }
     replace_all_uses(
         function,
-        &std::collections::HashMap::from([(cast_result, result)]),
+        &crate::fast_hash::FastMap::from_iter([(cast_result, result)]),
     );
     if let Some(inst) = function.instruction_mut(cast) {
         neutralize_to_nop(inst);

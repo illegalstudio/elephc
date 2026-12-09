@@ -287,11 +287,11 @@ fn specialize(function: &mut Function, call_id: InstId, data: &DataPool) -> bool
         | RuntimeCallTarget::ProfiledFunction { target, .. },
     )) = &mut call.immediate else { return false; };
     *target = RuntimeFnId::MbDetectOrderSingle;
-    call.operands = vec![element];
+    call.operands = vec![element].into();
     call.effects = RuntimeFnId::MbDetectOrderSingle.intrinsic_effects();
     if let Some((cast_id, cast_result)) = cast {
         call.result_type = crate::ir::IrType::I64;
-        call.result_php_type = crate::types::PhpType::Int;
+        call.result_php_type = (crate::types::PhpType::Int).into();
         call.result_ownership = crate::ir::Ownership::NonHeap;
         if let Some(value) = function.value_mut(call_result) {
             value.ir_type = crate::ir::IrType::I64;
@@ -300,7 +300,7 @@ fn specialize(function: &mut Function, call_id: InstId, data: &DataPool) -> bool
         }
         replace_all_uses(
             function,
-            &std::collections::HashMap::from([(cast_result, call_result)]),
+            &crate::fast_hash::FastMap::from_iter([(cast_result, call_result)]),
         );
         for id in std::iter::once(cast_id).chain(call_releases) {
             if let Some(inst) = function.instruction_mut(id) {

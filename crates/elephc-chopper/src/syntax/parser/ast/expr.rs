@@ -167,8 +167,15 @@ pub enum ExprKind {
     },
     ArrayLiteral(Vec<Expr>),
     ArrayLiteralAssoc(Vec<(Expr, Expr)>),
+    /// A by-reference array element (`[&$value]` or `['key' => &$value]`).
+    ///
+    /// This node is only valid as an array-literal value. Lowering currently accepts
+    /// web superglobals, whose shared storage can outlive the returned array.
+    ArrayReference(Box<Expr>),
     /// An array literal whose explicit and implicit keys must stay in source order until
-    /// evaluation. The compiler uses this when keys depend on a spread or the PHP profile.
+    /// evaluation. The compiler uses this when keys depend on a spread or the PHP profile,
+    /// and it is the only node that can hold a spread MIXED with explicit keys: `ArrayLiteral`
+    /// has no place for a key and `ArrayLiteralAssoc` has no place for a keyless spread.
     /// Runtime fragments use it to pass each written element to the interpreter.
     ArrayLiteralMixed(Vec<ArrayEntry>),
     Match {
@@ -293,6 +300,11 @@ pub enum ExprKind {
         receiver: StaticReceiver,
         property: String,
     },
+    /// A static property whose name is computed at runtime, such as `self::${$name}`.
+    DynamicStaticPropertyAccess {
+        receiver: StaticReceiver,
+        property: Box<Expr>,
+    },
     MethodCall {
         object: Box<Expr>,
         method: String,
@@ -340,6 +352,11 @@ pub enum ExprKind {
     /// time by looking up the constant in the receiver's class info.
     ScopedConstantAccess {
         receiver: StaticReceiver,
+        name: String,
+    },
+    /// A class constant read through an object or class-string expression (`$object::CONSTANT`).
+    DynamicScopedConstantAccess {
+        receiver: Box<Expr>,
         name: String,
     },
     /// `new self()`, `new static()`, `new parent()`. Distinct from `NewObject`
@@ -536,6 +553,25 @@ pub fn is_compound_property_assignment_self_read(
         }
         _ => false,
     }
+}
+
+/// The `1` of a discarded property `++`/`--` statement, the parser's `p = p ± 1`.
+///
+/// The statement is spelled exactly like `p += 1`, so every pass up to EIR lowering sees an
+/// ordinary read-modify-write. Its literal carries a span no source token can have (line 0,
+/// column 1), which is how lowering tells `$o->p++` (php's incdec kernel: strings carry, null
+/// decrements stay null) from `$o->p += 1` (plain addition) without a capture temporary.
+pub fn incdec_step_literal() -> Expr {
+    Expr::new(ExprKind::IntLiteral(1), Span::new(0, 1))
+}
+
+/// Whether `value` is `p + <incdec step>` or `p - <incdec step>`; answers true for `++`.
+pub fn incdec_step_direction(value: &Expr) -> Option<bool> {
+    let ExprKind::BinaryOp { op, right, .. } = &value.kind else { return None; };
+    if !matches!(right.kind, ExprKind::IntLiteral(1)) || right.span.line != 0 || right.span.col != 1 {
+        return None;
+    }
+    match op { BinOp::Add => Some(true), BinOp::Sub => Some(false), _ => None }
 }
 
 impl PartialEq for Expr {

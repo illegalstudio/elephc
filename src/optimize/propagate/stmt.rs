@@ -37,11 +37,11 @@ thread_local! {
     /// propagated. Their value can change through the alias (another local, an object
     /// property, or a by-reference call result) without a visible local write, so they
     /// must never carry a propagated fact. Conservative across the whole program.
-    static REFERENCE_VOLATILE: std::cell::RefCell<std::collections::HashSet<String>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
+    static REFERENCE_VOLATILE: std::cell::RefCell<crate::fast_hash::FastSet<String>> =
+        std::cell::RefCell::new(crate::fast_hash::FastSet::default());
     /// Reference parameters can alias one another; their names belong only to this body.
     static REFERENCE_PARAMETERS: std::cell::RefCell<HashSet<String>> =
-        std::cell::RefCell::new(HashSet::new());
+        std::cell::RefCell::new(HashSet::default());
 }
 
 /// Clears the reference-volatile set before a fresh constant-propagation run.
@@ -217,7 +217,7 @@ fn propagate_write_key_and_value(index: Expr, value: Expr, env: &ConstantEnv) ->
     // Folding a bare variable consults exactly one entry, so carry that one through the
     // invalidation instead of cloning the whole environment: this runs on every element
     // write in the program and `ConstantEnv` is a map over every live local.
-    let mut after: ConstantEnv = HashMap::new();
+    let mut after: ConstantEnv = HashMap::default();
     if let Some(fact) = env.get(name.as_str()) {
         after.insert(name.clone(), fact.clone());
     }
@@ -274,15 +274,15 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             let (stmts, next_env) = propagate_block(stmts, env);
             (Stmt::new(StmtKind::Synthetic(stmts), span), next_env)
         }
-        StmtKind::IncludeOnceMark { label } => (
-            Stmt::new(StmtKind::IncludeOnceMark { label }, span),
-            HashMap::new(),
+        StmtKind::IncludeOnceMark { source_path } => (
+            Stmt::new(StmtKind::IncludeOnceMark { source_path }, span),
+            HashMap::default(),
         ),
-        StmtKind::IncludeOnceGuard { label, body } => {
-            let (body, _) = propagate_block(body, HashMap::new());
+        StmtKind::IncludeOnceGuard { source_path, required, body } => {
+            let (body, _) = propagate_block(body, HashMap::default());
             (
-                Stmt::new(StmtKind::IncludeOnceGuard { label, body }, span),
-                HashMap::new(),
+                Stmt::new(StmtKind::IncludeOnceGuard { source_path, required, body }, span),
+                HashMap::default(),
             )
         }
         StmtKind::Echo(expr) => {
@@ -306,7 +306,7 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             }
             (
                 Stmt::new(StmtKind::RefAssign { target, source }, span),
-                HashMap::new(),
+                HashMap::default(),
             )
         }
         StmtKind::TypedAssign {
@@ -433,11 +433,11 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
                 },
                 span,
             ),
-            HashMap::new(),
+            HashMap::default(),
         ),
         StmtKind::Throw(expr) => {
             let expr = propagate_expr(expr, &env);
-            (Stmt::new(StmtKind::Throw(expr), span), HashMap::new())
+            (Stmt::new(StmtKind::Throw(expr), span), HashMap::default())
         }
         StmtKind::Try {
             try_body,
@@ -459,7 +459,7 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         }
         StmtKind::NamespaceDecl { name } => (Stmt::new(StmtKind::NamespaceDecl { name }, span), env),
         StmtKind::NamespaceBlock { name, body } => {
-            let (body, _) = propagate_block(body, HashMap::new());
+            let (body, _) = propagate_block(body, HashMap::default());
             (
                 Stmt::new(StmtKind::NamespaceBlock { name, body }, span),
                 env,
@@ -477,32 +477,32 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             variadic_type,
             return_type,
             body,
-        } => {
-            let reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
-            (
-                Stmt::new(
-                    StmtKind::FunctionDecl {
-                        by_ref_return,
-                        name,
-                        type_params,
-                        params: propagate_params(params),
-                        param_attributes,
-                        variadic,
-                        variadic_by_ref,
-                        variadic_type,
-                        return_type,
-                        body: with_reference_parameter_scope(by_ref_return, reference_parameters, || {
-                            crate::optimize::generator_bodies::rewrite_preserving_yield(
-                                body,
-                                |body| propagate_block(body, HashMap::new()).0,
-                            )
-                        }),
-                    },
-                    span,
-                ),
-                env,
-            )
-        },
+          } => {
+              let reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
+              (
+                  Stmt::new(
+                      StmtKind::FunctionDecl {
+                          by_ref_return,
+                          name,
+                          type_params,
+                          params: propagate_params(params),
+                          param_attributes,
+                          variadic,
+                          variadic_by_ref,
+                          variadic_type,
+                          return_type,
+                          body: with_reference_parameter_scope(by_ref_return, reference_parameters, || {
+                              crate::optimize::generator_bodies::rewrite_preserving_yield(
+                                  body,
+                                  |body| propagate_block(body, HashMap::default()).0,
+                              )
+                          }),
+                      },
+                      span,
+                  ),
+                  env,
+              )
+          },
         StmtKind::Return(expr) => {
             let expr = if in_by_ref_return_scope() {
                 expr
@@ -548,6 +548,7 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         StmtKind::ClassDecl {
             generics,
             name,
+            doc_comment,
             extends,
             implements,
             is_abstract,
@@ -562,6 +563,7 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
                 StmtKind::ClassDecl {
                     generics,
                     name,
+                    doc_comment,
                     extends,
                     implements,
                     is_abstract,
@@ -666,6 +668,28 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
                 next_env,
             )
         }
+        StmtKind::PropertyRefAssign {
+            object,
+            property,
+            source,
+        } => {
+            if let Some(root) = lvalue_root(&source) {
+                mark_reference_volatile(root);
+            }
+            let object = propagate_expr(*object, &env);
+            let source = propagate_expr(source, &env);
+            (
+                Stmt::new(
+                    StmtKind::PropertyRefAssign {
+                        object: Box::new(object),
+                        property,
+                        source,
+                    },
+                    span,
+                ),
+                HashMap::default(),
+            )
+        }
         StmtKind::StaticPropertyAssign {
             receiver,
             property,
@@ -719,6 +743,58 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
                         receiver,
                         property,
                         index,
+                        value,
+                    },
+                    span,
+                ),
+                next_env,
+            )
+        }
+        StmtKind::StaticPropertyElementRefAssign {
+            receiver,
+            property,
+            index,
+            source,
+        } => {
+            let index = propagate_expr(index, &env);
+            let source = propagate_expr(source, &env);
+            let next_env = env_after_expr_side_effects(env, &[&index, &source]);
+            (
+                Stmt::new(
+                    StmtKind::StaticPropertyElementRefAssign {
+                        receiver,
+                        property,
+                        index,
+                        source,
+                    },
+                    span,
+                ),
+                next_env,
+            )
+        }
+        StmtKind::DynamicStaticPropertyWrite {
+            receiver,
+            property,
+            index,
+            append,
+            value,
+        } => {
+            let property = propagate_expr(*property, &env);
+            let index = index.map(|index| propagate_expr(index, &env));
+            let value = propagate_expr(value, &env);
+            let mut effect_exprs = vec![&property];
+            if let Some(index) = &index {
+                effect_exprs.push(index);
+            }
+            effect_exprs.push(&value);
+            let next_env = env_after_expr_side_effects(env, &effect_exprs);
+            (
+                Stmt::new(
+                    StmtKind::DynamicStaticPropertyWrite {
+                        receiver,
+                        property: Box::new(property),
+                        index,
+                        append,
                         value,
                     },
                     span,
@@ -793,6 +869,10 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             Stmt::new(StmtKind::ExternClassDecl { name, fields }, span),
             env,
         ),
+        StmtKind::ClassLikeActivate { name, kind, source_path, starts_inactive } => (
+            Stmt::new(StmtKind::ClassLikeActivate { name, kind, source_path, starts_inactive }, span),
+            env,
+        ),
         StmtKind::ExternGlobalDecl { name, c_type } => (
             Stmt::new(StmtKind::ExternGlobalDecl { name, c_type }, span),
             env,
@@ -803,7 +883,7 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         ),
         StmtKind::FunctionVariantMark { name, variant } => (
             Stmt::new(StmtKind::FunctionVariantMark { name, variant }, span),
-            HashMap::new(),
+            HashMap::default(),
         ),
     }
 }

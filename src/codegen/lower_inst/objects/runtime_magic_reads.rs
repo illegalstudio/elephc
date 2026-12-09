@@ -47,29 +47,6 @@ pub(super) fn runtime_magic_read_arms(
     Ok(arms)
 }
 
-/// Collects runtime-name dynamic-hash arms not already owned by another class dispatch.
-pub(super) fn runtime_class_hash_arms(
-    ctx: &FunctionContext<'_>,
-    dispatched: &[u64],
-) -> Vec<MixedClassHashArm> {
-    let mut arms = Vec::new();
-    for (class_name, class_info) in &ctx.module.class_infos {
-        if crate::types::checker::builtin_stdclass::is_stdclass(class_name)
-            || dispatched.contains(&class_info.class_id)
-            || !class_info.dynamic_property_hash_is_name_addressable()
-        {
-            continue;
-        }
-        arms.push(MixedClassHashArm {
-            class_id: class_info.class_id,
-            class_name: class_name.clone(),
-            hash_offset: dynamic_property_hash_offset(class_info.properties.len()),
-        });
-    }
-    arms.sort_by_key(|arm| arm.class_id);
-    arms
-}
-
 /// Reads a stacked runtime name from a class hash, then falls back to its magic accessors.
 pub(super) fn emit_runtime_magic_property_arm(
     ctx: &mut FunctionContext<'_>,

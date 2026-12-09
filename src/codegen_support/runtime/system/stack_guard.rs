@@ -17,7 +17,6 @@
 //! - `__rt_stack_overflow` never returns normally and never needs a valid frame: prologues
 //!   reach it with a plain branch, and cdylibs escape through the active host boundary.
 
-use crate::codegen_support::runtime::data::STACK_OVERFLOW_MSG;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Symbol holding the low-water stack address for the currently running context.
@@ -108,6 +107,9 @@ fn emit_stack_limit_init_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.lo __rt_stack_limit_init_disable");                  // yes — leave the guard disabled rather than publish a bogus floor
 
     // -- floor = entry stack pointer - (budget - reserve) --
+    abi::emit_load_int_immediate(emitter, "x3", crate::codegen_support::runtime::diagnostics::FATAL_STACK_REPORT_SLACK_BYTES); // php's own slack below the budget
+    emitter.instruction("sub x3, x1, x3");                                      // the stack size php reports for this budget
+    abi::emit_store_reg_to_symbol(emitter, "x3", "_stack_limit_bytes", 0);
     abi::emit_load_int_immediate(emitter, "x2", STACK_GUARD_RESERVE_BYTES);
     emitter.instruction("sub x1, x1, x2");                                      // subtract the reserve kept for helper frames and the fatal path
     emitter.instruction("sub x0, x29, x1");                                     // x0 = the lowest stack address compiled prologues may reach
@@ -159,6 +161,9 @@ fn emit_stack_limit_init_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jb __rt_stack_limit_init_disable");                    // yes — leave the guard disabled rather than publish a bogus floor
 
     // -- floor = entry stack pointer - (budget - reserve) --
+    emitter.instruction("mov rax, rcx");                                        // php reports the budget minus its own slack as the stack size
+    emitter.instruction(&format!("sub rax, {}", crate::codegen_support::runtime::diagnostics::FATAL_STACK_REPORT_SLACK_BYTES)); // match php's byte count for the same ulimit
+    abi::emit_store_reg_to_symbol(emitter, "rax", "_stack_limit_bytes", 0);
     emitter.instruction(&format!("sub rcx, {}", STACK_GUARD_RESERVE_BYTES));    // subtract the reserve kept for helper frames and the fatal path
     emitter.instruction("mov rax, rbp");                                        // start from the remembered stack-top reference
     emitter.instruction("sub rax, rcx");                                        // rax = the lowest stack address compiled prologues may reach
@@ -185,7 +190,7 @@ fn emit_stack_limit_init_x86_64(emitter: &mut Emitter) {
 /// Writes PHP's stack-overflow wording to stderr, then escapes an active cdylib boundary or
 /// exits a standalone process with status 255, the status PHP uses for an uncaught fatal.
 pub fn emit_stack_overflow(emitter: &mut Emitter) {
-    let msg_len = STACK_OVERFLOW_MSG.len();
+
     emitter.blank();
     emitter.comment("--- runtime: stack_overflow (controlled call-depth fatal) ---");
     emitter.label_global("__rt_stack_overflow");
@@ -195,20 +200,14 @@ pub fn emit_stack_overflow(emitter: &mut Emitter) {
     }
     match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x1", "_stack_err_msg");
-            emitter.instruction(&format!("mov x2, #{}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov x0, #2");                                  // write the diagnostic to stderr
-            emitter.syscall(4);
+            emitter.instruction("bl __rt_fatal_stack_overflow_text");     // php 8.5's uncaught-Error report, shown where display_errors says
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov x0, #255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.syscall(1);
         }
         Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
-            emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov edi, 2");                                  // write the diagnostic to stderr
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall number 1 = write
-            emitter.instruction("syscall");                                     // emit the call-stack overflow diagnostic
+            emitter.instruction("and rsp, -16");                                // the fatal is entered by a jump: align the stack for the display call
+            emitter.instruction("call __rt_fatal_stack_overflow_text");     // php 8.5's uncaught-Error report, shown where display_errors says
             abi::emit_cdylib_exit_escape(emitter);
             emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
             emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit
@@ -240,7 +239,7 @@ mod tests {
             assert!(asm.contains(getrlimit_call), "{target:?}: {asm}");
             assert!(asm.contains("_stack_limit"), "{target:?}: {asm}");
             assert!(asm.contains("_stack_limit_main"), "{target:?}: {asm}");
-            assert!(asm.contains("_stack_err_msg"), "{target:?}: {asm}");
+            assert!(asm.contains("__rt_fatal_stack_overflow_text"), "{target:?}: {asm}");
         }
     }
 
@@ -277,20 +276,20 @@ mod tests {
     }
 
     /// The fatal must exit with 255, the status PHP reports for an uncaught fatal error,
-    /// and must write exactly as many bytes as the message actually has.
+    /// and reaches the shared text routine, whose pieces each carry their exact byte length.
     #[test]
-    fn test_stack_overflow_reports_php_exit_status_and_exact_length() {
-        let len = STACK_OVERFLOW_MSG.len();
+    fn test_stack_overflow_reports_php_exit_status_and_php_text() {
+
         let mut arm = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
         emit_stack_overflow(&mut arm);
         let arm = arm.output();
-        assert!(arm.contains(&format!("mov x2, #{len}")), "{arm}");
+        assert!(arm.contains("bl __rt_fatal_stack_overflow_text"), "{arm}");
         assert!(arm.contains("mov x0, #255"), "{arm}");
 
         let mut x86 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
         emit_stack_overflow(&mut x86);
         let x86 = x86.output();
-        assert!(x86.contains(&format!("mov edx, {len}")), "{x86}");
+        assert!(x86.contains("call __rt_fatal_stack_overflow_text"), "{x86}");
         assert!(x86.contains("mov edi, 255"), "{x86}");
     }
 

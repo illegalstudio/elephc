@@ -21,8 +21,8 @@ fn autoloaded_prelude_groups(
     program: &Program,
     base_dir: &std::path::Path,
     registry: &Registry,
-    defines: &std::collections::HashSet<String>,
-) -> std::collections::HashSet<&'static str> {
+    defines: &crate::fast_hash::FastSet<String>,
+) -> crate::fast_hash::FastSet<&'static str> {
     autoloaded_preludes(program, base_dir, registry, defines).groups
 }
 
@@ -41,7 +41,7 @@ fn functions_for(
     for (path, source) in files {
         fs::write(project.0.join(path), source).unwrap();
     }
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
     autoloaded_preludes(&program, &project.0, &registry, &defines).functions
 }
@@ -97,11 +97,12 @@ fn include_temporary_id(program: &[crate::parser::ast::Stmt]) -> Option<usize> {
     })
 }
 
-/// A probe preserves real-file and anonymous-class naming without recycling its include temporary.
+/// A probe hands its parsed files to the real walk, which then names them as the probe did, and
+/// never gives out one of their identities again.
 #[test]
-fn probe_restores_local_identities_but_keeps_include_temporaries_monotonic() {
+fn probe_hands_its_files_to_the_real_walk_without_recycling_identities() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     let seed = crate::resolver::resolve_collecting_includes_continuing(
         parse("<?php $seed = require 'src/value.php';"), &project.0, &defines,
     ).unwrap().0;
@@ -117,16 +118,21 @@ fn probe_restores_local_identities_but_keeps_include_temporaries_monotonic() {
     let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
 
     assert!(groups.contains("pdo"));
-    assert_eq!(crate::parser::anonymous_class_counter(), anonymous_class);
-    assert_eq!(Span::fresh_source_id(), source_id);
-    assert_eq!(Span::fresh_synthetic_source_id(), synthetic_source_id);
+    assert!(crate::parser::anonymous_class_counter() > anonymous_class);
+    assert!(Span::fresh_source_id() > source_id);
+    assert!(Span::fresh_synthetic_source_id() >= synthetic_source_id);
+    let parses = crate::autoload::AUTOLOAD_PARSES.with(std::cell::Cell::get);
     let resolved = crate::name_resolver::resolve(program).unwrap();
     let (loaded, _) = crate::autoload::run_collecting_included_with_defines(
         resolved, &project.0, &registry, &defines,
     ).unwrap();
+    assert_eq!(
+        crate::autoload::AUTOLOAD_PARSES.with(std::cell::Cell::get),
+        parses,
+        "the real walk parsed a file the probe already had",
+    );
     let actual_temporary = include_temporary_id(&loaded).expect("real autoload include temporary");
-    assert!(actual_temporary > previous_temporary + 1,
-        "the probe's discarded include temporary must not be reused");
+    assert!(actual_temporary > previous_temporary, "an earlier include temporary was reused");
     let expected_anonymous = format!("class@anonymous#{anonymous_class}");
     assert!(loaded.iter().any(|stmt| matches!(&stmt.kind,
         StmtKind::ClassDecl { name, .. } if name.ends_with(&expected_anonymous))),
@@ -137,7 +143,7 @@ fn probe_restores_local_identities_but_keeps_include_temporaries_monotonic() {
 #[test]
 fn probe_detects_tokenizer_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for body in [
         r"return \PhpToken::tokenize($source);",
         r"return \token_get_all($source);",
@@ -151,11 +157,44 @@ fn probe_detects_tokenizer_in_autoloaded_classes() {
     }
 }
 
+/// A `gmp_*` call only an autoloaded class makes activates its prelude
+/// (league/uri's `IPv4\GMPCalculator` lowered to a call of the missing `__elephc_gmp_init`).
+#[test]
+fn probe_detects_gmp_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = crate::fast_hash::FastSet::default();
+    for (body, group) in [
+        (r"return \gmp_strval(\gmp_init($source, 16));", "gmp"),
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function scan(string $source): string {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains(group), "autoloaded body was missed: {body}");
+    }
+}
+
+/// A `session_set_save_handler()` call only an autoloaded class makes keeps the callable
+/// save-handler adapter (the CLI session gate runs before the autoload pass).
+#[test]
+fn probe_detects_session_save_handler_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = crate::fast_hash::FastSet::default();
+    fs::write(project.0.join("src/Probe.php"), concat!(
+        "<?php namespace App; class Probe { public function boot(object $h): bool { ",
+        "return \\session_set_save_handler($h); } }",
+    )).unwrap();
+    let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+    let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+    assert!(groups.contains("session_handler"));
+}
+
 /// Fileinfo classes and procedural calls hidden in Composer files both activate the prelude.
 #[test]
 fn probe_detects_fileinfo_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for body in [
         r"return new \finfo();",
         r"return \finfo_open();",
@@ -174,7 +213,7 @@ fn probe_detects_fileinfo_in_autoloaded_classes() {
 #[test]
 fn probe_detects_ftp_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for body in [
         r"return \ftp_connect('ftp.example.org');",
         r"return ftp_ssl_connect('ftp.example.org', 990);",
@@ -193,7 +232,7 @@ fn probe_detects_ftp_in_autoloaded_classes() {
 #[test]
 fn probe_detects_readline_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for body in [
         r"return \readline('> ');",
         r"return readline_list_history();",
@@ -208,11 +247,34 @@ fn probe_detects_readline_in_autoloaded_classes() {
     }
 }
 
+/// An autoloaded class that can register an exception handler (by name, through a callable it
+/// cannot name, or `eval`) keeps the --web catch-all's handler call; one that cannot does not.
+#[test]
+fn probe_detects_exception_handler_registration_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = crate::fast_hash::FastSet::default();
+    for (body, registers) in [
+        (r"return set_exception_handler([$this, 'read']);", true),
+        (r"return \set_exception_handler(null);", true),
+        (r"return $source();", true),
+        (r"return eval($source);", true),
+        (r"return strlen($source);", false),
+        (r"return str_repeat($source, 2);", false),
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function read(string $source) {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert_eq!(groups.contains(crate::web_prelude::EXCEPTION_HANDLER_GROUP), registers, "{body}");
+    }
+}
+
 /// `$_REQUEST` observers in Composer-loaded classes retain request population.
 #[test]
 fn probe_detects_web_request_observers_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for (body, observes) in [
         (r"return $_REQUEST['q'] ?? 'MISSING';", true),
         (r"return $GLOBALS['_REQUEST']['q'] ?? 'MISSING';", true),
@@ -274,8 +336,30 @@ fn probe_detects_random_bcmath_gmp_and_list_identifiers() {
     }
 }
 
+/// `parse_str()`, `filter_var()`, `pack()` and `session_status()` written BARE inside a namespaced
+/// autoloaded method (the shape vendor code uses) turn their preludes on: the name-resolved closure
+/// reads them as `App\...` until the prelude declares the global function.
+#[test]
+fn probe_detects_bare_parse_str_filter_pack_and_session_calls() {
+    let project = ProbeProject::new();
+    let cases = [
+        ("parse_str", r"parse_str('a=1', $out); return $out;"),
+        ("filter", r"return filter_var('12', FILTER_VALIDATE_INT);"),
+        ("pack", r"return pack('N', 1);"),
+        ("session", r"return session_status();"),
+    ];
+    for (group, body) in cases {
+        let groups = groups_for_method_body(&project, body);
+        assert!(groups.contains(group), "autoloaded body was missed for {group}: {body}");
+    }
+    let untouched = groups_for_method_body(&project, "return 1;");
+    for group in ["parse_str", "filter", "pack", "session"] {
+        assert!(!untouched.contains(group), "{group} reported for an unrelated method");
+    }
+}
+
 /// Writes one autoloaded method and returns the groups the probe reports for it.
-fn groups_for_method_body(project: &ProbeProject, body: &str) -> std::collections::HashSet<&'static str> {
+fn groups_for_method_body(project: &ProbeProject, body: &str) -> crate::fast_hash::FastSet<&'static str> {
     fs::write(
         project.0.join("src/Probe.php"),
         format!(
@@ -283,7 +367,7 @@ fn groups_for_method_body(project: &ProbeProject, body: &str) -> std::collection
         ),
     )
     .unwrap();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
     autoloaded_prelude_groups(&program, &project.0, &registry, &defines)
 }
@@ -292,7 +376,7 @@ fn groups_for_method_body(project: &ProbeProject, body: &str) -> std::collection
 #[test]
 fn probe_detects_web_environment_observers_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for (body, observes) in [
         (r"return $_ENV['PATH'];", true),
         (r"return get_defined_vars();", true),
@@ -314,7 +398,7 @@ fn probe_detects_web_environment_observers_in_autoloaded_classes() {
 #[test]
 fn probe_detects_weak_references_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for (body, group) in [
         (r"public function __construct(private \WeakMap $seen) {}", "weak_map"),
         (r"public function make(): object { return new \WeakMap(); }", "weak_map"),
@@ -439,7 +523,7 @@ fn probe_reports_bridge_eval_in_autoloaded_classes() {
 #[test]
 fn probe_detects_zip_in_autoloaded_classes() {
     let project = ProbeProject::new();
-    let defines = std::collections::HashSet::new();
+    let defines = crate::fast_hash::FastSet::default();
     for body in [
         r"return new \ZipArchive();",
         r"return \zip_open('archive.zip');",

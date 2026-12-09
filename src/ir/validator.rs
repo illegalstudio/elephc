@@ -15,7 +15,7 @@ mod dominators;
 
 use dominators::DominatorSets;
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::block::{BlockId, SwitchCase, Terminator};
 use crate::ir::effects::Effects;
@@ -39,6 +39,9 @@ pub enum ValidationError {
     BlockMissingTerminator(BlockId),
     UnknownBlock(BlockId),
     UnknownInstruction(InstId),
+    UnknownSource(crate::ir::SourceId),
+    InvalidDeclarationName(crate::ir::DataId),
+    UnresolvedSource(std::path::PathBuf),
     UnknownValue(ValueId),
     DuplicateInstructionInBlocks(InstId),
     ValueDefMismatch(ValueId),
@@ -52,6 +55,13 @@ pub enum ValidationError {
         inst: InstId,
         expected: &'static str,
         actual: usize,
+        /// The instruction's opcode and source position, so a backend gap names the PHP line it
+        /// came from instead of only an `InstId` the reader cannot look up.
+        ///
+        /// `LoweringError` renders this enum with `{:?}`, so anything a reader needs has to be
+        /// IN the value. Finding the construct behind one of these used to mean re-running the
+        /// compiler under a temporary `eprintln!`.
+        at: Option<String>,
     },
     OperandTypeMismatch {
         inst: InstId,
@@ -117,12 +127,54 @@ pub fn validate_module(module: &Module) -> Result<(), ValidationError> {
         .chain(module.runtime_callable_invokers.iter())
     {
         validate_function(function)?;
+        validate_function_references(module, function)?;
+    }
+    Ok(())
+}
+
+/// Validates what every body of `module` names in the module (source ids, declaration names),
+/// for a caller that already ran [`validate_function`] on each body.
+pub fn validate_module_references(module: &Module) -> Result<(), ValidationError> {
+    for function in module
+        .functions
+        .iter()
+        .chain(module.class_methods.iter())
+        .chain(module.closures.iter())
+        .chain(module.fiber_wrappers.iter())
+        .chain(module.callback_wrappers.iter())
+        .chain(module.extern_callback_trampolines.iter())
+        .chain(module.runtime_callable_invokers.iter())
+    {
+        validate_function_references(module, function)?;
+    }
+    Ok(())
+}
+
+/// Validates the module-level references of one body's instructions.
+fn validate_function_references(module: &Module, function: &Function) -> Result<(), ValidationError> {
+    for inst in &function.instructions {
+        if let Some(Immediate::Source(id)) = &inst.immediate {
+            if module.source_catalog().and_then(|catalog| catalog.get(*id)).is_none() {
+                return Err(ValidationError::UnknownSource(*id));
+            }
+        }
+        if let Some(Immediate::ClassLikeActivation(activation)) = &inst.immediate {
+            let (source, name) = (&activation.source, &activation.name);
+            if module.source_catalog().and_then(|catalog| catalog.get(*source)).is_none() {
+                return Err(ValidationError::UnknownSource(*source));
+            }
+            if module.data.strings.get(name.as_raw() as usize).is_none_or(|name| name.is_empty()) {
+                return Err(ValidationError::InvalidDeclarationName(*name));
+            }
+        }
     }
     Ok(())
 }
 
 /// Validates one function and all of its function-local tables.
 pub fn validate_function(function: &Function) -> Result<(), ValidationError> {
+    #[cfg(test)]
+    VALIDATED_FUNCTIONS.with(|count| count.set(count.get() + 1));
     validate_function_shape(function)?;
     for local in &function.locals {
         if local.is_reference_argument_owner && local.kind != LocalKind::RefCell {
@@ -298,7 +350,7 @@ fn check_descriptor_from_buffer_resolve(
 
 /// Validates instruction IDs are placed once and point into the instruction table.
 fn validate_instruction_placement(function: &Function) -> Result<(), ValidationError> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for block in &function.blocks {
         for inst_id in &block.instructions {
             if function.instruction(*inst_id).is_none() {
@@ -414,6 +466,8 @@ fn validate_instruction_effects_with_operand(
         Effects::PURE
     } else if inst.op == Op::MixedUnbox {
         Op::mixed_unbox_effects(&inst.result_php_type)
+    } else if inst.op == Op::FToI && matches!(inst.immediate, Some(Immediate::WeakFloatToInt)) {
+        Op::FToI.default_effects() | Effects::MAY_WARN | Effects::MAY_THROW
     } else if inst.op == Op::FToI
         && matches!(
             inst.immediate,
@@ -421,6 +475,14 @@ fn validate_instruction_effects_with_operand(
         )
     {
         Op::FToI.default_effects() | Effects::MAY_WARN
+    } else if inst.op == Op::StrToI && matches!(inst.immediate, Some(Immediate::ArithmeticOperand | Immediate::ArithmeticOperandChecked(_))) {
+        // A leading-numeric operand warns, and a user error handler may throw from the warning.
+        Op::StrToI.default_effects() | Effects::MAY_WARN | Effects::MAY_THROW
+    } else if inst.op == Op::EchoValue
+        && inst.effects == Op::EchoValue.default_effects() | Effects::MAY_WARN
+    {
+        // Echoing an array warns "Array to string conversion" at the echo's own site.
+        Op::EchoValue.default_effects() | Effects::MAY_WARN
     } else if matches!(inst.op, Op::PropSet | Op::PropUnset)
         && matches!(inst.immediate, Some(Immediate::PropertyRef { .. }))
     {
@@ -440,12 +502,17 @@ fn validate_instruction_effects_with_operand(
         inst.op.default_effects()
     };
     let immutable_local_refinement = inst.op == Op::LoadLocal && inst.effects.is_pure();
+    // A gradual boundary cast (mixed to a declared scalar) warns through the user error
+    // handler, which may throw: lowering marks exactly those casts as throw points.
+    let throwing_boundary_cast = inst.op == Op::Cast
+        && inst.effects == Op::Cast.default_effects() | Effects::MAY_THROW;
     let packed_field_store_refinement = inst.op == Op::PropSet
         && matches!(inst.immediate, Some(Immediate::Data(_)))
         && inst.effects == Op::PropSet.packed_field_access_effects();
     if !inst.op.allows_effect_refinement()
         && !immutable_local_refinement
         && !packed_field_store_refinement
+        && !throwing_boundary_cast
         && inst.effects != expected
     {
         return Err(ValidationError::EffectMismatch {
@@ -698,12 +765,29 @@ fn validate_instruction_immediate(
 ) -> Result<(), ValidationError> {
     use Immediate as Imm;
     use Op::*;
+    if let Some(Imm::UnresolvedSource(path)) = &inst.immediate {
+        return Err(ValidationError::UnresolvedSource((**path).clone()));
+    }
     match inst.op {
         ConstI64 => require_immediate(inst_id, inst, "i64", |imm| matches!(imm, Imm::I64(_))),
+        ClassLikeActivate => require_immediate(inst_id, inst, "declaration site", |imm| {
+            matches!(imm, Imm::ClassLikeActivation(_))
+        }),
         ConstF64 => require_immediate(inst_id, inst, "f64", |imm| matches!(imm, Imm::F64(_))),
         ConstBool => require_immediate(inst_id, inst, "bool", |imm| matches!(imm, Imm::Bool(_))),
-        ConstStr | ConstClassName | DataAddr | Warn | IncludeOnceMark | IncludeOnceGuard | IncludeOnceTest
-        | FunctionVariantMark | FunctionVariantDispatch | LoadPropRefCell
+        IncludeOnceMark | IncludeOnceGuard => {
+            require_immediate(inst_id, inst, "source id or data id", |imm| {
+                matches!(imm, Imm::Source(_) | Imm::Data(_))
+            })
+        }
+        IncludeFrameEnter | IncludeFrameExit => require_immediate(
+            inst_id,
+            inst,
+            "include frame",
+            |imm| matches!(imm, Imm::IncludeFrame(_)),
+        ),
+        ConstStr | ConstClassName | ClosureScopeClassName | DataAddr | Warn | IncludeOnceTest
+        | FunctionVariantMark | FunctionVariantDispatch | LoadPropRefCell | BindPropRefCell
         | LoadPropRefCellChecked
         | BindPropertyRefCell
         | LoadStaticPropertyRefCell
@@ -712,6 +796,10 @@ fn validate_instruction_immediate(
         | EvalConstantFetchOrGlobal
         | EvalStaticMethodCall
         | EnumBackingStringToInt
+        | ArgumentStringToInt
+        | ArgumentMixedToInt
+        | ArgumentMixedToFloat
+        | ArgumentMixedToUnion
         | EnumBackingMixedToInt
         | PackedFieldMixedToInt
         | PackedFieldMixedToFloat
@@ -719,13 +807,15 @@ fn validate_instruction_immediate(
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
         | PropertyBoundaryCheckedToInt
-        | PropInitialized
         | StaticPropInitialized
         | ReflectionStaticPropertyInitialized => {
             require_immediate(inst_id, inst, "data id", |imm| matches!(imm, Imm::Data(_)))
         }
         TypedLocalCheckedToInt => require_immediate(inst_id, inst, "int boundary", |imm| {
             matches!(imm, Imm::IntBoundary(_))
+        }),
+        PropInitialized => require_immediate(inst_id, inst, "data id or not-unset probe", |imm| {
+            matches!(imm, Imm::Data(_) | Imm::PropNotUnset(_))
         }),
         MethodLookup => match inst.immediate {
             Some(Imm::Data(_)) | None => Ok(()),
@@ -752,8 +842,13 @@ fn validate_instruction_immediate(
         | LoadRefCellValue | StoreRefCell
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
-        | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized
-        | InvokerRefArg => require_immediate(inst_id, inst, "local slot", |imm| {
+        | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized => require_immediate(inst_id, inst, "local slot", |imm| {
+            matches!(imm, Imm::LocalSlot(_))
+        }),
+        InvokerRefArg => require_immediate(inst_id, inst, "local slot or global name", |imm| {
+            matches!(imm, Imm::LocalSlot(_) | Imm::GlobalName(_))
+        }),
+        ArrayLocalRefCell => require_immediate(inst_id, inst, "local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
         }),
         BindRefCellPtr => require_immediate(inst_id, inst, "reference alias slot or alias/owner pair", |imm| {
@@ -765,7 +860,7 @@ fn validate_instruction_immediate(
         AliasLocalRefCell | RetainLocalRefCell | AdoptRefCellPtr => require_immediate(inst_id, inst, "local slot pair", |imm| {
             matches!(imm, Imm::LocalSlotPair { .. })
         }),
-        EvalScopeGet | EvalScopeSet => require_immediate(inst_id, inst, "global name", |imm| {
+        EvalScopeGet | EvalScopeSet | GlobalRefCell | RebindGlobalRefCell | UnsetGlobal => require_immediate(inst_id, inst, "global name", |imm| {
             matches!(imm, Imm::GlobalName(_))
         }),
         ICmp | FCmp | PhpRelCmp => require_immediate(inst_id, inst, "comparison predicate", |imm| {
@@ -777,8 +872,8 @@ fn validate_instruction_immediate(
         ICheckedNumericChainToInt => {
             require_immediate(inst_id, inst, "checked numeric chain", |imm| {
                 matches!(imm, Imm::CheckedNumericChain(chain) if !chain.operations().is_empty()
-                    && chain.operations().iter()
-                        .all(|op| !matches!(op, crate::ir::MixedNumericOp::Pow)))
+                    && chain.operations().iter().copied()
+                        .all(crate::ir_passes::checked_numeric_chain::is_checked_chain_operation))
             })
         }
         // A pair rule selects between exactly two operands, a fold rule among three or more.
@@ -786,6 +881,7 @@ fn validate_instruction_immediate(
             matches!(imm, Imm::I64(rule) if crate::ir::MinMaxRule::from_immediate(*rule)
                 .is_some_and(|rule| rule.accepts_operand_count(inst.operands.len())))
         }),
+        MixedAddInt | MixedSubInt => require_immediate(inst_id, inst, "integer addend", |imm| matches!(imm, Imm::I64(_))),
         StrIncDec => require_immediate(inst_id, inst, "increment delta", |imm| {
             matches!(imm, Imm::I64(1) | Imm::I64(-1))
         }),
@@ -815,13 +911,20 @@ fn validate_instruction_immediate(
             }
         }
         FToI => {
-            if matches!(inst.immediate, None | Some(Imm::Bool(true) | Imm::FloatKeyDiagnostic)) {
+            if matches!(inst.immediate, None | Some(Imm::Bool(true) | Imm::FloatKeyDiagnostic | Imm::WeakFloatToInt)) {
                 Ok(())
             } else {
                 Err(ValidationError::UnexpectedImmediate(inst_id))
             }
         }
-        HashGetForWrite | HashSet | ArraySetMixedKey => {
+        HashSet => {
+            if matches!(inst.immediate, None | Some(Imm::Bool(true) | Imm::InPlacePropertyWrite)) {
+                Ok(())
+            } else {
+                Err(ValidationError::UnexpectedImmediate(inst_id))
+            }
+        }
+        HashGetForWrite | ArraySetMixedKey => {
             if matches!(inst.immediate, None | Some(Imm::Bool(true))) {
                 Ok(())
             } else {
@@ -900,17 +1003,20 @@ fn validate_opcode_rules(
     use Op::*;
     match inst.op {
         ConstI64 | ConstBool | ConstNull => check_count(inst_id, inst, 0, "0"),
-        ConstF64 | ConstStr | ConstClassName | ConstEnumCase | LoadCalledClassId | DataAddr | ArrayNew | HashNew
-        | GeneratorNew | InvokerRefArg
+        ConstF64 | ConstStr | ConstClassName | ClosureScopeClassName | ConstEnumCase | LoadCalledClassId | DataAddr | ArrayNew | HashNew
+        | GeneratorNew | InvokerRefArg | ArrayLocalRefCell
         | ErrorSuppressBegin | ErrorSuppressEnd | TryPushHandler | TryPopHandler
         | CatchCurrent | CatchBind | FinallyEnter | FinallyExit | IncludeOnceMark
-        | IncludeOnceGuard | IncludeOnceTest | FunctionVariantMark | FunctionVariantDispatch | EvalFunctionExists
-        | EvalClassExists | EvalConstantExists | EvalConstantFetch | ConcatReset | GcCollect
+        | IncludeOnceGuard | IncludeOnceTest | IncludeFrameEnter | IncludeFrameExit | ClassLikeActivate
+        | FunctionVariantMark | FunctionVariantDispatch | EvalFunctionExists
+        | EvalConstantExists | EvalConstantFetch | ConcatReset | GcCollect
         | Nop => {
             check_count(inst_id, inst, 0, "0")
         }
         // Memory-usage selectors carry the optional `$real_usage` flag as their one operand.
         GcControl => check_count_at_most(inst_id, inst, 1, "0 or 1"),
+        // `class_exists('X', $autoload)` carries the autoload flag as its optional operand.
+        EvalClassExists => check_count_at_most(inst_id, inst, 1, "0 or 1"),
         CoreBuiltin => {
             let Some(Immediate::I64(selector)) = inst.immediate.as_ref() else {
                 return Ok(());
@@ -963,7 +1069,7 @@ fn validate_opcode_rules(
             }
         }
         ICheckedAdd | ICheckedSub | ICheckedMul | ICheckedAddToInt | ICheckedSubToInt
-        | ICheckedMulToInt | ICheckedPow => {
+        | ICheckedMulToInt | ICheckedPow | ICheckedDiv => {
             check_binary(function, inst_id, inst, IrType::I64, "I64")
         }
         ICheckedNumericChainToInt => check_checked_numeric_chain(function, inst_id, inst),
@@ -976,6 +1082,17 @@ fn validate_opcode_rules(
         // The operand is either a concrete `Str` payload or a boxed Mixed cell, so only
         // the arity is pinned here; the backend dispatches on the operand's EIR type.
         StrIncDec => check_count(inst_id, inst, 1, "1"),
+        MixedAddInt | MixedSubInt => check_count(inst_id, inst, 1, "1"),
+        ObjectClassId => check_heap_unary(
+            function,
+            inst_id,
+            inst,
+            IrHeapKind::Object,
+            "Heap(Object)",
+        ),
+        // Runtime class names can arrive as a concrete string or a boxed Mixed string. The
+        // backend validates the storage representation before invoking its lookup helper.
+        ClassNameToId => check_count(inst_id, inst, 1, "1"),
         INeg | IBitNot => check_unary(function, inst_id, inst, IrType::I64, "I64"),
         FNeg => check_unary(function, inst_id, inst, IrType::F64, "F64"),
         ICmp => check_binary(function, inst_id, inst, IrType::I64, "I64"),
@@ -992,18 +1109,24 @@ fn validate_opcode_rules(
         ResourceToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 resource"),
         FToI | FToStr => check_unary(function, inst_id, inst, IrType::F64, "F64"),
         BoolToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 bool"),
-        StrToI | StrToF | StrToNumber | StrLen | StrPersist => {
+        StrToI | StrToF | StrToNumber | StrLen | StrPersist | ClassPending => {
             check_unary(function, inst_id, inst, IrType::Str, "Str")
         }
-        StrAppend | StrConcat | StrEq | StrCmp | StrLooseEq => {
+        StrAppend | StrConcat | StrBitAnd | StrBitOr | StrBitXor | StrEq | StrCmp | StrLooseEq => {
             check_binary(function, inst_id, inst, IrType::Str, "Str")
+        }
+        StrSetOffset => {
+            check_count(inst_id, inst, 3, "3")?;
+            check_operand_type(function, inst_id, inst, 0, IrType::Str, "Str")?;
+            check_operand_type(function, inst_id, inst, 1, IrType::I64, "I64")?;
+            check_operand_type(function, inst_id, inst, 2, IrType::Str, "Str")
         }
         StrCharAt => {
             check_count(inst_id, inst, 2, "2")?;
             check_operand_type(function, inst_id, inst, 0, IrType::Str, "Str")?;
             check_operand_type(function, inst_id, inst, 1, IrType::I64, "I64")
         }
-        BufferNew => check_unary(function, inst_id, inst, IrType::I64, "I64"),
+        BufferNew | RefCellMixedPayload => check_unary(function, inst_id, inst, IrType::I64, "I64"),
         LoadRefCellValue => {
             check_count(inst_id, inst, 0, "0")?;
             let result = inst.result.ok_or(ValidationError::InstructionResultMissing(inst_id))?;
@@ -1017,6 +1140,8 @@ fn validate_opcode_rules(
         | LoadLocalRefCellPtr
         | LoadRefCell
         | LoadGlobal
+        | GlobalRefCell
+        | UnsetGlobal
         | LoadGlobalRefCell
         | GlobalWritten
         | MarkGlobalWritten
@@ -1028,7 +1153,7 @@ fn validate_opcode_rules(
         | LoadReflectionStaticProperty
         | ReflectionStaticPropertyInitialized
         | ExternGlobalLoad => check_count(inst_id, inst, 0, "0"),
-        ThrowError => check_count(inst_id, inst, 0, "0"),
+        ThrowError | ThrowTypeError => check_count(inst_id, inst, 0, "0"),
         ThrowErrorValue => check_unary(function, inst_id, inst, IrType::Str, "Str"),
         UnsetLocal | ZeroLocalSlot | PromoteLocalRefCell | AliasLocalRefCell | RetainLocalRefCell
         | ReleaseLocalRefCell
@@ -1039,7 +1164,7 @@ fn validate_opcode_rules(
             check_count(inst_id, inst, 1, "1")?;
             let result = inst.result.ok_or(ValidationError::InstructionResultMissing(inst_id))?;
             if inst.result_type != IrType::I64
-                || !matches!(inst.result_php_type, PhpType::Pointer(_))
+                || !matches!(*inst.result_php_type, PhpType::Pointer(_))
             {
                 return Err(ValidationError::ResultTypeMismatch(result));
             }
@@ -1097,18 +1222,27 @@ fn validate_opcode_rules(
             }
             Ok(())
         }
-        StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal
+        StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal | RebindGlobalRefCell | RetainRefCellShare
         | ExternGlobalStore | BindRefCellPtr | AdoptRefCellPtr
         | Acquire | Release | Move | Borrow | EnsureOwned | EchoValue | PrintValue | WriteStdout
         | WriteStrStdout | VarDump | PrintR | ThrowException | GeneratorReturn
         | ThrowNamedParameterOverwrite | PtrCheckNonnull => {
             check_count(inst_id, inst, 1, "1")
         }
+        LoadDynamicStaticProperty => {
+            check_count(inst_id, inst, 1, "1")?;
+            check_operand_type(function, inst_id, inst, 0, IrType::Str, "Str")
+        }
+        PropertyStoreGuard => check_count(inst_id, inst, 3, "3"),
+        StoreDynamicStaticProperty => {
+            check_count(inst_id, inst, 2, "2")?;
+            check_operand_type(function, inst_id, inst, 0, IrType::Str, "Str")
+        }
         ReleaseUnlessAliases => {
             check_count(inst_id, inst, 2, "2")
         }
         MixedTagOf | MixedUnbox | MixedCastBool | MixedCastInt | MixedCastFloat
-        | MixedCastString => {
+        | MixedCastString | MixedToHash => {
             check_heap_unary(function, inst_id, inst, IrHeapKind::Mixed, "Heap(Mixed)")
         }
         ArrayUnion => check_binary(
@@ -1130,10 +1264,13 @@ fn validate_opcode_rules(
         HashSpread => check_binary(function, inst_id, inst, IrType::Heap(IrHeapKind::Hash), "Heap(Hash)"),
         ArrayLen | ArrayGet | ArrayGetSilent | ArrayIsset | ArrayElemAddr | ArraySet | ArrayPush | ArrayEnsureUnique
         | ArrayToPointerWords
-        | ArrayCloneShallow | ArrayToHash | ArraySetMixedKey | ArrayGetMixedKey
-        | ArrayGetMixedKeySilent => {
+        | ArrayCloneShallow | ArraySetMixedKey | ArrayGetMixedKey
+        | ArrayGetMixedKeySilent | ArrayGetMixedKeyForWrite => {
             check_first_heap(function, inst_id, inst, IrHeapKind::Array, "Heap(Array)")
         }
+        // ArrayToHash normalizes either supported PHP array storage kind. An in-place PHP array
+        // operation can change packed/hash storage without changing the source-level array type.
+        ArrayToHash => check_array_to_hash(function, inst_id, inst),
         // The producer proved the receiver is a private, int-shaped array with reserved capacity.
         ArrayPushReserved => {
             check_count(inst_id, inst, 2, "2")?;
@@ -1250,7 +1387,12 @@ fn validate_opcode_rules(
             )
         }
         HashLen | HashGet | HashGetSilent | HashIsset | HashSet | HashAppend | HashEnsureUnique
-        | HashCloneShallow | DescriptorArgSet | DescriptorArgKeyExists => {
+        | HashCloneShallow | DescriptorArgSet | DescriptorArgKeyExists | HashRefElement => {
+            check_first_heap(function, inst_id, inst, IrHeapKind::Hash, "Heap(Hash)")
+        }
+        ElemRefCell => check_count(inst_id, inst, 2, "2"),
+        HashBindRefElement => {
+            check_count(inst_id, inst, 3, "3")?;
             check_first_heap(function, inst_id, inst, IrHeapKind::Hash, "Heap(Hash)")
         }
         // `SlotDetach` is the one array op that accepts either storage: it nulls `container[key]`
@@ -1277,6 +1419,9 @@ fn validate_opcode_rules(
         IterCurrentValueRef => check_count(inst_id, inst, 1, "1"),
         IterEnd => validate_iter_end(function, inst_id, inst),
         ArrayKeyExists | OffsetExists => check_count_at_least(inst_id, inst, 1, "at least 1"),
+        // `DynamicPropUnset` takes the receiver plus the runtime name: `PropUnset` names its
+        // property in an immediate, so it takes one operand, and the count is what pins that.
+        DynamicPropUnset | DynamicPropRefCell | BindPropRefCell => check_count(inst_id, inst, 2, "2"),
         BufferLen | BufferGet | BufferSet | BufferFree => {
             check_first_heap(function, inst_id, inst, IrHeapKind::Buffer, "Heap(Buffer)")
         }
@@ -1315,18 +1460,20 @@ fn validate_opcode_rules(
         }
         PropSet | BindPropertyRefCell => check_count(inst_id, inst, 2, "2"),
         PropUnset => check_count(inst_id, inst, 1, "1"),
-        // The receiver plus the runtime name. `PropUnset` names its property in an immediate, so
-        // it takes one operand; this op takes the name as a VALUE, which is the whole difference
-        // between the two, and the count is what pins it.
-        DynamicPropUnset => check_count(inst_id, inst, 2, "2"),
         CallablePtr
         | NormalizeCallable
+        | ReflectionMaterialize
+        | ReflRowLookup
         | PdoAdapterAddr
         | DynamicClassHasConstructor
         | DynamicClassIsAbstract
         | DynamicPdoStatementClassStatus
         | DynamicPdoCalledClassStatus => check_count(inst_id, inst, 1, "1"),
         DynamicPdoStatementConstructorCall => check_count(inst_id, inst, 3, "3"),
+        ReflectionFillMembers | ReflWord | ReflPoolStr | ReflAt => check_count(inst_id, inst, 2, "2"),
+        ReflCallableName | ReflClosureThis => check_count(inst_id, inst, 1, "1"),
+        ObjectHandleReserve | ObjectHandleUnpend => check_count(inst_id, inst, 0, "0"),
+        ObjectHandlePend => check_count(inst_id, inst, 1, "1"),
         DynamicPdoStatementInitialize => check_count(inst_id, inst, 5, "5"),
         RuntimeCall => validate_typed_runtime_call(function, inst_id, inst),
         IterStart => validate_iter_start(function, inst_id, inst),
@@ -1505,6 +1652,7 @@ fn validate_typed_runtime_call(
                     inst: inst_id,
                     expected: "typed runtime signature",
                     actual: inst.operands.len(),
+                    at: runtime_call_location(function, inst, target),
                 });
             }
             for (index, expected) in parameters.iter().copied().enumerate() {
@@ -1533,6 +1681,7 @@ fn validate_typed_runtime_call(
                     inst: inst_id,
                     expected: "registry runtime signature",
                     actual,
+                    at: runtime_call_location(function, inst, target),
                 });
             }
         }
@@ -1608,6 +1757,30 @@ fn check_hash_array_union(
     )
 }
 
+/// Validates the single PHP array operand accepted by `ArrayToHash`.
+fn check_array_to_hash(
+    function: &Function,
+    inst_id: InstId,
+    inst: &Instruction,
+) -> Result<(), ValidationError> {
+    check_count(inst_id, inst, 1, "1")?;
+    let operand = inst.operands[0];
+    let actual = function
+        .value(operand)
+        .ok_or(ValidationError::UnknownValue(operand))?
+        .ir_type;
+    if matches!(actual, IrType::Heap(IrHeapKind::Array | IrHeapKind::Hash)) {
+        Ok(())
+    } else {
+        Err(ValidationError::OperandTypeMismatch {
+            inst: inst_id,
+            operand,
+            expected: "Heap(Array)|Heap(Hash)",
+            actual,
+        })
+    }
+}
+
 /// Validates one exact operand count.
 fn check_count(
     inst_id: InstId,
@@ -1622,6 +1795,7 @@ fn check_count(
             inst: inst_id,
             expected: expected_label,
             actual: inst.operands.len(),
+            at: instruction_location(inst),
         })
     }
 }
@@ -1640,6 +1814,7 @@ fn check_count_at_least(
             inst: inst_id,
             expected: expected_label,
             actual: inst.operands.len(),
+            at: instruction_location(inst),
         })
     }
 }
@@ -1658,6 +1833,7 @@ fn check_count_at_most(
             inst: inst_id,
             expected: expected_label,
             actual: inst.operands.len(),
+            at: instruction_location(inst),
         })
     }
 }
@@ -1764,6 +1940,7 @@ fn check_first_heap(
             inst: inst_id,
             expected: "at least 1",
             actual: 0,
+            at: instruction_location(inst),
         });
     };
     let actual = function
@@ -2048,7 +2225,7 @@ fn definition_dominates_use(
     }
 }
 
-/// Computes simple iterative dominator sets for the function CFG.
+/// Computes iterative dominator sets in reachable CFG reverse postorder.
 ///
 /// Only predecessors reachable from the entry are intersected. An unreachable
 /// block carries no real control flow from the entry, so including it as a
@@ -2061,39 +2238,61 @@ fn definition_dominates_use(
 /// to `{self}`. Validation skips cross-block dominance for their uses while
 /// still rejecting same-block use-before-definition.
 fn compute_dominators(function: &Function) -> DominatorSets {
+    const NONE: u32 = u32::MAX;
     let predecessors = compute_predecessors(function);
-    let reachable = reachable_from_entry(function, &predecessors);
+    let reverse_postorder = reachable_reverse_postorder(function, &predecessors);
+    let reachable: HashSet<BlockId> = reverse_postorder
+        .iter()
+        .map(|index| BlockId::from_raw(*index as u32))
+        .collect();
     let block_count = function.blocks.len();
-    let all_blocks = full_block_bitset(block_count);
-    let mut dominators = vec![all_blocks.clone(); block_count];
     let entry_index = function.entry.as_raw() as usize;
-    dominators[entry_index] = empty_block_bitset(block_count);
-    set_block_bit(&mut dominators[entry_index], entry_index);
     let predecessor_indices = reachable_predecessor_indices(function, &predecessors, &reachable);
-
+    let mut rpo_number = vec![NONE; block_count];
+    for (number, &block) in reverse_postorder.iter().enumerate() {
+        rpo_number[block] = number as u32;
+    }
+    // Cooper-Harvey-Kennedy: immediate dominators by intersecting the processed predecessors'
+    // dominator chains, in reverse postorder so a reducible graph settles in one sweep.
+    let mut idom = vec![NONE; block_count];
+    idom[entry_index] = entry_index as u32;
+    let mut sweeps = 0usize;
     let mut changed = true;
     while changed {
+        sweeps += 1;
         changed = false;
-        for (block_index, block) in function.blocks.iter().enumerate() {
-            if block.id == function.entry {
-                continue;
+        for &block in reverse_postorder.iter().skip(1) {
+            let mut candidate = NONE;
+            for &pred in &predecessor_indices[block] {
+                if idom[pred] == NONE {
+                    continue;
+                }
+                candidate = if candidate == NONE {
+                    pred as u32
+                } else {
+                    let (mut left, mut right) = (pred as u32, candidate);
+                    while left != right {
+                        while rpo_number[left as usize] > rpo_number[right as usize] {
+                            left = idom[left as usize];
+                        }
+                        while rpo_number[right as usize] > rpo_number[left as usize] {
+                            right = idom[right as usize];
+                        }
+                    }
+                    left
+                };
             }
-            let mut next = if predecessor_indices[block_index].is_empty() {
-                empty_block_bitset(block_count)
-            } else {
-                all_blocks.clone()
-            };
-            for pred_index in &predecessor_indices[block_index] {
-                bitset_and_assign(&mut next, &dominators[*pred_index]);
-            }
-            set_block_bit(&mut next, block_index);
-            if dominators[block_index] != next {
-                dominators[block_index] = next;
+            if candidate != NONE && idom[block] != candidate {
+                idom[block] = candidate;
                 changed = true;
             }
         }
     }
-    DominatorSets::new(dominators)
+    let _ = sweeps;
+    let sets = DominatorSets::from_idoms(&idom, entry_index);
+    #[cfg(test)]
+    let sets = sets.with_sweeps(sweeps);
+    sets
 }
 
 /// Converts reachable predecessor block ids into dense block indices for bitset dominator scans.
@@ -2120,51 +2319,59 @@ fn reachable_predecessor_indices(
         .collect()
 }
 
-/// Builds a bitset with every block bit set, masking unused bits in the last word.
-fn full_block_bitset(block_count: usize) -> Vec<u64> {
-    let mut bits = vec![u64::MAX; block_bitset_word_count(block_count)];
-    let trailing_bits = block_count % u64::BITS as usize;
-    if trailing_bits != 0 {
-        if let Some(last) = bits.last_mut() {
-            *last = (1_u64 << trailing_bits) - 1;
+/// Traverses the validator's graph, including its implicit exception-handler edges.
+///
+/// The optimizer's terminator-only CFG omits these handler edges, so its RPO is not interchangeable
+/// with this traversal. Deriving successors from the same predecessor table keeps reachability
+/// and dominance on exactly one edge set. The explicit DFS stack also handles deeply nested CFGs
+/// without consuming the Rust call stack. Invalid destination ids remain for terminator validation
+/// to diagnose, as in the former reachability fixed point.
+fn reachable_reverse_postorder(
+    function: &Function,
+    predecessors: &HashMap<BlockId, Vec<BlockId>>,
+) -> Vec<usize> {
+    let block_count = function.blocks.len();
+    let mut successors = vec![Vec::new(); block_count];
+    for (index, block) in function.blocks.iter().enumerate() {
+        if let Some(preds) = predecessors.get(&block.id) {
+            for pred in preds {
+                if let Some(targets) = successors.get_mut(pred.as_raw() as usize) {
+                    targets.push(index);
+                }
+            }
         }
     }
-    bits
-}
-
-/// Builds an empty block bitset with enough words for the function block count.
-fn empty_block_bitset(block_count: usize) -> Vec<u64> {
-    vec![0; block_bitset_word_count(block_count)]
-}
-
-/// Returns the number of machine words needed to represent one block bitset.
-fn block_bitset_word_count(block_count: usize) -> usize {
-    block_count.div_ceil(u64::BITS as usize)
-}
-
-/// Marks one block index as present in a dominator bitset.
-fn set_block_bit(bits: &mut [u64], block_index: usize) {
-    let word = block_index / u64::BITS as usize;
-    let bit = block_index % u64::BITS as usize;
-    bits[word] |= 1_u64 << bit;
-}
-
-/// Intersects a dominator bitset in place with another predecessor bitset.
-fn bitset_and_assign(left: &mut [u64], right: &[u64]) {
-    for (left_word, right_word) in left.iter_mut().zip(right.iter()) {
-        *left_word &= *right_word;
+    let entry = function.entry.as_raw() as usize;
+    let mut visited = vec![false; block_count];
+    visited[entry] = true;
+    let mut stack = vec![(entry, 0)];
+    let mut postorder = Vec::with_capacity(block_count);
+    while let Some((block, next)) = stack.last_mut() {
+        if let Some(&target) = successors[*block].get(*next) {
+            *next += 1;
+            if !visited[target] {
+                visited[target] = true;
+                stack.push((target, 0));
+            }
+        } else {
+            postorder.push(*block);
+            stack.pop();
+        }
     }
+    postorder.reverse();
+    postorder
 }
 
 /// Computes the set of blocks reachable from the entry over the same edge set as
 /// `compute_predecessors` (terminator successors plus implicit exception-handler
 /// edges): a block is reachable when it is the entry or any of its predecessors
 /// is reachable. Iterates to a fixed point.
+#[cfg(test)]
 fn reachable_from_entry(
     function: &Function,
     predecessors: &HashMap<BlockId, Vec<BlockId>>,
 ) -> HashSet<BlockId> {
-    let mut reachable: HashSet<BlockId> = HashSet::from([function.entry]);
+    let mut reachable: HashSet<BlockId> = HashSet::from_iter([function.entry]);
     let mut changed = true;
     while changed {
         changed = false;
@@ -2194,7 +2401,7 @@ fn reachable_from_entry(
 /// `try`/`catch` inside a loop the back-edge then strips the entry block out of the loop header's
 /// dominators, yielding spurious `UseNotDominated` errors for values defined in the entry block.
 fn compute_predecessors(function: &Function) -> HashMap<BlockId, Vec<BlockId>> {
-    let mut predecessors: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    let mut predecessors: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
     for block in &function.blocks {
         if let Some(term) = &block.terminator {
             for successor in successors(term) {
@@ -2217,7 +2424,7 @@ fn compute_predecessors(function: &Function) -> HashMap<BlockId, Vec<BlockId>> {
 }
 
 /// Returns all direct successor blocks for a terminator.
-fn successors(term: &Terminator) -> Vec<BlockId> {
+pub(super) fn successors(term: &Terminator) -> Vec<BlockId> {
     match term {
         Terminator::Br { target, .. } => vec![*target],
         Terminator::CondBr {
@@ -2254,6 +2461,397 @@ fn ownership_compatible(ir_type: IrType, php_type: &PhpType, ownership: Ownershi
         !matches!(ownership, Ownership::NonHeap)
     } else {
         matches!(ownership, Ownership::NonHeap)
+    }
+}
+
+/// Describes an instruction for a diagnostic: its opcode plus the source position it came from.
+///
+/// `LoweringError` renders `ValidationError` with `{:?}`, so a validation failure shows only what
+/// the value itself carries. An `InstId` alone identifies nothing a reader can act on; the opcode
+/// and the PHP `line:col` are what turn a backend gap into a construct they can go and look at.
+fn instruction_location(inst: &Instruction) -> Option<String> {
+    let span = inst.span?;
+    Some(format!("{} at {}:{}", inst.op.name(), span.line, span.col))
+}
+
+/// Like [`instruction_location`], and also names the runtime call's target.
+///
+/// `runtime_call` says nothing about WHICH runtime function disagreed about its operand count,
+/// and that is the whole question when one of them fails.
+fn runtime_call_location(
+    function: &Function,
+    inst: &Instruction,
+    target: crate::ir::RuntimeCallTarget,
+) -> Option<String> {
+    let base = instruction_location(inst).unwrap_or_else(|| inst.op.name().to_string());
+    // The enclosing function is named for the same reason the checker records a declaration: an
+    // `Instruction` carries a `Span` with no file, and after include/autoload expansion a bare
+    // `line:col` is shared by every spliced file. The function name is what a reader can find.
+    Some(format!("{base} -> {target:?} in {}", function.name))
+}
+
+#[cfg(test)]
+mod dominator_bitset_tests {
+    use super::*;
+    use crate::ir::Builder;
+
+    /// Builds a linear CFG whose block ids run against execution order after its entry.
+    fn reverse_linear(block_count: usize) -> Function {
+        assert!(block_count >= 2);
+        let mut function = Function::new("reverse_linear".to_string(), IrType::I64, PhpType::Int);
+        {
+            let mut builder = Builder::new(&mut function);
+            let blocks: Vec<_> = (0..block_count)
+                .map(|index| builder.create_named_block(&format!("b{index}"), vec![]))
+                .collect();
+            builder.set_entry(blocks[0]);
+            for index in 0..block_count {
+                builder.position_at_end(blocks[index]);
+                if index == 1 {
+                    let result = builder.emit_const_i64(0);
+                    builder.terminate(Terminator::Return { value: Some(result) });
+                } else {
+                    let next = if index == 0 { block_count - 1 } else { index - 1 };
+                    builder.terminate(Terminator::Br { target: blocks[next], args: vec![] });
+                }
+            }
+        }
+        function
+    }
+
+    /// Independent set-based fixed point, deliberately kept in block-id order as an oracle.
+    fn reference_dominator_sets(function: &Function) -> Vec<HashSet<BlockId>> {
+        let predecessors = compute_predecessors(function);
+        let reachable = reachable_from_entry(function, &predecessors);
+        let all: HashSet<_> = function.blocks.iter().map(|block| block.id).collect();
+        let mut sets = vec![all; function.blocks.len()];
+        sets[function.entry.as_raw() as usize] = HashSet::from_iter([function.entry]);
+        loop {
+            let mut changed = false;
+            for block in &function.blocks {
+                if block.id == function.entry {
+                    continue;
+                }
+                let mut preds = predecessors
+                    .get(&block.id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|pred| reachable.contains(pred));
+                let mut next = preds
+                    .next()
+                    .map(|pred| sets[pred.as_raw() as usize].clone())
+                    .unwrap_or_default();
+                for pred in preds {
+                    next.retain(|candidate| sets[pred.as_raw() as usize].contains(candidate));
+                }
+                next.insert(block.id);
+                let index = block.id.as_raw() as usize;
+                if sets[index] != next {
+                    sets[index] = next;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return sets;
+            }
+        }
+    }
+
+    /// Compares every dominance query, including unknown ids, against the independent oracle.
+    fn assert_reference_agrees(function: &Function) {
+        let reference = reference_dominator_sets(function);
+        let actual = compute_dominators(function);
+        for block in &function.blocks {
+            for candidate in &function.blocks {
+                assert_eq!(
+                    actual.dominates(candidate.id, block.id),
+                    reference[block.id.as_raw() as usize].contains(&candidate.id),
+                    "{}: {:?} dominates {:?}",
+                    function.name,
+                    candidate.id,
+                    block.id
+                );
+            }
+        }
+        let absent = BlockId::from_raw(function.blocks.len() as u32);
+        assert!(!actual.dominates(absent, function.entry));
+        assert!(!actual.dominates(function.entry, absent));
+        assert!(!actual.dominates(absent, absent));
+    }
+
+    /// Builds small deterministic CFGs, with cycles, dead islands and nonzero entry ids.
+    fn generated_cfg(seed: u32, handlers: bool) -> Function {
+        let block_count = 1 + seed as usize % 24;
+        let mut state = seed.wrapping_add(1);
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state
+        };
+        let mut function = Function::new(format!("generated_{seed}_{handlers}"), IrType::Void, PhpType::Void);
+        {
+            let mut builder = Builder::new(&mut function);
+            let blocks: Vec<_> = (0..block_count)
+                .map(|index| builder.create_named_block(&format!("b{index}"), vec![]))
+                .collect();
+            let entry = blocks[next() as usize % block_count];
+            builder.set_entry(entry);
+            builder.position_at_end(entry);
+            let cond = builder.emit_const_i64(1);
+            for (index, block) in blocks.iter().enumerate() {
+                builder.position_at_end(*block);
+                if handlers && index % 3 == 0 {
+                    let handler = blocks[next() as usize % block_count];
+                    builder.emit(
+                        Op::TryPushHandler,
+                        vec![],
+                        Some(Immediate::I64(i64::from(handler.as_raw()))),
+                        IrType::Void,
+                        PhpType::Void,
+                        Ownership::NonHeap,
+                    );
+                }
+                let choice = next();
+                let target = blocks[next() as usize % block_count];
+                let terminator = match choice % 3 {
+                    0 => Terminator::Return { value: None },
+                    1 => Terminator::Br { target, args: vec![] },
+                    _ => Terminator::CondBr {
+                        cond,
+                        then_target: target,
+                        then_args: vec![],
+                        else_target: blocks[next() as usize % block_count],
+                        else_args: vec![],
+                    },
+                };
+                builder.terminate(terminator);
+            }
+        }
+        function
+    }
+
+    /// Scheduling must not change dominance on reducible or irreducible graphs.
+    #[test]
+    fn reverse_postorder_matches_set_oracle_on_generated_cfgs() {
+        for seed in 0..256 {
+            let function = generated_cfg(seed, false);
+            assert_reference_agrees(&function);
+            validate_function(&function).unwrap();
+        }
+    }
+
+    /// Implicit exception edges participate in both reachability and dominance, even in cycles.
+    #[test]
+    fn reverse_postorder_matches_set_oracle_with_exception_edges() {
+        for seed in 0..256 {
+            assert_reference_agrees(&generated_cfg(seed, true));
+        }
+    }
+
+    /// Validator work must follow CFG order rather than require one sweep per block id.
+    #[test]
+    fn reverse_linear_cfg_converges_in_two_sweeps() {
+        let function = reverse_linear(256);
+        let dominators = compute_dominators(&function);
+        assert!(dominators.dominates(BlockId::from_raw(255), BlockId::from_raw(1)));
+        assert!(
+            dominators.sweeps <= 2,
+            "reverse linear CFG required {} sweeps",
+            dominators.sweeps
+        );
+        validate_function(&function).unwrap();
+    }
+
+    /// Dominator storage is linear in the block count: two `u32` per block, where per-block
+    /// bitsets held `blocks * blocks` bits (5 GB for a 200k-block body).
+    #[test]
+    fn dominator_storage_is_linear_in_block_count() {
+        for count in [256usize, 4096] {
+            let function = reverse_linear(count);
+            let dominators = compute_dominators(&function);
+            assert_eq!(dominators.tree_words(), 2 * function.blocks.len());
+        }
+    }
+
+    /// Runs one bounded profiler workload; no wall-clock assertion depends on machine load.
+    #[test]
+    #[ignore = "manual paired validator scheduling measurement"]
+    fn profile_reverse_linear_dominators() {
+        let function = reverse_linear(2048);
+        let start = std::time::Instant::now();
+        let dominators = std::hint::black_box(compute_dominators(&function));
+        let elapsed = start.elapsed();
+        assert!(dominators.dominates(BlockId::from_raw(2047), BlockId::from_raw(1)));
+        eprintln!(
+            "validator_profile blocks=2048 sweeps={} elapsed_us={}",
+            dominators.sweeps,
+            elapsed.as_micros()
+        );
+    }
+
+    /// Asserts the bitset accessor and the block-id map it replaced answer identically for
+    /// every ordered pair of blocks in `function`.
+    fn assert_old_and_new_agree(function: &Function) {
+        let dominators = compute_dominators(function);
+        let map = dominators.to_block_id_map(function);
+        for block in &function.blocks {
+            for candidate in &function.blocks {
+                let old = map
+                    .get(&block.id)
+                    .map(|set| set.contains(&candidate.id))
+                    .unwrap_or(false);
+                let new = dominators.dominates(candidate.id, block.id);
+                assert_eq!(
+                    old, new,
+                    "dominates({:?}, {:?}) disagrees with the block-id map",
+                    candidate.id, block.id
+                );
+            }
+        }
+        // An id past the last block answers false on both sides, as the map lookup did.
+        let past_end = BlockId::from_raw(function.blocks.len() as u32);
+        assert!(!dominators.dominates(past_end, function.entry));
+        assert!(!dominators.dominates(function.entry, past_end));
+    }
+
+    /// Builds a four-block diamond: `entry` branches to `then`/`els`, both branch to `merge`.
+    fn diamond() -> Function {
+        let mut function = Function::new("diamond".to_string(), IrType::I64, PhpType::Int);
+        {
+            let mut builder = Builder::new(&mut function);
+            let entry = builder.create_named_block("entry", vec![]);
+            let then_block = builder.create_named_block("then", vec![]);
+            let else_block = builder.create_named_block("els", vec![]);
+            let merge = builder.create_named_block("merge", vec![]);
+            builder.set_entry(entry);
+
+            builder.position_at_end(entry);
+            let cond = builder.emit_const_i64(1);
+            builder.terminate(Terminator::CondBr {
+                cond,
+                then_target: then_block,
+                then_args: vec![],
+                else_target: else_block,
+                else_args: vec![],
+            });
+
+            builder.position_at_end(then_block);
+            builder.terminate(Terminator::Br {
+                target: merge,
+                args: vec![],
+            });
+
+            builder.position_at_end(else_block);
+            builder.terminate(Terminator::Br {
+                target: merge,
+                args: vec![],
+            });
+
+            builder.position_at_end(merge);
+            let result = builder.emit_const_i64(0);
+            builder.terminate(Terminator::Return {
+                value: Some(result),
+            });
+        }
+        function
+    }
+
+    /// Builds a four-block loop: `entry -> header`, `header -> body | exit`, `body -> header`.
+    fn loop_with_backedge() -> Function {
+        let mut function = Function::new("looped".to_string(), IrType::I64, PhpType::Int);
+        {
+            let mut builder = Builder::new(&mut function);
+            let entry = builder.create_named_block("entry", vec![]);
+            let header = builder.create_named_block("header", vec![]);
+            let body = builder.create_named_block("body", vec![]);
+            let exit = builder.create_named_block("exit", vec![]);
+            builder.set_entry(entry);
+
+            builder.position_at_end(entry);
+            builder.terminate(Terminator::Br {
+                target: header,
+                args: vec![],
+            });
+
+            builder.position_at_end(header);
+            let cond = builder.emit_const_i64(1);
+            builder.terminate(Terminator::CondBr {
+                cond,
+                then_target: body,
+                then_args: vec![],
+                else_target: exit,
+                else_args: vec![],
+            });
+
+            builder.position_at_end(body);
+            builder.terminate(Terminator::Br {
+                target: header,
+                args: vec![],
+            });
+
+            builder.position_at_end(exit);
+            let result = builder.emit_const_i64(0);
+            builder.terminate(Terminator::Return {
+                value: Some(result),
+            });
+        }
+        function
+    }
+
+    /// Pins the diamond's dominance facts so the differential comparison cannot pass by both
+    /// sides being wrong in the same way.
+    #[test]
+    fn diamond_dominance_facts_are_pinned() {
+        let function = diamond();
+        let dominators = compute_dominators(&function);
+        let entry = function.blocks[0].id;
+        let then_block = function.blocks[1].id;
+        let else_block = function.blocks[2].id;
+        let merge = function.blocks[3].id;
+        assert!(dominators.dominates(entry, merge), "entry dominates the merge");
+        assert!(dominators.dominates(merge, merge), "dominance is reflexive");
+        assert!(
+            !dominators.dominates(then_block, merge),
+            "one arm never dominates the merge"
+        );
+        assert!(
+            !dominators.dominates(else_block, merge),
+            "one arm never dominates the merge"
+        );
+        assert!(
+            !dominators.dominates(merge, entry),
+            "a successor never dominates the entry"
+        );
+    }
+
+    /// The bitset accessor answers exactly what the materialized map answered, on a diamond.
+    #[test]
+    fn diamond_dominance_matches_the_block_id_map() {
+        assert_old_and_new_agree(&diamond());
+    }
+
+    /// The bitset accessor answers exactly what the materialized map answered, on a loop whose
+    /// back edge exercises the fixed point's intersection step.
+    #[test]
+    fn loop_dominance_matches_the_block_id_map() {
+        let function = loop_with_backedge();
+        assert_old_and_new_agree(&function);
+        let dominators = compute_dominators(&function);
+        let entry = function.blocks[0].id;
+        let header = function.blocks[1].id;
+        let body = function.blocks[2].id;
+        let exit = function.blocks[3].id;
+        assert!(
+            dominators.dominates(entry, body),
+            "the entry dominates the loop body"
+        );
+        assert!(
+            dominators.dominates(header, exit),
+            "the header dominates the loop exit"
+        );
+        assert!(
+            !dominators.dominates(body, header),
+            "the back edge does not dominate the header"
+        );
     }
 }
 
@@ -2387,4 +2985,10 @@ mod iter_start_metadata_tests {
             Err(ValidationError::MissingImmediate { .. })
         ));
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Bodies `validate_function` checked on this test thread.
+    pub(crate) static VALIDATED_FUNCTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }

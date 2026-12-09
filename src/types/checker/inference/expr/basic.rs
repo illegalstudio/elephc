@@ -16,6 +16,46 @@ use crate::parser::ast::{ArrayEntry, Expr, ExprKind};
 use crate::types::{merge_array_key_types, normalized_array_key_type, PhpType, TypeEnv};
 
 impl Checker {
+    /// Resolves the helper lowering routes a spread source through (`crate::spread_prelude`).
+    ///
+    /// Signatures are resolved at the calls the checker meets, and this call only appears at
+    /// lowering, once the source's type is known: unresolved, it was an undefined function.
+    fn resolve_spread_source_helper(&mut self, env: &TypeEnv) {
+        let name = crate::spread_prelude::SPREAD_SOURCE_NAME;
+        if self.functions.contains_key(name) || !self.fn_decls.contains_key(name) {
+            return;
+        }
+        let call = crate::synthetic_class::e_call(name, vec![crate::synthetic_class::e_null()]);
+        let _ = self.infer_type(&call, env);
+    }
+
+    /// Adds to `first` what the other conditions of a `match` refuse.
+    ///
+    /// A closed world compiles a refused construct as php's run-time fault and checks the whole
+    /// program again. Stopping at the first condition made that one full check per arm:
+    /// `SymfonyCaster` matches four undefined constants, four rounds of 25 s each.
+    pub(super) fn with_other_match_condition_errors(
+        &mut self,
+        first: CompileError,
+        arms: &[(Vec<Expr>, Expr)],
+        env: &TypeEnv,
+    ) -> CompileError {
+        let mut errors = first.flatten();
+        for condition in arms.iter().flat_map(|(conditions, _)| conditions) {
+            let mut probe = env.clone();
+            if let Err(error) = self.infer_type_with_assignment_effects(condition, &mut probe) {
+                for error in error.flatten() {
+                    if !errors.iter().any(|known| {
+                        known.span == error.span && known.message == error.message
+                    }) {
+                        errors.push(error);
+                    }
+                }
+            }
+        }
+        CompileError::from_many(errors)
+    }
+
     /// Infers types for literals, variables, arrays, branches, unary operators, and casts.
     pub(super) fn infer_basic_expr_type(
         &mut self,
@@ -50,7 +90,25 @@ impl Checker {
                 };
                 let ty = self.promotable_array_value_view(name, expr.span, ty);
                 self.record_local_value_read(name, expr.span, &ty, env);
+                self.note_possibly_missing_read(name, expr.span, env);
                 Ok(ty)
+        }
+            ExprKind::ArrayReference(inner) => {
+                self.infer_type(inner, env)?;
+                // `[&$this->pauseExpiry, ...]` (Symfony's `NativeResponse`): the literal's slot
+                // shares the property's cell, which must then hold a boxed value.
+                if let ExprKind::PropertyAccess { object, property } = &inner.kind {
+                    if !crate::types::checker::stmt_check::widen_property_for_element_reference(
+                        self, object, property, env,
+                    )? {
+                        return Err(CompileError::new(
+                            expr.span,
+                            "A reference to a typed property in an array literal is not supported \
+                             by the native backend",
+                        ));
+                    }
+                }
+                Ok(PhpType::Mixed)
             }
             ExprKind::Negate(inner) => {
                 let ty = self.infer_type(inner, env)?;
@@ -71,10 +129,18 @@ impl Checker {
                     PhpType::Mixed | PhpType::Bool | PhpType::False | PhpType::Void => {
                         Ok(PhpType::Mixed)
                     }
+                    // php negates a string as `$s * -1`: a numeric or leading-numeric string
+                    // (with the warning) gives the number, any other raises `string * int`.
+                    PhpType::Str => Ok(PhpType::Mixed),
                     // Negating a counter is ordinary arithmetic — `$i = 4; $i++; echo -$i;` is
                     // `-5` in php — and the union stays the union: negation cannot turn a float
                     // into an int or the other way round.
                     ref ty if ty.is_int_float_union() => Ok(ty.clone()),
+                    PhpType::Union(members)
+                        if members.iter().all(is_numeric_negate_member_type) =>
+                    {
+                        Ok(PhpType::Mixed)
+                    }
                     _ => Err(CompileError::new(
                         expr.span,
                         "Cannot negate a non-numeric value",
@@ -132,6 +198,9 @@ impl Checker {
                 // overflow boundary. Incrementing it again stays `int|float`, and refusing it
                 // would make the second `$i++` in a row a compile error.
                 Some(ty) if ty.is_int_float_union() => Ok(ty.clone()),
+                Some(PhpType::Union(members)) if members.iter().all(is_inc_dec_member_type) => {
+                    Ok(PhpType::Mixed)
+                }
                 Some(other) => Err(CompileError::new(
                     expr.span,
                     &increment_type_error(name, other),
@@ -173,6 +242,9 @@ impl Checker {
                 Some(PhpType::Float) => Ok(PhpType::Float),
                 // See the pre-form arm: this is the type a previous `++` produced.
                 Some(ty) if ty.is_int_float_union() => Ok(ty.clone()),
+                Some(PhpType::Union(members)) if members.iter().all(is_inc_dec_member_type) => {
+                    Ok(PhpType::Mixed)
+                }
                 Some(other) => Err(CompileError::new(
                     expr.span,
                     &increment_type_error(name, other),
@@ -193,6 +265,11 @@ impl Checker {
                 let mut key_ty: Option<PhpType> = None;
                 let mut val_ty: Option<PhpType> = None;
                 for (k, v) in pairs {
+                    // A keyed table of callables (`['len' => 'strlen']`) hands its builtin names to
+                    // a declared `callable` through a `mixed` read exactly as a list does.
+                    if matches!(v.kind, ExprKind::StringLiteral(_)) {
+                        self.note_list_builtin_name(v);
+                    }
                     let kt = normalized_array_key_type(k, self.infer_type(k, env)?);
                     let vt = self.infer_type(v, env)?;
                     self.record_element_value_view(v, &vt, env);
@@ -222,6 +299,9 @@ impl Checker {
                 })
             }
             ExprKind::ArrayLiteralMixed(entries) => {
+                if entries.iter().any(|entry| matches!(entry, ArrayEntry::Spread(_))) {
+                    self.resolve_spread_source_helper(env);
+                }
                 // A literal that mixes a spread with explicit keys is always associative: the
                 // explicit key rules out packed storage, and the spread means the key set is
                 // not a compile-time fact. The KEY type is therefore `Mixed` regardless of how
@@ -237,9 +317,17 @@ impl Checker {
                         }
                         ArrayEntry::Keyed(key, value) => {
                             self.infer_type(key, env)?;
+                            if matches!(value.kind, ExprKind::StringLiteral(_)) {
+                                self.note_list_builtin_name(value);
+                            }
                             self.infer_type(value, env)?
                         }
-                        ArrayEntry::Value(value) => self.infer_type(value, env)?,
+                        ArrayEntry::Value(value) => {
+                            if matches!(value.kind, ExprKind::StringLiteral(_)) {
+                                self.note_list_builtin_name(value);
+                            }
+                            self.infer_type(value, env)?
+                        }
                         ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => {
                             self.record_reference_element_local(value);
                             self.infer_type(value, env)?
@@ -278,9 +366,12 @@ impl Checker {
                 let mut arm_types: Vec<(&Expr, PhpType)> = Vec::new();
                 for (conditions, result) in arms {
                     for c in conditions {
-                        self.infer_type(c, env)?;
+                        if let Err(error) = self.infer_type(c, env) {
+                            return Err(self.with_other_match_condition_errors(error, arms, env));
+                        }
                     }
-                    let ty = self.match_arm_result_type(result, env)?;
+                    let arm_env = self.match_arm_narrowed_env(subject, conditions, env)?;
+                    let ty = self.match_arm_result_type(result, &arm_env)?;
                     arm_types.push((result, ty.clone()));
                     result_ty = Some(match result_ty {
                         Some(acc) => merge_match_arm_result_type(self, acc, ty),
@@ -304,6 +395,17 @@ impl Checker {
                 if elems.is_empty() {
                     return Ok(PhpType::Array(Box::new(PhpType::Never)));
                 }
+                if elems.iter().any(|elem| matches!(elem.kind, ExprKind::Spread(_))) {
+                    self.resolve_spread_source_helper(env);
+                }
+                // A list that holds the name of a builtin may hand it to a declared `callable`
+                // later, through a `mixed` read (`$pool[$i]`): the runtime dispatch only knows the
+                // builtin names recorded for it.
+                for elem in elems {
+                    if matches!(elem.kind, ExprKind::StringLiteral(_)) {
+                        self.note_list_builtin_name(elem);
+                    }
+                }
                 // Every spread source is typed ONCE. The hash-spread scan types the sources in
                 // order, up to the first one that makes the literal a hash, and whichever merge
                 // follows reuses those results. Typing a source again in the merge doubled the
@@ -316,10 +418,13 @@ impl Checker {
                         continue;
                     };
                     let source_ty = self.infer_type(inner, env);
-                    has_hash_spread = matches!(
-                        source_ty.as_ref().map(|ty| ty.codegen_repr()),
-                        Ok(PhpType::AssocArray { .. } | PhpType::Mixed)
-                    );
+                    // An `iterable` source (a variadic that received named arguments) and an object
+                    // that is iterable can carry string keys too, so they make the literal a hash.
+                    has_hash_spread = match source_ty.as_ref().map(|ty| ty.codegen_repr()) {
+                        Ok(PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Mixed) => true,
+                        Ok(PhpType::Object(name)) => self.object_type_implements_iterable(&name),
+                        _ => false,
+                    };
                     scanned_sources.push(source_ty);
                     if has_hash_spread {
                         break;
@@ -384,13 +489,31 @@ impl Checker {
                 // narrowing is safe to scope to each branch's inference.
                 let mut then_env = env.clone();
                 let mut else_env = env.clone();
-                let guards = self.guard_narrowings(condition, env)?;
-                let then_ty = self.with_preserved_binding_flow(|checker|
+                let mut guards = self.guard_narrowings(condition, env)?;
+                // A branch the guard rules out cannot run for this binding: league/commonmark's
+                // `is_int($stackBottom) ? $stackBottom : self::getIndex($stackBottom)` over an
+                // `int` specialization. It is checked with the binding `mixed`, so nothing it
+                // does with it is refused, and only the live branch types the result.
+                let (then_dead, else_dead) = match guards.as_mut_slice() {
+                    [guard] => {
+                        let dead = (guard.then_dead, guard.else_dead);
+                        if guard.then_dead { guard.then_ty = PhpType::Mixed; }
+                        if guard.else_dead { guard.else_ty = PhpType::Mixed; }
+                        dead
+                    }
+                    _ => (false, false),
+                };
+                let then_result = self.with_preserved_binding_flow(|checker|
                     checker.with_flow_narrowings(&guards, true, &mut then_env,
                         |checker, env| checker.match_arm_result_type(then_expr, env)))?;
-                let else_ty = self.with_preserved_binding_flow(|checker|
+                let else_result = self.with_preserved_binding_flow(|checker|
                     checker.with_flow_narrowings(&guards, false, &mut else_env,
                         |checker, env| checker.match_arm_result_type(else_expr, env)))?;
+                let (then_ty, else_ty) = match (then_dead, else_dead) {
+                    (false, true) => (then_result.clone(), then_result),
+                    (true, false) => (else_result.clone(), else_result),
+                    _ => (then_result, else_result),
+                };
                 let arms = [(&**then_expr, then_ty), (&**else_expr, else_ty)];
                 if let Some(buffer) = buffer_merge_result_type("a ternary", &arms, expr.span)? {
                     return Ok(buffer);
@@ -410,10 +533,20 @@ impl Checker {
                 let [(_, value_ty), (_, default_ty)] = arms;
                 Ok(merge_match_arm_result_type(self, super::truthy_short_ternary_type(self, value_ty), default_ty))
             }
+            // A `throw` EXPRESSION never produces a value: it is the bottom type, accepted wherever
+            // a value is wanted (`new LogicException(throw new RuntimeException(..))`, an argument
+            // of a call, the arm of a `??`), and it must not read as a `null` of type `void`.
             ExprKind::Throw(inner) => {
                 let thrown_ty = self.infer_type(inner, env)?;
+                // An object whose class the closed world never saw is left to php's runtime.
+                if let PhpType::Object(type_name) = &thrown_ty {
+                    if self.unresolved_new_object_defers_to_runtime(inner, type_name) {
+                        return Ok(PhpType::Never);
+                    }
+                }
+                // Shared with the finally-flow walk, so both sites refuse the same operands.
                 self.validate_finally_throw_type(&thrown_ty, expr.span)?;
-                Ok(PhpType::Void)
+                Ok(PhpType::Never)
             }
             ExprKind::Cast { target, expr } => {
                 let source_ty = self.infer_type(expr, env)?;
@@ -454,6 +587,33 @@ impl Checker {
             _ => unreachable!("non-basic expression routed to basic inference"),
         }
     }
+}
+
+/// Returns whether one union member supports PHP numeric unary negation.
+fn is_numeric_negate_member_type(ty: &PhpType) -> bool {
+    matches!(
+        ty,
+        PhpType::Int
+            | PhpType::Float
+            | PhpType::Bool
+            | PhpType::False
+            | PhpType::Void
+            | PhpType::Mixed
+    )
+}
+
+/// Returns whether one union member supports PHP's local increment/decrement operators.
+fn is_inc_dec_member_type(ty: &PhpType) -> bool {
+    matches!(
+        ty,
+        PhpType::Int
+            | PhpType::Float
+            | PhpType::Bool
+            | PhpType::False
+            | PhpType::Void
+            | PhpType::Str
+            | PhpType::Mixed
+    )
 }
 
 /// Returns whether an array-literal value is a direct `&$value` reference element.

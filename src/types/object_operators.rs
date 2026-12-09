@@ -12,7 +12,8 @@
 //!   including foreign objects, arrays, resources and null arithmetic.
 
 use elephc_builtin_contract::{
-    lookup_class, ClassContract, ObjectArithmetic, ObjectBitwise, ObjectShift,
+    is_operator_class_name, lookup_class, ClassContract, ObjectArithmetic, ObjectBitwise,
+    ObjectShift,
 };
 use crate::parser::ast::BinOp;
 use crate::types::PhpType;
@@ -25,10 +26,30 @@ pub(crate) struct ObjectOperatorPlan {
     pub comparison: bool,
 }
 
+/// Whether any of the program's declared class `names` has internal operator handlers.
+///
+/// A whole-table scan: the checker and lowering keep its answer per program (see
+/// `Checker::program_has_operator_classes`, `LoweringContext::program_has_operator_classes`)
+/// instead of asking it at every binary operator, which made both quadratic in the class count.
+pub(crate) fn names_an_operator_class<'a>(names: impl IntoIterator<Item = &'a String>) -> bool {
+    #[cfg(test)]
+    OPERATOR_CLASS_SCANS.with(|count| count.set(count.get() + 1));
+    names.into_iter().any(|name| is_operator_class_name(name))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Whole-table operator-class scans (`names_an_operator_class`) on this test thread.
+    pub(crate) static OPERATOR_CLASS_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Per-operand sorted walks of the class table in operator lowering.
+    pub(crate) static OPERATOR_PLAN_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Finds internal operator metadata for a non-nullable, statically known object.
 pub(crate) fn operator_class(ty: &PhpType) -> Option<&'static ClassContract> {
     match ty {
-        PhpType::Object(name) => lookup_class(name).filter(|class| class.operators.is_some()),
+        // The allocation-free name test first: almost no class has operator handlers.
+        PhpType::Object(name) if is_operator_class_name(name) => lookup_class(name),
         _ => None,
     }
 }
@@ -36,7 +57,7 @@ pub(crate) fn operator_class(ty: &PhpType) -> Option<&'static ClassContract> {
 /// Resolves inherited adapters and nullable selections using the checked class graph.
 pub(crate) fn binary_plan_with_classes(
     op: &BinOp, left: &PhpType, right: &PhpType,
-    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
 ) -> Option<ObjectOperatorPlan> {
     let normalize = |ty: &PhpType| normalize_operator_type(ty, classes);
     binary_plan(op, &normalize(left), &normalize(right))
@@ -45,14 +66,14 @@ pub(crate) fn binary_plan_with_classes(
 /// Finds a declared native cast on the checked class or its internal ancestor.
 pub(crate) fn supports_cast_with_classes(
     ty: &PhpType, cast: elephc_builtin_contract::ObjectCast,
-    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
 ) -> bool {
     operator_class(&normalize_operator_type(ty, classes))
         .and_then(|class| class.operators).and_then(|operators| operators.cast_method(cast)).is_some()
 }
 
 /// Replaces a native subclass by its declaring ancestor without erasing nullable branches.
-fn normalize_operator_type(ty: &PhpType, classes: &std::collections::HashMap<String, crate::types::ClassInfo>) -> PhpType {
+fn normalize_operator_type(ty: &PhpType, classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>) -> PhpType {
     match ty {
         PhpType::Object(name) => {
             let mut name = name.as_str();
@@ -102,7 +123,7 @@ pub(crate) fn cast_class(ty: &PhpType) -> Option<&'static ClassContract> {
 /// Resolves explicit casts on a native class or its checked subclass.
 pub(crate) fn cast_class_with_classes(
     ty: &PhpType,
-    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
 ) -> Option<&'static ClassContract> {
     cast_class(&normalize_operator_type(ty, classes))
 }
@@ -138,17 +159,6 @@ pub(crate) enum ObjectCast {
     Bool,
 }
 
-/// Returns whether an internal-operator class accepts a standard object-versus-null
-/// ordering comparison, which PHP resolves without calling the class handler.
-pub(crate) fn null_comparison_allowed(left: &PhpType, right: &PhpType) -> bool {
-    let class = operator_class(left).or_else(|| operator_class(right));
-    let Some(class) = class else { return false; };
-    let Some(operators) = class.operators else { return false; };
-    operators.accepts_any_operands
-        && (matches!(left, PhpType::Void | PhpType::Never)
-            || matches!(right, PhpType::Void | PhpType::Never))
-}
-
 /// Selects the class handler and checks that the other operand belongs to its domain.
 pub(crate) fn binary_plan(op: &BinOp, left: &PhpType, right: &PhpType) -> Option<ObjectOperatorPlan> {
     let class = possible_operator_class(left).or_else(|| possible_operator_class(right))?;
@@ -167,7 +177,7 @@ fn binary_plan_for_class(class: &'static ClassContract, op: &BinOp, left: &PhpTy
     }
     let accepts = |ty: &PhpType| operators.accepts_any_operands || comparison
         || matches!(ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Mixed | PhpType::TaggedScalar)
-        || (*ty == PhpType::Void && operators.arithmetic_result == elephc_builtin_contract::ObjectArithmeticResult::Number)
+        || (matches!(ty, PhpType::Void | PhpType::Never) && operators.arithmetic_result == elephc_builtin_contract::ObjectArithmeticResult::Number)
         || matches!(ty, PhpType::Object(name) if name.eq_ignore_ascii_case(class.name)
             || (operators.arithmetic_result == elephc_builtin_contract::ObjectArithmeticResult::Number
                 && operator_class(ty).and_then(|other| other.operators)

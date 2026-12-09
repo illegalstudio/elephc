@@ -26,6 +26,21 @@ thread_local! {
     static OPCACHE_API_RESTRICTED: Cell<bool> = const { Cell::new(false) };
     /// How many scripts the compile-time OPcache manifest holds.
     static OPCACHE_MANIFEST_LEN: Cell<usize> = const { Cell::new(0) };
+    /// Whether this program declares the Throwable `$message` slot as a boxed `mixed`.
+    static THROWABLE_MESSAGE_BOXED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Records whether the checker widened the Throwable `$message` slot to a boxed `mixed`
+/// (`program_stores_non_string_throwable_message`). Decided once per program by the checker; every
+/// native producer and reader of the message words reads it through
+/// `throwable_layout::message_slot_is_boxed`.
+pub fn set_throwable_message_boxed(boxed: bool) {
+    THROWABLE_MESSAGE_BOXED.with(|cell| cell.set(boxed));
+}
+
+/// Whether this compilation's Throwable `$message` slot is a boxed `mixed`.
+pub(crate) fn throwable_message_boxed() -> bool {
+    THROWABLE_MESSAGE_BOXED.with(Cell::get)
 }
 
 /// Records how many scripts this binary's compile-time OPcache manifest holds.
@@ -445,6 +460,18 @@ pub fn set_ini_overrides(overrides: Vec<(String, String)>) {
     INI_OVERRIDES.with(|entries| *entries.borrow_mut() = overrides);
 }
 
+/// The `display_errors` mode this compilation bakes in through `--ini display_errors=...`, in
+/// php's numbering, or `None` when the program keeps php CLI's default (stdout).
+pub fn startup_display_errors() -> Option<u8> {
+    ini_overrides()
+        .iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("display_errors"))
+        .map(|(_, value)| {
+            elephc_builtin_contract::mbstring_abi::ini::core::display_errors_mode(value.as_bytes())
+        })
+}
+
 /// Interprets a PHP INI boolean value with `zend_ini_parse_bool`'s spellings and fallback.
 ///
 /// Both the compiler pipeline and the codegen test harness read `--ini` overrides through this
@@ -489,6 +516,16 @@ pub(crate) fn html_errors_enabled() -> bool {
     ini_overrides().iter().rev()
         .find(|(name, _)| name.eq_ignore_ascii_case("html_errors"))
         .is_some_and(|(_, value)| ini_truthy(value))
+}
+
+/// Reports whether fatal errors such as the memory-limit one print their `Stack trace:` block.
+///
+/// php 8.5's `fatal_error_backtraces` defaults to on; php-src's run-tests passes `=0`. The last
+/// directive wins.
+pub(crate) fn fatal_error_backtraces_enabled() -> bool {
+    ini_overrides().iter().rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("fatal_error_backtraces"))
+        .is_none_or(|(_, value)| ini_truthy(value))
 }
 
 /// Returns the compiled binary's nonempty `open_basedir` roots, unparsed.

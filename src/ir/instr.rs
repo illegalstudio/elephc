@@ -41,11 +41,11 @@ impl InstId {
 #[derive(Debug, Clone)]
 pub struct Instruction {
     pub op: Op,
-    pub operands: Vec<ValueId>,
+    pub operands: crate::ir::Operands,
     pub immediate: Option<Immediate>,
     pub result: Option<ValueId>,
     pub result_type: IrType,
-    pub result_php_type: PhpType,
+    pub result_php_type: crate::ir::TypeRef,
     pub result_ownership: Ownership,
     pub effects: Effects,
     pub span: Option<Span>,
@@ -61,7 +61,7 @@ pub struct Instruction {
 // `Instruction` is passed by value through recursive AST-to-EIR lowering. Keep this assertion in
 // production builds so ordinary `cargo check --lib` catches metadata changes that would exhaust
 // the smaller stacks used by test threads on linux-aarch64.
-const _: () = assert!(std::mem::size_of::<Instruction>() <= 112);
+const _: () = assert!(std::mem::size_of::<Instruction>() <= 80);
 
 /// Optimization pass recorded as an instruction's provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +78,79 @@ pub enum PassOrigin {
     IntegerRange,
     Licm,
     LoopOptimize,
+    /// The null store of an `unset($local)` whose slot may hold a reference cell at run time.
+    UnsetStore,
+    /// The property read a compound assignment makes of its own target: php throws for a
+    /// non-object receiver before reading, so this read must not warn about the receiver.
+    CompoundSelfRead,
+    /// A `release_local_slot` that a consuming local store emits for a slot whose final frame
+    /// storage may turn out boxed: kept only when the slot ends up `Mixed` or a union, erased
+    /// otherwise because a raw slot's owner moved into the consuming operation.
+    MixedStorageRelease,
+}
+
+/// One statically inlined include's synthetic PHP frame.
+///
+/// The compiler expands a resolved `require_once`/`include_once` body inline, so PHP's own
+/// `require_once('<path>')` frame disappears from `debug_backtrace()` and Throwable traces.
+/// `Op::IncludeFrameEnter`/`Exit` republish that frame on the activation chain around the body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IncludeFrameImmediate {
+    /// Frozen physical source identity of the included file (the frame's `args[0]`).
+    pub source: crate::ir::SourceId,
+    /// `require_once` when true, `include_once` when false.
+    pub required: bool,
+    /// Per-function frame slot holding this site's 48-byte activation record.
+    pub slot: u32,
+}
+
+/// Declaration identity carried by `Immediate::ClassLikeActivation`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClassLikeActivationImmediate {
+    pub source: crate::ir::SourceId,
+    pub site: Span,
+    pub kind: crate::parser::ast::ClassLikeKind,
+    pub name: DataId,
+    /// The event registers the activation cell but leaves it clear (see
+    /// `StmtKind::ClassLikeActivate::starts_inactive`).
+    pub starts_inactive: bool,
+}
+
+impl Immediate {
+    /// Builds a class-like activation immediate.
+    pub fn class_like_activation(
+        source: crate::ir::SourceId,
+        site: Span,
+        kind: crate::parser::ast::ClassLikeKind,
+        name: DataId,
+    ) -> Self {
+        Self::ClassLikeActivation(Box::new(ClassLikeActivationImmediate {
+            source,
+            site,
+            kind,
+            name,
+            starts_inactive: false,
+        }))
+    }
+
+    /// Marks a class-like activation immediate as registering its cell without raising it.
+    pub fn starting_inactive(mut self) -> Self {
+        if let Self::ClassLikeActivation(activation) = &mut self {
+            activation.starts_inactive = true;
+        }
+        self
+    }
+}
+
+/// PHP boundary whose nominal object contract is enforced by a runtime class check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NominalObjectBoundary {
+    /// A value crossing a declared parameter boundary.
+    Parameter,
+    /// A value crossing a declared property-storage boundary.
+    Property,
+    /// A value crossing a declared return boundary.
+    Return,
 }
 
 impl PassOrigin {
@@ -96,6 +169,9 @@ impl PassOrigin {
             PassOrigin::IntegerRange => "integer_range",
             PassOrigin::Licm => "licm",
             PassOrigin::LoopOptimize => "loop_optimize",
+            PassOrigin::UnsetStore => "unset_store",
+            PassOrigin::CompoundSelfRead => "compound_self_read",
+            PassOrigin::MixedStorageRelease => "mixed_storage_release",
         }
     }
 }
@@ -104,7 +180,7 @@ impl Instruction {
     /// Creates a new instruction payload with all semantic metadata attached.
     pub fn new(
         op: Op,
-        operands: Vec<ValueId>,
+        operands: impl Into<crate::ir::Operands>,
         immediate: Option<Immediate>,
         result: Option<ValueId>,
         result_type: IrType,
@@ -115,11 +191,11 @@ impl Instruction {
     ) -> Self {
         Self {
             op,
-            operands,
+            operands: operands.into(),
             immediate,
             result,
             result_type,
-            result_php_type,
+            result_php_type: result_php_type.into(),
             result_ownership,
             effects,
             span,
@@ -179,10 +255,17 @@ impl Instruction {
                             | crate::builtins::semantics::BuiltinResultOwnership::Independent
                     ) || matches!(target, RuntimeFnId::GetClass | RuntimeFnId::GetParentClass)
                 }
+                // `implode($array)` persists its join (`emit_owned_implode`) exactly like the
+                // two-operand `RuntimeFnId` form, so its string is an owner to release: skipping it
+                // leaked one block per `"q" . implode($a)`.
                 Some(Immediate::RuntimeCall(
-                    RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
+                    RuntimeCallTarget::UnaryString(_)
+                    | RuntimeCallTarget::StringOffsetSet
+                    | RuntimeCallTarget::PositionalImplode,
                 )) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::ExecutablePath)) => true,
+                // An included file's `return` value is an owned string, not scratch.
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::DynamicInclude { .. })) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => matches!(
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
@@ -206,7 +289,12 @@ impl Instruction {
                 | Op::BoolToStr
                 | Op::ResourceToStr
                 | Op::StrConcat
-                | Op::StrCharAt
+                | Op::StrBitAnd
+                | Op::StrBitOr
+                | Op::StrBitXor
+                | Op::StrSetOffset
+                // Not `StrCharAt`: `$s[$i]` is a Borrowed view of one byte of `$s`; the `StrPersist` copy
+                // that stabilizes it is the owned value, and its release must run.
                 | Op::StrInterpolate
         )
     }
@@ -222,8 +310,30 @@ pub enum Immediate {
     FloatKeyDiagnostic,
     /// Converts a string offset with runtime cast diagnostics for boxed values.
     StringOffsetCast,
+    /// Marks a `StrToI`/`StrToF` that converts an ARITHMETIC operand (`%`), not a cast: a
+    /// leading-numeric string (`"9a"`) reports php's `A non-numeric value encountered` warning.
+    ArithmeticOperand,
+    /// Marks a `DynamicPropSet` whose declared untyped slot `unset()` emptied: the class's
+    /// `__set` takes the write instead of the slot.
+    MagicSetUnsetSlot,
+    /// A `PropInitialized` that answers "is this slot NOT in the explicitly-unset state": the
+    /// slot holds a value, or it was never initialized (a typed property no constructor set yet).
+    /// php sends a write or read of an `unset()` property to `__set`/`__get` and of a never
+    /// initialized typed one to the ordinary path. Carries the property name.
+    PropNotUnset(DataId),
+    /// `ArithmeticOperand` plus the `TypeError` message php raises when the string has no numeric
+    /// prefix at all (`Unsupported operand types: string % int`), built at lowering from the
+    /// operands' static types.
+    ArithmeticOperandChecked(DataId),
     /// Binds an already validated float-shaped runtime argument to int with precision diagnostics.
     ImplicitIntCast,
+    /// Converts a float to int the way php's weak mode does at a declared `int` slot: an integral
+    /// value silently, a fractional one with the "loses precision" deprecation, and NaN, the
+    /// infinities or an out-of-range value with a `TypeError`.
+    WeakFloatToInt,
+    /// A `HashSet` whose receiver is a declared property read borrowed: the property's own
+    /// reference is the one the write consumes, and codegen publishes into the slot.
+    InPlacePropertyWrite,
     /// Marks an element op on a typed scalar packed local whose storage may already have been
     /// promoted to a hash at run time (heap kind 3). Codegen dispatches on the heap kind, and an
     /// `ArraySet` whose integer key would skip a slot (or is negative) promotes the array to a
@@ -244,6 +354,20 @@ pub enum Immediate {
     /// The declared `int` a checked integer result binds to: `Op::TypedLocalCheckedToInt` and
     /// the `IChecked*ToInt` producer a declared return or typed local was fused into.
     IntBoundary(IntBoundary),
+    /// Frozen physical-source identity, separate from the literal pool.
+    Source(crate::ir::SourceId),
+    /// Synthetic include frame republished around a statically inlined include body.
+    IncludeFrame(Box<IncludeFrameImmediate>),
+    /// A physical declaration site, not proof of an active PHP symbol binding. Boxed, like
+    /// `UnresolvedSource`, to keep `Instruction` within its size budget.
+    ClassLikeActivation(Box<ClassLikeActivationImmediate>),
+    /// Diagnostic-only lowering recovery; validation rejects this before codegen.
+    UnresolvedSource(Box<std::path::PathBuf>),
+    /// Named object target plus the PHP boundary that requested its runtime guard.
+    NominalObject {
+        target: DataId,
+        boundary: NominalObjectBoundary,
+    },
     /// Data-pool reference carrying the strict-PHP profile of its physical call site.
     ProfiledData {
         /// Referenced string or name data.
@@ -315,6 +439,11 @@ pub enum Immediate {
     CmpPredicate(CmpPredicate),
     CastTarget(IrType),
     TypeName(DataId),
+    /// Declared parameter type plus the PHP strictness of the call site.
+    ParameterType {
+        name: DataId,
+        strict_types: bool,
+    },
     Capacity(u32),
     WidthBytes(u8),
     /// Selects php's read-vs-probe fetch semantics for one runtime-name property read.
@@ -644,6 +773,11 @@ pub enum MixedNumericOp {
     Sub,
     Mul,
     Pow,
+    /// php `/`: an exact quotient of integer operands stays `int`; a zero divisor raises.
+    Div,
+    BitAnd,
+    BitOr,
+    BitXor,
 }
 
 /// php's fetch mode for one object property access, php-src's `BP_VAR_R` vs `BP_VAR_IS`.
@@ -668,6 +802,10 @@ pub enum PropertyFetchMode {
     /// `__isset` reports the name absent without calling `__get`, as php does. (`??` does call
     /// `__get` there.)
     Empty,
+    /// The left operand of `??`: silent like `Probe`, but a class that declares `__get` is
+    /// asked for the value (after `__isset`, when it declares one). `isset()` keeps `Probe`
+    /// because php never calls `__get` there.
+    Coalesce,
 }
 
 impl PropertyFetchMode {
@@ -679,6 +817,7 @@ impl PropertyFetchMode {
             Self::Probe => "probe",
             Self::Isset => "isset",
             Self::Empty => "empty",
+            Self::Coalesce => "coalesce",
         }
     }
 
@@ -741,6 +880,10 @@ impl MixedNumericOp {
             MixedNumericOp::Sub => "sub",
             MixedNumericOp::Mul => "mul",
             MixedNumericOp::Pow => "pow",
+            MixedNumericOp::Div => "div",
+            MixedNumericOp::BitAnd => "bit_and",
+            MixedNumericOp::BitOr => "bit_or",
+            MixedNumericOp::BitXor => "bit_xor",
         }
     }
 }
@@ -1089,8 +1232,20 @@ pub enum Op {
     ConstNull,
     ConstBool,
     ConstClassName,
+    /// `self::class` inside a closure that may be rebound at run time: the class name of the
+    /// scope `Closure::bind()` stamped into the hidden scope capture, or the lexical class named
+    /// by the immediate (a class-name data id) while the closure still has its own scope.
+    ClosureScopeClassName,
     ConstEnumCase,
     LoadCalledClassId,
+    ObjectClassId,
+    /// Address of the value inside the boxed Mixed a managed reference cell owns. A typed
+    /// by-reference parameter writes its raw value there; through the cell itself it would
+    /// overwrite the box pointer.
+    RefCellMixedPayload,
+    /// Resolves a runtime class-string (or boxed mixed string) to its closed-world class id.
+    /// Returns `-1` when no class name matches.
+    ClassNameToId,
     DataAddr,
     LoadLocal,
     StoreLocal,
@@ -1138,6 +1293,18 @@ pub enum Op {
     MarkGlobalWritten,
     /// Clears a program global's written marker after `unset` removes the binding.
     ClearGlobalWritten,
+    /// Acquires one ownership share of a named global's durable reference cell.
+    /// Returns an internal pointer; the binding's hidden owner must consume it.
+    GlobalRefCell,
+    /// Rebinds a named global to another reference cell (`$GLOBALS['k'] = &$v`): the operand is a
+    /// cell share (a `GlobalRefCell` result) the global's symbol takes over, and the cell the
+    /// symbol held is released; its other aliases keep it. Immediate: the global name.
+    RebindGlobalRefCell,
+    /// Retains one more ownership share of the reference cell the operand points to and returns
+    /// the same pointer (`$GLOBALS['k'] = &$local` hands the global a share of the local's cell).
+    RetainRefCellShare,
+    /// Removes the global name while existing reference-cell owners stay live.
+    UnsetGlobal,
     LoadStaticLocal,
     StoreStaticLocal,
     InitStaticLocal,
@@ -1146,6 +1313,8 @@ pub enum Op {
     /// initializer expression is evaluated only while the static is still unset.
     StaticLocalUninitialized,
     LoadStaticProperty,
+    /// Loads a static property selected by a runtime string name.
+    LoadDynamicStaticProperty,
     /// Returns the address of a native static-property storage slot.
     ///
     /// The pointer is borrowed from process-lifetime symbol storage and lets a synthetic local
@@ -1155,6 +1324,8 @@ pub enum Op {
     /// An optional third borrowed LoadLocal operand names its unwind parking slot, cleared
     /// once a same-representation store transfers ownership to storage or its publisher.
     StoreStaticProperty,
+    /// Stores a static property selected by a runtime string name.
+    StoreDynamicStaticProperty,
     StaticPropInitialized,
     LoadReflectionStaticProperty,
     StoreReflectionStaticProperty,
@@ -1191,6 +1362,8 @@ pub enum Op {
     /// remaining suffix to PHP float semantics on first overflow, then casts to `int`.
     ICheckedNumericChainToInt,
     ICheckedPow,
+    /// php `int / int`: an exact quotient stays `int`, any other is a double (boxed Mixed).
+    ICheckedDiv,
     IDiv,
     ISDiv,
     ISMod,
@@ -1219,6 +1392,16 @@ pub enum Op {
     /// operand cell would change when the operand's variable is written through a reference.
     MixedMinMax,
     StrIncDec,
+    /// `$x = $x + k` on a boxed Mixed local, `k` the `I64` immediate (a negated `-` literal).
+    ///
+    /// One boxed Mixed operand, read-only to the program: a sole-owner integer box is updated in
+    /// place, an overflowing integer or a float boxes the PHP result, and every other payload goes
+    /// through the numeric add with PHP's coercion, warnings and TypeErrors. The result is an owned
+    /// Mixed cell, possibly the operand cell itself with one more owner.
+    MixedAddInt,
+    /// `$x = $x - k`: `MixedAddInt` with the subtraction operator, so a non-numeric operand fails
+    /// with `-` in its TypeError text.
+    MixedSubInt,
     ICmp,
     FCmp,
     StrEq,
@@ -1249,6 +1432,8 @@ pub enum Op {
     /// Copies a boxed Mixed zval cell while retaining its nested payload for value semantics.
     MixedClone,
     InvokerRefArg,
+    /// Boxes an owning marker for a promoted local reference cell stored in an array.
+    ArrayLocalRefCell,
     MixedUnbox,
     MixedTagOf,
     ArrayToMixed,
@@ -1263,6 +1448,11 @@ pub enum Op {
     StrConcat,
     /// Consumes a local string owner and returns its replacement for an adjacent store.
     StrAppend,
+    StrBitAnd,
+    StrBitOr,
+    StrBitXor,
+    /// Copies a PHP byte string while replacing one offset with the first replacement byte.
+    StrSetOffset,
     StrLen,
     StrPersist,
     /// Borrows a string offset view; an optional Bool immediate controls missing-offset warnings.
@@ -1309,6 +1499,15 @@ pub enum Op {
     ArrayElemAddr,
     ArraySet,
     HashSet,
+    /// Promotes a hash element to a shared managed reference cell and yields the cell pointer.
+    HashRefElement,
+    /// Binds a hash element to an existing managed reference cell and yields the updated hash.
+    HashBindRefElement,
+    /// Makes `container[key]` a PHP reference in place and yields its shared cell, retained for
+    /// the binder. Operands: a container with boxed Mixed elements (indexed or hash), then the
+    /// key. The (possibly split, vivified or hash-promoted) container is stored back to the
+    /// operand's place, as `HashRefElement` does.
+    ElemRefCell,
     /// Writes an associative entry with binding-replacing semantics.
     ///
     /// Unlike `HashSet`, an existing tag-11 reference entry is detached and replaced instead
@@ -1367,9 +1566,13 @@ pub enum Op {
     HashArrayUnion,
     HashSpread,
     ArrayToHash,
+    MixedToHash,
     ArraySetMixedKey,
     ArrayGetMixedKey,
     ArrayGetMixedKeySilent,
+    /// Reads a boxed element for an imminent nested write while dispatching a runtime key and a
+    /// possibly promoted indexed/hash container.
+    ArrayGetMixedKeyForWrite,
     ArrayKeyExists,
     OffsetExists,
     /// Removes an offset from a boxed PHP value, preserving array keys or calling ArrayAccess.
@@ -1392,6 +1595,35 @@ pub enum Op {
     DynamicObjectNewMixed,
     /// Skips constructors; `Bool(true)` permits abstract classes for native factories.
     DynamicObjectNewWithoutConstructorMixed,
+    /// Builds a fresh `ReflectionClass` by calling the compiled materializer whose address a
+    /// member reflector recorded (operand 0, a raw code address).
+    ReflectionMaterialize,
+    /// Finds the metadata-table row of the class-like whose lowercase name is operand 0
+    /// (a string); the row index, or 0 when the module reflects no such class-like.
+    ReflRowLookup,
+    /// Reads word operand 1 of table row operand 0 (both ints): a count, a flag set, a line, or
+    /// the address of a string pool.
+    ReflWord,
+    /// Reads string number operand 1 of the string pool at address operand 0 (an int).
+    ReflPoolStr,
+    /// Reads word number operand 1 of the table at address operand 0 (an int).
+    ReflAt,
+    /// The PHP name a callable descriptor carries (operand 0, a boxed callable): `{closure:...}`
+    /// for a closure, the function name for a named one, "" for anything else.
+    ReflCallableName,
+    /// The `$this` a closure descriptor (operand 0, a boxed callable) carries in its runtime
+    /// capture slots, as a fresh Mixed; null when it carries none or the operand is no closure.
+    ReflClosureThis,
+    /// Runs the compiled member filler whose address a class reflector recorded (operand 0, a
+    /// raw code address) on that reflector (operand 1), filling its member-reflector slots.
+    ReflectionFillMembers,
+    /// Reserves the PHP object handle of a `new` before its constructor arguments run, as
+    /// php-src allocates the object first (result: the handle, an int).
+    ObjectHandleReserve,
+    /// Marks a reserved handle (operand 0) for the next object allocation, its `new`'s own.
+    ObjectHandlePend,
+    /// Returns a pending reservation no allocation took to the handle pool.
+    ObjectHandleUnpend,
     /// Reinterprets one runtime callable descriptor as an opaque bridge pointer.
     CallablePtr,
     /// Normalizes any supported PHP callable form into an owned descriptor.
@@ -1414,10 +1646,18 @@ pub enum Op {
     PropGet,
     PropGetForWrite,
     PropInitialized,
+    /// Tests whether a statically named declared property is initialized and non-null without
+    /// performing an observable property read. Operand: object; immediate: property-name data id.
+    PropIsset,
     /// Stores through a property name, a physical PropertyRef inside its allocation initializer,
     /// or a trusted ReflectionPropertyRef for reflected value access. Physical initialization
     /// adds ALLOC_HEAP to the default effects for owned reference cells.
     PropSet,
+    /// Guard of a store into a declared property: operands (object, boxed value, flags constant), the
+    /// property name as data. Flags: bit 0 = strict_types (a kind the slot does not hold is refused, not
+    /// converted), bit 1 = the store goes through a reference held by the property (php's
+    /// `to reference held by property` wording). Throws php's TypeError; converts nothing.
+    PropertyStoreGuard,
     /// Clears a declared instance-property slot for `unset($obj->prop)`: releases the
     /// refcounted payload the slot owned and stamps the uninitialized-typed-property
     /// marker, so the property stops being reported by `isset()` and by the
@@ -1467,6 +1707,9 @@ pub enum Op {
     /// Binds a local slot to a ref-cell pointer. A LocalSlot immediate borrows the cell;
     /// a LocalSlotPair gives the target and an owned cell slot, retaining the cell for scope cleanup.
     BindRefCellPtr,
+    /// Replaces a declared reference property's owned cell with another property's cell.
+    /// Operands: target object, then source cell pointer; immediate: target property name.
+    BindPropRefCell,
     /// Adopts a returned cell owner into an alias/owner slot pair without retaining it twice.
     AdoptRefCellPtr,
     /// Snapshots a reference-cell address as Pointer/I64 and retains its optional managed owner.
@@ -1476,6 +1719,9 @@ pub enum Op {
     /// Reads a property whose name is only known at run time. Operands: receiver, name.
     /// Immediate: `PropertyFetchMode`, php's read-vs-probe distinction; absent means `Read`.
     DynamicPropGet,
+    /// Loads the raw reference-cell pointer for a runtime-named declared property.
+    /// Operands: object, then the runtime property-name string.
+    DynamicPropRefCell,
     DynamicPropSet,
     /// Raises PHP's call-site `TypeError` for a property argument whose declared storage cannot
     /// satisfy a typed by-reference parameter. Immediate: data id of the complete message.
@@ -1494,6 +1740,32 @@ pub enum Op {
     /// `from()`/`tryFrom()` call. Operand: the string. Immediate: data id of the PHP
     /// `TypeError` message thrown when the string is not numeric. Result: `I64`.
     EnumBackingStringToInt,
+    /// Converts a weak-mode string argument bound to a declared `int` parameter the way php does
+    /// when the call runs: a numeric string binds (a fractional one after php's float-string
+    /// precision `Deprecated:`), a non-numeric or out-of-range one throws `TypeError`. Operand: the
+    /// string, which is only read. Immediate: data id of the complete `TypeError` message.
+    /// Result: `I64`.
+    ArgumentStringToInt,
+    /// Binds a `Mixed` operand to a declared `int` parameter in coercive mode the way php does
+    /// when the call runs: int and bool forward, a float binds when it is representable (a
+    /// fractional one after php's precision `Deprecated:`), a numeric string binds (a
+    /// fractional one after the float-string `Deprecated:`), and null, a non-numeric string, an
+    /// array, an object or an unrepresentable float throw the callee's `TypeError`. Operand: the
+    /// boxed value, only read. Immediate: data id of `<message prefix>\u{1}<message tail>`;
+    /// codegen builds `prefix + "<type> given" + tail`. Result: `I64`.
+    ArgumentMixedToInt,
+    /// [`ArgumentMixedToInt`] for a declared `float` parameter: int and bool widen, a float
+    /// forwards, a numeric string converts, everything else throws. Result: `F64`.
+    ArgumentMixedToFloat,
+    /// Binds a `Mixed` operand to a declared bool or scalar-union parameter (`bool`,
+    /// `int|string`, `float|string`, `int|float`, ...) in coercive mode the way php does when the
+    /// call runs: the runtime tag picks the union member by php's weak rules, a value the
+    /// declaration cannot take throws the callee's `TypeError`. Operand: the boxed value, only
+    /// read. Immediate: data id of `<message prefix>\u{1}<message tail>[\u{1}<file>\u{1}<line>]`,
+    /// as for [`ArgumentMixedToInt`]. The declared type is the result's PHP type (a union of the
+    /// declared members; `bool` is spelled as the one-member union). Result: a fresh OWNED boxed
+    /// `Mixed`: an accepted value is retained, a coerced one is re-boxed.
+    ArgumentMixedToUnion,
     /// Coerces a `Mixed` (dynamically-typed) operand to the integer backing value for an
     /// int-backed enum `from()`/`tryFrom()` call, dispatching on the runtime tag: int/bool
     /// forward the payload, float truncates, null becomes 0, a numeric string coerces (a
@@ -1642,6 +1914,8 @@ pub enum Op {
     ThrowException,
     ThrowError,
     ThrowErrorValue,
+    /// Throws a catchable `TypeError` carrying a fixed message (data string immediate), no operands.
+    ThrowTypeError,
     TryPushHandler,
     TryPopHandler,
     CatchCurrent,
@@ -1655,6 +1929,14 @@ pub enum Op {
     GeneratorReturn,
     IncludeOnceMark,
     IncludeOnceGuard,
+    /// Links one synthetic include activation into `_exc_call_frame_top`.
+    IncludeFrameEnter,
+    /// Unlinks the site's synthetic include activation on normal completion.
+    IncludeFrameExit,
+    ClassLikeActivate,
+    /// True when the string operand names a compiled class or enum whose activation cell is
+    /// still down (its declaring file has not been included yet). One hashed lookup.
+    ClassPending,
     /// Reads a program-wide once flag (the `.comm` symbol named by its data immediate) without
     /// setting it: `true` once an `IncludeOnceGuard` or `IncludeOnceMark` on it has run.
     IncludeOnceTest,
@@ -1673,6 +1955,39 @@ pub enum Op {
 }
 
 impl Op {
+    /// Returns whether a `string` this op produces is a heap payload a Mixed box may take over.
+    ///
+    /// Boxing such a string for a Mixed container moves it into the box instead of copying it,
+    /// so the producer's reference is gone once the write happens. Any other string -- a cast, a
+    /// concatenation, a literal -- is copied by the box and stays the producer's to release. The
+    /// codegen decides which boxing to emit from this answer, and the lowering decides whether to
+    /// release the value after the write from the same one; the two must never disagree.
+    pub fn yields_box_absorbable_string(self) -> bool {
+        use Op::*;
+        matches!(
+            self,
+            Acquire
+                | StrPersist
+                // NOT `StrCharAt`: `$s[$i]` is a borrowed VIEW of one byte inside `$s`
+                // (`lower_str_char_at` points the result into the receiver, issue #1908). A box
+                // that absorbed it kept that pointer, which `stage_string_byte_view` had just
+                // moved to the stack: `$mixed[0] = $local[8]` stored a dangling stack address.
+                | Call
+                | FunctionVariantCall
+                | ExternCall
+                | MethodCall
+                | NullsafeMethodCall
+                | StaticMethodCall
+                | ClosureCall
+                | CallableDescriptorInvoke
+                | ExprCall
+                | PipeCall
+                | IteratorMethodCall
+                | SplRuntimeCall
+                | FiberRuntimeCall
+        )
+    }
+
     /// Returns the conservative default effect set for this opcode.
     pub fn default_effects(self) -> Effects {
         use Effects as E;
@@ -1732,10 +2047,16 @@ impl Op {
             // `<<` / `>>` throw `ArithmeticError` for a negative shift count.
             IDiv | ISDiv | ISMod => E::MAY_FATAL | E::MAY_THROW,
             IShl | IShrA | FDiv => E::MAY_THROW,
+            Spaceship => E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             PtrCheckNonnull => E::MAY_FATAL,
+            PropertyStoreGuard => E::READS_HEAP | E::MAY_THROW | E::MAY_FATAL,
             ICheckedAdd | ICheckedSub | ICheckedMul | ICheckedPow => E::ALLOC_HEAP | E::READS_HEAP,
+            // php raises DivisionByZeroError for a zero divisor before the helper runs.
+            ICheckedDiv => E::ALLOC_HEAP | E::READS_HEAP | E::MAY_THROW,
             ConstEnumCase => E::ALLOC_HEAP,
-            LoadCalledClassId => E::READS_LOCAL,
+            LoadCalledClassId | ClosureScopeClassName => E::READS_LOCAL,
+            ObjectClassId | RefCellMixedPayload => E::READS_HEAP,
+            ClassNameToId => E::READS_GLOBAL | E::READS_HEAP,
             LoadLocal | LoadStaticLocal | ClosureCapture => E::READS_LOCAL,
             LoadRefCell => E::READS_LOCAL | E::READS_HEAP,
             LoadLocalRefCellPtr => E::READS_LOCAL,
@@ -1758,6 +2079,13 @@ impl Op {
             PushCallOperandOwner | PopCallOperandOwner => {
                 E::READS_LOCAL | E::READS_GLOBAL | E::WRITES_GLOBAL
             }
+            GlobalRefCell => E::READS_GLOBAL | E::WRITES_GLOBAL | E::ALLOC_HEAP
+                | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
+            UnsetGlobal => E::READS_GLOBAL | E::WRITES_GLOBAL | E::WRITES_HEAP
+                | E::REFCOUNT_OP | E::MAY_FATAL,
+            RebindGlobalRefCell => E::READS_GLOBAL | E::WRITES_GLOBAL | E::WRITES_HEAP
+                | E::REFCOUNT_OP | E::MAY_FATAL,
+            RetainRefCellShare => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP,
             LoadGlobal | LoadGlobalRefCell | GlobalWritten
             | LoadStaticProperty
             | StaticPropInitialized
@@ -1769,6 +2097,7 @@ impl Op {
             | ClassAttrArgs
             | ClassGetAttributes
             | CatchCurrent => E::READS_GLOBAL,
+            LoadDynamicStaticProperty => E::READS_HEAP | E::MAY_FATAL,
             // Address selection can raise a catchable typed-uninitialized error or a
             // late-static visibility fatal before exposing the writable symbol slot.
             LoadStaticPropertyRefCell => E::READS_GLOBAL | E::MAY_THROW | E::MAY_FATAL,
@@ -1782,9 +2111,14 @@ impl Op {
             | FunctionVariantMark
             | TryPushHandler
             | TryPopHandler => E::WRITES_GLOBAL,
+            StoreDynamicStaticProperty => {
+                E::WRITES_HEAP | E::READS_HEAP | E::MAY_FATAL | E::REFCOUNT_OP
+            }
             IncludeOnceGuard => E::READS_GLOBAL | E::WRITES_GLOBAL,
+            IncludeFrameEnter | IncludeFrameExit => E::READS_GLOBAL | E::WRITES_GLOBAL,
             IncludeOnceTest => E::READS_GLOBAL,
-            IToStr | ResourceToStr | StrConcat | StrInterpolate
+            IToStr | ResourceToStr | StrConcat | StrBitAnd | StrBitOr | StrBitXor
+            | StrSetOffset | StrInterpolate
             | VarDump | PrintR => E::ALLOC_CONCAT,
             // NaN diagnostics and Mixed conversion callbacks may enter PHP handlers.
             FToStr | MixedCastString => E::ALLOC_CONCAT | E::MAY_WARN | E::MAY_THROW,
@@ -1793,13 +2127,19 @@ impl Op {
                 | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
             ConcatReset => E::WRITES_GLOBAL,
             Cast => {
-                E::READS_HEAP | E::ALLOC_HEAP | E::ALLOC_CONCAT | E::MAY_WARN | E::MAY_FATAL
+                E::READS_HEAP
+                    | E::ALLOC_HEAP
+                    | E::ALLOC_CONCAT
+                    | E::REFCOUNT_OP
+                    | E::MAY_WARN
+                    | E::MAY_FATAL
             }
-            InvokerRefArg => E::READS_LOCAL | E::ALLOC_HEAP,
+            InvokerRefArg => E::READS_LOCAL | E::READS_GLOBAL | E::ALLOC_HEAP | E::REFCOUNT_OP,
             // Rewrites the (possibly split) array's slots and releases the boxed cells it replaces.
             ArrayToPointerWords => {
                 E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
             }
+            ArrayLocalRefCell => E::READS_LOCAL | E::ALLOC_HEAP | E::REFCOUNT_OP,
             // Reads the array range and the seed cell, retains the seed for an empty range,
             // and allocates the boxed result. No PHP callback or warning runs inside.
             ArraySumInt => E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
@@ -1815,7 +2155,7 @@ impl Op {
             ClosureNew => E::READS_LOCAL | E::WRITES_LOCAL
                 | E::READS_HEAP | E::WRITES_HEAP | E::READS_GLOBAL
                 | E::WRITES_GLOBAL | E::ALLOC_HEAP | E::MAY_THROW | E::REFCOUNT_OP,
-            IsNull | IsTruthy | TypePredicate | MixedUnbox | MixedCastBool | MixedCastInt
+            IsNull | IsTruthy | TypePredicate | MixedCastBool | MixedCastInt
             | MixedCastFloat | BufferGet | BufferLen | PackedFieldGet | PtrRead
             | PtrReadString | BufferGetResolved => {
                 E::READS_HEAP | E::MAY_FATAL
@@ -1825,6 +2165,7 @@ impl Op {
             // Scalar stores and whole POD record copies never replace refcounted elements.
             BufferSetResolved => E::READS_HEAP | E::WRITES_HEAP | E::MAY_FATAL,
             BufferSet => E::READS_HEAP | E::WRITES_HEAP | E::MAY_FATAL | E::REFCOUNT_OP,
+            MixedUnbox => E::READS_HEAP | E::MAY_FATAL | E::MAY_THROW | E::REFCOUNT_OP,
             ArrayGetUnchecked
             | ArrayGetSilent
             | HashGetSilent
@@ -1881,6 +2222,8 @@ impl Op {
             DynamicPropGet => {
                 E::READS_HEAP | E::MAY_THROW | E::MAY_WARN | E::MAY_DEOPT
             }
+            DynamicPropRefCell => E::READS_HEAP | E::MAY_FATAL,
+            BindPropRefCell => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
             // Nested by-reference source preparation can unbox a Mixed child, split or promote
             // its container, box hash entries, release the replaced owner, write the replacement
             // through the parent box, and promote the selected entry to a managed reference cell.
@@ -1917,6 +2260,15 @@ impl Op {
             ArrayPush | HashAppend
             | BufferFree | PackedFieldSet | PtrWrite
             | PtrWriteString => E::WRITES_HEAP | E::MAY_FATAL | E::REFCOUNT_OP,
+            HashRefElement | HashBindRefElement | ElemRefCell => {
+                E::READS_HEAP
+                    | E::WRITES_HEAP
+                    | E::ALLOC_HEAP
+                    | E::WRITES_LOCAL
+                    | E::MAY_FATAL
+                    | E::REFCOUNT_OP
+            }
+            PropIsset => E::READS_HEAP | E::MAY_FATAL,
             // `PropSet` and `DynamicPropSet` now carry the SAME conservative contract, because
             // phase B2 gave them the same set of observable consequences. Either can create a
             // dynamic property in the receiver's per-instance hash, which READS the table,
@@ -1941,8 +2293,18 @@ impl Op {
             }
             ArrayGetMixedKey => E::READS_HEAP | E::ALLOC_HEAP | E::MAY_FATAL | E::MAY_WARN,
             ArrayGetMixedKeySilent => E::READS_HEAP | E::ALLOC_HEAP | E::MAY_FATAL,
+            ArrayGetMixedKeyForWrite => {
+                E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_FATAL
+            }
             ArrayUnion | HashUnion | ArrayHashUnion | HashArrayUnion | ArrayToHash => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
+            }
+            MixedToHash => {
+                E::READS_HEAP
+                    | E::ALLOC_HEAP
+                    | E::MAY_FATAL
+                    | E::MAY_THROW
+                    | E::REFCOUNT_OP
             }
             HashSpread => E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP,
             MethodLookup | MethodCall | NullsafeMethodCall => {
@@ -1960,16 +2322,26 @@ impl Op {
                 | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_THROW | E::MAY_FATAL | E::MAY_DEOPT,
             SplRuntimeCall | DynamicObjectNew | DynamicObjectNewMixed
             | StaticMethodCall
-            | MixedNumericBinop | PhpRelCmp | Spaceship => {
+            | MixedNumericBinop | PhpRelCmp => {
                 E::READS_HEAP | E::MAY_DEOPT
             }
             InstanceOfDynamic => E::READS_HEAP | E::MAY_THROW | E::MAY_DEOPT,
             // Object/number conversion can invoke an arbitrary PHP warning handler.
             LooseEq | LooseNotEq => E::READS_HEAP | E::MAY_DEOPT | E::MAY_WARN | E::MAY_THROW,
+            ReflectionMaterialize => E::READS_HEAP | E::ALLOC_HEAP,
+            // Pure reads of immutable module tables.
+            ReflRowLookup | ReflWord | ReflPoolStr | ReflAt | ReflCallableName => E::READS_GLOBAL,
+            ReflClosureThis => E::READS_GLOBAL | E::ALLOC_HEAP,
+            ReflectionFillMembers => E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP,
+            ObjectHandleReserve | ObjectHandlePend | ObjectHandleUnpend => {
+                E::READS_GLOBAL | E::WRITES_GLOBAL
+            }
             // `++`/`--` on a string reads the operand's payload, may write the shared
             // concat scratch while building the carried result, and always allocates the
             // boxed Mixed cell the new value is returned in.
             StrIncDec => E::READS_HEAP | E::ALLOC_CONCAT | E::ALLOC_HEAP | E::MAY_DEOPT,
+            // The numeric add of a non-numeric operand warns or throws like any `+`.
+            MixedAddInt | MixedSubInt => E::READS_HEAP | E::ALLOC_HEAP | E::MAY_DEOPT | E::MAY_WARN | E::MAY_THROW,
             // Reads the operand cells, compares non-numeric ones through `__rt_php_compare`
             // (which saves and restores the concat cursor around any number-to-string leg)
             // and boxes a copy of the winner, retaining a string, array or object payload.
@@ -1979,18 +2351,24 @@ impl Op {
             }
             IterEnd => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
-            EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
-            | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
-            | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
+            EnumBackingStringToInt | ArgumentStringToInt | ArgumentMixedToInt | ArgumentMixedToFloat
+            | EnumBackingMixedToInt
+            | PackedFieldMixedToInt | PackedFieldMixedToFloat | PackedFieldMixedToBool
+            | ReturnBoundaryMixedToInt | ScalarParamGuard | PropertyBoundaryCheckedToInt
+            | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
-            EvalFunctionExists | EvalClassExists | EvalConstantExists => E::READS_GLOBAL,
+            ArgumentMixedToUnion => {
+                E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP | E::MAY_THROW
+            }
+            EvalFunctionExists | EvalClassExists | EvalConstantExists | ClassPending => E::READS_GLOBAL,
             EvalScopeGet => E::READS_HEAP | E::MAY_FATAL,
             EvalScopeSet => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_FATAL,
             EvalConstantFetch | EvalConstantFetchOrGlobal => {
                 E::READS_GLOBAL | E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_FATAL
             }
             Call
+            | ClassLikeActivate
             | FunctionVariantCall
             | ClosureBind
             | LanguageConstructCall
@@ -2023,7 +2401,7 @@ impl Op {
             ThrowNamedParameterOverwrite => {
                 E::MAY_THROW | E::READS_HEAP | E::ALLOC_HEAP | E::WRITES_GLOBAL
             }
-            ThrowError | ThrowErrorValue => {
+            ThrowError | ThrowErrorValue | ThrowTypeError => {
                 E::MAY_THROW
                     | E::READS_GLOBAL
                     | E::WRITES_GLOBAL
@@ -2090,6 +2468,10 @@ impl Op {
                 | Op::IShrA
                 | Op::Call
                 | Op::ArraySet
+                // A silent read keyed by a boxed checked-arithmetic result may warn about the
+                // float key conversion (`array_access.rs` adds `MAY_WARN` then).
+                | Op::ArrayGetSilent
+                | Op::ArrayGetMixedKeySilent
                 | Op::HashSet
                 | Op::HashSetValue
                 | Op::DescriptorArgSet
@@ -2108,6 +2490,9 @@ impl Op {
                 | Op::FiberRuntimeCall
                 | Op::GcControl
                 | Op::CoreBuiltin
+                // A float or boxed truthiness test may raise PHP 8.5's NaN-to-bool warning, so
+                // it publishes its call site like any other warning raiser.
+                | Op::IsTruthy
         )
     }
 
@@ -2121,8 +2506,12 @@ impl Op {
             ConstNull => "const_null",
             ConstBool => "const_bool",
             ConstClassName => "const_class_name",
+            ClosureScopeClassName => "closure_scope_class_name",
             ConstEnumCase => "const_enum_case",
             LoadCalledClassId => "load_called_class_id",
+            ObjectClassId => "object_class_id",
+            RefCellMixedPayload => "ref_cell_mixed_payload",
+            ClassNameToId => "class_name_to_id",
             DataAddr => "data_addr",
             LoadLocal => "load_local",
             StoreLocal => "store_local",
@@ -2146,13 +2535,19 @@ impl Op {
             GlobalWritten => "global_written",
             MarkGlobalWritten => "mark_global_written",
             ClearGlobalWritten => "clear_global_written",
+            GlobalRefCell => "global_ref_cell",
+            UnsetGlobal => "unset_global",
+            RebindGlobalRefCell => "rebind_global_ref_cell",
+            RetainRefCellShare => "retain_ref_cell_share",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
             StaticLocalUninitialized => "static_local_uninitialized",
             LoadStaticProperty => "load_static_property",
+            LoadDynamicStaticProperty => "load_dynamic_static_property",
             LoadStaticPropertyRefCell => "load_static_property_ref_cell",
             StoreStaticProperty => "store_static_property",
+            StoreDynamicStaticProperty => "store_dynamic_static_property",
             StaticPropInitialized => "static_prop_initialized",
             LoadReflectionStaticProperty => "load_reflection_static_property",
             StoreReflectionStaticProperty => "store_reflection_static_property",
@@ -2169,6 +2564,7 @@ impl Op {
             ICheckedMulToInt => "ichecked_mul_to_int",
             ICheckedNumericChainToInt => "ichecked_numeric_chain_to_int",
             ICheckedPow => "ichecked_pow",
+            ICheckedDiv => "ichecked_div",
             IDiv => "idiv",
             ISDiv => "isdiv",
             ISMod => "ismod",
@@ -2189,6 +2585,8 @@ impl Op {
             MixedNumericBinop => "mixed_numeric_binop",
             MixedMinMax => "mixed_min_max",
             StrIncDec => "str_inc_dec",
+            MixedAddInt => "mixed_add_int",
+            MixedSubInt => "mixed_sub_int",
             ICmp => "icmp",
             FCmp => "fcmp",
             StrEq => "str_eq",
@@ -2218,6 +2616,7 @@ impl Op {
             MixedBox => "mixed_box",
             MixedClone => "mixed_clone",
             InvokerRefArg => "invoker_ref_arg",
+            ArrayLocalRefCell => "array_local_ref_cell",
             MixedUnbox => "mixed_unbox",
             MixedTagOf => "mixed_tag_of",
             ArrayToMixed => "array_to_mixed",
@@ -2229,6 +2628,10 @@ impl Op {
             MixedCastString => "mixed_cast_string",
             StrConcat => "str_concat",
             StrAppend => "str_append",
+            StrBitAnd => "str_bit_and",
+            StrBitOr => "str_bit_or",
+            StrBitXor => "str_bit_xor",
+            StrSetOffset => "str_set_offset",
             StrLen => "str_len",
             StrPersist => "str_persist",
             StrCharAt => "str_char_at",
@@ -2253,6 +2656,9 @@ impl Op {
             ArrayElemAddr => "array_elem_addr",
             ArraySet => "array_set",
             HashSet => "hash_set",
+            HashRefElement => "hash_ref_element",
+            ElemRefCell => "elem_ref_cell",
+            HashBindRefElement => "hash_bind_ref_element",
             HashSetValue => "hash_set_value",
             DescriptorArgSet => "descriptor_arg_set",
             DescriptorArgKeyExists => "descriptor_arg_key_exists",
@@ -2272,9 +2678,11 @@ impl Op {
             HashArrayUnion => "hash_array_union",
             HashSpread => "hash_spread",
             ArrayToHash => "array_to_hash",
+            MixedToHash => "mixed_to_hash",
             ArraySetMixedKey => "array_set_mixed_key",
             ArrayGetMixedKey => "array_get_mixed_key",
             ArrayGetMixedKeySilent => "array_get_mixed_key_silent",
+            ArrayGetMixedKeyForWrite => "array_get_mixed_key_for_write",
             ArrayKeyExists => "array_key_exists",
             OffsetExists => "offset_exists",
             OffsetUnset => "offset_unset",
@@ -2295,6 +2703,17 @@ impl Op {
             DynamicObjectNewWithoutConstructorMixed => {
                 "dynamic_object_new_without_constructor_mixed"
             }
+            ReflectionMaterialize => "reflection_materialize",
+            ReflRowLookup => "refl_row_lookup",
+            ReflWord => "refl_word",
+            ReflPoolStr => "refl_pool_str",
+            ReflCallableName => "refl_callable_name",
+            ReflClosureThis => "refl_closure_this",
+            ReflAt => "refl_at",
+            ReflectionFillMembers => "reflection_fill_members",
+            ObjectHandleReserve => "object_handle_reserve",
+            ObjectHandlePend => "object_handle_pend",
+            ObjectHandleUnpend => "object_handle_unpend",
             CallablePtr => "callable_ptr",
             NormalizeCallable => "normalize_callable",
             PdoAdapterAddr => "pdo_adapter_addr",
@@ -2307,7 +2726,9 @@ impl Op {
             PropGet => "prop_get",
             PropGetForWrite => "prop_get_for_write",
             PropInitialized => "prop_initialized",
+            PropIsset => "prop_isset",
             PropSet => "prop_set",
+            PropertyStoreGuard => "property_store_guard",
             PropUnset => "prop_unset",
             LoadPropRefCell => "load_prop_ref_cell",
             LoadPropRefCellChecked => "load_prop_ref_cell_checked",
@@ -2315,12 +2736,14 @@ impl Op {
             LoadArrayElemRefCell => "load_array_elem_ref_cell",
             LoadArrayElemRefCellExisting => "load_array_elem_ref_cell_existing",
             BindRefCellPtr => "bind_ref_cell_ptr",
+            BindPropRefCell => "bind_prop_ref_cell",
             AdoptRefCellPtr => "adopt_ref_cell_ptr",
             AcquireRefCell => "acquire_ref_cell",
             DynamicPropGet => "dynamic_prop_get",
-            DynamicPropSet => "dynamic_prop_set",
+            DynamicPropRefCell => "dynamic_prop_ref_cell",
             ReferenceArgumentTypeError => "reference_argument_type_error",
             DynamicPropUnset => "dynamic_prop_unset",
+            DynamicPropSet => "dynamic_prop_set",
             NullsafePropGet => "nullsafe_prop_get",
             NullsafeMethodCall => "nullsafe_method_call",
             MethodLookup => "method_lookup",
@@ -2328,6 +2751,10 @@ impl Op {
             StaticMethodCall => "static_method_call",
             EvalStaticMethodCall => "eval_static_method_call",
             EnumBackingStringToInt => "enum_backing_string_to_int",
+            ArgumentStringToInt => "argument_string_to_int",
+            ArgumentMixedToInt => "argument_mixed_to_int",
+            ArgumentMixedToFloat => "argument_mixed_to_float",
+            ArgumentMixedToUnion => "argument_mixed_to_union",
             EnumBackingMixedToInt => "enum_backing_mixed_to_int",
             PackedFieldMixedToInt => "packed_field_mixed_to_int",
             PackedFieldMixedToFloat => "packed_field_mixed_to_float",
@@ -2398,6 +2825,7 @@ impl Op {
             ThrowException => "throw_exception",
             ThrowError => "throw_error",
             ThrowErrorValue => "throw_error_value",
+            ThrowTypeError => "throw_type_error",
             TryPushHandler => "try_push_handler",
             TryPopHandler => "try_pop_handler",
             CatchCurrent => "catch_current",
@@ -2411,6 +2839,10 @@ impl Op {
             GeneratorReturn => "generator_return",
             IncludeOnceMark => "include_once_mark",
             IncludeOnceGuard => "include_once_guard",
+            IncludeFrameEnter => "include_frame_enter",
+            IncludeFrameExit => "include_frame_exit",
+            ClassLikeActivate => "class_like_activate",
+            ClassPending => "class_pending",
             IncludeOnceTest => "include_once_test",
             FunctionVariantMark => "function_variant_mark",
             FunctionVariantDispatch => "function_variant_dispatch",

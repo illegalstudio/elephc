@@ -9,7 +9,7 @@
 //! - `static` includes concrete implementations even on abstract classes; eval keeps bridge effects.
 
 use super::{
-    call_argument_coercion_effects, callable_key, class_is_same_or_subclass,
+    call_argument_coercion_effects, callable_key,
     literal_parameter_guard_effects, php_symbol_key, resolved_callable_effects,
     Effects, Function, Immediate, Op, RefinementContext,
 };
@@ -39,8 +39,9 @@ pub(super) fn static_call_effects(
         _ => receiver,
     };
     let class_key = php_symbol_key(class_name);
-    let (class_name, class) = context.classes.iter()
-        .find(|(name, _)| php_symbol_key(name) == class_key)?;
+    // The symbol-key index replaces a linear scan over every class per static call site.
+    let (class_name, class) = context.classes
+        .get_key_value(context.index.by_symbol_key.get(&class_key)?)?;
     let method_key = php_symbol_key(method);
     if receiver != "static" {
         return implementation_effects(function, instruction, context, class, &method_key,
@@ -69,8 +70,11 @@ pub(super) fn static_call_effects(
 
     let mut effects = Effects::PURE;
     let mut found = false;
-    for (candidate, class) in context.classes {
-        if !class_is_same_or_subclass(context.classes, candidate, class_name) { continue; }
+    let candidates = context.index.subclasses.get(class_name.as_str()).map(Vec::as_slice).unwrap_or(&[]);
+    for candidate in candidates {
+        #[cfg(test)]
+        STATIC_CALL_CANDIDATES.with(|count| count.set(count.get() + 1));
+        let Some(class) = context.classes.get(candidate) else { continue; };
         // Calling an abstract class can select its abstract slot instead of any child body.
         // Keep this failure observable even when every concrete override is pure.
         if class.abstract_static_methods.contains(&method_key) {
@@ -119,4 +123,37 @@ fn implementation_effects(
         };
     let target = callable_key(&format!("{implementation}::{method}"));
     resolved_callable_effects(function, instruction, &target, parameter_offset, context)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Classes `static::` calls considered as late-static candidates, on this thread.
+    pub(super) static STATIC_CALL_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Parent-chain walks `class_is_same_or_subclass` made, on this thread.
+    pub(super) static STATIC_CALL_CHAIN_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns whether `candidate` is `base` or inherits from it through its parent chain.
+///
+/// The per-call walk `ClassIndex::subclasses` replaced; kept to check the index against it.
+#[cfg(test)]
+pub(super) fn class_is_same_or_subclass(
+    classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
+    candidate: &str,
+    base: &str,
+) -> bool {
+    STATIC_CALL_CHAIN_WALKS.with(|count| count.set(count.get() + 1));
+    let mut current = Some(candidate);
+    let mut hops = 0usize;
+    while let Some(class_name) = current {
+        if class_name == base {
+            return true;
+        }
+        hops += 1;
+        if hops > classes.len() {
+            return false;
+        }
+        current = classes.get(class_name).and_then(|class| class.parent.as_deref());
+    }
+    false
 }

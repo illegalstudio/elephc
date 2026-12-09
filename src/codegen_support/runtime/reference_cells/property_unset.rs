@@ -9,7 +9,7 @@
 //! - Reentrant destructors may recreate the property without a later overwrite.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
+use crate::codegen_support::sentinels::{UNINITIALIZED_TYPED_PROPERTY_SENTINEL, UNSET_TYPED_PROPERTY_PAYLOAD};
 
 /// Addresses an eligible object slot and invokes the shared native detach operation.
 pub(crate) fn emit_owned_property_unset(emitter: &mut Emitter, base: &str, offset: usize) {
@@ -50,7 +50,9 @@ pub(super) fn emit_property_unset(emitter: &mut Emitter, native_validation: bool
     abi::emit_call_label(emitter, "__rt_reference_cell_new");
     abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     abi::emit_store_to_address(emitter, scratch, result, 0);
-    abi::emit_store_zero_to_address(emitter, result, 8);
+    // The payload word beside the marker records the explicit unset (php routes it to __get/__set).
+    abi::emit_load_int_immediate(emitter, scratch, UNSET_TYPED_PROPERTY_PAYLOAD);
+    abi::emit_store_to_address(emitter, scratch, result, 8);
     abi::load_at_offset(emitter, scratch, 8);
     abi::emit_store_to_address(emitter, result, scratch, 0);
     abi::emit_store_zero_to_address(emitter, scratch, 8);

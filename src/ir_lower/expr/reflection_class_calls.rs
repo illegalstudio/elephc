@@ -34,6 +34,10 @@ pub(super) fn lower_reflection_class_new_instance(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    // A closed-world build has no interpreter whose context a dynamic `new` could need.
+    if ctx.web && !crate::closed_world::is_enabled() {
+        ctx.declare_eval_context_local();
+    }
     if let Some(object_expr) = object_expr {
         if let Some(class_name) = reflection_class_reflected_class(ctx, object_expr) {
             let trimmed = class_name.trim_start_matches('\\');
@@ -106,6 +110,22 @@ pub(super) fn lower_reflection_class_new_instance(
     let args = reflection_class_new_instance_args(args);
     let constructor_sig =
         reflection_class_new_instance_constructor_signature(ctx, object_expr, &args).cloned();
+    // The run-time construction counts the operands it receives (that count is what a constructor's
+    // hidden argument collector reports), so the collector slot of a planned signature must not be
+    // passed along as an argument: `newInstance()` of an `Exception` subclass hands it no operand,
+    // which php-src reads as "message omitted". Named arguments still need the planned positions.
+    let constructor_sig = constructor_sig.and_then(|sig| {
+        if crate::func_args::sig_carries_count_only_argc(&sig) {
+            // The run-time construction counts its operands; the count-only argc is no operand.
+            Some(crate::func_args::php_visible_signature(&sig))
+        } else if !crate::func_args::sig_collects_surplus_args(&sig) {
+            Some(sig)
+        } else if crate::types::call_args::has_named_args(&args) {
+            Some(crate::func_args::php_visible_signature(&sig))
+        } else {
+            None
+        }
+    });
     if args.iter().any(is_spread_arg)
         || (crate::types::call_args::has_named_args(&args) && constructor_sig.is_none())
     {
@@ -167,10 +187,53 @@ pub(super) fn lower_reflection_class_new_instance(
     );
     retire_call_argument_intermediates(ctx, &evaluation_intermediates);
     unpin_in_flight_owners(ctx, class_name_pins, expr.span);
+    release_reflected_class_name(ctx, class_name, expr);
+    take_prepublished_call_result(ctx, result_staging, object, expr.span)
+}
+
+/// Releases the class name a `newInstance*()` lowering read from the reflector.
+///
+/// The read keeps its own reference so the receiver can be released first; nothing consumes it,
+/// so `$rc->newInstance()` leaked one string per call.
+fn release_reflected_class_name(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    expr: &Expr,
+) {
     if ctx.value_is_owning_temporary(class_name) {
         crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
     }
-    take_prepublished_call_result(ctx, result_staging, object, expr.span)
+}
+
+/// Returns whether `newInstance()` source arguments can be forwarded to the constructor at
+/// compile time: no run-time spread, and named arguments only against a known constructor.
+///
+/// The other forms -- `newInstance(...$args)`, `newInstanceArgs($args)` with an array only
+/// known at run time -- used to be refused with an "unsupported" fatal. They are ordinary calls
+/// now: the method body spreads its arguments into `new $name(...)`.
+pub(super) fn reflection_class_new_instance_forwards_statically(
+    ctx: &LoweringContext<'_, '_>,
+    object_expr: Option<&Expr>,
+    args: &[Expr],
+) -> bool {
+    let args = reflection_class_new_instance_args(args);
+    if args.iter().any(is_spread_arg) {
+        return false;
+    }
+    !crate::types::call_args::has_named_args(&args)
+        || reflection_class_new_instance_constructor_signature(ctx, object_expr, &args).is_some()
+}
+
+/// Returns whether `newInstanceArgs()` carries an argument array known at compile time that
+/// `reflection_class_new_instance_forwards_statically` accepts.
+pub(super) fn reflection_class_new_instance_args_forward_statically(
+    ctx: &LoweringContext<'_, '_>,
+    object_expr: Option<&Expr>,
+    args: &[Expr],
+) -> bool {
+    reflection_class_new_instance_args_array(ctx, args).is_some_and(|forwarded| {
+        reflection_class_new_instance_forwards_statically(ctx, object_expr, &forwarded)
+    })
 }
 
 /// Lowers `ReflectionClass::newInstanceArgs()` by unpacking one static argument array.
@@ -286,9 +349,7 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor(
         Some(expr.span),
     );
     unpin_in_flight_owners(ctx, pins, expr.span);
-    if ctx.value_is_owning_temporary(class_name) {
-        crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
-    }
+    release_reflected_class_name(ctx, class_name, expr);
     result
 }
 
@@ -438,6 +499,10 @@ pub(super) fn lower_reflection_function_invoke_call(
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
     let function_name = reflection_function_reflected_target(ctx, object_expr)?;
+    if method_key == "getclosure" {
+        let target = CallableTarget::Function(Name::from(function_name));
+        return Some(lower_first_class_callable(ctx, &target, expr));
+    }
     let Some(forwarded_args) = (match method_key.as_str() {
         "invoke" => Some(reflection_function_invoke_args(args)),
         "invokeargs" => reflection_function_invoke_args_array(ctx, args),

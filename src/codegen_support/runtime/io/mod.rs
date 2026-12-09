@@ -31,8 +31,10 @@ mod fgetcsv;
 mod fgets;
 mod file;
 mod file_get_contents;
+mod file_get_contents_stdin;
 mod file_get_contents_range;
 mod file_get_contents_url;
+mod http_open_url;
 mod file_get_contents_wrapper;
 mod file_put_contents;
 mod fileinfo_streams;
@@ -46,6 +48,7 @@ mod fputcsv;
 mod fread;
 mod fwrite;
 mod http_response;
+mod headers;
 mod response_metadata;
 mod php_input;
 mod stdout_write;
@@ -91,6 +94,8 @@ mod opendir_glob;
 mod socket_scheme;
 mod format_sockaddr;
 mod data_stream;
+mod data_uri;
+mod data_uri_meta;
 mod stream_filter;
 mod fsockopen;
 mod ftp;
@@ -106,6 +111,7 @@ mod apply_socket_opts;
 mod stream_context_get_int_option;
 mod stream_context_get_string_option;
 mod stream_context_set_option_4;
+mod stream_context_state;
 mod stream_copy_to_stream;
 mod stream_get_contents;
 mod stream_get_line;
@@ -156,7 +162,7 @@ mod var_dump_object;
 mod var_dump_walk;
 
 pub(crate) use basename::emit_basename;
-pub(crate) use backtrace_arg::emit_backtrace_print_arg;
+pub(crate) use backtrace_arg::{emit_backtrace_print_arg, emit_backtrace_print_frame};
 pub(crate) use cstr::emit_cstr;
 pub(crate) use disk_space::emit_disk_space;
 pub(crate) use dirname::emit_dirname;
@@ -166,10 +172,12 @@ pub(crate) use fgetcsv::emit_fgetcsv;
 pub(crate) use fgets::emit_fgets;
 pub(crate) use file::emit_file;
 pub(crate) use file_get_contents::emit_file_get_contents;
+pub(crate) use file_get_contents_stdin::emit_file_get_contents_stdin;
 pub(crate) use file_get_contents_range::{
     emit_file_get_contents_range, FILE_GET_CONTENTS_SEEK_MESSAGES,
 };
 pub(crate) use file_get_contents_url::emit_file_get_contents_url;
+pub(crate) use http_open_url::emit_http_open_url;
 pub(crate) use file_get_contents_wrapper::emit_file_get_contents_wrapper;
 pub(crate) use fd_write::emit_fd_write;
 pub(crate) use file_put_contents::emit_file_put_contents;
@@ -180,7 +188,10 @@ pub(crate) use simplexml_wrapper_failure::emit_simplexml_wrapper_failure;
 pub(crate) use fputcsv::emit_fputcsv;
 pub(crate) use fread::emit_fread;
 pub(crate) use fwrite::emit_fwrite;
-pub(crate) use http_response::{emit_header, emit_http_response_code};
+pub(crate) use http_response::{
+    emit_header, emit_header_remove, emit_headers_list, emit_http_response_code,
+};
+pub(crate) use headers::emit_headers_sent;
 pub(crate) use php_input::emit_php_input;
 pub(crate) use stdout_write::emit_stdout_write;
 pub(crate) use phar_read::emit_phar_read;
@@ -201,7 +212,9 @@ pub(crate) use modify::emit_modify;
 pub(crate) use principal_lookup::emit_principal_lookup;
 pub(crate) use pathinfo_array::emit_pathinfo_array;
 pub(crate) use pathinfo_str::emit_pathinfo_str;
-pub(crate) use realpath::emit_realpath;
+pub(crate) use realpath::{
+    emit_realpath, emit_realpath_cache_invalidate, REALPATH_CACHE_ENTRY_BYTES, REALPATH_CACHE_SLOTS,
+};
 pub(crate) use scandir::emit_scandir;
 pub(crate) use stat::emit_stat;
 pub(crate) use stat_array::emit_stat_array;
@@ -220,6 +233,8 @@ pub(crate) use format_sockaddr::{
     emit_format_sockaddr_in, emit_format_sockaddr_in6, emit_format_sockaddr_unix,
 };
 pub(crate) use data_stream::emit_data_stream;
+pub(crate) use data_uri::{emit_data_uri, DATA_URI_REASONS};
+pub(crate) use data_uri_meta::emit_data_uri_meta;
 pub(crate) use stream_filter::emit_apply_stream_filter;
 pub(crate) use fsockopen::emit_fsockopen;
 pub(crate) use ftp::emit_ftp;
@@ -236,6 +251,7 @@ pub(crate) use apply_socket_opts::{
 pub(crate) use stream_context_get_int_option::emit_get_int_context_option;
 pub(crate) use stream_context_get_string_option::emit_get_string_context_option;
 pub(crate) use stream_context_set_option_4::emit_stream_context_set_option_4;
+pub(crate) use stream_context_state::emit_stream_context_state;
 pub(crate) use stream_copy_to_stream::emit_stream_copy_to_stream;
 pub(crate) use stream_get_contents::emit_stream_get_contents;
 pub(crate) use stream_get_line::emit_stream_get_line;
@@ -320,7 +336,8 @@ pub(crate) use var_dump_walk::{
     emit_var_dump_array_bool, emit_var_dump_array_float, emit_var_dump_array_int,
     emit_var_dump_array_str, emit_var_dump_close_container, emit_var_dump_emit_bool_line,
     emit_var_dump_emit_callable, emit_var_dump_emit_float_line, emit_var_dump_emit_indexed_key,
-    emit_var_dump_emit_int_line, emit_var_dump_emit_null_line, emit_var_dump_emit_string_key,
+    emit_var_dump_emit_int_line, emit_var_dump_emit_null_line, emit_var_dump_emit_resource_line,
+    emit_var_dump_emit_string_key,
     emit_var_dump_emit_string_line, emit_var_dump_hash, emit_var_dump_indent_step,
     emit_var_dump_indexed, emit_var_dump_open_container, emit_var_dump_pad, emit_var_dump_value,
     emit_var_dump_write,

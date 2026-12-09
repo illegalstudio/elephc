@@ -91,6 +91,19 @@ echo image_type_to_mime_type(IMAGETYPE_WEBP) . "\n";
     assert_eq!(out, "image/png\nimage/jpeg\nimage/gif\nimage/webp\n");
 }
 
+/// `IMAGETYPE_COUNT` is one past php 8.5's last image type: `php -n` 8.5.10 prints
+/// `20:21:22` (`IMAGETYPE_HEIF`, `IMAGETYPE_SVG`, then the count). It stayed at the 8.4 value
+/// 20, equal to `IMAGETYPE_HEIF`, so a loop up to the count skipped HEIF and SVG.
+#[test]
+fn test_imagetype_count_follows_php85_image_types() {
+    let out = compile_and_run(
+        r#"<?php
+echo image_type_to_mime_type(IMAGETYPE_PNG), ":", IMAGETYPE_HEIF, ":", IMAGETYPE_SVG, ":", IMAGETYPE_COUNT, "\n";
+"#,
+    );
+    assert_eq!(out, "image/png:20:21:22\n");
+}
+
 /// `image_type_to_extension` returns the extension with the leading dot by
 /// default, without it when `$include_dot` is false, and `false` for an unknown
 /// type (issue #398).
@@ -159,4 +172,31 @@ echo ($info === false ? "false" : "array");
 "#,
     );
     assert_eq!(out, "false");
+}
+
+/// Verifies a GD function given a non-image throws php's `TypeError` with no `, called in`
+/// clause: php names no call site for an internal function, and GD's functions are elephc
+/// prelude stand-ins for php's. A user function with the same parameter keeps the clause.
+/// Expected output is `php -n` 8.5's.
+#[test]
+fn test_gd_type_error_names_no_call_site() {
+    let out = compile_and_run(
+        r#"<?php
+function needs_image(GdImage $image): int { return 1; }
+function t(callable $f) {
+    try { $f(); echo "no error\n"; } catch (TypeError $e) { echo str_replace(__DIR__ . "/", "", $e->getMessage()), "\n"; }
+}
+t(fn() => imagepng(123));
+t(fn() => imagesx("not an image"));
+t(fn() => imagecolorallocate(1.5, 0, 0, 0));
+t(fn() => needs_image(123));
+"#,
+    );
+    assert_eq!(
+        out,
+        "imagepng(): Argument #1 ($image) must be of type GdImage, int given\n\
+         imagesx(): Argument #1 ($image) must be of type GdImage, string given\n\
+         imagecolorallocate(): Argument #1 ($image) must be of type GdImage, float given\n\
+         needs_image(): Argument #1 ($image) must be of type GdImage, int given, called in test.php on line 9\n"
+    );
 }

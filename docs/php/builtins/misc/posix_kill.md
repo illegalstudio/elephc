@@ -1,6 +1,6 @@
 ---
 title: "posix_kill()"
-description: "Sends a signal to a process or process group."
+description: "Sends a signal to a process or process group; signal 0 only checks that the process exists."
 ---
 
 ## posix_kill()
@@ -9,7 +9,7 @@ description: "Sends a signal to a process or process group."
 function posix_kill(int $process_id, int $signal): bool
 ```
 
-Sends a signal to a process or process group.
+Sends a signal to a process or process group; signal 0 only checks that the process exists.
 
 **Parameters**:
 - `$process_id` (`int`)

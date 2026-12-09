@@ -22,10 +22,15 @@
 //!   the SAME object answered correctly.
 
 use crate::codegen_support::abi;
+use crate::codegen_support::callable_invoker_args::{
+    ARRAY_GLOBAL_REF_CELL_TAG, ARRAY_LOCAL_REF_CELL_TAG, INVOKER_ARG_REF_CELL_TAG,
+};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
+/// Length of `Cannot access offset of type string on string`, the `TypeError` text of a
+/// non-integer string offset read.
 const STRING_OFFSET_TYPE_ERROR_MSG_LEN: usize =
     "Cannot access offset of type string on string".len();
 
@@ -129,6 +134,8 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_get_object");                    // branch on the current JSON decoder condition
     emitter.instruction("cmp x9, #8");                                          // tag = 8 (canonical PHP null)?
     emitter.instruction("b.eq __rt_mixed_array_get_null_container");            // null receivers warn only for ordinary reads
+    emitter.instruction("cmp x9, #15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("b.eq __rt_mixed_array_get_buffer");                    // element reads go through the buffer descriptor
     emitter.instruction("b __rt_mixed_array_get_null");                         // any other payload → null
 
     // String: accept integer keys and integer-form numeric strings, then return one owned byte.
@@ -224,10 +231,40 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_get_indexed_boxed");
     emitter.instruction("ldr x0, [x10, x12, lsl #3]");                          // load the boxed Mixed pointer from the indexed slot
     emitter.instruction("cbz x0, __rt_mixed_array_get_indexed_missing");        // zero-filled gaps are undefined keys, not present null values
+    emitter.instruction("ldr x9, [x0]");                                        // inspect the stored Mixed tag before returning the cell
+    emitter.instruction(&format!("cmp x9, #{}", INVOKER_ARG_REF_CELL_TAG));     // is this a borrowed invoker reference marker?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker");                // expose the referenced PHP value instead of the internal marker
+    emitter.instruction(&format!("cmp x9, #{}", ARRAY_GLOBAL_REF_CELL_TAG));    // is this an owning global-reference marker?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker");                // all marker kinds share the referenced-cell payload layout
+    emitter.instruction(&format!("cmp x9, #{}", ARRAY_LOCAL_REF_CELL_TAG));     // is this an owning local-reference marker?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker");                // expose the retained local cell's current PHP value
     emitter.instruction("bl __rt_incref");                                      // retain the stored Mixed cell so the caller owns the returned result
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    emitter.label("__rt_mixed_array_get_ref_marker");
+    emitter.instruction("ldr x10, [x0, #8]");                                   // load the referenced cell pointer carried by the marker
+    emitter.instruction("ldr x9, [x0, #16]");                                   // load the referenced value's runtime tag
+    emitter.instruction("ldr x1, [x10]");                                       // load the referenced low payload word
+    emitter.instruction("mov x2, #0");                                          // non-string referenced values have no high payload word
+    emitter.instruction("cmp x9, #7");                                          // does the reference cell store a boxed Mixed handle?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker_mixed");          // clone the nested Mixed cell instead of boxing its pointer
+    emitter.instruction("cmp x9, #1");                                          // does the reference cell store a string pair?
+    emitter.instruction("b.ne __rt_mixed_array_get_ref_marker_box");            // scalar and heap values can be boxed immediately
+    emitter.instruction("ldr x2, [x10, #8]");                                   // load the referenced string length
+    emitter.label("__rt_mixed_array_get_ref_marker_box");
+    emitter.instruction("mov x0, x9");                                          // pass the referenced runtime tag to the boxing helper
+    emitter.instruction("bl __rt_mixed_from_value");                            // return an ordinary owned PHP-visible Mixed cell
+    emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return the dereferenced Mixed value in x0
+    emitter.label("__rt_mixed_array_get_ref_marker_mixed");
+    emitter.instruction("mov x0, x1");                                          // pass the referenced boxed Mixed handle to the clone helper
+    emitter.instruction("bl __rt_mixed_clone");                                 // detach the referenced value for the caller
+    emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return the cloned referenced Mixed cell in x0
     emitter.label("__rt_mixed_array_get_indexed_string");
     emitter.instruction("lsl x12, x12, #4");                                    // convert the element index to a 16-byte string slot offset
     emitter.instruction("add x10, x10, x12");                                   // x10 = address of the selected string slot
@@ -283,6 +320,13 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x3, #7");                                          // is the hash entry already a boxed Mixed?
     emitter.instruction("b.ne __rt_mixed_array_get_assoc_box");                 // no → box (lo, hi, tag) into a fresh Mixed cell
     emitter.instruction("mov x0, x1");                                          // yes → move the stored Mixed cell into the return register
+    emitter.instruction("ldr x9, [x0]");                                        // inspect the stored Mixed tag before returning the cell
+    emitter.instruction(&format!("cmp x9, #{}", INVOKER_ARG_REF_CELL_TAG));     // is this a borrowed invoker reference marker?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker");                // expose the referenced PHP value instead of the internal marker
+    emitter.instruction(&format!("cmp x9, #{}", ARRAY_GLOBAL_REF_CELL_TAG));    // is this an owning global-reference marker?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker");                // all marker kinds share the referenced-cell payload layout
+    emitter.instruction(&format!("cmp x9, #{}", ARRAY_LOCAL_REF_CELL_TAG));     // is this an owning local-reference marker?
+    emitter.instruction("b.eq __rt_mixed_array_get_ref_marker");                // expose the retained local cell's current PHP value
     emitter.instruction("bl __rt_incref");                                      // retain the stored Mixed cell so the caller owns the returned result
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
@@ -419,7 +463,42 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #48]");                                   // pass the receiver above the same cleanup record
     emitter.instruction("ldr x11, [x0]");                                       // reload class id, clobbered across the boxing call
     emit_offset_get_table(emitter, 48);
+    emitter.instruction("str x11, [sp, #88]");                                  // keep the class id to box a narrowed return (the mode word, read just above, is spent)
     emitter.instruction("blr x12");                                             // read through PHP's ArrayAccess::offsetGet
+    // -- box a narrowed return (`offsetGet(): self`, `: string`, ...) like a Mixed one --
+    // The 48-byte cleanup record is still linked, so the local frame sits 48 bytes higher.
+    emitter.instruction("ldr x11, [sp, #88]");                                  // reload the receiver's class id
+    abi::emit_symbol_address(emitter, "x12", "_class_offsetget_ret_tags");
+    emitter.instruction("ldr x9, [x12, x11, lsl #3]");                          // raw return tag + 1 (0 = already a boxed cell)
+    emitter.instruction("cbz x9, __rt_mixed_array_get_php_result");            // a Mixed return is the owned cell to hand back
+    emitter.instruction("sub x9, x9, #1");                                      // recover the runtime value tag
+    emitter.instruction("cmp x9, #1");                                          // a string return already sits in x1/x2
+    emitter.instruction("b.eq __rt_mixed_array_get_php_box_result");
+    emitter.instruction("cmp x9, #2");                                          // a float return sits in d0
+    emitter.instruction("b.ne __rt_mixed_array_get_php_word_result");
+    emitter.instruction("fmov x1, d0");                                         // move the float bits into the payload register
+    emitter.instruction("b __rt_mixed_array_get_php_box_result");
+    emitter.label("__rt_mixed_array_get_php_word_result");
+    emitter.instruction("mov x1, x0");                                          // the one-word payload (int, bool, container, object)
+    emitter.label("__rt_mixed_array_get_php_box_result");
+    emitter.instruction("str x9, [sp, #88]");                                   // keep the tag to give the method's own result back
+    emitter.instruction("str x1, [sp, #64]");                                   // keep the raw payload (key_hi is spent)
+    emitter.instruction("mov x0, x9");                                          // value tag for the boxing helper
+    emitter.instruction("bl __rt_mixed_from_value");                            // box it (the box retains or persists its own copy)
+    emitter.instruction("str x0, [sp, #48]");                                   // stash the owned box
+    emitter.instruction("ldr x9, [sp, #88]");                                   // reload the raw tag
+    emitter.instruction("ldr x0, [sp, #64]");                                   // reload the raw payload
+    emitter.instruction("cmp x9, #1");                                          // the method's string result is its own copy
+    emitter.instruction("b.ne __rt_mixed_array_get_php_not_string_result");
+    emitter.instruction("bl __rt_heap_free_safe");                              // validated free: scratch or static strings are left alone
+    emitter.instruction("b __rt_mixed_array_get_php_result_boxed");
+    emitter.label("__rt_mixed_array_get_php_not_string_result");
+    emitter.instruction("cmp x9, #4");                                          // containers and objects carry the method's reference
+    emitter.instruction("b.lo __rt_mixed_array_get_php_result_boxed");          // scalars own nothing
+    emitter.instruction("bl __rt_decref_any");                                  // the box holds its own reference now
+    emitter.label("__rt_mixed_array_get_php_result_boxed");
+    emitter.instruction("ldr x0, [sp, #48]");                                   // the owned box
+    emitter.label("__rt_mixed_array_get_php_result");
     emitter.instruction("str x0, [sp, #48]");                                   // stash the owned result in the original receiver slot
     abi::emit_pop_call_operand_owner(emitter);
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed offset
@@ -432,11 +511,41 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     // PHP does not answer for an object it cannot index — not even quietly. `$o["k"]` on anything
     // that is not ArrayAccess raises, in every context including `isset`, `??` and `empty`, so
     // this leaves through the Error rather than through the shared null tail.
+    //
+    // An object the INTERPRETER built carries stdClass's class id whatever class declared it, so
+    // before raising, the eval bridge (when linked) is asked whether the object's own class
+    // answers `offsetGet()`. The slot is zero in a program without the bridge.
     emitter.label("__rt_mixed_array_get_not_indexable");
+    abi::emit_load_symbol_to_reg(emitter, "x12", "_elephc_eval_array_access_fn", 0);
+    emitter.instruction("cbz x12, __rt_mixed_array_get_not_indexable_raise");   // no bridge: the object cannot be indexed
+    emitter.instruction("str x10, [sp, #40]");                                  // keep the receiver; the warning flag is no longer needed
+    emitter.instruction("mov x0, x10");                                         // pass the unboxed receiver (its eval identity)
+    emitter.instruction("ldr x1, [sp, #8]");                                    // pass the normalized key low word
+    emitter.instruction("ldr x2, [sp, #16]");                                   // pass the normalized key high word
+    emitter.instruction("add x3, sp, #8");                                      // receive the owned result where key_lo was kept
+    emitter.instruction("blr x12");                                             // let the interpreter run the class's offsetGet
+    emitter.instruction("cmp x0, #1");                                          // did offsetGet return a value?
+    emitter.instruction("b.eq __rt_mixed_array_get_eval_offset_value");         // hand back the owned result
+    emitter.instruction("cmp x0, #2");                                          // did offsetGet throw?
+    emitter.instruction("b.eq __rt_mixed_array_get_eval_offset_throw");         // rethrow the throwable in compiled code
+    emitter.instruction("ldr x10, [sp, #40]");                                  // not an eval ArrayAccess object: reload the receiver
+    emitter.label("__rt_mixed_array_get_not_indexable_raise");
     emitter.instruction("mov x0, x10");                                         // pass the unboxed receiver to name its class
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame before the tail-call
     emitter.instruction("b __rt_throw_object_not_array");                       // never returns
+    emitter.label("__rt_mixed_array_get_eval_offset_value");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the owned Mixed result of offsetGet
+    emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+    emitter.label("__rt_mixed_array_get_eval_offset_throw");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the boxed throwable offsetGet raised
+    emitter.instruction("bl __rt_mixed_unbox");                                 // x1 = the throwable object
+    abi::emit_store_reg_to_symbol(emitter, "x1", "_exc_value", 0);
+    emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the local frame before unwinding
+    emitter.instruction("b __rt_throw_current");                                // never returns
 
     emitter.label("__rt_mixed_array_get_null_container");
     emitter.instruction("ldr x9, [sp, #40]");                                   // reload whether ordinary read warnings are enabled
@@ -447,6 +556,17 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #0");                                          // value_lo = 0
     emitter.instruction("mov x2, #0");                                          // value_hi = 0
     emitter.instruction("bl __rt_mixed_from_value");                            // box null into a fresh Mixed cell
+    emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the local frame
+    emitter.instruction("ret");                                                 // return Mixed* in x0
+
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_get_buffer");
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
+    emitter.instruction("cmn x11, #1");                                         // only integer keys address a buffer
+    emitter.instruction("b.ne __rt_mixed_array_get_null");                      // a string key reads null
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the element index
+    emitter.instruction("bl __rt_mixed_buffer_get");                            // read and box the element
     emitter.instruction("ldp x29, x30, [sp, #24]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
     emitter.instruction("ret");                                                 // return Mixed* in x0
@@ -497,6 +617,8 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_get_object");                      // branch on the current JSON decoder condition
     emitter.instruction("cmp r10, 8");                                          // tag = 8 (canonical PHP null)?
     emitter.instruction("je __rt_mixed_array_get_null_container");              // null receivers warn only for ordinary reads
+    emitter.instruction("cmp r10, 15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("je __rt_mixed_array_get_buffer");                      // element accesses go through the buffer descriptor
     emitter.instruction("jmp __rt_mixed_array_get_null");                       // any other payload → null
 
     // String: accept integer keys and integer-form numeric strings, then return one owned byte.
@@ -593,12 +715,42 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [r10 + r8 * 8]");                   // load the boxed Mixed pointer from the indexed slot
     emitter.instruction("test rax, rax");                                       // empty slot → null
     emitter.instruction("je __rt_mixed_array_get_indexed_missing");             // zero-filled gaps are undefined keys, not present null values
+    emitter.instruction("mov r11, QWORD PTR [rax]");                            // inspect the stored Mixed tag before returning the cell
+    emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // is this a borrowed invoker reference marker?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker");                  // expose the referenced PHP value instead of the internal marker
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_GLOBAL_REF_CELL_TAG));    // is this an owning global-reference marker?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker");                  // all marker kinds share the referenced-cell payload layout
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_LOCAL_REF_CELL_TAG));     // is this an owning local-reference marker?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker");                  // expose the retained local cell's current PHP value
     abi::emit_push_reg(emitter, "rax");
     emitter.instruction("call __rt_incref");                                    // retain the stored Mixed cell so the caller owns the returned result
     abi::emit_pop_reg(emitter, "rax");
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    emitter.label("__rt_mixed_array_get_ref_marker");
+    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load the referenced cell pointer carried by the marker
+    emitter.instruction("mov r11, QWORD PTR [rax + 16]");                       // load the referenced value's runtime tag
+    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // load the referenced low payload word
+    emitter.instruction("xor esi, esi");                                        // non-string referenced values have no high payload word
+    emitter.instruction("cmp r11, 7");                                          // does the reference cell store a boxed Mixed handle?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker_mixed");            // clone the nested Mixed cell instead of boxing its pointer
+    emitter.instruction("cmp r11, 1");                                          // does the reference cell store a string pair?
+    emitter.instruction("jne __rt_mixed_array_get_ref_marker_box");             // scalar and heap values can be boxed immediately
+    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // load the referenced string length
+    emitter.label("__rt_mixed_array_get_ref_marker_box");
+    emitter.instruction("mov rax, r11");                                        // pass the referenced runtime tag to the boxing helper
+    emitter.instruction("call __rt_mixed_from_value");                          // return an ordinary owned PHP-visible Mixed cell
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return the dereferenced Mixed value in rax
+    emitter.label("__rt_mixed_array_get_ref_marker_mixed");
+    emitter.instruction("mov rax, rdi");                                        // pass the referenced boxed Mixed handle to the clone helper
+    emitter.instruction("call __rt_mixed_clone");                               // detach the referenced value for the caller
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return the cloned referenced Mixed cell in rax
     emitter.label("__rt_mixed_array_get_indexed_string");
     emitter.instruction("shl r8, 4");                                           // convert the element index to a 16-byte string slot offset
     emitter.instruction("add r10, r8");                                         // r10 = address of the selected string slot
@@ -652,6 +804,13 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, 7");                                          // is the hash entry already a boxed Mixed?
     emitter.instruction("jne __rt_mixed_array_get_assoc_box");                  // no → box (lo, hi, tag) into a fresh Mixed cell
     emitter.instruction("mov rax, rdi");                                        // yes → move the stored Mixed cell into the return register
+    emitter.instruction("mov r11, QWORD PTR [rax]");                            // inspect the stored Mixed tag before returning the cell
+    emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // is this a borrowed invoker reference marker?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker");                  // expose the referenced PHP value instead of the internal marker
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_GLOBAL_REF_CELL_TAG));    // is this an owning global-reference marker?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker");                  // all marker kinds share the referenced-cell payload layout
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_LOCAL_REF_CELL_TAG));     // is this an owning local-reference marker?
+    emitter.instruction("je __rt_mixed_array_get_ref_marker");                  // expose the retained local cell's current PHP value
     abi::emit_push_reg(emitter, "rax");
     emitter.instruction("call __rt_incref");                                    // retain the stored Mixed cell so the caller owns the returned result
     abi::emit_pop_reg(emitter, "rax");
@@ -779,7 +938,45 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass unboxed receiver as argument 0
     emitter.instruction("mov r11, QWORD PTR [rdi]");                            // reload class id, clobbered across the boxing call
     emit_offset_get_table(emitter, 48);
+    emitter.instruction("mov QWORD PTR [rbp - 32], r11");                       // keep the class id to box a narrowed return (the mode word, read just above, is spent)
     emitter.instruction("call r12");                                            // read through PHP's ArrayAccess::offsetGet
+    // -- box a narrowed return (`offsetGet(): self`, `: string`, ...) like a Mixed one --
+    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the receiver's class id
+    emitter.instruction("lea r12, [rip + _class_offsetget_ret_tags]");          // dense raw-return-shape table
+    emitter.instruction("mov r10, QWORD PTR [r12 + r11 * 8]");                  // raw return tag + 1 (0 = already a boxed cell)
+    emitter.instruction("test r10, r10");                                       // a Mixed return is the owned cell to hand back
+    emitter.instruction("jz __rt_mixed_array_get_php_result");
+    emitter.instruction("sub r10, 1");                                          // recover the runtime value tag
+    emitter.instruction("cmp r10, 1");                                          // a string return sits in rax/rdx
+    emitter.instruction("jne __rt_mixed_array_get_php_not_str_result");
+    emitter.instruction("mov rdi, rax");                                        // string pointer as the payload low word
+    emitter.instruction("mov rsi, rdx");                                        // string length as the payload high word
+    emitter.instruction("jmp __rt_mixed_array_get_php_box_result");
+    emitter.label("__rt_mixed_array_get_php_not_str_result");
+    emitter.instruction("cmp r10, 2");                                          // a float return sits in xmm0
+    emitter.instruction("jne __rt_mixed_array_get_php_word_result");
+    emitter.instruction("movq rdi, xmm0");                                      // move the float bits into the payload register
+    emitter.instruction("jmp __rt_mixed_array_get_php_box_result");
+    emitter.label("__rt_mixed_array_get_php_word_result");
+    emitter.instruction("mov rdi, rax");                                        // the one-word payload (int, bool, container, object)
+    emitter.label("__rt_mixed_array_get_php_box_result");
+    emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // keep the tag to give the method's own result back
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // keep the raw payload (key_hi is spent)
+    emitter.instruction("mov rax, r10");                                        // value tag for the boxing helper
+    emitter.instruction("call __rt_mixed_from_value");                          // box it (the box retains or persists its own copy)
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // stash the owned box
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the raw payload
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 1");                         // the method's string result is its own copy
+    emitter.instruction("jne __rt_mixed_array_get_php_not_string_result");
+    emitter.instruction("call __rt_heap_free_safe");                            // validated free: scratch or static strings are left alone
+    emitter.instruction("jmp __rt_mixed_array_get_php_result_boxed");
+    emitter.label("__rt_mixed_array_get_php_not_string_result");
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 4");                         // containers and objects carry the method's reference
+    emitter.instruction("jb __rt_mixed_array_get_php_result_boxed");            // scalars own nothing
+    emitter.instruction("call __rt_decref_any");                                // the box holds its own reference now
+    emitter.label("__rt_mixed_array_get_php_result_boxed");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the owned box
+    emitter.label("__rt_mixed_array_get_php_result");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // stash the owned result; the receiver is done
     abi::emit_pop_call_operand_owner(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed offset
@@ -791,11 +988,40 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
 
     // See the ARM64 path: an object PHP cannot index raises, in every context, so this leaves
     // through the Error rather than through the shared null tail.
+    // Before raising, the eval bridge (when linked) is asked whether an interpreter-built
+    // object's own class answers `offsetGet()`; see the ARM64 path.
     emitter.label("__rt_mixed_array_get_not_indexable");
+    abi::emit_load_symbol_to_reg(emitter, "r11", "_elephc_eval_array_access_fn", 0);
+    emitter.instruction("test r11, r11");                                       // is the eval bridge linked?
+    emitter.instruction("jz __rt_mixed_array_get_not_indexable_raise");         // no bridge: the object cannot be indexed
+    emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // keep the receiver; the warning flag is no longer needed
+    emitter.instruction("mov rdi, r10");                                        // pass the unboxed receiver (its eval identity)
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the normalized key low word
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // pass the normalized key high word
+    emitter.instruction("lea rcx, [rbp - 16]");                                 // receive the owned result where key_lo was kept
+    emitter.instruction("call r11");                                            // let the interpreter run the class's offsetGet
+    emitter.instruction("cmp rax, 1");                                          // did offsetGet return a value?
+    emitter.instruction("je __rt_mixed_array_get_eval_offset_value");           // hand back the owned result
+    emitter.instruction("cmp rax, 2");                                          // did offsetGet throw?
+    emitter.instruction("je __rt_mixed_array_get_eval_offset_throw");           // rethrow the throwable in compiled code
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // not an eval ArrayAccess object: reload the receiver
+    emitter.label("__rt_mixed_array_get_not_indexable_raise");
     emitter.instruction("mov rdi, r10");                                        // pass the unboxed receiver to name its class
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before the tail-call
     emitter.instruction("jmp __rt_throw_object_not_array");                     // never returns
+    emitter.label("__rt_mixed_array_get_eval_offset_value");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the owned Mixed result of offsetGet
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+    emitter.label("__rt_mixed_array_get_eval_offset_throw");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the boxed throwable offsetGet raised
+    emitter.instruction("call __rt_mixed_unbox");                               // rdi = the throwable object
+    abi::emit_store_reg_to_symbol(emitter, "rdi", "_exc_value", 0);
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer before unwinding
+    emitter.instruction("jmp __rt_throw_current");                              // never returns
 
     emitter.label("__rt_mixed_array_get_null_container");
     emitter.instruction("test QWORD PTR [rbp - 32], 1");                        // are ordinary read warnings enabled?
@@ -806,6 +1032,16 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, 0");                                          // value_lo = 0
     emitter.instruction("mov rsi, 0");                                          // value_hi = 0
     emitter.instruction("call __rt_mixed_from_value");                          // box null into a fresh Mixed cell
+    emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return Mixed* in rax
+
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_get_buffer");
+    emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // only integer keys address a buffer
+    emitter.instruction("jne __rt_mixed_array_get_null");                       // a string key reads null
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // the element index
+    emitter.instruction("call __rt_mixed_buffer_get");                          // read and box the element
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return Mixed* in rax

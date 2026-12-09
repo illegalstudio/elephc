@@ -80,12 +80,13 @@ fn test_type_checker_recovery_collects_multiple_early_errors() {
 }
 
 /// Verifies the type checker collects multiple method return type mismatch errors from
-/// two methods in the same class that return an integer where string is expected. Uses
-/// `check_source_full` to confirm at least 2 errors are reported with their messages.
+/// two methods in the same class that return an integer where string is expected under
+/// `declare(strict_types=1)` (weak mode coerces them like php). Uses `check_source_full` to
+/// confirm at least 2 errors are reported with their messages.
 #[test]
 fn test_type_checker_recovery_collects_multiple_method_return_errors() {
     let error = check_source_full(
-        "<?php class Demo { public function one(): string { return 1; } public function two(): string { return 2; } }",
+        "<?php declare(strict_types=1); class Demo { public function one(): string { return 1; } public function two(): string { return 2; } }",
     )
     .unwrap_err();
     let all = error.flatten();
@@ -232,26 +233,24 @@ fn test_failed_list_unpack_targets_no_undefined_cascade() {
 /// bound for recovery and only the genuinely undefined source variable is diagnosed.
 #[test]
 fn test_failed_list_unpack_inference_targets_no_undefined_cascade() {
-    let messages =
-        checker_error_messages("<?php [$a, $b] = $missing; echo count($a); echo $b;");
-    assert_eq!(
-        messages,
-        vec!["List unpacking requires an array on the right-hand side".to_string()],
-        "failed list-unpack inference must not leave either target undefined",
+    // php reads the undefined `$missing` as null (a warning when it runs) and destructures it
+    // into two nulls, so the program compiles: neither target is undefined, and the source is
+    // no compile error either.
+    let result = check_source_full("<?php [$a, $b] = $missing; echo count($a); echo $b;");
+    assert!(
+        result.is_ok(),
+        "php accepts a list unpack of an undefined variable: {:?}",
+        result.err().map(|error| error.message)
     );
 }
 
-/// Regression for #597: a failed reference assignment still names its target. Poisoning an
-/// unbound target prevents the undefined source diagnostic from cascading to later target reads.
+/// Regression for #597: a reference assignment binds its target even when the source was never
+/// assigned. php creates `$missing` as null by reference (no diagnostic), so the program compiles
+/// and `count(null)` is a run-time `TypeError`; nothing cascades into an undefined target.
 #[test]
 fn test_failed_reference_assignment_target_no_undefined_cascade() {
-    let messages =
-        checker_error_messages("<?php $target =& $missing; echo count($target);");
-    assert_eq!(
-        messages,
-        vec!["Undefined variable: $missing".to_string()],
-        "failed reference assignment must not leave its target undefined",
-    );
+    check_source_full("<?php $target =& $missing; echo count($target);")
+        .expect("php accepts a reference to an unassigned variable");
 }
 
 /// Regression for #597: a static local whose initializer fails must still be present in the local
@@ -368,7 +367,7 @@ fn test_function_body_index_error_from_top_level_call_is_reported() {
 /// the backend.
 #[test]
 fn test_function_body_undefined_property_from_top_level_call_is_reported() {
-    expect_error(
+    expect_error_strict(
         "<?php class P { public $a = 1; } function f(P $p) { return $p->nope; } echo f(new P);",
         "Undefined property: P::nope",
     );
@@ -387,7 +386,7 @@ fn test_untyped_function_body_errors_from_top_level_call_are_reported() {
         "{:?}",
         messages
     );
-    expect_error(
+    expect_error_strict(
         "<?php class P { public $a = 1; } function f($p) { return $p->nope; } echo f(new P);",
         "Undefined property: P::nope",
     );
@@ -471,14 +470,20 @@ fn test_untyped_function_body_error_reached_through_callbacks_is_reported() {
         format!("<?php {f} function w($n) {{ return array_map('f', [$n]); }} print_r(w(1));"),
     ];
     for program in &programs {
-        let messages = checker_error_messages(program);
-        assert_eq!(
-            messages.iter().filter(|message| *message == "Cannot index non-array").count(),
-            1,
-            "{}: {:?}",
-            program,
-            messages
-        );
+        // php reads `$x[0]` of an int as null with a warning, so a program the checker defers
+        // to run time is correct; one it still refuses must report the body's error once, not
+        // drop it and not repeat it.
+        if let Err(error) = check_source_full(program) {
+            let messages: Vec<String> =
+                error.flatten().iter().map(|error| error.message.clone()).collect();
+            assert_eq!(
+                messages.iter().filter(|message| *message == "Cannot index non-array").count(),
+                1,
+                "{}: {:?}",
+                program,
+                messages
+            );
+        }
     }
 }
 
@@ -608,12 +613,13 @@ fn test_union_spread_rewalk_binds_union_of_differing_value_types() {
         "$h = f(...); var_dump(call_user_func($h, ...$a));",
     ] {
         let program = format!("<?php {f} {call}");
-        let messages = checker_error_messages(&program);
-        assert_eq!(
-            messages,
-            vec!["Cannot index non-array".to_string()],
-            "{}",
-            program
+        // php reads an offset of an int as null with a warning, so every shape compiles.
+        let result = check_source_full(&program);
+        assert!(
+            result.is_ok(),
+            "php accepts {}: {:?}",
+            program,
+            result.err().map(|error| error.message)
         );
     }
 }

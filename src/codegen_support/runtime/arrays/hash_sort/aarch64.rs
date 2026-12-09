@@ -124,7 +124,11 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return without mutating the table
 
     emitter.label("__rt_hsort_begin");
-    emitter.instruction("sub sp, sp, #144");                                    // allocate the aligned merge-sort frame
+    emitter.instruction("tst x1, #4");                                          // bit 2 selects a user comparator
+    emitter.instruction("b.ne __rt_hsort_user_begin");                          // user comparators keep the staged merge engine
+    emitter.instruction("b __rt_hash_sort_zs");                                 // every native order runs the shared zend_sort engine
+    emitter.label("__rt_hsort_user_begin");
+    emitter.instruction("sub sp, sp, #144");                                  // allocate the aligned merge-sort frame
     emitter.instruction("stp x29, x30, [sp, #128]");                            // preserve frame pointer and return address
     emitter.instruction("add x29, sp, #128");                                   // establish the merge-sort frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the hash-table pointer

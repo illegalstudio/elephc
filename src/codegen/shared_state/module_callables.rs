@@ -110,7 +110,7 @@ impl ModuleCallableIndex {
 impl SharedCodegenState {
     /// Reuses declarations across every context belonging to this source-body graph.
     pub(in crate::codegen) fn module_callable_index(&self, module: &Module) -> &ModuleCallableIndex {
-        self.module_callable_index.get_or_init(|| ModuleCallableIndex::new(module))
+        self.facts.get(&self.facts.module_callable_index, || ModuleCallableIndex::new(module))
     }
 }
 

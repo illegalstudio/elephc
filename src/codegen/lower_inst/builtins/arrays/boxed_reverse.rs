@@ -41,9 +41,9 @@ pub(super) fn lower_boxed_array_reverse(
             ctx.emitter.instruction(&format!("jnz {valid}"));                   // preserve the result owner on the valid path
         }
     }
-    crate::codegen::lower_inst::exceptions::emit_type_error(
-        ctx, "array_reverse(): Argument #1 ($array) must be of type array",
-    );
+    super::union_type_guard::emit_boxed_array_operand_type_error(
+        ctx, array, "array_reverse(): Argument #1 ($array)",
+    )?;
     ctx.emitter.label(&valid);
     box_hash_result_for_mixed_builtin(ctx, inst, &PhpType::Mixed);
     store_if_result(ctx, inst)

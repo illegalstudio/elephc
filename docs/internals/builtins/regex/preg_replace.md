@@ -21,12 +21,12 @@ description: "Compiler internals for preg_replace(): lowering path, type checks,
 ## Semantic descriptor
 
 - **Target strategy**: `runtime_call`
-- **Validation**: `signature`
-- **Result type source**: `declared`
-- **Result ownership**: `fresh`
+- **Validation**: `checker_hook`
+- **Result type source**: `checked`
+- **Result ownership**: `independent`
 - **Effects**: `static (17 declared effects)`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary
@@ -37,19 +37,21 @@ description: "Compiler internals for preg_replace(): lowering path, type checks,
 ## Signature summary
 
 ```php
-function preg_replace(string $pattern, string $replacement, string $subject): mixed
+function preg_replace(string $pattern, string $replacement, string $subject, int $limit = -1, mixed $count = null): string
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 3 arguments.
+- **Arity**: takes 3–5 arguments (2 optional).
+- **By-reference parameters**: `$count`.
 
 ## Eval interpreter (magician)
 
 - **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/regex/preg_replace.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/regex/preg_replace.rs) (`eval_builtin!`)
 - **Execution**: Magician interpreter adapter.
-- **Adapter reason**: `capability-dependent`.
+- **Adapter reason**: `by-reference-or-lvalue`.
 - **Dispatch hooks**: `direct`, `values`
+- **By-reference parameters**: `$count`.
 
 ## Cross-references
 

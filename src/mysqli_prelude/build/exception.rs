@@ -17,11 +17,8 @@ use crate::parser::ast::{TypeExpr, Stmt};
 use crate::synthetic_class::{
     class,
     e_bool,
-    e_int,
     e_new,
-    e_null,
     e_str,
-    e_this,
     e_this_prop,
     e_var,
     function,
@@ -31,7 +28,6 @@ use crate::synthetic_class::{
     s_return,
     s_static_prop_assign,
     t_class,
-    t_nullable,
 };
 
 /// `mysqli_sql_exception` — transcribed from the PHP form.
@@ -40,18 +36,6 @@ pub(super) fn decl_class_mysqli_sql_exception() -> Stmt {
         .final_()
         .extends("RuntimeException")
         .protected_prop("sqlstate", TypeExpr::Str, Some(e_str("00000")))
-        .prop("previous", t_nullable(t_class("Throwable")), Some(e_null()))
-        .method(
-            method("__construct")
-                .param_default("message", TypeExpr::Str, e_str(""))
-                .param_default("code", TypeExpr::Int, e_int(0))
-                .param_default("previous", t_nullable(t_class("Throwable")), e_null())
-                .body(vec![
-                    s_prop_assign(e_this(), "message", e_var("message")),
-                    s_prop_assign(e_this(), "code", e_var("code")),
-                    s_prop_assign(e_this(), "previous", e_var("previous")),
-                ]),
-        )
         .method(
             method("__elephcCreate")
                 .private()

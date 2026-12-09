@@ -33,33 +33,61 @@
 //!   optimizer keeps the call `may_throw`; both sides share `types::param_binding`'s predicates.
 
 use super::*;
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 thread_local! {
     /// Where each parameter of the program's functions and methods starts (its line, in the
     /// declaring file), keyed by the case-folded callee name the guard message uses (`f`,
     /// `C::m`); see [`install_param_decl_lines`].
     static PARAM_DECL_LINES: std::cell::RefCell<HashMap<String, Vec<Span>>> =
-        std::cell::RefCell::new(HashMap::new());
+        std::cell::RefCell::new(HashMap::default());
     /// The PHP name of each include-variant function symbol, keyed by the case-folded symbol
     /// (`__elephc_include_variant_<hash>_f` -> `f`); see [`install_param_decl_lines`].
     static VARIANT_PUBLIC_NAMES: std::cell::RefCell<HashMap<String, String>> =
-        std::cell::RefCell::new(HashMap::new());
+        std::cell::RefCell::new(HashMap::default());
+    /// The case-folded names of the functions a compiler-generated (prelude) statement declares;
+    /// see [`is_prelude_function`].
+    static PRELUDE_FUNCTIONS: std::cell::RefCell<crate::fast_hash::FastSet<String>> =
+        std::cell::RefCell::new(Default::default());
 }
+
+/// The tables a lowering run installs, restored on drop.
+type InstalledTables = (
+    HashMap<String, Vec<Span>>,
+    HashMap<String, String>,
+    crate::fast_hash::FastSet<String>,
+);
 
 /// Restores the previously installed parameter lines and variant names when dropped.
 pub(crate) struct ParamDeclLinesScope {
-    previous: Option<(HashMap<String, Vec<Span>>, HashMap<String, String>)>,
+    previous: Option<InstalledTables>,
 }
 
 impl Drop for ParamDeclLinesScope {
     /// Reinstalls the tables that were active before this lowering run.
     fn drop(&mut self) {
-        if let Some((lines, names)) = self.previous.take() {
+        if let Some((lines, names, prelude)) = self.previous.take() {
             PARAM_DECL_LINES.with(|slot| slot.replace(lines));
             VARIANT_PUBLIC_NAMES.with(|slot| slot.replace(names));
+            PRELUDE_FUNCTIONS.with(|slot| slot.replace(prelude));
         }
     }
+}
+
+/// Whether `name` is a function php implements internally that elephc supplies as injected PHP
+/// (GD's `imagepng()`, curl's `curl_exec()`): a compiler-generated statement declared it and the
+/// builtin contract files it as `PreludeProvided`. Its argument errors carry no
+/// `, called in FILE on line N` clause, as php's internal functions do not. The checker applies
+/// the same rule (`Checker::callee_is_php_internal`).
+pub(crate) fn is_prelude_function(name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    PRELUDE_FUNCTIONS.with(|slot| slot.borrow().contains(&crate::names::php_symbol_key(name)))
+        // A surface the contract crate publishes only under a cargo feature (`curl_*`) has no
+        // contract in a build without it, yet its injected declarations are internal all the same.
+        && elephc_builtin_contract::lookup(name).is_none_or(|contract| {
+            contract.kind == elephc_builtin_contract::BuiltinKind::PreludeProvided
+                && !contract.internal
+        })
 }
 
 /// Returns the PHP function name behind an include-variant symbol, as recorded by the
@@ -78,7 +106,7 @@ pub(crate) fn install_param_decl_lines(
     program: &[Stmt],
     classes: &HashMap<String, crate::types::ClassInfo>,
 ) -> ParamDeclLinesScope {
-    let mut lines = HashMap::new();
+    let mut lines = HashMap::default();
     let mut groups = Vec::new();
     collect_param_decl_lines(program, classes, &mut lines, &mut groups);
     let names = groups.iter().flat_map(|(name, variants)| variants.iter()
@@ -95,10 +123,19 @@ pub(crate) fn install_param_decl_lines(
             }
         }
     }
+    let prelude: crate::fast_hash::FastSet<String> = program
+        .iter()
+        .filter(|stmt| stmt.source_mode == crate::source::SourceMode::Internal)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::FunctionDecl { name, .. } => Some(crate::names::php_symbol_key(name)),
+            _ => None,
+        })
+        .collect();
     ParamDeclLinesScope {
         previous: Some((
             PARAM_DECL_LINES.with(|slot| slot.replace(lines)),
             VARIANT_PUBLIC_NAMES.with(|slot| slot.replace(names)),
+            PRELUDE_FUNCTIONS.with(|slot| slot.replace(prelude)),
         )),
     }
 }
@@ -122,7 +159,10 @@ fn collect_param_decl_lines(
                 }
             }
             StmtKind::ClassDecl { name, methods, .. } | StmtKind::EnumDecl { name, methods, .. } => {
-                let methods = classes.get(name).map_or(methods.as_slice(), |info| info.method_decls.as_slice());
+                let methods: Vec<&crate::parser::ast::ClassMethod> = match classes.get(name) {
+                    Some(info) => info.method_decls.iter().map(|method| method.as_ref()).collect(),
+                    None => methods.iter().collect(),
+                };
                 for method in methods {
                     if let Some(params) = param_sites(method.span) {
                         lines.insert(
@@ -169,7 +209,7 @@ pub(super) fn register_closure_param_lines(display_name: &str, span: Span) {
 }
 
 /// Returns where parameter `index` of `callee` is declared, if known.
-fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
+pub(crate) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
     PARAM_DECL_LINES.with(|slot| {
         slot.borrow().get(&crate::names::php_symbol_key(callee)).and_then(|sites| sites.get(index).copied())
     })
@@ -331,12 +371,10 @@ fn overrides_keep_scalar_param(
     let declaring_key = crate::names::php_symbol_key(declaring);
     let method_key = crate::names::php_symbol_key(method);
     let is_declaring = |class: &str| crate::names::php_symbol_key(class) == declaring_key;
-    ctx.classes.iter().all(|(class_name, info)| {
-        let related = super::property_access::class_extends_class(ctx, class_name, declaring)
-            || info.interfaces.iter().any(|interface| is_declaring(interface));
-        if !related {
+    crate::ir_lower::module_index::related_classes(ctx, declaring).iter().all(|class_name| {
+        let Some(info) = ctx.classes.get(class_name.as_str()) else {
             return true;
-        }
+        };
         let selected = [
             (info.methods.get(&method_key), info.method_impl_classes.get(&method_key)),
             (info.static_methods.get(&method_key), info.static_method_impl_classes.get(&method_key)),
@@ -345,6 +383,30 @@ fn overrides_keep_scalar_param(
             None => true,
             Some(sig) => implementation.map_or(is_declaring(class_name), |class| is_declaring(class))
                 && crate::types::param_binding::runtime_scalar_guard_param(sig, index) == Some(declared),
+        })
+    })
+}
+
+/// Returns whether no class the call can see overrides the method `description` names
+/// (`Declaring::method`): every receiver binds its arguments through this very signature.
+pub(super) fn method_binds_exactly(ctx: &LoweringContext<'_, '_>, description: &str) -> bool {
+    let Some((declaring, method)) = description.rsplit_once("::") else {
+        return true;
+    };
+    let declaring_key = crate::names::php_symbol_key(declaring);
+    let method_key = crate::names::php_symbol_key(method);
+    let is_declaring = |class: &str| crate::names::php_symbol_key(class) == declaring_key;
+    crate::ir_lower::module_index::related_classes(ctx, declaring).iter().all(|class_name| {
+        let Some(info) = ctx.classes.get(class_name.as_str()) else {
+            return true;
+        };
+        [
+            (info.methods.get(&method_key), info.method_impl_classes.get(&method_key)),
+            (info.static_methods.get(&method_key), info.static_method_impl_classes.get(&method_key)),
+        ]
+        .into_iter()
+        .all(|(sig, implementation)| {
+            sig.is_none() || implementation.map_or(is_declaring(class_name), |class| is_declaring(class))
         })
     })
 }
@@ -415,12 +477,80 @@ pub(super) fn guard_scalar_param(
         PhpType::Int => param_decl_site(&callable, index).unwrap_or(span),
         _ => span,
     };
+    // php binds a user callee's parameter inside the callee, so with a recorded call-wide trace
+    // the refusal is raised from its frame, which lists every argument of the call. Only a
+    // guard whose operands the call already roots can raise from the thunk: the release-on-
+    // refusal form keeps its inline throw, which frees the operands it owns first.
+    let framed = match (source, ctx.binding_trace.clone()) {
+        (GuardSource::Recorded(arg_span), Some((all, failing)))
+            if !release_on_refusal && also_release.is_empty() && !is_internal_uri_callee(&callable) =>
+        {
+            super::call_arg_coercion::argument_declaration_span_at(ctx, arg_span).and_then(|decl| {
+                let (callee_label, _) = prefix.split_once("(): ")?;
+                let tail = suffix.strip_prefix(" given")?.to_string();
+                let thunk = super::definite_argument_errors::register_runtime_type_binding_thunk(
+                    ctx, callee_label, &prefix, &tail, decl,
+                );
+                Some(FramedGuard {
+                    thunk,
+                    failing,
+                    others: all
+                        .iter()
+                        .enumerate()
+                        .filter(|(position, _)| *position != failing)
+                        .map(|(_, other)| *other)
+                        .collect(),
+                    file: source_path.clone(),
+                    line,
+                })
+            })
+        }
+        _ => None,
+    };
     emit_scalar_guard(
         ctx, value, &declared, &prefix, &suffix, span,
         ScalarGuardEmit {
             release_on_refusal, also_release: also_release.to_vec(), diagnostic_span, complete: false,
+            framed,
         },
     )
+}
+
+/// Checks a `mixed` local bound to the plain scalar by-reference parameter `index` under the
+/// CALLER's `strict_types`, as `guard_scalar_param` does for a by-value argument: the same
+/// `TypeError` with its `called in` suffix, and an `int` binding's precision deprecation naming
+/// the parameter's declaration line. The converted scalar is discarded; the caller's own
+/// conversion (a typed temporary or an in-place cast) binds the value afterwards.
+pub(crate) fn guard_reference_scalar_local(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    declared: &PhpType,
+    local: &str,
+    span: Span,
+) {
+    let argument = sig.params.iter().take(index).filter(|(name, _)| {
+        name != crate::func_args::HIDDEN_ARGC_PARAM && name != crate::func_args::HIDDEN_ARGS_PARAM
+    }).count() + 1;
+    let callable = ctx.call_description.clone().unwrap_or_else(|| "call".to_string());
+    let source_path = ctx.source_path().unwrap_or("unknown").to_string();
+    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    let prefix = format!(
+        "{}(): Argument #{argument} (${}) must be of type {}, ",
+        guard_callee_label(ctx, &callable),
+        sig.params[index].0,
+        crate::types::diagnostic_names::php_type_name(declared),
+    );
+    let suffix = format!(" given, called in {source_path} on line {line}");
+    let diagnostic_span = match declared {
+        PhpType::Int => param_decl_site(&callable, index).unwrap_or(span),
+        _ => span,
+    };
+    let value = ctx.load_local(local, Some(span));
+    emit_scalar_guard(
+        ctx, value, declared, &prefix, &suffix, span,
+        ScalarGuardEmit { release_on_refusal: false, also_release: Vec::new(), diagnostic_span, complete: false, framed: None },
+    );
 }
 
 /// Per-site options of [`emit_scalar_guard`].
@@ -435,6 +565,20 @@ pub(crate) struct ScalarGuardEmit {
     /// `prefix` is the whole refusal message, thrown without the refused value's type name
     /// (a declared scalar local's `Typed local $t expects int`).
     pub(crate) complete: bool,
+    /// Raise a refusal from the callee's frame instead of the caller's.
+    pub(crate) framed: Option<FramedGuard>,
+}
+
+/// The callee-framed refusal of a guard: the thunk that throws from the callee's frame, the
+/// refused argument's position, the call's other (already rooted) operands, and the call site
+/// the frame reports.
+#[derive(Clone)]
+pub(crate) struct FramedGuard {
+    pub(crate) thunk: String,
+    pub(crate) failing: usize,
+    pub(crate) others: Vec<crate::ir::ValueId>,
+    pub(crate) file: String,
+    pub(crate) line: u32,
 }
 
 /// Emits one `Op::ScalarParamGuard` checking `value` against the declared scalar `declared`
@@ -472,7 +616,16 @@ pub(crate) fn emit_scalar_guard(
     // Operand 0 is the checked value; with the `r` flag the rest are released on refusal.
     let mut guard_operands = vec![value.value];
     guard_operands.extend(releases);
-    let encoded = format!("{mode}{release}{complete}\u{1f}{prefix}\u{1f}{suffix}");
+    let mut encoded = format!("{mode}{release}{complete}\u{1f}{prefix}\u{1f}{suffix}");
+    // A callee-framed refusal appends its thunk, the failing position and the call site, and
+    // carries the call's other operands after the checked value (no release operands then).
+    if let (Some(framed), true) = (&options.framed, release.is_empty()) {
+        encoded.push_str(&format!(
+            "\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+            framed.thunk, framed.failing, framed.file, framed.line
+        ));
+        guard_operands.extend(framed.others.iter().copied());
+    }
     let data = ctx.intern_string(&encoded);
     if matches!(declared, PhpType::Int | PhpType::Float) {
         let converted = ctx.emit_value(

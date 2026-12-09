@@ -32,7 +32,7 @@
 //! - The rewrite is target-neutral. Codegen fuses each integer overflow test into one branch.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, Builder, CmpPredicate, DataPool, Function, Immediate, InstId, IrHeapKind, IrType,
@@ -123,7 +123,7 @@ fn expendable_cells(
     plan: &Plan,
 ) -> (HashSet<LocalSlotId>, HashSet<ValueId>) {
     let mut slots: HashSet<LocalSlotId> = plan.updates.iter().map(|update| update.slot).collect();
-    let mut values = HashSet::new();
+    let mut values = HashSet::default();
     for block in &function.blocks {
         let inside = lp.contains(block.id);
         let other_loop = !inside && loops.innermost_loop(block.id).is_some();
@@ -154,6 +154,13 @@ pub(super) fn frame_cells(function: &Function, data: &mut DataPool) -> FrameCell
     if finalizer.is_applicable(&copy) {
         finalizer.run(&mut copy, data);
     }
+    // Codegen sees the function after the owner-transfer finalizer too: without it the
+    // acquire/release pair around a boxed seed keeps the seed's cell out of the proof, and the
+    // copy was refused as costing that cell.
+    let transfer = super::peephole::OwnerTransfer;
+    if transfer.is_applicable(&copy) {
+        transfer.run(&mut copy, data);
+    }
     FrameCells::of(&copy)
 }
 
@@ -169,17 +176,69 @@ pub(super) fn eligible(function: &Function, data: &DataPool) -> bool {
     {
         return false;
     }
-    !function.locals.iter().any(|local| {
+    !has_unconfined_ref_cell(function) && !function.locals.iter().any(|local| {
         matches!(
             local.kind,
-            LocalKind::RefCell
-                | LocalKind::ReturnRefCell
+            LocalKind::ReturnRefCell
                 | LocalKind::EvalContext
                 | LocalKind::EvalScope
                 | LocalKind::EvalGlobalScope
                 | LocalKind::GeneratorState
         )
     })
+}
+
+/// Returns true when a reference-cell local may alias a local other than a call-site selection
+/// cell.
+///
+/// A run-time callable handed a place argument (`$f($a[$i])`) gets a selection cell: a fresh
+/// reference cell, built on the by-reference edge only (`selection.cell`), bound to the argument
+/// place (an element or property, never a plain local), written back and retired on blocks the
+/// site owns (`selection.retire`, `selection.writeback*`, `call.xml.reference`). Such a cell is
+/// private to its site and cannot alias a loop-carried scalar such as `$i` or `$s`, so it does
+/// not stop the integer loop passes. This returns false exactly when every `RefCell` local, and
+/// every instruction that creates or binds a reference cell, names only slots confined to those
+/// blocks; any other reference (`&$x`, `global`, a by-reference capture) keeps the answer true.
+pub(super) fn has_unconfined_ref_cell(function: &Function) -> bool {
+    let confined = |block: BlockId| {
+        let name = function.blocks[block.as_raw() as usize].name.as_str();
+        name.starts_with("selection.cell")
+            || name.starts_with("selection.retire")
+            || name.starts_with("selection.writeback")
+            || name.starts_with("call.xml.reference")
+    };
+    let slots = |id: InstId| super::lazy_boxed_accumulator::slots_of(function, id);
+    let mut cells: HashSet<LocalSlotId> = function
+        .locals
+        .iter()
+        .filter(|local| local.kind == LocalKind::RefCell)
+        .map(|local| local.id)
+        .collect();
+    if cells.is_empty() {
+        return false;
+    }
+    // A cell is only ever created by promoting the selection alias in a confined block, and the
+    // alias slot is bound together with its owner slot.
+    for block in &function.blocks {
+        for id in &block.instructions {
+            let inst = &function.instructions[id.as_raw() as usize];
+            if matches!(inst.op, Op::PromoteLocalRefCell | Op::BindRefCellPtr | Op::AdoptRefCellPtr) {
+                if !confined(block.id) {
+                    return true;
+                }
+                cells.extend(slots(*id));
+            }
+        }
+    }
+    for block in &function.blocks {
+        for id in &block.instructions {
+            let touches = slots(*id).iter().any(|slot| cells.contains(slot));
+            if touches && !confined(block.id) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Returns true when no other natural loop is nested inside `lp`.
@@ -515,7 +574,7 @@ struct ClassCtx<'a> {
 fn straight_path(function: &Function, lp: &NaturalLoop, body: BlockId) -> Option<(Vec<BlockId>, Vec<ValueId>)> {
     let mut path = vec![lp.header];
     let mut cursor = body;
-    let mut seen = HashSet::from([lp.header]);
+    let mut seen = HashSet::from_iter([lp.header]);
     let latch_args = loop {
         if !lp.contains(cursor) || !seen.insert(cursor) || path.len() > 4 {
             return None;
@@ -552,7 +611,7 @@ fn escaping_values(function: &Function, lp: &NaturalLoop) -> HashSet<ValueId> {
             )
         })
         .collect();
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     for block in function.blocks.iter().filter(|block| !lp.contains(block.id)) {
         for id in &block.instructions {
             used.extend(function.instructions[id.as_raw() as usize].operands.iter().copied());
@@ -952,7 +1011,7 @@ struct LoopBuilder<'a> {
 fn apply(function: &mut Function, plan: &Plan) {
     let guarded = guard_list(plan);
     let carried: HashSet<LocalSlotId> = plan.promotable().collect();
-    let mut raw = Storage { ints: HashMap::new(), floats: HashMap::new(), params: Vec::new() };
+    let mut raw = Storage { ints: HashMap::default(), floats: HashMap::default(), params: Vec::new() };
     for index in 0..plan.header_args.len() {
         raw.params.push(function.add_local(
             Some(format!("rawphi{index}")),
@@ -988,9 +1047,9 @@ fn apply(function: &mut Function, plan: &Plan) {
         builder: Builder::new(function),
         plan,
         raw: &raw,
-        headers: HashMap::new(),
-        latches: HashMap::new(),
-        steps: HashMap::new(),
+        headers: HashMap::default(),
+        latches: HashMap::default(),
+        steps: HashMap::default(),
     };
     let fast = cfg.header(&[]);
     let slow = plan.header;
@@ -1031,6 +1090,14 @@ fn apply(function: &mut Function, plan: &Plan) {
             else_args: slow_args.clone(),
         });
         cfg.builder.position_at_end(unbox_at);
+        // The frame-cell proof accepts a boxed local's read only beside its user in one block:
+        // a slot unboxed from a load of another block stops being a frame cell, and the copy
+        // would cost the seed its cell. The slot is untouched since the predicate, so it is
+        // simply read again here.
+        let mixed = match item {
+            Guarded::Local(slot) => load_mixed(&mut cfg.builder, *slot),
+            Guarded::Value(_) => mixed,
+        };
         let payload = emit(&mut cfg.builder, Op::MixedUnbox, vec![mixed], None, IrType::I64, PhpType::Int);
         cfg.builder.emit_store_local(raw.ints[item], payload);
         cfg.builder.terminate(Terminator::Br { target: next, args: vec![] });
@@ -1050,7 +1117,7 @@ fn pass_header_params_to_exit(function: &mut Function, plan: &Plan) {
         return;
     }
     let header_params = function.blocks[plan.header.as_raw() as usize].params.clone();
-    let mut renamed = HashMap::new();
+    let mut renamed = HashMap::default();
     let mut passed = Vec::new();
     for (position, index) in plan.exit_params.iter().enumerate() {
         let param = header_params[*index];
@@ -1636,6 +1703,11 @@ pub(super) fn integer_op(op: MixedNumericOp) -> Op {
         MixedNumericOp::Sub => Op::ISub,
         MixedNumericOp::Mul => Op::IMul,
         MixedNumericOp::Pow => Op::IPow,
+        // Promotion admits only checked add, sub and mul (`checked_arithmetic_parts`), so division
+        // and the bit operations never reach the opcode mapping.
+        MixedNumericOp::Div | MixedNumericOp::BitAnd | MixedNumericOp::BitOr | MixedNumericOp::BitXor => {
+            unreachable!("raw loop promotion admits only add, sub and mul")
+        }
     }
 }
 
@@ -1646,5 +1718,8 @@ fn float_op(op: MixedNumericOp) -> Op {
         MixedNumericOp::Sub => Op::FSub,
         MixedNumericOp::Mul => Op::FMul,
         MixedNumericOp::Pow => Op::FPow,
+        MixedNumericOp::Div | MixedNumericOp::BitAnd | MixedNumericOp::BitOr | MixedNumericOp::BitXor => {
+            unreachable!("raw loop promotion admits only add, sub and mul")
+        }
     }
 }

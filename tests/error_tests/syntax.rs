@@ -64,12 +64,12 @@ fn test_error_empty_variable() {
     expect_error("<?php $;", "Expected variable name");
 }
 
-/// Verifies the error diagnostic for bare identifier.
+/// Verifies a bare identifier naming no constant compiles with a warning.
 #[test]
-fn test_error_bare_identifier() {
-    // An unquoted identifier with no matching constant definition produces
-    // "Undefined constant: foo". The lexer treats `foo` as a name token, not a variable.
-    expect_error("<?php foo;", "Undefined constant: foo");
+fn test_warning_bare_identifier() {
+    // The lexer treats `foo` as a name token, not a variable: a constant read php compiles and
+    // throws `Undefined constant "foo"` for at runtime.
+    expect_warning("<?php foo;", "Undefined constant: foo");
 }
 
 /// Verifies the error diagnostic for unexpected character.
@@ -435,6 +435,12 @@ fn test_error_unexpected_token_in_expr() {
     expect_error("<?php echo ;", "Unexpected token");
 }
 
+/// A bare expression statement such as `42;` is valid php, so it is accepted.
+#[test]
+fn test_bare_expression_statement_is_accepted() {
+    expect_no_error("<?php 42;");
+}
+
 /// Verifies the error diagnostic for unexpected token in stmt.
 #[test]
 fn test_error_unexpected_token_in_stmt() {
@@ -695,6 +701,14 @@ fn test_error_alternative_if_rejects_brace_else() {
     );
 }
 
+// --- terminal goto ---
+
+/// Verifies a goto whose target can fall through compiles: non-terminal `goto` is supported.
+#[test]
+fn test_non_terminal_goto_compiles() {
+    expect_no_error("<?php goto done; done: echo 1;")
+}
+
 // --- goto ---
 
 /// Verifies a malformed `goto` names what is missing instead of a generic token error.
@@ -839,6 +853,35 @@ fn test_error_goto_does_not_capture_stray_break() {
     );
 }
 
+// --- References inside array literals ---
+
+/// `[&$first]` is valid php; elephc now accepts a reference element that outlives its declaring local
+/// and the program output matches php.
+#[test]
+fn test_reference_element_in_array_literal_is_accepted() {
+    expect_no_error(
+        "<?php $first = 1; $r = [&$first];",
+    );
+}
+
+/// A keyed `["k" => &$a]` element and the legacy `array(&$a)` spelling are valid php; elephc now
+/// accepts both and the program output matches php.
+#[test]
+fn test_reference_element_in_keyed_and_legacy_array_literals_is_accepted() {
+    expect_no_error(
+        "<?php $a = 1; $r = [\"k\" => &$a];",
+    );
+    expect_no_error(
+        "<?php $a = 1; $r = array(&$a);",
+    );
+}
+
+/// Verifies that a unary plus with no operand is a syntax error, like a unary minus.
+#[test]
+fn test_error_unary_plus_without_operand() {
+    expect_error("<?php echo +;", "Unexpected token");
+}
+
 /// Verifies a `(object)` cast with no operand is rejected rather than silently accepted.
 ///
 /// `(object)` is a PREFIX operator over the three-token `( identifier )` window, so a missing
@@ -936,41 +979,24 @@ fn test_error_for_clause_rejects_include() {
     );
 }
 
-/// Pins the parser invariant the `for`-clause include guard rests on: `include` is an
-/// expression in exactly ONE position, the whole right-hand side of a plain assignment or a
-/// `return`.
+/// `include` is an expression wherever php allows one: the right-hand side of an indexed,
+/// property or static-property assignment parses like the plain one.
 ///
-/// `ExprKind::IncludeValue` has two construction sites, both in `try_parse_value_include`, and
-/// the assignment one builds a plain `StmtKind::Assign` BEFORE `parse_assignment_value_expr`
-/// runs. So no typed, indexed, property or static-property assignment can carry one, and the
-/// guard in `parse_for_clause` does not need to walk for them.
-///
-/// Raised in review on issue #476 as a possible hole. It is not one today — but it is an
-/// invariant nobody was testing, so if any of these ever starts parsing, this fails and points
-/// at that guard.
+/// php -n accepts `$a[0] = include "f.php";`, `$o->p = include "f.php";` and
+/// `K::$s = include "f.php";` (each warns at run time when the file is missing); the typed
+/// local spelling `int $a = include ...` is a php parse error but an elephc typed declaration.
+/// The expansion of the `IncludeValue` node belongs to the resolver, which this harness does not
+/// run, so the test pins that every php-valid form still parses.
 #[test]
-fn test_error_include_is_only_an_expression_in_an_assignment_rhs() {
-    expect_error(
-        r#"<?php int $a = include "f.php";"#,
-        "Unexpected token: Include",
-    );
-    expect_error(
+fn test_include_is_an_expression_in_every_assignment_target() {
+    for source in [
         r#"<?php $a = []; $a[0] = include "f.php";"#,
-        "Unexpected token: Include",
-    );
-    expect_error(
         r#"<?php $o = new stdClass(); $o->p = include "f.php";"#,
-        "Unexpected token: Include",
-    );
-    expect_error(
         r#"<?php class K { public static $s; } K::$s = include "f.php";"#,
-        "Unexpected token: Include",
-    );
-    // The same rejection inside a clause, which is the case the review asked about.
-    expect_error(
-        r#"<?php for (int $v = include "f.php"; false; ) {} echo 1;"#,
-        "Unexpected token: Include",
-    );
+    ] {
+        let tokens = tokenize(source).expect("the snippet tokenizes");
+        parse(&tokens).expect("php accepts include on the right of any assignment");
+    }
 }
 
 /// Issue #476 review follow-up: PHP allows a comma list in the `for` CONDITION as well, but
@@ -1007,7 +1033,7 @@ fn test_error_relative_name_in_use_import() {
 /// `namespace\` with no name after it is a syntax error (#825).
 #[test]
 fn test_error_relative_name_has_no_global_fallback_and_needs_a_name() {
-    expect_error(
+    expect_php_accepts(
         "<?php namespace App; echo namespace\\strlen(\"abc\");",
         "Undefined function: App\\strlen",
     );
@@ -1016,7 +1042,7 @@ fn test_error_relative_name_has_no_global_fallback_and_needs_a_name() {
         "Expected identifier after '\\' in qualified name",
     );
     // Inside a namespace, `namespace\PHP_EOL` is that namespace's constant, not the global one.
-    expect_error(
+    expect_php_accepts(
         "<?php namespace App; echo namespace\\PHP_EOL;",
         "Undefined constant: App\\PHP_EOL",
     );

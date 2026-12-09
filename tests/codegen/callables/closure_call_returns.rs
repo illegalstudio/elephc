@@ -327,3 +327,109 @@ var_dump($m("q"));
         "[hello]|[xyz]|5\narray(1) {\n  [0]=>\n  string(1) \"q\"\n}\n"
     );
 }
+
+/// A closure whose body returns an assignment returns the assigned value. Its signature was
+/// typed `int`, so `fn () => $this->value = $r` handed back `int(1)` after an "Object of class Ref
+/// could not be converted to int" warning, and `return $x = $r;` did the same.
+#[test]
+fn test_closure_returning_an_assignment_returns_the_assigned_value() {
+    let out = compile_and_run(
+        r#"<?php
+class Ref { public $id = "x"; }
+class Box { public $value = null; }
+$r = new Ref; $b = new Box;
+$set = fn() => $this->value = $r;
+echo get_class(Closure::bind($set, $b, Box::class)()), "|";
+$plain = function () use ($r) { return $x = $r; };
+echo get_class($plain()), "|";
+$str = fn() => $s = "text";
+echo $str(), "|";
+$n = 1;
+$add = function () use ($n) { return $n += 2; };
+echo $add(), "\n";
+"#,
+    );
+    assert_eq!(out, "Ref|Ref|text|3\n");
+}
+
+/// One `callable` parameter reached by closures of different return types is typed for ALL of
+/// them. Only the call checked last used to decide the body's `$f()` type, so the same
+/// `attempt()` read an object result as a boolean (and a boolean as a float) depending on call
+/// order. Expected output is real php 8.5 output for the same fixture.
+#[test]
+fn test_callable_parameter_joins_the_return_types_of_every_call_site() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class R { public $n = 7; }
+class P {
+    public array $items = [];
+    public function add(R $r): R { $this->items[] = $r; return $r; }
+    public function addBool(R $r): bool { $this->items[] = $r; return true; }
+    public function count(): int { return count($this->items); }
+}
+function attempt(callable $f) { return $f(); }
+$p = new P();
+$a = attempt(fn() => $p->add(new R()));
+var_dump($a instanceof R);
+$b = attempt(fn() => $p->addBool(new R()));
+var_dump($b);
+$d = attempt(function () use ($p) { return $p->add(new R()); });
+var_dump(is_object($d));
+var_dump(attempt(fn() => 5));
+var_dump(attempt(fn() => "s"));
+var_dump(attempt(fn() => [1, 2]));
+var_dump(attempt(fn() => null));
+var_dump(attempt(fn() => 1.5));
+echo $p->count(), "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "bool(true)\nbool(true)\nbool(true)\nint(5)\nstring(1) \"s\"\narray(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n}\nNULL\nfloat(1.5)\n3\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A closure that only reads its Mixed parameters shares the caller's boxes instead of cloning
+/// them; one that writes a parameter still works on a private copy, and the heap stays clean.
+#[test]
+fn test_closure_parameters_stay_private_whether_read_or_written() {
+    let source = r#"<?php
+$s = "abc";
+$a = [1, 2];
+$f = function ($x, $y) { $x .= "!"; $y[] = 9; return $x . count($y); };
+echo $f($s, $a), "|", $s, "|", count($a), "\n";
+$g = function ($x, $y) { return strcmp($x, $y); };
+echo $g("abc", "abd"), $g($s, $s), "\n";
+$h = function ($x, $y) { return $x <=> $y; };
+echo $h(1, 2), $h("b", "a"), $h($s, $s), "\n";
+$k = function ($x) { return (string)$x . "-" . (int)$x; };
+echo $k("12"), $k(7), $k(1.5), $k(true), "\n";
+$total = 0;
+for ($i = 0; $i < 50; $i++) { $total += $g("k" . $i, "k25"); }
+echo $total, "|", $s, "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "abc!3|abc|2\n-10\n-110\n12-127-71.5-11-1\n39|abc\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The argument array of a closure call is shared with the invoker only when the call built it;
+/// a named array handed to `call_user_func_array()` keeps its own storage.
+#[test]
+fn test_descriptor_call_shares_only_its_own_temporary_argument_array() {
+    let source = r#"<?php
+$f = function ($x, $y) { $x .= "!"; $y[] = 9; return $x . count($y); };
+$args = ["abc", [1, 2]];
+echo call_user_func_array($f, $args), "|", $args[0], "|", count($args[1]), "|", count($args), "\n";
+echo $f("q", [1]), $f("r", [1, 2, 3]), "\n";
+for ($i = 0; $i < 3; $i++) { echo $f("n$i", [$i]), ","; }
+echo "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "abc!3|abc|2|2\nq!2r!4\nn0!2,n1!2,n2!2,\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

@@ -38,6 +38,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     }
     let cmp_ty = crate::types::checker::builtins::array_element_type(&arr_ty);
     let label = format!("{}() callback", cx.name);
+    let cmp_ty = comparator_operand_type(&cx.args[1], cmp_ty);
     let callback_arg_types = [cmp_ty.clone(), cmp_ty];
     crate::types::checker::builtins::check_array_callback_builtin_call(
         cx.checker,
@@ -71,4 +72,28 @@ fn promote_boxed_property_receiver(cx: &mut BuiltinCheckCtx) -> Result<(), Compi
         cx.checker.reference_property_promotions.insert((class, property.clone()));
     }
     Ok(())
+}
+
+/// Types a comparator operand for a literal builtin name (`usort($ints, 'strcmp')`).
+///
+/// php coerces a scalar element to the builtin's parameter type when the sort calls it (weak
+/// mode), so the element's own scalar type must not be matched against that parameter at compile
+/// time. An opaque (`never`) operand is what the builtin-callback check widens and coerces at run
+/// time, the same as for an element whose type is not known.
+pub(super) fn comparator_operand_type(
+    callback: &crate::parser::ast::Expr,
+    operand: PhpType,
+) -> PhpType {
+    use crate::parser::ast::ExprKind;
+    let callback = match &callback.kind {
+        ExprKind::NamedArg { value, .. } => value.as_ref(),
+        _ => callback,
+    };
+    let names_builtin = matches!(&callback.kind, ExprKind::StringLiteral(name)
+        if crate::types::checker::builtins::canonical_builtin_function_name(name).is_some());
+    if names_builtin && matches!(operand, PhpType::Int | PhpType::Float | PhpType::Bool) {
+        PhpType::Never
+    } else {
+        operand
+    }
 }

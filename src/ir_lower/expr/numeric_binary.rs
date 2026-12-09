@@ -100,6 +100,16 @@ pub(super) fn lower_binary(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
+    // A `BcMath\Number` overload the checker recorded: lowered as the prelude's helper call.
+    if crate::bcmath_number_prelude::is_operator_site(expr.span)
+        && ctx.classes.contains_key(crate::bcmath_number_prelude::NUMBER_CLASS)
+    {
+        if let Some(rewritten) =
+            crate::bcmath_number_prelude::overloaded_binary_expr(left, op, right, expr.span)
+        {
+            return super::lower_expr(ctx, &rewritten);
+        }
+    }
     match op {
         BinOp::Concat => lower_concat(ctx, left, right, expr),
         BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq
@@ -124,7 +134,12 @@ pub(super) fn lower_numeric_binary(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    let lhs = lower_expr(ctx, left);
+    let mut lhs = lower_expr(ctx, left);
+    if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+        && lhs.ir_type == IrType::Str
+    {
+        lhs = persist_concat_lhs_if_rhs_can_reset(ctx, lhs, right, expr.span);
+    }
     let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
     let rhs = lower_expr(ctx, right);
     unpin_in_flight_owners(ctx, left_pins, left.span);
@@ -148,10 +163,64 @@ pub(super) fn lower_numeric_binary_from_values(
 
 /// Lowers the scalar/array path after an internal object handler has been excluded.
 fn lower_numeric_binary_values(
-    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
+    ctx: &mut LoweringContext<'_, '_>, mut lhs: LoweredValue, op: &BinOp, mut rhs: LoweredValue,
     left: &Expr, right: &Expr, expr: &Expr,
 ) -> LoweredValue {
+    // php's compiler puts the constant operand of `*`, `&`, `|` and `^` second (not of `+`, whose
+    // array union is order-sensitive), which decides the operand order an "Unsupported operand
+    // types" error names: `1 * "abc"` reports `string * int`. Both operands are already evaluated.
+    let is_literal = |e: &Expr| {
+        matches!(e.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::StringLiteral(_))
+    };
+    let (left, right) = if matches!(op, BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+        && is_literal(left) && !is_literal(right)
+    {
+        std::mem::swap(&mut lhs, &mut rhs);
+        (right, left)
+    } else {
+        (left, right)
+    };
+    if lhs.ir_type == IrType::Str
+        && rhs.ir_type == IrType::Str
+        && matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+    {
+        let string_op = match op {
+            BinOp::BitAnd => Op::StrBitAnd,
+            BinOp::BitOr => Op::StrBitOr,
+            BinOp::BitXor => Op::StrBitXor,
+            _ => unreachable!(),
+        };
+        let result = ctx.emit_value(
+            string_op,
+            vec![lhs.value, rhs.value],
+            None,
+            PhpType::Str,
+            string_op.default_effects(),
+            Some(expr.span),
+        );
+        release_binary_operand_temporary(ctx, lhs, expr.span);
+        if rhs.value != lhs.value {
+            release_binary_operand_temporary(ctx, rhs, expr.span);
+        }
+        return result;
+    }
     if matches!(op, BinOp::Add) {
+        let lhs_ty = ctx.builder.value_php_type(lhs.value).codegen_repr();
+        let rhs_ty = ctx.builder.value_php_type(rhs.value).codegen_repr();
+        if is_gradual_array_union_operand(&lhs_ty) && is_array_union_operand(&rhs_ty) {
+            lhs = convert_gradual_array_union_operand(ctx, lhs, expr.span);
+        } else if is_array_union_operand(&lhs_ty) && is_gradual_array_union_operand(&rhs_ty) {
+            rhs = convert_gradual_array_union_operand(ctx, rhs, expr.span);
+        } else if let (PhpType::Array(left_elem), PhpType::Array(right_elem)) = (&lhs_ty, &rhs_ty) {
+            if indexed_array_union_element_type(left_elem, right_elem).is_none() {
+                // Lists whose element storages differ have no common indexed representation.
+                // Both are copied into owned hash storage (the operands are left untouched: a
+                // class constant is one of them in Monolog's `Level::NAMES + Level::VALUES`)
+                // and unioned there, which is what php's key rule is written against anyway.
+                lhs = indexed_union_via_hash(ctx, lhs, expr.span);
+                rhs = indexed_union_via_hash(ctx, rhs, expr.span);
+            }
+        }
         if let Some((op, result_ty)) = array_union_plan(ctx, lhs.value, rhs.value) {
             // Union helpers borrow both inputs and return fresh storage. Retire expression
             // temporaries only after the helper has retained every payload needed by its result.
@@ -220,8 +289,10 @@ fn lower_numeric_binary_values(
         );
     }
     if matches!(op, BinOp::Mod) {
-        let lhs = coerce_to_int(ctx, lhs, expr);
-        let rhs = coerce_to_int(ctx, rhs, expr);
+        let (lhs_raw, rhs_raw) = (lhs, rhs);
+        emit_mixed_arith_operands_check(ctx, lhs_raw, rhs_raw, 4, expr);
+        let lhs = coerce_arithmetic_operand_to_int(ctx, lhs_raw, rhs_raw, true, "%", expr);
+        let rhs = coerce_arithmetic_operand_to_int(ctx, rhs_raw, lhs_raw, false, "%", expr);
         return ctx.emit_value(
             Op::ISMod,
             vec![lhs.value, rhs.value],
@@ -231,11 +302,35 @@ fn lower_numeric_binary_values(
             Some(expr.span),
         );
     }
+    if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+        && program_has_native_int_casts(ctx)
+        && (object_operators::can_contain_object(&ctx.builder.value_php_type(lhs.value))
+            || object_operators::can_contain_object(&ctx.builder.value_php_type(rhs.value)))
+    {
+        if let Some(result) = lower_string_guarded_bitwise(ctx, lhs, rhs, op, left, right, expr) {
+            return result;
+        }
+    }
+    if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+        && (is_gradual_bitwise_operand(ctx, lhs) || is_gradual_bitwise_operand(ctx, rhs))
+    {
+        let mixed_op = mixed_numeric_op(op).expect("bitwise operations have mixed dispatch");
+        let result = lower_mixed_numeric_binary(ctx, lhs, rhs, mixed_op, expr);
+        release_binary_operand_temporary(ctx, lhs, expr.span);
+        if rhs.value != lhs.value {
+            release_binary_operand_temporary(ctx, rhs, expr.span);
+        }
+        return result;
+    }
     if matches!(
         op,
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight
     ) {
-        let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
+        if matches!(op, BinOp::ShiftLeft | BinOp::ShiftRight) {
+            let code = if matches!(op, BinOp::ShiftLeft) { 9 } else { 10 };
+            emit_mixed_arith_operands_check(ctx, lhs, rhs, code, expr);
+        }
+        let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, bitwise_op_text(op), expr);
         let iop = match op {
             BinOp::BitAnd => Op::IBitAnd,
             BinOp::BitOr => Op::IBitOr,
@@ -309,6 +404,18 @@ fn lower_numeric_binary_values(
                 Some(expr.span),
             );
         }
+        // php's `int / int` keeps an exact quotient an `int` (`3600 / 60` is `int(60)`); the
+        // checker types it `Mixed`, as it does an overflow-capable `+`/`-`/`*`/`**`.
+        if matches!(op, BinOp::Div) && fallback_expr_type(expr) == PhpType::Mixed {
+            return ctx.emit_value(
+                Op::ICheckedDiv,
+                vec![lhs.value, rhs.value],
+                None,
+                PhpType::Mixed,
+                Op::ICheckedDiv.default_effects(),
+                Some(expr.span),
+            );
+        }
         let iop = match op {
             BinOp::Add => Op::IAdd,
             BinOp::Sub => Op::ISub,
@@ -356,21 +463,220 @@ fn lower_numeric_binary_values(
     )
 }
 
+/// Returns whether a bitwise operand needs runtime string-versus-integer dispatch.
+fn is_gradual_bitwise_operand(
+    ctx: &LoweringContext<'_, '_>,
+    value: LoweredValue,
+) -> bool {
+    let ty = ctx.builder.value_php_type(value.value);
+    matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && !is_numeric_only_reduction(ctx, value)
+        // An object with a native integer cast (SimpleXML) converts to its number first; the
+        // string-versus-integer dispatch would read the object as 0. `coerce_bitwise_operands`
+        // owns that conversion.
+        && !(object_operators::can_contain_object(&ty) && program_has_native_int_casts(ctx))
+}
+
+/// Lowers `&`, `|` and `^` over boxed operands in a program that links an object with a native
+/// integer cast. Two runtime strings combine byte by byte (php's string operators); every other
+/// pair keeps the integer path that converts such an object to its number first. The guard is two
+/// tag tests, so a non-string pair costs what it did before. Returns `None` when an operand can
+/// never be a string, which leaves the caller's integer path in charge.
+fn lower_string_guarded_bitwise(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue, op: &BinOp,
+    left: &Expr, right: &Expr, expr: &Expr,
+) -> Option<LoweredValue> {
+    let mixed = IrType::Heap(IrHeapKind::Mixed);
+    let may_be_string = |v: LoweredValue| v.ir_type == mixed || v.ir_type == IrType::Str;
+    if !may_be_string(lhs) || !may_be_string(rhs) || (lhs.ir_type == IrType::Str && rhs.ir_type == IrType::Str) {
+        return None;
+    }
+    let mixed_op = mixed_numeric_op(op)?;
+    let at = expr.span;
+    let mut guard: Option<LoweredValue> = None;
+    for operand in [lhs, rhs] {
+        if operand.ir_type != mixed { continue; }
+        let is_string = ctx.emit_value(
+            Op::TypePredicate, vec![operand.value],
+            Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::String)),
+            PhpType::Bool, Op::TypePredicate.default_effects(), Some(at),
+        );
+        guard = Some(match guard {
+            None => is_string,
+            Some(previous) => ctx.emit_value(Op::IBitAnd, vec![previous.value, is_string.value],
+                None, PhpType::Bool, Op::IBitAnd.default_effects(), Some(at)),
+        });
+    }
+    let guard = guard?;
+    let temp = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let initialized = ctx.initialized_slots_snapshot();
+    let strings = ctx.builder.create_named_block("bitwise.strings", vec![]);
+    let integers = ctx.builder.create_named_block("bitwise.integers", vec![]);
+    let merge = ctx.builder.create_named_block("bitwise.merge", vec![]);
+    ctx.builder.terminate(Terminator::CondBr { cond: guard.value,
+        then_target: strings, then_args: vec![], else_target: integers, else_args: vec![] });
+    ctx.builder.position_at_end(strings);
+    let result = lower_mixed_numeric_binary(ctx, lhs, rhs, mixed_op, expr);
+    release_binary_operand_temporary(ctx, lhs, at);
+    if rhs.value != lhs.value {
+        release_binary_operand_temporary(ctx, rhs, at);
+    }
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, result, at);
+    branch_to(ctx, merge);
+    let strings_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(integers);
+    ctx.restore_initialized_slots(initialized.clone());
+    let (ilhs, irhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, bitwise_op_text(op), expr);
+    let iop = match op {
+        BinOp::BitAnd => Op::IBitAnd,
+        BinOp::BitOr => Op::IBitOr,
+        _ => Op::IBitXor,
+    };
+    let number = ctx.emit_value(iop, vec![ilhs.value, irhs.value], None, PhpType::Int,
+        arithmetic_effects(iop, right), Some(at));
+    let boxed = ctx.emit_value(Op::MixedBox, vec![number.value], None, PhpType::Mixed,
+        Op::MixedBox.default_effects(), Some(at));
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, boxed, at);
+    branch_to(ctx, merge);
+    let integers_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(merge);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(&initialized,
+        strings_initialized, true, integers_initialized, true));
+    Some(take_owned_temp(ctx, &temp, at))
+}
+
+/// Whether the program declares a class whose objects convert to integers natively.
+fn program_has_native_int_casts(ctx: &LoweringContext<'_, '_>) -> bool {
+    crate::ir_lower::class_scans::contract_classes(ctx).iter().any(|name| {
+        elephc_builtin_contract::lookup_class(name).and_then(|class| class.operators)
+            .and_then(|operators| operators.cast_method(elephc_builtin_contract::ObjectCast::Int)).is_some()
+    })
+}
+
+/// Returns whether a boxed value is provably an `int|float`, never a string or an array.
+///
+/// That is the result of `array_sum()`/`array_product()` and of checked integer arithmetic
+/// (`ichecked_add`, `mixed_numeric_binop` over numbers), seen through the ownership wrappers an
+/// assignment adds. A bitwise operator reads such a value as the number it is; taking the
+/// string-versus-integer dispatch for it hid the reduction and every checked integer from the
+/// optimizer's integer sinks and `IntegerRange`.
+fn is_numeric_only_reduction(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    value_is_numeric_only(ctx, value.value, 0)
+}
+
+fn value_is_numeric_only(ctx: &LoweringContext<'_, '_>, value: ValueId, depth: u8) -> bool {
+    if depth > 8 {
+        return false;
+    }
+    if matches!(ctx.builder.value_php_type(value).codegen_repr(), PhpType::Int | PhpType::Float) {
+        return true;
+    }
+    let Some(producer) = ctx.builder.value_defining_instruction(value) else {
+        return false;
+    };
+    match producer.op {
+        Op::Acquire | Op::MixedClone | Op::Move | Op::Borrow | Op::EnsureOwned
+            if producer.immediate.is_none() =>
+        {
+            producer.operands.first().is_some_and(|&source| value_is_numeric_only(ctx, source, depth + 1))
+        }
+        Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul => true,
+        Op::MixedNumericBinop => {
+            matches!(
+                producer.immediate,
+                Some(Immediate::MixedNumericOp(
+                    MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul
+                ))
+            ) && producer.operands.iter().all(|&operand| value_is_numeric_only(ctx, operand, depth + 1))
+        }
+        Op::RuntimeCall => matches!(
+            producer.immediate,
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+                crate::ir::RuntimeFnId::ArraySum
+                    | crate::ir::RuntimeFnId::ArrayProduct
+                    | crate::ir::RuntimeFnId::ArrayMapSumAdd
+                    | crate::ir::RuntimeFnId::ArrayMapSumAddSafe
+            )))
+        ),
+        _ => false,
+    }
+}
+
+/// Returns whether a lowered PHP type already has concrete array storage.
+fn is_array_union_operand(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+}
+
+/// Returns whether a lowered operand needs runtime array-tag validation for `+`.
+fn is_gradual_array_union_operand(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Mixed | PhpType::Union(_))
+}
+
+/// Validates and clones a boxed gradual array into independently owned hash storage.
+fn convert_gradual_array_union_operand(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let converted = ctx.emit_value(
+        Op::MixedToHash,
+        vec![source.value],
+        None,
+        PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
+        Op::MixedToHash.default_effects(),
+        Some(span),
+    );
+    release_binary_operand_temporary(ctx, source, span);
+    converted
+}
+
+/// Copies an indexed-array union operand into independently owned hash storage.
+fn indexed_union_via_hash(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let boxed = ctx.emit_value(
+        Op::MixedBox,
+        vec![source.value],
+        None,
+        PhpType::Mixed,
+        Op::MixedBox.default_effects(),
+        Some(span),
+    );
+    release_binary_operand_temporary(ctx, source, span);
+    convert_gradual_array_union_operand(ctx, boxed, span)
+}
+
+/// The operator spelling php's "Unsupported operand types" message uses.
+fn bitwise_op_text(op: &BinOp) -> &'static str {
+    match op {
+        BinOp::BitAnd => "&",
+        BinOp::BitOr => "|",
+        BinOp::BitXor => "^",
+        BinOp::ShiftLeft => "<<",
+        _ => ">>",
+    }
+}
+
 /// Keeps both operands rooted until native integer adapters have finished borrowing them.
 fn coerce_bitwise_operands(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue,
-    left: &Expr, right: &Expr, expr: &Expr,
+    left: &Expr, right: &Expr, op_text: &str, expr: &Expr,
 ) -> (LoweredValue, LoweredValue) {
     // Publishing scalar checked boxes changes their producer chain and blocks numeric
     // fusion. A program without native integer casts keeps its ordinary coercion path.
-    let native_casts = ctx.classes.keys().any(|name| {
-        elephc_builtin_contract::lookup_class(name).and_then(|class| class.operators)
-            .and_then(|operators| operators.cast_method(elephc_builtin_contract::ObjectCast::Int)).is_some()
-    });
+    let native_casts = program_has_native_int_casts(ctx);
     let possible_object = object_operators::can_contain_object(&ctx.builder.value_php_type(lhs.value))
         || object_operators::can_contain_object(&ctx.builder.value_php_type(rhs.value));
     if !native_casts || !possible_object {
-        return (coerce_to_int(ctx, lhs, left), coerce_to_int(ctx, rhs, right));
+        let (lhs_raw, rhs_raw) = (lhs, rhs);
+        let lhs = coerce_arithmetic_operand_to_int(ctx, lhs_raw, rhs_raw, true, op_text, left);
+        let rhs = coerce_arithmetic_operand_to_int(ctx, rhs_raw, lhs_raw, false, op_text, right);
+        return (lhs, rhs);
     }
     let pins = pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span);
     let left_cast = object_operators::lower_object_numeric_cast(ctx, lhs, &CastType::Int, Some(left.span));
@@ -530,6 +836,10 @@ pub(super) fn mixed_numeric_op(op: &BinOp) -> Option<MixedNumericOp> {
         BinOp::Sub => Some(MixedNumericOp::Sub),
         BinOp::Mul => Some(MixedNumericOp::Mul),
         BinOp::Pow => Some(MixedNumericOp::Pow),
+        BinOp::Div => Some(MixedNumericOp::Div),
+        BinOp::BitAnd => Some(MixedNumericOp::BitAnd),
+        BinOp::BitOr => Some(MixedNumericOp::BitOr),
+        BinOp::BitXor => Some(MixedNumericOp::BitXor),
         _ => None,
     }
 }

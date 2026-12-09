@@ -12,7 +12,7 @@
 //! - Lookup is case-insensitive to match PHP's builtin name semantics.
 //! - Duplicate builtin names panic at registry initialization time (link-time guard).
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 use std::sync::OnceLock;
 
 use crate::builtins::convert::{default_spec_to_expr, type_spec_to_php};
@@ -41,7 +41,7 @@ pub struct BuiltinDef {
     /// The variadic parameter always carries `Some(ArrayLiteral([]))`.
     pub defaults: Vec<Option<Expr>>,
     /// Per-parameter by-reference flag, in the same order as `params`.
-    /// The variadic parameter follows the shared contract's passing mode.
+    /// The variadic parameter uses the shared contract's passing mode.
     pub ref_params: Vec<bool>,
     /// Name of the variadic parameter, if any.
     pub variadic: Option<String>,
@@ -65,7 +65,7 @@ static RUNTIME_BUILTIN_REGISTRY: OnceLock<HashMap<RuntimeBuiltinId, &'static str
 /// Panics immediately if two specs register the same name (case-insensitive comparison),
 /// so duplicate registrations are caught at program startup.
 fn build_registry() -> HashMap<String, BuiltinDef> {
-    let mut map: HashMap<String, BuiltinDef> = HashMap::new();
+    let mut map: HashMap<String, BuiltinDef> = HashMap::default();
     for spec in inventory::iter::<BuiltinSpec> {
         let key = spec.name.to_ascii_lowercase();
         if map.contains_key(&key) {
@@ -97,8 +97,8 @@ fn build_registry() -> HashMap<String, BuiltinDef> {
 
         // Append the variadic parameter with an empty-array default, matching the
         // convention used by the legacy `variadic()` helper in `src/types/signatures.rs`.
-        if let Some(var_name) = spec.variadic {
-            params.push((var_name.to_string(), PhpType::Mixed));
+        if let Some(variadic) = spec.variadic {
+            params.push((variadic.to_string(), PhpType::Mixed));
             defaults.push(Some(Expr::new(
                 ExprKind::ArrayLiteral(Vec::new()),
                 Span::dummy(),
@@ -124,21 +124,28 @@ fn build_registry() -> HashMap<String, BuiltinDef> {
 
 /// Proves every shared contract has exactly its declared compiler implementation route.
 fn validate_shared_aot_coverage(map: &HashMap<String, BuiltinDef>) {
+    let mut violations = Vec::new();
     for contract in contracts() {
         let registered = map.contains_key(contract.name);
         match aot_support(contract) {
-            BackendSupport::Implemented(BackendImplementation::Registry) => assert!(
-                registered,
-                "shared builtin contract {} requires an AOT registry binding",
-                contract.name
-            ),
-            BackendSupport::Implemented(_) | BackendSupport::Unsupported(_) => assert!(
-                !registered,
-                "shared builtin contract {} must not have an AOT registry binding",
-                contract.name
-            ),
+            BackendSupport::Implemented(BackendImplementation::Registry) if !registered => {
+                violations.push(format!(
+                    "shared builtin contract {} requires an AOT registry binding",
+                    contract.name
+                ));
+            }
+            BackendSupport::Implemented(BackendImplementation::Registry) => {}
+            BackendSupport::Implemented(_) | BackendSupport::Unsupported(_) if registered => {
+                violations.push(format!(
+                    "shared builtin contract {} must not have an AOT registry binding",
+                    contract.name
+                ));
+            }
+            BackendSupport::Implemented(_) | BackendSupport::Unsupported(_) => {}
         }
     }
+    // Every violation at once: a registry edited from two directions breaks in several places.
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
 /// Returns the global registry, initializing it on first call.
@@ -193,6 +200,44 @@ pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     registry().get(&lower)
 }
 
+/// Whether parameter `index` of `def` is a by-value array operand of an array builtin.
+///
+/// The catalog types some array parameters `mixed` (`array_search()`'s haystack), so a parameter
+/// php names as an array operand of an Array-area builtin counts too. An `iterable` argument
+/// there is accepted and checked when the call runs.
+///
+/// `argc` is the written argument count: `min()` and `max()` take an array only as their single
+/// argument (`min($values)`); with more arguments each operand is an ordinary value.
+pub fn is_array_only_arg(def: &BuiltinDef, index: usize, argc: usize) -> bool {
+    contract_has_array_only_arg(def.spec, index, argc)
+}
+
+/// [`is_array_only_arg`] over the shared contract alone, which also covers the prelude-provided
+/// builtins the registry has no definition for.
+pub fn contract_has_array_only_arg(
+    contract: &elephc_builtin_contract::BuiltinContract,
+    index: usize,
+    argc: usize,
+) -> bool {
+    if matches!(contract.name, "min" | "max") {
+        return index == 0 && argc == 1;
+    }
+    let names_array = |name: &str| {
+        contract.area == elephc_builtin_contract::Area::Array
+            && matches!(name, "array" | "array1" | "array2" | "arrays" | "haystack" | "keys" | "values")
+    };
+    match contract.params.get(index) {
+        Some(param) => {
+            !param.by_ref
+                && (matches!(param.ty, elephc_builtin_contract::TypeSpec::Array) || names_array(param.name))
+        }
+        // A position past the fixed parameters belongs to the variadic one (`array_merge(...$arrays)`).
+        None => contract
+            .variadic
+            .is_some_and(|variadic| !contract.variadic_by_ref && names_array(variadic)),
+    }
+}
+
 /// Looks up the AOT binding for a boxed-runtime builtin without PHP-name dispatch.
 ///
 /// The map is derived from the same shared contract ID used by Magician. Implemented
@@ -223,7 +268,7 @@ pub fn eval_runtime_builtin_ids() -> impl Iterator<Item = RuntimeBuiltinId> {
 /// Builds the typed runtime-to-AOT join from shared contract identities.
 fn runtime_builtin_registry() -> &'static HashMap<RuntimeBuiltinId, &'static str> {
     RUNTIME_BUILTIN_REGISTRY.get_or_init(|| {
-        let mut by_runtime_id = HashMap::with_capacity(RuntimeBuiltinId::ALL.len());
+        let mut by_runtime_id = HashMap::with_capacity_and_hasher(RuntimeBuiltinId::ALL.len(), Default::default());
         for def in registry().values() {
             let Some(runtime_id) = def.spec.runtime_builtin_id() else {
                 continue;
@@ -305,7 +350,7 @@ pub fn function_sig(name: &str) -> Option<FunctionSig> {
         }
         _ => def.return_type.clone(),
     };
-    Some(FunctionSig {
+    Some(FunctionSig { decl_line: 0,
         params: def.params.clone(),
         param_type_exprs: vec![None; def.params.len()],
         param_attributes: vec![Vec::new(); def.params.len()],
@@ -930,7 +975,9 @@ mod tests {
                 key: Box::new(PhpType::Str),
                 value: Box::new(PhpType::Mixed),
             }),
-            ("get_class_methods", PhpType::Array(Box::new(PhpType::Str))),
+            // A class the compiled world does not know is answered by the eval bridge, whose
+            // result is a Mixed cell holding the same list of strings php returns.
+            ("get_class_methods", PhpType::Array(Box::new(PhpType::Mixed))),
         ] {
             assert_eq!(function_sig(name).unwrap().return_type, expected, "{name}");
             assert_eq!(first_class_callable_sig(name).unwrap().return_type, expected, "{name}");
@@ -956,21 +1003,25 @@ mod tests {
     }
 
     /// Callable wrappers expose only the accepted prefix of a capped builtin declaration.
+    ///
+    /// `str_replace` and `str_ireplace` accept php's fourth, by-reference `$count` on a DIRECT
+    /// call (the count prelude serves both), so their cap is the whole declaration and so is
+    /// their callable's arity (php: four parameters). The cap loop below keeps the prefix check.
     #[test]
     fn first_class_callable_sig_stops_at_the_enforced_arity_cap() {
-        for name in ["str_replace", "str_ireplace"] {
+        for (name, cap) in [("str_replace", 4), ("str_ireplace", 4)] {
             assert_eq!(function_sig(name).unwrap().params.len(), 4, "{name} declaration");
-            assert_eq!(enforced_arity_bounds(name), Some((3, Some(3))), "{name} cap");
+            assert_eq!(enforced_arity_bounds(name), Some((3, Some(cap))), "{name} cap");
             let sig = first_class_callable_sig(name).expect("callable signature");
-            assert_eq!(sig.params.len(), 3, "{name} callable arity");
+            assert_eq!(sig.params.len(), cap, "{name} callable arity");
             assert!(sig.variadic.is_none());
             for field in [
                 sig.defaults.len(), sig.ref_params.len(), sig.declared_params.len(),
                 sig.param_type_exprs.len(), sig.param_attributes.len(),
             ] {
-                assert_eq!(field, 3, "{name} parameter metadata stays aligned");
+                assert_eq!(field, cap, "{name} parameter metadata stays aligned");
             }
-            assert!(sig.defaults.iter().all(Option::is_none), "{name} prefix is required");
+            assert!(sig.defaults[..3].iter().all(Option::is_none), "{name} prefix is required");
         }
     }
 
@@ -1018,6 +1069,14 @@ mod tests {
         assert_eq!(sig.params.len(), 2);
         assert_eq!(sig.params[0].0, "target");
         assert_eq!(sig.params[1].0, "value");
+    }
+
+    /// Verifies registry signatures preserve by-reference passing for variadic outputs.
+    #[test]
+    fn variadic_ref_marker_sets_ref_params() {
+        let sig = function_sig("sscanf").expect("sscanf registered");
+        assert_eq!(sig.variadic.as_deref(), Some("vars"));
+        assert_eq!(sig.ref_params, vec![false, false, true]);
     }
 
     /// Verifies every registry runtime function has a complete central descriptor and logical ABI.
@@ -1181,10 +1240,17 @@ mod tests {
         use crate::builtins::semantics::BuiltinArgumentLowering;
         for (name, expected) in [
             ("count", BuiltinArgumentLowering::Count),
+            (
+                "html_entity_decode",
+                BuiltinArgumentLowering::HtmlEntityDecode,
+            ),
             ("date", BuiltinArgumentLowering::Date),
             ("json_decode", BuiltinArgumentLowering::JsonSource),
             ("json_validate", BuiltinArgumentLowering::JsonSource),
             ("getenv", BuiltinArgumentLowering::Getenv),
+            // The mbstring engine takes null operands itself, so no operand-nullability lowering.
+            ("mb_strtolower", BuiltinArgumentLowering::PreserveValues),
+            ("mb_strtoupper", BuiltinArgumentLowering::PreserveValues),
             ("pcntl_exec", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_signal", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_wait", BuiltinArgumentLowering::PcntlPreserveOmitted),
@@ -1219,11 +1285,14 @@ mod tests {
     }
 
     /// Verifies checker hooks can retain a representation-safe result resolver for EIR lowering.
+    ///
+    /// `array_pop` is the witness: `preg_split` used to be, until its EIR result began following
+    /// the checker's type vetted by `checked_result_type_fits_operands` instead.
     #[test]
     fn checker_hook_preserves_shared_eir_result_metadata() {
         assert!(matches!(
-            lookup("preg_split")
-                .expect("preg_split must be registered")
+            lookup("array_pop")
+                .expect("array_pop must be registered")
                 .spec
                 .semantics
                 .result_type,

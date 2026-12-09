@@ -86,8 +86,71 @@ pub(super) fn store_stream_context_options(
     Ok(())
 }
 
+/// Merges an options array into the active context's options, the two-argument
+/// `stream_context_set_option()` contract: categories and options already present are
+/// overwritten, every other one is kept.
+///
+/// The merge is a right-wins recursive replace of the current options with the new ones, stored
+/// back through the usual retaining store; a context without options simply takes the new ones.
+pub(super) fn merge_stream_context_options(
+    ctx: &mut FunctionContext<'_>,
+    options: ValueId,
+) -> Result<()> {
+    if matches!(
+        ctx.raw_value_php_type(options)?.codegen_repr(),
+        PhpType::Void | PhpType::Never
+    ) {
+        return Ok(());
+    }
+    ctx.load_value_to_result(options)?;
+    if ctx.module.web_application { normalize_application_options(ctx); }
+    let fresh = ctx.next_label("scso_fresh");
+    let done = ctx.next_label("scso_done");
+    let result = abi::int_result_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz x0, {}", done));              // null options change nothing
+            abi::emit_push_reg(ctx.emitter, result);
+            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
+            ctx.emitter.instruction("ldr x0, [x9]");                            // the active context's current options
+            ctx.emitter.instruction(&format!("cbz x0, {}", fresh));             // nothing to merge into: take the new options as they are
+            abi::emit_pop_reg(ctx.emitter, "x1");
+            abi::emit_call_label(ctx.emitter, "__rt_array_replace_recursive");
+            abi::emit_push_reg(ctx.emitter, result);
+            store_stream_context_options_aarch64(ctx, false);
+            abi::emit_pop_reg(ctx.emitter, result);
+            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+            ctx.emitter.instruction(&format!("b {}", done));                    // the merged hash is published
+            ctx.emitter.label(&fresh);
+            abi::emit_pop_reg(ctx.emitter, result);
+            store_stream_context_options_aarch64(ctx, false);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // null options change nothing
+            ctx.emitter.instruction(&format!("jz {}", done));                   // skip the merge
+            abi::emit_push_reg(ctx.emitter, result);
+            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
+            ctx.emitter.instruction("mov rdi, QWORD PTR [r9]");                 // the active context's current options
+            ctx.emitter.instruction("test rdi, rdi");                           // nothing to merge into?
+            ctx.emitter.instruction(&format!("jz {}", fresh));                  // take the new options as they are
+            abi::emit_pop_reg(ctx.emitter, "rsi");
+            abi::emit_call_label(ctx.emitter, "__rt_array_replace_recursive");
+            abi::emit_push_reg(ctx.emitter, result);
+            store_stream_context_options_x86_64(ctx, false);
+            abi::emit_pop_reg(ctx.emitter, result);
+            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+            ctx.emitter.instruction(&format!("jmp {}", done));                  // the merged hash is published
+            ctx.emitter.label(&fresh);
+            abi::emit_pop_reg(ctx.emitter, result);
+            store_stream_context_options_x86_64(ctx, false);
+        }
+    }
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
 /// Opens a physically boxed array before publishing its borrowed raw-container pointer.
-fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
+pub(super) fn normalize_application_options(ctx: &mut FunctionContext<'_>) {
     let boxed = ctx.next_label("application_options_boxed");
     let array = ctx.next_label("application_options_array");
     let null = ctx.next_label("application_options_null");
@@ -139,23 +202,13 @@ pub(super) fn store_stream_context_options_aarch64(ctx: &mut FunctionContext<'_>
         store_application_context_options(ctx, clear_on_null);
         return;
     }
+    // The routine retains the new options, publishes them and releases the replaced owner, and
+    // treats a null pointer as "clear"; the caller decides whether null means clear or keep.
     let skip_label = ctx.next_label("sctx_store_done");
-    if clear_on_null {
-        let zero_label = ctx.next_label("sctx_store_zero");
-        ctx.emitter.instruction(&format!("cbz x0, {}", zero_label));            // clear the context slot when a null options value is passed
-        abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
-        ctx.emitter.instruction("str x0, [x9]");                                // persist the options heap pointer globally
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        ctx.emitter.instruction(&format!("b {}", skip_label));                  // skip the null-clearing fallback after retaining options
-        ctx.emitter.label(&zero_label);
-        clear_stream_context_options(ctx);
-        ctx.emitter.label(&skip_label);
-        return;
+    if !clear_on_null {
+        ctx.emitter.instruction(&format!("cbz x0, {}", skip_label));            // leave the context slot unchanged for null options
     }
-    ctx.emitter.instruction(&format!("cbz x0, {}", skip_label));                // leave the context slot unchanged for null options
-    abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
-    ctx.emitter.instruction("str x0, [x9]");                                    // persist the options heap pointer globally
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    abi::emit_call_label(ctx.emitter, "__rt_stream_context_options_set");
     ctx.emitter.label(&skip_label);
 }
 
@@ -165,27 +218,14 @@ pub(super) fn store_stream_context_options_x86_64(ctx: &mut FunctionContext<'_>,
         store_application_context_options(ctx, clear_on_null);
         return;
     }
+    // The routine retains the new options, publishes them and releases the replaced owner, and
+    // treats a null pointer as "clear"; the caller decides whether null means clear or keep.
     let skip_label = ctx.next_label("sctx_store_done_x86");
-    if clear_on_null {
-        let zero_label = ctx.next_label("sctx_store_zero_x86");
+    if !clear_on_null {
         ctx.emitter.instruction("test rax, rax");                               // check whether the options pointer is null
-        ctx.emitter.instruction(&format!("jz {}", zero_label));                 // clear the context slot when a null options value is passed
-        abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
-        ctx.emitter.instruction("mov QWORD PTR [r9], rax");                     // persist the options heap pointer globally
-        ctx.emitter.instruction("mov rdi, rax");                                // pass the options pointer to incref
-        abi::emit_call_label(ctx.emitter, "__rt_incref");
-        ctx.emitter.instruction(&format!("jmp {}", skip_label));                // skip the null-clearing fallback after retaining options
-        ctx.emitter.label(&zero_label);
-        clear_stream_context_options(ctx);
-        ctx.emitter.label(&skip_label);
-        return;
+        ctx.emitter.instruction(&format!("jz {}", skip_label));                 // leave the context slot unchanged for null options
     }
-    ctx.emitter.instruction("test rax, rax");                                   // check whether the options pointer is null
-    ctx.emitter.instruction(&format!("jz {}", skip_label));                     // leave the context slot unchanged for null options
-    abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
-    ctx.emitter.instruction("mov QWORD PTR [r9], rax");                         // persist the options heap pointer globally
-    ctx.emitter.instruction("mov rdi, rax");                                    // pass the options pointer to incref
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    abi::emit_call_label(ctx.emitter, "__rt_stream_context_options_set");
     ctx.emitter.label(&skip_label);
 }
 
@@ -196,16 +236,8 @@ pub(super) fn clear_stream_context_options(ctx: &mut FunctionContext<'_>) {
         abi::emit_call_label(ctx.emitter, "__rt_web_context_options_store");
         return;
     }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_context_options");
-            ctx.emitter.instruction("str xzr, [x9]");                           // clear the persisted stream-context options pointer
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_context_options");
-            ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // clear the persisted stream-context options pointer
-        }
-    }
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, "__rt_stream_context_options_set");       // releases the replaced owner and leaves no options
 }
 
 /// Publishes application-mode context options while balancing the previous ambient owner.

@@ -168,7 +168,7 @@ fn fold_length(function: &mut Function, data: &DataPool, length_id: InstId) -> b
     length.operands.clear();
     length.immediate = Some(Immediate::I64(computed));
     length.result_type = crate::ir::IrType::I64;
-    length.result_php_type = PhpType::Int;
+    length.result_php_type = (PhpType::Int).into();
     length.result_ownership = Ownership::NonHeap;
     length.effects = Op::ConstI64.default_effects();
     if let Some(value) = function.value_mut(result) {

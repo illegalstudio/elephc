@@ -41,4 +41,21 @@ mod codegen {
     mod misc;
     mod optimizer;
     mod perf_regressions;
+    mod review_lowering_m191;
+    mod runtime_checked_refusals;
+    mod inline_html;
+    mod process_control;
+    mod build_teardown;
+    mod web_app_runtime_gaps;
+    mod review_g12_fixes;
+    mod review_f4b_fixes;
+    mod callable_and_eval_gaps;
+    mod globals_dynamic;
+    mod review_lowering_regressions;
+    mod local_definedness;
+    mod runtime_diagnostics_on_stdout;
+    mod diverging_operands;
+    mod binding_rebind;
+    mod typed_property_null_stores;
+    mod review_g10_fixes;
 }

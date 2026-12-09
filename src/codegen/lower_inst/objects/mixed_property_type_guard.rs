@@ -9,6 +9,10 @@
 //!   dispatch for `Mixed` receivers.
 //!
 //! Key details:
+//! - The dispatch, acceptance checks, diagnostics and refusals are emitted ONCE per declared type
+//!   in a shared helper (`outlined`, which documents the key and the calling convention); the
+//!   site keeps only the arms that build a replacement value. This file holds the plan of what
+//!   each runtime tag means for a declared type, and the building blocks both halves use.
 //! - The guard runs BEFORE the destination is touched: it only reads the boxed value, so a
 //!   rejected assignment leaves the previous slot contents owned and intact. Every diagnostic
 //!   the guard emits (the precision deprecations) is likewise emitted before the store, which
@@ -36,6 +40,12 @@
 //!   the parsed value. Its (tag, value, status) result is the very triple `__rt_mixed_from_value`
 //!   consumes, so the selected member is boxed from the value the classifier already parsed and
 //!   the string is never scanned twice.
+
+mod outlined;
+
+pub(in crate::codegen) use outlined::emit_pending_property_guard_helpers;
+pub(in crate::codegen) use outlined::lower_argument_mixed_to_union;
+pub(in crate::codegen::lower_inst) use outlined::emit_lazy_get_result_binding;
 
 use super::*;
 use crate::codegen::lower_inst::runtime_class_messages;
@@ -129,12 +139,18 @@ struct ObjectPlan {
     /// Runtime class ids publishing `__toString`, which a `string` destination accepts by
     /// calling it. Empty for every destination that is not string-shaped.
     stringable: Vec<u64>,
+    /// The declared class names, asked of the eval bridge first: an object the interpreter built
+    /// carries a generic header no class id above matches.
+    class_names: Vec<String>,
 }
 
 impl ObjectPlan {
     /// Returns true when no object of any class can satisfy the declared type.
     fn rejects_every_class(&self) -> bool {
-        !self.any_class && self.accepted.is_empty() && self.stringable.is_empty()
+        !self.any_class
+            && self.accepted.is_empty()
+            && self.stringable.is_empty()
+            && self.class_names.is_empty()
     }
 }
 
@@ -228,113 +244,237 @@ pub(super) fn emit_false_slot_mixed_guard(
     Ok(())
 }
 
+/// Whether the weak-mode guard of `slot` refuses a null source itself, with php's own text.
+///
+/// True when the guard is emitted at all (a plan that accepts every tag emits none) and its arm for
+/// the null tag is a plain refusal; the refusal then reads `Cannot assign null to property C::$p of
+/// type T` from the descriptor the store passes it.
+pub(super) fn weak_guard_refuses_null(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result<bool> {
+    let Some(actions) = plan_tag_actions(ctx, slot)? else {
+        return Ok(false);
+    };
+    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        return Ok(false);
+    }
+    let null_index = RUNTIME_TAGS.iter().position(|(_, name)| *name == "null");
+    Ok(null_index.and_then(|index| actions.get(index)).is_some_and(|action| matches!(action, TagAction::Reject)))
+}
+
+/// Builds the data record a table row hands to the shared guard for its `TypeError` text.
+pub(super) fn row_refusal_descriptor(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> String {
+    outlined::row_refusal_descriptor(ctx, slot)
+}
+
 /// Emits the weak-mode type guard for a boxed value assigned to a declared property.
 ///
 /// Returns the label the caller must emit AFTER its own value materialization, when the
 /// guard produced coercion arms that bypass it. Falling through means the value is accepted
 /// as-is and the ordinary conversion path applies.
+///
+/// The tag dispatch, the acceptance checks, the diagnostics and the refusals live in ONE shared
+/// helper per declared type; see the `outlined` module for the calling convention. What stays
+/// here is only what has to know the site: producing a replacement value for the arms PHP
+/// coerces, which releases the site's own source box.
 pub(super) fn emit_mixed_property_type_guard(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot: &PropertySlot,
-) -> Result<Option<String>> {    let Some(actions) = plan_tag_actions(ctx, slot)? else {
+) -> Result<Option<String>> {
+    let Some(actions) = plan_tag_actions(ctx, slot)? else {
         return Ok(None);
     };
-    emit_guard_for_actions(ctx, value, slot, &actions)
+    emit_guard_for_actions(ctx, value, slot, &actions, true)
 }
 
 /// Emits a declaration plan independently of its caller's final storage materialization.
+///
+/// `shared_arms` sends the value-building arms to the type's shared coercion helper, which plans
+/// them from the declared type alone; a caller with a plan of its own (a reference constraint)
+/// passes `false` and keeps its arms at the site.
 fn emit_guard_for_actions(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot: &PropertySlot,
     actions: &[TagAction],
+    shared_arms: bool,
 ) -> Result<Option<String>> {
     if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
         return Ok(None);
     }
+    outlined::emit_outlined_guard(ctx, value, slot, &actions, shared_arms)
+}
+
+/// Returns true when the arm produces a replacement value instead of only judging the source.
+///
+/// Those arms stay at the site: the replacement is stored in the slot's own representation and
+/// the source box is released according to the SITE's ownership of it, neither of which a shared
+/// body can know.
+fn produces_value(action: &TagAction) -> bool {
+    match action {
+        TagAction::NumericStringIntOrFloat { .. }
+        | TagAction::FalseOrScalar(_)
+        | TagAction::CoerceScalar { .. } => true,
+        TagAction::ObjectClasses(plan) => !plan.stringable.is_empty(),
+        _ => false,
+    }
+}
+
+/// Where a coercion arm runs, and what it needs from that place.
+///
+/// The arms are written once and run inside the shared coercion helper of a declared type
+/// (`Helper`): there the source box sits in the helper's frame and a refusal composes its text from
+/// the helper's descriptor. `Site` keeps the arms usable at a store site that owns an SSA source.
+#[derive(Clone, Copy)]
+enum ArmHost<'a> {
+    /// The arms are emitted at a store site that holds the source as an SSA value.
+    Site(ValueId),
+    /// The arms are emitted in the shared coercion helper; refusals jump to `refuse_label` with the
+    /// description of the source in the string-result registers.
+    Helper { refuse_label: &'a str },
+}
+
+impl ArmHost<'_> {
+    /// Loads the boxed source into the first integer argument register.
+    ///
+    /// The box is also left in the integer result register: the x86_64 `__rt_mixed_cast_*` and
+    /// `__rt_mixed_unbox` helpers read it from `rax`, not from the first SysV argument register, so
+    /// a stale tag there made a float or string arm dereference the tag (a segfault on x86_64).
+    fn load_box(&self, ctx: &mut FunctionContext<'_>) -> Result<()> {
+        let first = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        match self {
+            Self::Site(value) => {
+                load_value_to_first_int_arg(ctx, *value)?;
+            }
+            Self::Helper { .. } => {
+                abi::emit_load_temporary_stack_slot(ctx.emitter, first, outlined::BOX_OFFSET);
+            }
+        }
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_reg_move(ctx.emitter, result, first);
+        Ok(())
+    }
+
+    /// Releases the source box when the site owned it. The helper never owns it: the site releases
+    /// it after the helper returns the replacement value.
+    fn release_source(&self, ctx: &mut FunctionContext<'_>, slot: &PropertySlot) -> Result<()> {
+        match self {
+            Self::Site(value) => emit_release_untransferred_source_box(ctx, *value, slot),
+            Self::Helper { .. } => Ok(()),
+        }
+    }
+
+    /// Throws the typed-property `TypeError` for a source of static type `source`.
+    fn type_error(&self, ctx: &mut FunctionContext<'_>, slot: &PropertySlot, source: &str) {
+        match self {
+            Self::Site(_) => emit_property_type_error(ctx, slot, source),
+            Self::Helper { refuse_label } => outlined::emit_refuse_source(ctx, refuse_label, source),
+        }
+    }
+
+    /// Leaves the source's string conversion (`__toString` for an object) in the string result.
+    fn emit_string_context_result(&self, ctx: &mut FunctionContext<'_>) -> Result<()> {
+        match self {
+            Self::Site(value) => {
+                super::super::conversions::emit_mixed_string_context_result(ctx, *value)
+            }
+            Self::Helper { .. } => {
+                use super::super::conversions::{emit_mixed_string_dispatch_from_result, MixedStringContextMode};
+                let result_reg = abi::int_result_reg(ctx.emitter);
+                abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, outlined::BOX_OFFSET);
+                if let Some(label) = crate::codegen::shared_mixed_string::shared_ladder_label(
+                    ctx,
+                    &MixedStringContextMode::Result,
+                ) {
+                    abi::emit_call_label(ctx.emitter, label);
+                    return Ok(());
+                }
+                emit_mixed_string_dispatch_from_result(
+                    ctx,
+                    crate::codegen::shared_helper::helper_value(),
+                    MixedStringContextMode::Result,
+                )
+            }
+        }
+    }
+}
+
+/// Emits the part of the guard that produces a replacement value, at the site.
+///
+/// The shared helper has already decided that the source is acceptable and answered "coerce"; this
+/// re-reads the tag and runs only the arms that build a value. An arm the helper settles on its own
+/// (accept, refuse) is never reached, so it falls to `accept_label` without code of its own.
+fn emit_coercion_arms(
+    ctx: &mut FunctionContext<'_>,
+    host: ArmHost<'_>,
+    slot: &PropertySlot,
+    actions: &[TagAction],
+    accept_label: &str,
+    done_label: &str,
+) -> Result<()> {
     let fragment = label_fragment(&slot.property);
-    let accept_label = ctx.next_label(&format!("typed_prop_accept_{}", fragment));
-    let done_label = ctx.next_label(&format!("typed_prop_coerced_{}", fragment));
-    let unknown_label = ctx.next_label(&format!("typed_prop_reject_{}", fragment));
     let arm_labels = RUNTIME_TAGS
         .iter()
         .map(|(tag, name)| ctx.next_label(&format!("typed_prop_{}_{}_{}", fragment, tag, name)))
         .collect::<Vec<_>>();
 
-    load_value_to_first_int_arg(ctx, value)?;
+    host.load_box(ctx)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag_reg = abi::int_result_reg(ctx.emitter);
-    for ((tag, _), label) in RUNTIME_TAGS.iter().zip(arm_labels.iter()) {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+    for (((tag, _), label), action) in RUNTIME_TAGS.iter().zip(arm_labels.iter()).zip(actions.iter())
+    {
+        if produces_value(action) {
+            super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        }
     }
-    abi::emit_jump(ctx.emitter, &unknown_label);
+    abi::emit_jump(ctx.emitter, accept_label);
 
-    let mut needs_done_label = false;
     for (((tag, type_name), label), action) in
         RUNTIME_TAGS.iter().zip(arm_labels.iter()).zip(actions.iter())
     {
+        if !produces_value(action) {
+            continue;
+        }
         ctx.emitter.label(label);
         match action {
-            TagAction::Accept => abi::emit_jump(ctx.emitter, &accept_label),
             TagAction::FalseOrScalar(target) => {
+                // An exact false member wins; any other source tries the next scalar member.
                 let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
                 abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload);
-                abi::emit_branch_if_int_result_zero(ctx.emitter, &accept_label);
+                abi::emit_branch_if_int_result_zero(ctx.emitter, accept_label);
                 if let Some(target) = target {
-                    emit_coerced_property_value(ctx, value, slot, target)?;
-                    needs_done_label = true;
-                    abi::emit_jump(ctx.emitter, &done_label);
+                    emit_coerced_property_value(ctx, host, slot, target)?;
+                    abi::emit_jump(ctx.emitter, done_label);
                 } else {
-                    emit_property_type_error(ctx, slot, "true");
+                    host.type_error(ctx, slot, "true");
                 }
-            }
-            // An object is refused BY CLASS even when no class could have satisfied the
-            // declared type: php-src always prints the runtime class here, so `int $n = new T()`
-            // reports `T`, never the word `object`.
-            TagAction::Reject if *tag == OBJECT_TAG => emit_object_property_type_error(ctx, slot),
-            // php-src names a refused bool BY VALUE, `true` or `false`, never `bool`, the same
-            // way `count()`'s refusal does.
-            TagAction::Reject if *tag == BOOL_TAG => emit_bool_property_type_error(ctx, slot),
-            TagAction::Reject => emit_property_type_error(ctx, slot, type_name),
-            TagAction::AcceptIntoInt => {
-                let refuse_label =
-                    ctx.next_label(&format!("typed_prop_{}_refused_{}", fragment, type_name));
-                emit_int_destination_diagnostics(ctx, *tag, &refuse_label);
-                abi::emit_jump(ctx.emitter, &accept_label);
-                ctx.emitter.label(&refuse_label);
-                emit_property_type_error(ctx, slot, type_name);
-            }
-            TagAction::NumericString => {
-                emit_numeric_string_check(ctx.emitter, &accept_label);
-                emit_property_type_error(ctx, slot, type_name);
             }
             TagAction::NumericStringIntOrFloat { fallback_bool } => {
                 let refuse_label =
                     ctx.next_label(&format!("typed_prop_{}_refused_{}", fragment, type_name));
-                emit_classified_numeric_string_member(ctx, value, slot, &refuse_label)?;
-                needs_done_label = true;
-                abi::emit_jump(ctx.emitter, &done_label);
+                emit_classified_numeric_string_member(ctx, host, slot, &refuse_label)?;
+                abi::emit_jump(ctx.emitter, done_label);
                 ctx.emitter.label(&refuse_label);
                 if *fallback_bool {
-                    emit_coerced_property_value(ctx, value, slot, &PhpType::Bool)?;
+                    emit_coerced_property_value(ctx, host, slot, &PhpType::Bool)?;
                     abi::emit_jump(ctx.emitter, &done_label);
                 } else {
-                    emit_property_type_error(ctx, slot, type_name);
+                    host.type_error(ctx, slot, type_name);
                 }
             }
-            TagAction::ObjectClasses(plan) => {
-                if emit_object_plan(ctx, value, slot, plan, &accept_label, &done_label)? {
-                    needs_done_label = true;
-                }
-                emit_object_property_type_error(ctx, slot);
+            TagAction::ObjectClasses(_) => {
+                // The helper only answers "coerce" for an object whose class publishes
+                // `__toString`, so the call below is the whole arm.
+                emit_stringable_object_value(ctx, host, slot)?;
+                abi::emit_jump(ctx.emitter, done_label);
             }
             TagAction::CoerceScalar {
                 target,
                 require_numeric_string,
                 fallback,
             } => {
+                let mut checked_string_int = false;
                 if *target == PhpType::Int && matches!(*tag, STRING_TAG | FLOAT_TAG) {
+                    checked_string_int = *tag == STRING_TAG;
                     // A union that narrows to `int` owes the same PHP 8.5 diagnostics a plain
                     // `int` property owes: a lossy value is deprecated, and one the int range
                     // cannot hold moves on to the union's next member instead.
@@ -347,10 +487,10 @@ fn emit_guard_for_actions(
                     ctx.emitter.label(&refuse_label);
                     match fallback {
                         Some(next) => {
-                            emit_coerced_property_value(ctx, value, slot, next)?;
-                            abi::emit_jump(ctx.emitter, &done_label);
+                            emit_coerced_property_value(ctx, host, slot, next)?;
+                            abi::emit_jump(ctx.emitter, done_label);
                         }
-                        None => emit_property_type_error(ctx, slot, type_name),
+                        None => host.type_error(ctx, slot, type_name),
                     }
                     ctx.emitter.label(&coerce_label);
                 } else if *require_numeric_string {
@@ -358,74 +498,38 @@ fn emit_guard_for_actions(
                         ctx.next_label(&format!("typed_prop_{}_coerce_{}", fragment, type_name));
                     emit_numeric_string_check(ctx.emitter, &coerce_label);
                     if let Some(fallback) = fallback {
-                        emit_coerced_property_value(ctx, value, slot, fallback)?;
+                        emit_coerced_property_value(ctx, host, slot, fallback)?;
                         abi::emit_jump(ctx.emitter, &done_label);
                     } else {
-                        emit_property_type_error(ctx, slot, type_name);
+                        host.type_error(ctx, slot, type_name);
                     }
                     ctx.emitter.label(&coerce_label);
                 }
-                emit_coerced_property_value(ctx, value, slot, target)?;
-                needs_done_label = true;
-                abi::emit_jump(ctx.emitter, &done_label);
+                emit_coerced_property_value_from(ctx, host, slot, target, checked_string_int)?;
+                abi::emit_jump(ctx.emitter, done_label);
             }
+            _ => unreachable!("only value-producing arms are emitted here"),
         }
     }
-
-    // An unbox result outside the known tag table is not a PHP value this property can hold.
-    ctx.emitter.label(&unknown_label);
-    emit_property_type_error(ctx, slot, "object");
-    ctx.emitter.label(&accept_label);
-    Ok(needs_done_label.then_some(done_label))
+    Ok(())
 }
 
-/// Emits the accepted-class comparisons for one object arm.
+/// Converts a `Stringable` object to the string a `string`-accepting slot stores.
 ///
-/// Returns whether a `__toString` arm was emitted, which is the only path here that produces
-/// the stored value itself and therefore needs the caller's shared done label.
-fn emit_object_plan(
+/// PHP calls `__toString` for a string destination. The call can throw, and when it does the
+/// unwinder takes over before anything below runs, so the destination still holds the value
+/// it held before the assignment started.
+fn emit_stringable_object_value(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
-    plan: &ObjectPlan,
-    accept_label: &str,
-    done_label: &str,
-) -> Result<bool> {
-    if plan.any_class {
-        abi::emit_jump(ctx.emitter, accept_label);
-        return Ok(false);
-    }
-    if plan.accepted.is_empty() && plan.stringable.is_empty() {
-        return Ok(false);
-    }
-    let stringify_label = ctx.next_label(&format!(
-        "typed_prop_{}_tostring",
-        label_fragment(&slot.property)
-    ));
-    emit_accept_object_classes(ctx.emitter, &plan.accepted, accept_label);
-    if plan.stringable.is_empty() {
-        return Ok(false);
-    }
-    emit_accept_object_classes(ctx.emitter, &plan.stringable, &stringify_label);
-    let rejected_label = ctx.next_label(&format!(
-        "typed_prop_{}_tostring_rejected",
-        label_fragment(&slot.property)
-    ));
-    abi::emit_jump(ctx.emitter, &rejected_label);
-
-    // PHP calls `__toString` for a string destination. The call can throw, and when it does the
-    // unwinder takes over before anything below runs, so the destination still holds the value
-    // it held before the assignment started.
-    ctx.emitter.label(&stringify_label);
-    super::super::conversions::emit_mixed_string_context_result(ctx, value)?;
+) -> Result<()> {
+    host.emit_string_context_result(ctx)?;
     emit_persist_and_release_tostring_result(ctx);
     if slot.php_type.codegen_repr() != PhpType::Str {
         emit_box_persisted_string_and_release(ctx);
     }
-    emit_release_untransferred_source_box(ctx, value, slot)?;
-    abi::emit_jump(ctx.emitter, done_label);
-    ctx.emitter.label(&rejected_label);
-    Ok(true)
+    host.release_source(ctx, slot)
 }
 
 /// Persists the `__toString` result into the slot's own storage and releases the call's own.
@@ -537,12 +641,12 @@ fn emit_numeric_string_check(emitter: &mut Emitter, accepted_label: &str) {
 /// the source box EIR expected the slot to adopt is released before the arm falls through.
 fn emit_classified_numeric_string_member(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
     refuse_label: &str,
 ) -> Result<()> {
     emit_classify_numeric_string_and_box(ctx.emitter, refuse_label);
-    emit_release_untransferred_source_box(ctx, value, slot)
+    host.release_source(ctx, slot)
 }
 
 /// Emits the classifier call and the boxing of whichever member it selected.
@@ -648,16 +752,31 @@ pub(in crate::codegen) fn emit_string_into_int_diagnostics(
     ctx: &mut FunctionContext<'_>,
     caller_refuse_label: &str,
 ) {
-    let numeric_label = ctx.next_label("typed_prop_string_numeric");
-    let refuse_label = ctx.next_label("typed_prop_string_refused");
-    let exact_label = ctx.next_label("typed_prop_string_exact");
-    let accept_label = ctx.next_label("typed_prop_string_accepted");
     let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-    let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
+    let (string_ptr_reg, _) = abi::string_result_regs(ctx.emitter);
     if string_ptr_reg != payload_reg {
         ctx.emitter
             .instruction(&format!("mov {}, {}", string_ptr_reg, payload_reg)); // move the unboxed string pointer into the numeric-scan input register
     }
+    emit_string_result_into_int_or_jump(ctx, caller_refuse_label);
+}
+
+/// Converts the string in the string-result registers to an int under php's implicit
+/// int-coercion rules, leaving it in the int-result register, or jumps to `caller_refuse_label`
+/// for a non-numeric or out-of-range string. A fractional one prints php's float-string
+/// precision deprecation first.
+///
+/// The original string bytes have to survive the conversion because PHP quotes them verbatim
+/// in the deprecation, so the pointer/length pair is saved before `__rt_str_to_number` runs.
+pub(in crate::codegen::lower_inst) fn emit_string_result_into_int_or_jump(
+    ctx: &mut FunctionContext<'_>,
+    caller_refuse_label: &str,
+) {
+    let numeric_label = ctx.next_label("typed_prop_string_numeric");
+    let refuse_label = ctx.next_label("typed_prop_string_refused");
+    let exact_label = ctx.next_label("typed_prop_string_exact");
+    let accept_label = ctx.next_label("typed_prop_string_accepted");
+    let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
     abi::emit_reserve_temporary_stack(ctx.emitter, STRING_TO_INT_FRAME_BYTES);
     abi::emit_store_to_sp(ctx.emitter, string_ptr_reg, STRING_TO_INT_PTR_OFFSET);
     abi::emit_store_to_sp(ctx.emitter, string_len_reg, STRING_TO_INT_LEN_OFFSET);
@@ -691,6 +810,7 @@ pub(in crate::codegen) fn emit_string_into_int_diagnostics(
     emit_truncation_is_exact_jump(ctx, STRING_TO_INT_VALUE_OFFSET, &exact_label);
     emit_float_string_precision_deprecation(ctx);
     ctx.emitter.label(&exact_label);
+    // The deprecation clobbers the int-result register; the truncated value is in the frame.
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
@@ -746,6 +866,28 @@ fn emit_float_string_precision_deprecation(ctx: &mut FunctionContext<'_>) {
     runtime_class_messages::emit_static_diagnostic(ctx, "\" to int loses precision\n", true);
 }
 
+/// Branches to `slow_label` when the integer in the result register is outside `+-(2^53 - 1)`.
+fn emit_branch_if_int_beyond_exact_double_bound(ctx: &mut FunctionContext<'_>, slow_label: &str) {
+    let value = abi::int_result_reg(ctx.emitter);
+    let bound = abi::symbol_scratch_reg(ctx.emitter);
+    let shifted = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, bound, EXACT_DOUBLE_INT_BOUND);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("add {}, {}, {}", shifted, value, bound)); // bias the value so the window is [0, 2^54 - 2]
+            ctx.emitter.instruction(&format!("lsl {}, {}, #1", bound, bound)); // the unsigned width of the window
+            ctx.emitter.instruction(&format!("cmp {}, {}", shifted, bound)); // compare the biased value against the window
+            ctx.emitter.instruction(&format!("b.hi {}", slow_label)); // outside +-(2^53 - 1): keep the exact string cast
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("lea {}, [{} + {}]", shifted, value, bound)); // bias the value so the window is [0, 2^54 - 2]
+            ctx.emitter.instruction(&format!("shl {}, 1", bound)); // the unsigned width of the window
+            ctx.emitter.instruction(&format!("cmp {}, {}", shifted, bound)); // compare the biased value against the window
+            ctx.emitter.instruction(&format!("ja {}", slow_label)); // outside +-(2^53 - 1): keep the exact string cast
+        }
+    }
+}
+
 /// Materializes the declared member PHP coerces this source to, in the slot's own storage.
 ///
 /// A Mixed-shaped slot receives a fresh box that owns the coerced value; inline nullable-int
@@ -753,11 +895,39 @@ fn emit_float_string_precision_deprecation(ctx: &mut FunctionContext<'_>) {
 /// generic Mixed-to-tagged move would otherwise store a raw string pointer under a string tag.
 fn emit_coerced_property_value(
     ctx: &mut FunctionContext<'_>,
-    value: ValueId,
+    host: ArmHost<'_>,
     slot: &PropertySlot,
     target: &PhpType,
 ) -> Result<()> {
-    load_value_to_first_int_arg(ctx, value)?;
+    emit_coerced_property_value_from(ctx, host, slot, target, false)
+}
+
+/// Largest magnitude below which an integer survives the round trip through the double the numeric-string
+/// diagnostics parse: `2^53 - 1`. `2^53` itself is excluded because `2^53 + 1` rounds to it.
+const EXACT_DOUBLE_INT_BOUND: i64 = (1 << 53) - 1;
+
+/// [`emit_coerced_property_value`], optionally reusing the integer the diagnostics already computed.
+///
+/// With `checked_string_int` the integer-result register holds the value the numeric-string
+/// diagnostics (`emit_string_result_into_int_or_jump`) converted and range-checked. Casting the box
+/// again parsed the string a second time (`__rt_str_to_int`: `__rt_php_num_scan`, `strtoll` and
+/// `strtod`, about 600 instructions on `"12"`). Within `+-2^53` the double carries the exact value
+/// `strtoll` would return, so it is stored as it is; a larger magnitude keeps the exact cast.
+fn emit_coerced_property_value_from(
+    ctx: &mut FunctionContext<'_>,
+    host: ArmHost<'_>,
+    slot: &PropertySlot,
+    target: &PhpType,
+    checked_string_int: bool,
+) -> Result<()> {
+    let merge_label = ctx.next_label("typed_prop_checked_int_merge");
+    if checked_string_int && *target == PhpType::Int {
+        let slow_label = ctx.next_label("typed_prop_checked_int_cast");
+        emit_branch_if_int_beyond_exact_double_bound(ctx, &slow_label);
+        abi::emit_jump(ctx.emitter, &merge_label);
+        ctx.emitter.label(&slow_label);
+    }
+    host.load_box(ctx)?;
     match target {
         PhpType::Int => abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int"),
         PhpType::Float => abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float"),
@@ -772,16 +942,17 @@ fn emit_coerced_property_value(
             )))
         }
     }
+    ctx.emitter.label(&merge_label);
     if slot.php_type.codegen_repr() == PhpType::TaggedScalar {
         crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
-        return emit_release_untransferred_source_box(ctx, value, slot);
+        return host.release_source(ctx, slot);
     }
     if *target == PhpType::Str {
         emit_box_persisted_string_and_release(ctx);
     } else {
         emit_box_current_value_as_mixed(ctx.emitter, target);
     }
-    emit_release_untransferred_source_box(ctx, value, slot)
+    host.release_source(ctx, slot)
 }
 
 /// Releases a source box only when EIR delegated its owner to the physical store.
@@ -819,22 +990,6 @@ fn property_diagnostic_suffix(slot: &PropertySlot) -> String {
     let declared = slot.reference_declaration.as_ref().unwrap_or(&slot.php_type);
     format!(" to {reference}property {}::${} of type {}",
         slot.class_name, slot.property, php_type_name(declared))
-}
-
-/// Throws the property `TypeError` for a bool source, naming it BY VALUE.
-///
-/// php-src prints `true` or `false` here, never `bool`, which is the same rule its `count()`
-/// refusal follows. The value is still in the unbox payload register at the arm's entry, so the
-/// two messages are chosen by a single branch on it.
-fn emit_bool_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) {
-    let true_label = ctx.next_label("typed_prop_bool_true");
-    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reg_move(ctx.emitter, result_reg, payload_reg); // read the unboxed bool payload here
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &true_label);
-    emit_property_type_error(ctx, slot, "false");
-    ctx.emitter.label(&true_label);
-    emit_property_type_error(ctx, slot, "true");
 }
 
 /// Throws the same `TypeError` for an object, naming the class the value actually holds.
@@ -982,6 +1137,7 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
         4 | 5 => TagAction::Accept,
         6 => TagAction::ObjectClasses(ObjectPlan {
             accepted: class_ids.clone(),
+            class_names: traversable.to_vec(),
             ..ObjectPlan::default()
         }),
         _ => TagAction::Reject,
@@ -989,12 +1145,15 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
 }
 
 /// The bare `object` type accepts every object and refuses every non-object.
+///
+/// Runtime tag 10 is a callable descriptor -- a `Closure` -- which is an object too.
 fn any_object_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
         6 => TagAction::ObjectClasses(ObjectPlan {
             any_class: true,
             ..ObjectPlan::default()
         }),
+        10 => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -1002,26 +1161,119 @@ fn any_object_actions() -> Vec<TagAction> {
 /// Class-typed properties accept the runtime classes that satisfy the declared class list.
 fn object_actions(ctx: &FunctionContext<'_>, class_names: &[String]) -> Vec<TagAction> {
     let class_ids = compatible_class_ids(ctx, class_names);
+    let closure = accepts_closure(class_names);
     actions_for(|tag| match tag {
         6 => TagAction::ObjectClasses(ObjectPlan {
             accepted: class_ids.clone(),
+            class_names: class_names.to_vec(),
             ..ObjectPlan::default()
         }),
+        10 if closure => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
 
+/// Whether a declared class list admits a `Closure`, which the runtime carries as a callable
+/// descriptor (tag 10) rather than as an object of a compiled class.
+fn accepts_closure(class_names: &[String]) -> bool {
+    class_names.iter().any(|name| name.trim_start_matches('\\').eq_ignore_ascii_case("Closure"))
+}
+
 /// Collects the runtime class ids in this module that satisfy any of the declared classes.
 fn compatible_class_ids(ctx: &FunctionContext<'_>, class_names: &[String]) -> Vec<u64> {
+    // A guard asks at each arm of each dynamic property write: remembered per list. The answer
+    // comes from the is-a index, built once; testing every class of the program against each
+    // declared list was 1 200 samples of a sampled one-core Symfony demo console build.
+    ctx.shared
+        .compatible_class_ids_memoized(class_names, || {
+            let ids = compatible_class_ids_from_index(ctx, class_names);
+            if cfg!(test) || std::env::var_os("ELEPHC_VERIFY_IS_A_INDEX").is_some() {
+                let scanned = compatible_class_ids_by_scan(ctx, class_names);
+                assert_eq!(ids, scanned, "is-a index disagrees with the scan for {class_names:?}");
+            }
+            ids
+        })
+        .to_vec()
+}
+
+/// The ids of the classes satisfying any of `class_names`, read from the is-a index.
+fn compatible_class_ids_from_index(ctx: &FunctionContext<'_>, class_names: &[String]) -> Vec<u64> {
+    // An empty declared name is satisfied by every class (`object_type_is_a`'s first rule).
+    if class_names.iter().any(|declared| declared.trim_start_matches('\\').is_empty()) {
+        let mut ids = ctx.module.class_infos.values().map(|info| info.class_id).collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        return ids;
+    }
+    let index = ctx.shared.is_a_index(|| build_is_a_index(ctx));
+    let mut ids = class_names
+        .iter()
+        .filter_map(|declared| index.get(&is_a_key(declared)))
+        .flatten()
+        .copied()
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// The is-a index's spelling of a class or interface name: what `same_php_type_name` compares.
+fn is_a_key(name: &str) -> String {
+    name.trim_start_matches('\\').to_ascii_lowercase()
+}
+
+/// Every name each module class satisfies under `object_type_is_a`, inverted: name -> class ids.
+///
+/// A class satisfies its own name; a CLASS target it extends along its parent chain (the chain
+/// names a missing parent too, then stops); an INTERFACE target that some class of its chain
+/// with metadata implements, directly or through interface parents. A target is an interface
+/// exactly when the module holds metadata for it, which is how `object_type_is_a` picks between
+/// the two walks, so each branch records only the targets it can answer for.
+fn build_is_a_index(ctx: &FunctionContext<'_>) -> crate::fast_hash::FastMap<String, Vec<u64>> {
+    #[cfg(test)]
+    IS_A_INDEX_BUILDS.with(|count| count.set(count.get() + 1));
+    let is_interface = |name: &str| super::property_compatibility::interface_info_by_name(ctx, name).is_some();
+    let mut index: crate::fast_hash::FastMap<String, Vec<u64>> = Default::default();
+    for (class_name, class_info) in &ctx.module.class_infos {
+        let id = class_info.class_id;
+        let mut satisfied: crate::fast_hash::FastSet<String> = Default::default();
+        satisfied.insert(is_a_key(class_name));
+        let mut interfaces: Vec<String> = Vec::new();
+        let mut current = Some(class_name.clone());
+        while let Some(name) = current {
+            if !is_interface(&name) {
+                satisfied.insert(is_a_key(&name));
+            }
+            let info = super::property_compatibility::class_info_by_name(ctx, &name);
+            if let Some(info) = info {
+                interfaces.extend(info.interfaces.iter().cloned());
+            }
+            current = info.and_then(|info| info.parent.clone());
+        }
+        let mut seen: crate::fast_hash::FastSet<String> = Default::default();
+        while let Some(interface) = interfaces.pop() {
+            if !seen.insert(is_a_key(&interface)) {
+                continue;
+            }
+            if let Some(info) = super::property_compatibility::interface_info_by_name(ctx, &interface) {
+                satisfied.insert(is_a_key(&interface));
+                interfaces.extend(info.parents.iter().cloned());
+            }
+        }
+        for name in satisfied {
+            index.entry(name).or_default().push(id);
+        }
+    }
+    index
+}
+
+/// The answer `compatible_class_ids_from_index` replaces: every class asked against the list.
+fn compatible_class_ids_by_scan(ctx: &FunctionContext<'_>, class_names: &[String]) -> Vec<u64> {
     let mut ids = ctx
         .module
         .class_infos
         .iter()
-        .filter(|(name, _)| {
-            class_names
-                .iter()
-                .any(|declared| object_type_is_a(ctx, name, declared))
-        })
+        .filter(|(name, _)| class_names.iter().any(|declared| object_type_is_a(ctx, name, declared)))
         .map(|(_, class_info)| class_info.class_id)
         .collect::<Vec<_>>();
     ids.sort_unstable();
@@ -1035,7 +1287,7 @@ fn compatible_class_ids(ctx: &FunctionContext<'_>, class_names: &[String]) -> Ve
 /// accepts is exactly a class that ladder can convert.
 fn stringable_class_ids(ctx: &FunctionContext<'_>) -> Result<Vec<u64>> {
     let mut ids = super::super::method_dispatch::mixed_method_candidates(ctx, "__toString", 1)?
-        .into_iter()
+        .iter()
         .map(|candidate| candidate.class_id)
         .collect::<Vec<_>>();
     ids.sort_unstable();
@@ -1103,6 +1355,7 @@ fn union_actions(
         any_class: has(&MemberKind::AnyObject),
         accepted: class_ids,
         stringable,
+        class_names: object_names.clone(),
     };
     // PHP's weak-mode union resolution prefers an exact member, then coerces in int, float,
     // string, bool order among the members the union actually declares.
@@ -1152,6 +1405,9 @@ fn union_actions(
         4 | 5 if has(&MemberKind::Array) => TagAction::Accept,
         6 if !object_plan.rejects_every_class() => TagAction::ObjectClasses(object_plan.clone()),
         8 if has(&MemberKind::Null) => TagAction::Accept,
+        // A `Closure` is an object: Symfony's `ControllerEvent::$controller` is
+        // `object|array|string`, and every closure controller was refused with a TypeError.
+        10 if has(&MemberKind::AnyObject) || accepts_closure(&object_names) => TagAction::Accept,
         _ => TagAction::Reject,
     })))
 }
@@ -1620,5 +1876,89 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Builds of the is-a index on this test thread.
+    pub(crate) static IS_A_INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 mod reference_coercion;
 pub(in crate::codegen::lower_inst) use reference_coercion::lower as lower_reference_property_coercion;
+
+/// Lowers `property_store_guard`: judges a boxed value stored into a declared property and
+/// throws php's catchable `TypeError` when the slot refuses it, converting nothing (the store
+/// that follows converts). Flag bit 0 = `strict_types` (a string, float, bool or int of another
+/// kind is refused instead of converted; an `int` still widens into a `float` slot), bit 1 = the
+/// store goes through a reference held by the property, which php words `to reference held by
+/// property`. One shared helper per declared type and strictness; only the descriptor text
+/// differs between sites.
+pub(in crate::codegen::lower_inst) fn lower_property_store_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let value = expect_operand(inst, 1)?;
+    let flags = expect_operand(inst, 2)?;
+    let flag_is = |ctx: &FunctionContext<'_>, expected: i64| -> Result<bool> {
+        let operand = ctx
+            .function
+            .value(flags)
+            .ok_or_else(|| CodegenIrError::missing_entry("value", flags.as_raw()))?;
+        let ValueDef::Instruction { inst: def, .. } = operand.def else {
+            return Ok(false);
+        };
+        let def = ctx
+            .function
+            .instruction(def)
+            .ok_or_else(|| CodegenIrError::missing_entry("instruction", def.as_raw()))?;
+        Ok(def.op == Op::ConstI64 && def.immediate == Some(Immediate::I64(expected)))
+    };
+    let strict = flag_is(ctx, 1)? || flag_is(ctx, 3)?;
+    let via_reference = flag_is(ctx, 2)? || flag_is(ctx, 3)?;
+    if !matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Mixed) {
+        return Ok(());
+    }
+    if !matches!(ctx.value_php_type(object)?, PhpType::Object(ref class) if !class.trim_start_matches('\\').is_empty()) {
+        return Ok(());
+    }
+    let property = super::property_name_immediate(ctx, inst)?.to_string();
+    let Ok(slot) = super::resolve_property_slot(ctx, object, &property, inst) else {
+        return Ok(());
+    };
+    if !slot.is_declared || slot.is_packed {
+        return Ok(());
+    }
+    let planned = if strict { plan_strict_tag_actions(&slot) } else { plan_tag_actions(ctx, &slot)? };
+    let Some(actions) = planned else {
+        return Ok(());
+    };
+    if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        return Ok(());
+    }
+    outlined::emit_guard_call(ctx, value, &slot, strict, via_reference)
+}
+
+/// The strict-types table of a declared scalar slot: the tags its own kinds accept without
+/// conversion (an `int` also fits a `float` slot) accept, every other tag is refused with the
+/// weak-mode message. `None` when a member is not a plain scalar (a class, an array, `mixed`):
+/// the weak-mode guard that judges the store itself keeps the whole decision.
+fn plan_strict_tag_actions(slot: &PropertySlot) -> Option<Vec<TagAction>> {
+    let mut allowed: Vec<u8> = Vec::new();
+    let members: Vec<&PhpType> = match &slot.php_type {
+        PhpType::Union(members) => members.iter().collect(),
+        other => vec![other],
+    };
+    for member in members {
+        match member {
+            PhpType::Int => allowed.push(0),
+            PhpType::Float => allowed.extend([0, 2]),
+            PhpType::Str => allowed.push(STRING_TAG),
+            PhpType::Bool | PhpType::False => allowed.push(BOOL_TAG),
+            PhpType::Void => allowed.push(8),
+            _ => return None,
+        }
+    }
+    Some(actions_for(|tag| {
+        if allowed.contains(&tag) { TagAction::Accept } else { TagAction::Reject }
+    }))
+}
+

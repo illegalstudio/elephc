@@ -111,6 +111,7 @@ pub fn inject_if_used(
         }
         inventory.record_program("zip", &declarations);
         declarations.extend(program);
-        declarations
+        // The archive's callback bridges reach their archive through a `WeakReference`.
+        crate::core_prelude::ensure_weak_reference(declarations, inventory)
     })
 }

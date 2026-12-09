@@ -44,6 +44,13 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
         }
         "preg_match" => eval_dynamic_preg_match_call(evaluated_args, context, values)?,
         "preg_match_all" => eval_dynamic_preg_match_all_call(evaluated_args, context, values)?,
+        "str_replace" | "str_ireplace" => {
+            eval_dynamic_str_replace_call(name, evaluated_args, context, values)?
+        }
+        "preg_replace" => eval_dynamic_preg_replace_call(evaluated_args, context, values)?,
+        "preg_replace_callback" => {
+            eval_dynamic_preg_replace_callback_call(evaluated_args, context, values)?
+        }
         "is_callable" => {
             Some(eval_is_callable_call_with_evaluated_args(
                 evaluated_args,
@@ -345,9 +352,12 @@ fn eval_dynamic_preg_match_call(
     };
     let flags = eval_preg_match_flags(flags, context, values)?;
     let offset = eval_preg_offset_value(offset, values)?;
+    eval_preg_define_matches_target(target, matches.value, context, values)?;
     let (result, matches_array) =
         eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
-    eval_write_preg_matches_target(target, matches_array, context, values)?;
+    if let Some(matches_array) = matches_array {
+        eval_write_preg_matches_target(target, matches_array, context, values)?;
+    }
     Ok(Some(result))
 }
 
@@ -378,9 +388,120 @@ fn eval_dynamic_preg_match_all_call(
     };
     let flags = eval_preg_match_all_require_supported_flags(flags, context, values)?;
     let offset = eval_preg_offset_value(offset, values)?;
+    eval_preg_define_matches_target(target, matches.value, context, values)?;
     let (result, matches_array) =
         eval_preg_match_all_capture_result(pattern.value, subject.value, flags, offset, values)?;
-    eval_write_preg_matches_target(target, matches_array, context, values)?;
+    if let Some(matches_array) = matches_array {
+        eval_write_preg_matches_target(target, matches_array, context, values)?;
+    }
+    Ok(Some(result))
+}
+
+/// Evaluates a dynamic `preg_replace()` call when `$count` is a writable lvalue.
+fn eval_dynamic_preg_replace_call(
+    evaluated_args: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let (bound, _) = bind_evaluated_ref_builtin_args(
+        &["pattern", "replacement", "subject", "limit", "count"],
+        evaluated_args,
+        false,
+    )?;
+    let pattern = required_evaluated_ref_arg(&bound, 0)?;
+    let replacement = required_evaluated_ref_arg(&bound, 1)?;
+    let subject = required_evaluated_ref_arg(&bound, 2)?;
+    let Some(count) = optional_evaluated_ref_arg(&bound, 4) else {
+        return Ok(None);
+    };
+    let Some(target) = count.ref_target.as_ref() else {
+        return Ok(None);
+    };
+    let limit = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
+    let (result, replacement_count) = eval_preg_replace_result_with_count(
+        pattern.value,
+        replacement.value,
+        subject.value,
+        limit,
+        context,
+        values,
+    )?;
+    let replacement_count = values.int(replacement_count)?;
+    eval_write_preg_matches_target(target, replacement_count, context, values)?;
+    Ok(Some(result))
+}
+
+/// Evaluates a dynamic `str_replace()`/`str_ireplace()` call when `$count` is writable.
+///
+/// Named and callable spellings of the call reach here with the by-reference target the caller
+/// captured; without it the three-argument value hook refused the fourth argument outright.
+fn eval_dynamic_str_replace_call(
+    name: &str,
+    evaluated_args: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let (bound, _) = bind_evaluated_ref_builtin_args(
+        &["search", "replace", "subject", "count"],
+        evaluated_args,
+        false,
+    )?;
+    let search = required_evaluated_ref_arg(&bound, 0)?;
+    let replace = required_evaluated_ref_arg(&bound, 1)?;
+    let subject = required_evaluated_ref_arg(&bound, 2)?;
+    let Some(count) = optional_evaluated_ref_arg(&bound, 3) else {
+        return Ok(None);
+    };
+    let Some(target) = count.ref_target.as_ref() else {
+        return Ok(None);
+    };
+    let mut replacements = 0usize;
+    let result = eval_str_replace_result_counted(
+        name,
+        search.value,
+        replace.value,
+        subject.value,
+        &mut replacements,
+        values,
+    )?;
+    let replacements = values.int(replacements as i64)?;
+    eval_write_preg_matches_target(target, replacements, context, values)?;
+    Ok(Some(result))
+}
+
+/// Evaluates a dynamic callback replacement call when `$count` is writable.
+fn eval_dynamic_preg_replace_callback_call(
+    evaluated_args: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let (bound, _) = bind_evaluated_ref_builtin_args(
+        &["pattern", "callback", "subject", "limit", "count"],
+        evaluated_args,
+        false,
+    )?;
+    let pattern = required_evaluated_ref_arg(&bound, 0)?;
+    let callback = required_evaluated_ref_arg(&bound, 1)?;
+    let subject = required_evaluated_ref_arg(&bound, 2)?;
+    let Some(count) = optional_evaluated_ref_arg(&bound, 4) else {
+        return Ok(None);
+    };
+    let Some(target) = count.ref_target.as_ref() else {
+        return Ok(None);
+    };
+    let limit = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
+    let (result, replacement_count) =
+        eval_preg_replace_callback_result_with_count_from_scope(
+            pattern.value,
+            callback.value,
+            subject.value,
+            limit,
+            None,
+            context,
+            values,
+        )?;
+    let replacement_count = values.int(replacement_count)?;
+    eval_write_preg_matches_target(target, replacement_count, context, values)?;
     Ok(Some(result))
 }
 
@@ -405,7 +526,8 @@ fn eval_dynamic_flock_call(
     };
     let (success, would_block) =
         eval_flock_result(stream.value, operation.value, context, values)?;
-    let would_block = values.bool_value(would_block)?;
+    let would_block =
+        eval_flock_would_block_value(target, would_block, values)?;
     eval_write_direct_ref_target(
         target,
         would_block,

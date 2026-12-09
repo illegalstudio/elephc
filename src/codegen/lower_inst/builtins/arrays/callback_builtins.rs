@@ -143,6 +143,27 @@ pub(crate) fn lower_array_walk_recursive(
         return Ok(());
     }
     require_array_like_operand(ctx.value_php_type(array)?, "array_walk_recursive")?;
+    // The native helper reads every slot as an 8-byte integer, so it is right only for a flat
+    // integer or bool array (and for a hash, which it walks by entry). MEASURED against php
+    // 8.5.10, a nested or string-element indexed array reached it as slot addresses
+    // (`[1, [2]]` gave two heap addresses where php gives 1 and 2), a two-parameter callback
+    // fataled and a by-reference callback did not write back. A direct `array_walk_recursive()`
+    // call never gets here: `ir_lower::expr::compat_preludes` routes it WHOLESALE to the PHP
+    // helper `__elephc_array_walk_recursive`, which is correct for every shape. Only a callable
+    // spelling (`call_user_func('array_walk_recursive', ...)`) reaches this lowering, and a wrong
+    // answer is worse than a refusal, so every other shape is refused here and the message names
+    // the form that works.
+    let element = match ctx.value_php_type(array)?.codegen_repr() {
+        PhpType::Array(element) => Some(element.codegen_repr()),
+        PhpType::AssocArray { .. } => None,
+        other => Some(other),
+    };
+    if let Some(element) = element.filter(|element| !matches!(element, PhpType::Int | PhpType::Bool)) {
+        return Err(CodegenIrError::unsupported(format!(
+            "array_walk_recursive through a callable over an array of {element:?}: \
+             call array_walk_recursive() directly"
+        )));
+    }
     let source_arg_ty = PhpType::Array(Box::new(PhpType::Int));
     lower_single_array_callback_builtin(
         ctx,
@@ -174,6 +195,39 @@ pub(crate) fn lower_array_search(ctx: &mut FunctionContext<'_>, inst: &Instructi
     let needle_ty = ctx.value_php_type(needle)?;
     let array_ty = ctx.value_php_type(array)?;
     let strict = inst.operands.get(2).copied();
+    if matches!(array_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        if let Some(strict) = strict {
+            let strict_label = ctx.next_label("array_search_dynamic_strict");
+            let done_label = ctx.next_label("array_search_dynamic_done");
+            branch_if_bool_value_true(ctx, strict, &strict_label)?;
+            lower_array_search_mixed_container(
+                ctx,
+                needle,
+                array,
+                &needle_ty,
+                InArrayMode::Loose,
+            )?;
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&strict_label);
+            lower_array_search_mixed_container(
+                ctx,
+                needle,
+                array,
+                &needle_ty,
+                InArrayMode::Strict,
+            )?;
+            ctx.emitter.label(&done_label);
+        } else {
+            lower_array_search_mixed_container(
+                ctx,
+                needle,
+                array,
+                &needle_ty,
+                InArrayMode::Loose,
+            )?;
+        }
+        return store_if_result(ctx, inst);
+    }
     match strict {
         Some(strict) if array_search_strict_never_matches(&needle_ty, &array_ty) => {
             let strict_label = ctx.next_label("array_search_strict");
@@ -246,6 +300,11 @@ pub(super) fn lower_in_array_with_mode(
     )? {
         return Ok(());
     }
+    if matches!(needle_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && matches!(array_ty.codegen_repr(), PhpType::Array(element) if matches!(element.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }))
+    {
+        return lower_in_array_typed_container_with_mixed_needle(ctx, needle, array, mode);
+    }
     match supported_in_array_case(needle_ty, array_ty, mode)? {
         InArrayCase::Empty => {
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -269,6 +328,26 @@ pub(super) fn lower_in_array_with_mode(
         InArrayCase::BoolNeedleStringArray => {
             lower_in_array_bool_needle_string_array(ctx, needle, array)?
         }
+        InArrayCase::ScalarArrayMixedNeedleStrict(element_ty) => {
+            lower_in_array_concrete_mixed_needle(
+                ctx,
+                needle,
+                array,
+                &element_ty,
+                "__rt_mixed_strict_eq",
+                false,
+            )?
+        }
+        InArrayCase::ScalarArrayMixedNeedleLoose(element_ty) => {
+            lower_in_array_concrete_mixed_needle(
+                ctx,
+                needle,
+                array,
+                &element_ty,
+                "__rt_mixed_loose_eq",
+                false,
+            )?
+        }
         InArrayCase::MixedIntExact => lower_in_array_mixed_int(ctx, needle, array, true)?,
         InArrayCase::MixedIntLoose => lower_in_array_mixed_int(ctx, needle, array, false)?,
         InArrayCase::MixedStringExact => {
@@ -276,6 +355,32 @@ pub(super) fn lower_in_array_with_mode(
         }
         InArrayCase::MixedStringLoose => {
             lower_in_array_mixed_string(ctx, needle, array, "__rt_str_loose_eq")?
+        }
+        InArrayCase::MixedMixedExact => {
+            lower_in_array_mixed_mixed(ctx, needle, array, "__rt_mixed_strict_eq", false)?
+        }
+        InArrayCase::MixedMixedLoose => {
+            lower_in_array_mixed_mixed(ctx, needle, array, "__rt_mixed_loose_eq", false)?
+        }
+        InArrayCase::StrArrayMixedNeedleStrict => {
+            lower_in_array_concrete_mixed_needle(
+                ctx,
+                needle,
+                array,
+                &PhpType::Str,
+                "__rt_mixed_strict_eq",
+                false,
+            )?
+        }
+        InArrayCase::StrArrayMixedNeedleLoose => {
+            lower_in_array_concrete_mixed_needle(
+                ctx,
+                needle,
+                array,
+                &PhpType::Str,
+                "__rt_mixed_loose_eq",
+                false,
+            )?
         }
     }
     Ok(())

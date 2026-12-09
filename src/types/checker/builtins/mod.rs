@@ -16,6 +16,7 @@ pub(super) use callables::is_callback_argument_placeholder;
 pub(super) use callables::callback_args_have_opaque_placeholder;
 pub(crate) mod catalog;
 pub(crate) mod io;
+mod late_bound;
 mod language_constructs;
 pub(crate) mod spl;
 
@@ -25,12 +26,14 @@ pub(crate) use arg_type_checks::{
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
+use crate::span::Span;
 use crate::types::{PhpType, TypeEnv};
 
 use super::Checker;
 
 pub(crate) use catalog::{
-    all_supported_builtin_function_names, canonical_builtin_function_name,
+    all_supported_builtin_function_names, builtin_absent_by_php_platform_rule,
+    canonical_builtin_function_name,
     is_php_visible_builtin_function_for_profile, is_php_visible_builtin_function_for_target,
     is_supported_builtin_function, strict_php_hidden_builtin,
     supported_builtin_function_names_for_profile, supported_builtin_function_names_for_target,
@@ -39,13 +42,15 @@ pub(crate) use catalog::{
 pub(crate) use catalog::is_php_visible_builtin_function;
 pub(crate) use callables::{
     array_element_type, array_filter_callback_arg_types, array_key_type,
-    callback_supports_complex_descriptor_env, check_array_callback_builtin_call,
-    check_array_walk_callback_builtin_call,
+    callback_supports_complex_descriptor_env,
+    check_array_callback_builtin_call, check_array_walk_callback_builtin_call,
     check_call_user_func, check_call_user_func_array, check_function_exists,
-    check_preg_replace_callback_first_class_call,
+    check_preg_replace_callback_first_class_call, preg_operand_may_be_array,
     contextual_callback_arg_positions,
     runtime_callable_array_type,
 };
+pub(crate) use arrays::array_arg_is_gradually_acceptable;
+pub(crate) use late_bound::is_late_bound_undefined_function;
 
 impl Checker {
     /// Records an external link library required on every target.
@@ -125,6 +130,184 @@ impl Checker {
         }
     }
 
+    /// Validates writable storage for every fixed or variadic by-reference builtin argument.
+    ///
+    /// One authority for every builtin that declares a by-reference parameter. Several
+    /// builtins used to hand-roll this check, which is a catalogue: the ones nobody
+    /// wrote it for silently accepted a literal and ran, where PHP raises an Error.
+    ///
+    /// An argument past the fixed parameters maps onto the variadic entry, which carries
+    /// the shared contract's own passing mode — `sscanf("12", "%d", "not writable")` has
+    /// no storage behind its third argument either.
+    ///
+    /// `plan` is the call's normalized argument plan, and an argument it MATERIALIZED from a
+    /// declared default is skipped: `preg_match($p, $s)` reaches here with a literal in the
+    /// `$matches` position that the caller never wrote, and PHP has nothing to complain about.
+    fn validate_registry_by_ref_args(
+        &mut self,
+        def: &crate::builtins::registry::BuiltinDef,
+        name: &str,
+        args: &[Expr],
+        plan: Option<&crate::types::call_args::CallArgPlan>,
+        span: crate::span::Span,
+        env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let regular_param_count = def
+            .params
+            .len()
+            .saturating_sub(usize::from(def.variadic.is_some()));
+        for (arg_index, arg) in args.iter().enumerate() {
+            let param_index = if arg_index < regular_param_count {
+                arg_index
+            } else if def.variadic.is_some() {
+                def.params.len().saturating_sub(1)
+            } else {
+                continue;
+            };
+            if !def.ref_params.get(param_index).copied().unwrap_or(false) {
+                continue;
+            }
+            if matches!(
+                plan.and_then(|plan| plan.regular_args.get(arg_index)),
+                Some(crate::types::call_args::PlannedRegularArg::Default(_))
+            ) {
+                continue;
+            }
+            // `sort($a)`, `preg_match(..., $m)` and friends reach this local through its
+            // storage, so the local is never kill/retype eligible in this body.
+            //
+            // Recorded BEFORE the spread bail-out below, not after it. `sort(...$args)` hands
+            // the callee the very same by-reference parameter, so `$args` is aliased just as
+            // surely; only the LVALUE-SHAPE diagnostic underneath has nothing to say about a
+            // spread, which is what that bail-out is for.
+            //
+            // Registry builtins do not retain the cell, so this deliberately leaves the narrower
+            // non-builtin alias set unchanged.
+            let can_widen_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
+                || self.boxed_reference_promotion_pending(arg, span);
+            self.record_builtin_reference_alias_root(arg);
+            // `sort($o->inner->items)` writes the sorted array back through a receiver whose
+            // class the checker cannot name, as a runtime-shaped value. Any class's untyped
+            // `$items` may be the slot, so none of them can keep a refined raw shape: the backend
+            // refuses a boxed value into one at run time. Same widening an `unset()` through such
+            // a receiver needs.
+            if let ExprKind::PropertyAccess { object, property } = &arg.kind {
+                let object_ty = self.infer_type(object, env)?;
+                if crate::types::checker::single_object_class_name(&object_ty).is_none() {
+                    super::clone_override_storage::record_property_unset_destination(
+                        self,
+                        &object_ty,
+                        Some(property.as_str()),
+                    );
+                }
+            }
+            if matches!(arg.kind, ExprKind::Spread(_)) {
+                continue;
+            }
+            if self.is_builtin_by_ref_argument_lvalue(arg) {
+                // A mixed reference can replace a guarded value and require a wider cell.
+                // Publish the same storage transition as an ordinary mixed-reference call.
+                if def.params.get(param_index).is_some_and(|(_, ty)| *ty == PhpType::Mixed)
+                    && self.guarded_local_storage_type(arg, env)
+                        .is_some_and(|storage| !Self::is_raw_non_null_contract(storage))
+                {
+                    let actual = self.infer_type(arg, env)?;
+                    let output = if def.spec.semantics.preserves_array_reference(param_index)
+                        && (actual.is_php_array()
+                            || matches!(actual, PhpType::Array(_) | PhpType::AssocArray { .. }))
+                    {
+                        PhpType::php_array()
+                    } else {
+                        PhpType::Mixed
+                    };
+                    self.require_boxed_by_ref_storage(
+                        &output, &actual, arg, env, can_widen_local, false,
+                        &format!("Builtin '{}'", name),
+                    )?;
+                    self.record_boxed_reference_output(arg, &output, &actual, span, env, false)?;
+                }
+                if let Some((_, param_ty)) = def.params.get(param_index) {
+                    self.widen_untyped_builtin_ref_property(arg, param_ty, env)?;
+                }
+                continue;
+            }
+            let param_name = def
+                .params
+                .get(param_index)
+                .map(|(param_name, _)| param_name.as_str())
+                .unwrap_or("arg");
+            if param_index >= regular_param_count {
+                return Err(CompileError::new(
+                    arg.span,
+                    &format!(
+                        "{}() variadic parameter ${} must be passed a variable",
+                        def.name, param_name
+                    ),
+                ));
+            }
+            return Err(CompileError::new(
+                arg.span,
+                &format!(
+                    "{}(): Argument #{} (${}) could not be passed by reference",
+                    name,
+                    arg_index + 1,
+                    param_name
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The spans of the `iterable` arguments written at array-only parameters of builtin `name`.
+    fn iterable_array_argument_spans(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        env: &TypeEnv,
+    ) -> Vec<crate::span::Span> {
+        let Some(def) = crate::builtins::registry::lookup(name) else { return Vec::new() };
+        let mut spans = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            if crate::builtins::registry::is_array_only_arg(def, index, args.len())
+                && matches!(self.infer_type(arg, env), Ok(PhpType::Iterable))
+            {
+                spans.push(arg.span);
+            }
+        }
+        spans
+    }
+
+    /// Records the array-only arguments whose static type is not a proven array.
+    ///
+    /// php raises `TypeError` when such a call runs (`array_map($f, $mixedHoldingAnIterator)`).
+    /// The optimizer's exception flow reads these sites like the scalar binding verdicts, so a
+    /// `catch (TypeError)` survives exactly around the calls that can raise it, and an operand
+    /// already typed as an array keeps the call and its `try` elidable.
+    fn record_array_operand_rejection_sites(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        env: &TypeEnv,
+    ) {
+        let Some(def) = elephc_builtin_contract::lookup(&crate::names::php_symbol_key(
+            name.trim_start_matches('\\'),
+        )) else {
+            return;
+        };
+        for (index, arg) in args.iter().enumerate() {
+            if !crate::builtins::registry::contract_has_array_only_arg(def, index, args.len()) {
+                continue;
+            }
+            let proven_array = matches!(
+                self.infer_type(arg, env).map(|ty| ty.codegen_repr()),
+                Ok(PhpType::Array(_) | PhpType::AssocArray { .. })
+            );
+            if !proven_array {
+                self.binding_type_error_sites.insert(arg.span);
+            }
+        }
+    }
+
     /// Type-checks a PHP builtin function call, returning the inferred return type or `None` if unhandled.
     pub fn check_builtin(
         &mut self,
@@ -162,6 +345,10 @@ impl Checker {
             return Ok(None);
         }
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
+        // The written call, before `plan_builtin_call_args` materializes defaults and rewrites
+        // spreads. Only these arguments say how many values a spread of a written-out array
+        // actually supplies, which is what the arity check below needs.
+        let source_args = args;
         // CUF accepts named variadic entries, then checks them against the callback.
         // Its own callback parameter must still obey duplicate and ordering rules.
         let forwards_callback_names = builtin_key == "call_user_func";
@@ -234,21 +421,39 @@ impl Checker {
         // validation, and result typing. Only compiler-resident language
         // constructs continue below this branch.
         if let Some(def) = crate::builtins::registry::lookup(name) {
+            // A spread stands for however many elements its array holds, so the WRITTEN argument
+            // count is not the call's arity. Counting `...$a` as one argument rejected perfectly
+            // valid PHP — `method_exists(...$controller)` in Symfony's `ControllerEvent`,
+            // `str_contains(...$args)` — with "takes exactly 2 arguments", even though the
+            // backend lowers such a call correctly.
+            //
+            // Internal functions DO reject a surplus (`tmpfile(...[1])` is an
+            // `ArgumentCountError`), unlike userland ones, so a spread whose array is WRITTEN OUT
+            // keeps every check it had: the count is knowable and `tmpfile`'s own hook reads the
+            // spread's shape directly. Only a spread of unknown length is unanswerable here, and
+            // PHP settles that one at the call too.
+            let has_spread_arg = args
+                .iter()
+                .any(|arg| matches!(arg.kind, ExprKind::Spread(_)));
+            let written_out_spread = has_spread_arg && spread_expanded_arg_count(source_args).is_some();
+            let unknown_length_spread = has_spread_arg && !written_out_spread;
             // An unpack contributes its runtime entries, not one argument. Shared
             // validators accept unknown argument types and leave dynamic bounds to
             // EIR binding. Mbstring checker hooks also accept dynamic spreads;
             // other legacy hooks still require their fixed AST shape.
             let runtime_arity = builtin_arg_plan.as_ref().is_some_and(|plan| plan.has_spread_args())
-                || args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)));
+                || has_spread_arg;
             let runtime_arity = runtime_arity
                 && (builtin_key.starts_with("mb_")
                     || !matches!(
                         def.spec.semantics.validation,
                         crate::builtins::semantics::BuiltinValidation::CheckerHook { .. }
                     ));
-            if !runtime_arity {
+            if !unknown_length_spread && !(runtime_arity && !written_out_spread) {
                 crate::builtins::registry::check_arity(name, args.len(), span)?;
             }
+            // A builtin the registry knows but this target does not provide is a hard error,
+            // not a fallthrough: the call cannot lower.
             if !catalog::builtin_is_available_for_target(name, self.target) {
                 return Err(CompileError::new(
                     span,
@@ -258,78 +463,7 @@ impl Checker {
                     ),
                 ));
             }
-            // One authority for every builtin that declares a by-reference parameter. Several
-            // builtins used to hand-roll this check, which is a catalogue: the ones nobody
-            // wrote it for silently accepted a literal and ran, where PHP raises an Error.
-            for (index, arg) in args.iter().enumerate() {
-                if !def.ref_params.get(index).copied().unwrap_or(false) {
-                    continue;
-                }
-                if matches!(
-                    builtin_arg_plan
-                        .as_ref()
-                        .and_then(|plan| plan.regular_args.get(index)),
-                    Some(crate::types::call_args::PlannedRegularArg::Default(_))
-                ) {
-                    continue;
-                }
-                // `sort($a)`, `preg_match(..., $m)` and friends reach this local through its
-                // storage, so the local is never kill/retype eligible in this body. Registry
-                // builtins do not retain the cell, so this deliberately leaves the narrower
-                // non-builtin alias set unchanged.
-                //
-                // Recorded BEFORE the spread bail-out below, not after it. `sort(...$args)` hands
-                // the callee the very same by-reference parameter, so `$args` is aliased just as
-                // surely; only the LVALUE-SHAPE diagnostic underneath has nothing to say about a
-                // spread, which is what that bail-out is for.
-                let can_widen_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
-                    || self.boxed_reference_promotion_pending(arg, span);
-                self.record_builtin_reference_alias_root(arg);
-                if matches!(arg.kind, ExprKind::Spread(_)) {
-                    continue;
-                }
-                if self.is_builtin_by_ref_argument_lvalue(arg) {
-                    // A mixed reference can replace a guarded value and require a wider cell.
-                    // Publish the same storage transition as an ordinary mixed-reference call.
-                    if def.params.get(index).is_some_and(|(_, ty)| *ty == PhpType::Mixed)
-                        && self.guarded_local_storage_type(arg, env)
-                            .is_some_and(|storage| !Self::is_raw_non_null_contract(storage))
-                    {
-                        let actual = self.infer_type(arg, env)?;
-                        let output = if def.spec.semantics.preserves_array_reference(index)
-                            && (actual.is_php_array()
-                                || matches!(actual, PhpType::Array(_) | PhpType::AssocArray { .. }))
-                        {
-                            PhpType::php_array()
-                        } else {
-                            PhpType::Mixed
-                        };
-                        self.require_boxed_by_ref_storage(
-                            &output, &actual, arg, env, can_widen_local, false,
-                            &format!("Builtin '{}'", name),
-                        )?;
-                        self.record_boxed_reference_output(arg, &output, &actual, span, env, false)?;
-                    }
-                    if let Some((_, param_ty)) = def.params.get(index) {
-                        self.widen_untyped_builtin_ref_property(arg, param_ty, env)?;
-                    }
-                    continue;
-                }
-                let param_name = def
-                    .params
-                    .get(index)
-                    .map(|(param_name, _)| param_name.as_str())
-                    .unwrap_or("arg");
-                return Err(CompileError::new(
-                    arg.span,
-                    &format!(
-                        "{}(): Argument #{} (${}) could not be passed by reference",
-                        name,
-                        index + 1,
-                        param_name
-                    ),
-                ));
-            }
+            self.validate_registry_by_ref_args(def, name, args, builtin_arg_plan.as_ref(), span, env)?;
             let requirement_input = crate::builtins::semantics::BuiltinRequirementInput {
                 args,
             };
@@ -355,6 +489,44 @@ impl Checker {
                     }
                     crate::builtins::semantics::BuiltinRequirement::RuntimeFeature(_) => {}
                 }
+            }
+            // Every per-builtin validator and result-type resolver below reads the arguments
+            // positionally — `array_map`'s reaches straight for `args[1]` — because `check_arity`
+            // guaranteed the shape. A spread removes that guarantee, so the only sound answer is
+            // the declared return type. The arguments are still inferred, so narrowing,
+            // undefined-variable diagnostics and the library requirements above all still fire.
+            //
+            // Builtins with a checker hook are the ones lowered through a dedicated EIR shape
+            // rather than the polymorphic runtime call, and that shape needs each operand named
+            // at compile time. They are refused here, with the actual reason, rather than left to
+            // surface as an operand-count mismatch from EIR validation.
+            // Mbstring checker hooks read a spread themselves (see `runtime_arity` above), so
+            // they keep their own validation instead of this positional bail-out.
+            if unknown_length_spread && !builtin_key.starts_with("mb_") {
+                for arg in args {
+                    self.infer_type(arg, env)?;
+                }
+                // `array_map(...$params)`, `range(...explode('-', $s))`: the operand count is a
+                // run-time value, and `crate::array_gradual_prelude` carries a helper that
+                // dispatches on it, so these are answered with the declared (`mixed`) type
+                // instead of being refused.
+                if matches!(
+                    def.spec.semantics.validation,
+                    crate::builtins::semantics::BuiltinValidation::CheckerHook { .. }
+                ) && crate::array_gradual_prelude::spread_helper(&builtin_key).is_none()
+                    && args.len() < crate::builtins::registry::enforced_arity_bounds(name)
+                        .map_or(0, |(min, _)| min)
+                {
+                    return Err(CompileError::new(
+                        span,
+                        &format!(
+                            "{name}() cannot take a spread argument: it is compiled through a \
+                             dedicated lowering that needs every argument written out. Unpack the \
+                             array into the call instead."
+                        ),
+                    ));
+                }
+                return Ok(Some(def.return_type.clone()));
             }
             if !matches!(
                 def.spec.semantics.validation,
@@ -387,7 +559,24 @@ impl Checker {
                     }
                     arg_types.push(self.infer_type(arg, env)?);
                 }
-                reject_array_at_string_param(name, &def.params, def.variadic.is_some(), args, &arg_types)?;
+                if let Some((arg_span, message)) = reject_array_at_string_param(
+                    name,
+                    &def.params,
+                    def.variadic.is_some(),
+                    args,
+                    &arg_types,
+                ) {
+                    // A builtin whose php signature takes `array|string` here (elephc narrows the
+                    // contract to `string`) keeps the honest refusal: throwing would be wrong.
+                    // `--strict-locals` keeps the refusal of a definite mismatch too.
+                    if self.strict_locals || php_accepts_array_at_string_param(name) {
+                        return Err(CompileError::new(arg_span, &message));
+                    }
+                    // php binds the argument when the call RUNS: the build stands and the call
+                    // throws its `TypeError` (no `called in` clause: the callee is internal).
+                    self.record_builtin_argument_type_error(arg_span, message);
+                    return Ok(Some(def.return_type.clone()));
+                }
                 let semantic_input = crate::builtins::semantics::BuiltinSemanticInput {
                     name: &builtin_key,
                     args,
@@ -453,7 +642,49 @@ impl Checker {
                 span,
                 env,
             };
-            let ret = check(&mut cx)?;
+            let ret = match check(&mut cx) {
+                Ok(ret) => ret,
+                Err(error) => {
+                    // php runs an array builtin on an `iterable` argument: an array works and a
+                    // Traversable raises a `TypeError` when the call runs. A hook that refused
+                    // the `iterable` operand is re-run with those arguments typed `mixed`, the
+                    // gradual operand every array builtin accepts; lowering adds the run-time
+                    // guard (`box_iterable_array_operands`).
+                    let iterable_spans = self.iterable_array_argument_spans(name, args, env);
+                    if iterable_spans.is_empty() {
+                        return Err(error);
+                    }
+                    self.iterable_as_mixed_spans.extend(iterable_spans.iter().copied());
+                    let mut cx = crate::builtins::spec::BuiltinCheckCtx {
+                        checker: self,
+                        name,
+                        args,
+                        argument_plan: builtin_arg_plan.as_ref(),
+                        span,
+                        env,
+                    };
+                    let retried = check(&mut cx);
+                    for span in &iterable_spans {
+                        self.iterable_as_mixed_spans.remove(span);
+                    }
+                    retried.map_err(|_| error)?
+                }
+            };
+            {
+                // A callback written as an assignment -- `array_any($tags, $closure = function
+                // (array $tag) { ... })` (Symfony monolog-bundle `AddProcessorsPass`), reusing
+                // `$closure` on the next line -- was skipped above, so the variable never
+                // reached the environment and its later read was `Undefined variable`. The hook
+                // has now checked the closure with its contextual parameter types; binding the
+                // variable is best-effort and must never turn that valid check into a refusal.
+                let contextual = contextual_callback_arg_positions(name);
+                for (idx, arg) in args.iter().enumerate() {
+                    if contextual.contains(&idx) && matches!(arg.kind, ExprKind::Assignment { .. }) {
+                        let _ = self.infer_type(arg, env);
+                    }
+                }
+            }
+            self.record_array_operand_rejection_sites(name, args, env);
             return Ok(Some(ret));
         }
 
@@ -474,22 +705,28 @@ impl Checker {
 /// already refused further down; this gives the bare declaration the same answer, at compile time,
 /// in php's own words.
 ///
-/// Some of these builtins accept `array|string` in php-src (`str_replace`, `substr_replace`,
-/// `preg_replace`) where elephc's contract narrows the parameter to `string`. For those this is the
-/// honest refusal of a form elephc does not implement, instead of a wrong answer.
+/// Some of these builtins accept `array|string` in php-src (`substr_replace`, `preg_replace`)
+/// where elephc's contract narrows the parameter to `string`. For those this is the honest
+/// refusal of a form elephc does not implement, instead of a wrong answer. `str_replace` and
+/// `str_ireplace` implement php's array forms (search, replace and subject — the result follows
+/// the subject's shape, see `subject_shaped_result_type`) and are never refused here: Symfony's
+/// console `ErrorListener` replaces an array of quoted spellings.
 pub(super) fn reject_array_at_string_param(
     name: &str,
     params: &[(String, PhpType)],
     variadic: bool,
     args: &[Expr],
     arg_types: &[PhpType],
-) -> Result<(), CompileError> {
+) -> Option<(Span, String)> {
+    if name.eq_ignore_ascii_case("str_replace") || name.eq_ignore_ascii_case("str_ireplace") {
+        return None;
+    }
     let fixed = if variadic { params.len().saturating_sub(1) } else { params.len() };
     for (index, (arg, ty)) in args.iter().zip(arg_types).enumerate() {
         // A named argument reaches the same parameter by name, and php numbers it by that
         // parameter's position; a spread's targets are unknown until it is unpacked.
         let index = match &arg.kind {
-            ExprKind::Spread(_) => return Ok(()),
+            ExprKind::Spread(_) => return None,
             ExprKind::NamedArg { name: written, .. } => {
                 match params[..fixed].iter().position(|(param, _)| param == written) {
                     Some(position) => position,
@@ -503,9 +740,9 @@ pub(super) fn reject_array_at_string_param(
         let is_array = ty.is_php_array()
             || matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. });
         if *param_ty == PhpType::Str && is_array {
-            return Err(CompileError::new(
+            return Some((
                 arg.span,
-                &format!(
+                format!(
                     "{}(): Argument #{} (${}) must be of type string, array given",
                     name,
                     index + 1,
@@ -514,5 +751,52 @@ pub(super) fn reject_array_at_string_param(
             ));
         }
     }
-    Ok(())
+    None
+}
+
+/// Returns the real argument count of a call whose every spread has a written-out length.
+///
+/// `tmpfile(...[1])` is one argument, not one spread, and PHP's internal functions reject the
+/// surplus with `ArgumentCountError` — so the arity check has to see the expanded count. A spread
+/// of anything else (`...$args`) has no count until run time and returns `None`.
+fn spread_expanded_arg_count(args: &[Expr]) -> Option<usize> {
+    let mut total = 0usize;
+    for arg in args {
+        match &arg.kind {
+            ExprKind::Spread(inner) => match &inner.kind {
+                ExprKind::ArrayLiteral(elements)
+                    if !elements
+                        .iter()
+                        .any(|element| matches!(element.kind, ExprKind::Spread(_))) =>
+                {
+                    total += elements.len();
+                }
+                _ => return None,
+            },
+            ExprKind::NamedArg { .. } => return None,
+            _ => total += 1,
+        }
+    }
+    Some(total)
+}
+
+/// Returns whether php itself accepts an array at one of the builtin's parameters that elephc's
+/// contract narrows to `string` (`substr_replace`, `preg_replace`, ...), so a run-time
+/// `TypeError` would be wrong where php computes an answer.
+pub(crate) fn php_accepts_array_at_string_param(name: &str) -> bool {
+    matches!(
+        name.trim_start_matches('\\').to_ascii_lowercase().as_str(),
+        "substr_replace"
+            | "preg_replace"
+            | "preg_filter"
+            | "preg_replace_callback"
+            | "preg_replace_callback_array"
+            | "strtr"
+            | "implode"
+            | "join"
+            | "setlocale"
+            | "mb_ereg_replace"
+            | "mb_convert_encoding"
+            | "mb_convert_variables"
+    )
 }

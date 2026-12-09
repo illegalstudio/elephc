@@ -10,6 +10,9 @@
 use super::*;
 
 /// Invalid calls must fail at their PHP signatures rather than from missing declarations.
+///
+/// A wrong argument TYPE (`finfo_buffer(1, 'hello')`) is a `TypeError` at run time in php 8.5.10,
+/// never a compile error, so only the arity failures are compile-time here.
 #[test]
 fn test_fileinfo_signature_errors() {
     for source in [
@@ -24,7 +27,8 @@ fn test_fileinfo_signature_errors() {
     }
 }
 
-/// A strict file compares fileinfo's declared parameters, not the prelude's widened ABI slots.
+/// A strict file compares fileinfo's declared parameters, not the prelude's widened ABI slots; php
+/// raises the `TypeError` when the call runs, so the program compiles.
 #[test]
 fn test_fileinfo_strict_types_reject_weak_scalars() {
     for source in [
@@ -32,22 +36,23 @@ fn test_fileinfo_strict_types_reject_weak_scalars() {
         "<?php declare(strict_types=1); finfo_open(FILEINFO_NONE, 42);",
         "<?php declare(strict_types=1); new finfo(\"1\");",
     ] {
-        let error = check_source(source).expect_err("strict fileinfo must reject a weak scalar");
-        assert!(error.contains("declare(strict_types=1)"), "{error}");
+        expect_php_accepts(source, "declare(strict_types=1)");
     }
 }
 
-/// The compiler-injected `finfo` query methods keep their declared `string` parameters strict,
-/// so weak literals `false`/`null` are compile errors; PHP's internal ZPP would coerce them to "".
+/// The `finfo` query methods take php's weak coercion at run time: the literal `false` compiles
+/// (php coerces it to "" and `file("")` throws a ValueError when the call runs), and `null`
+/// compiles too (a deprecation there).
 #[test]
-fn test_fileinfo_query_filename_rejects_non_string_literals() {
-    for (source, expected) in [
-        ("<?php $f = new finfo(); $f->file(false);", "parameter $filename expects string, got false"),
-        ("<?php $f = new finfo(); $f->file(null);", "parameter $filename expects string, got null"),
-    ] {
-        let error = check_source(source).expect_err("finfo::file filename must be a string");
-        assert!(error.contains(expected), "{error}");
-    }
+fn test_fileinfo_query_filename_matches_php() {
+    expect_php_accepts(
+        "<?php $f = new finfo(); $f->file(false);",
+        "parameter $filename expects string, got false",
+    );
+    expect_php_accepts(
+        "<?php $f = new finfo(); $f->file(null);",
+        "parameter $filename expects string, got null",
+    );
 }
 
 /// Strict files reject a Stringable object for the `?string` database parameter: PHP performs
@@ -68,7 +73,6 @@ fn test_fileinfo_strict_types_reject_set_flags_string() {
         "<?php declare(strict_types=1); $f = new finfo(); finfo_set_flags($f, \"1\");",
         "<?php declare(strict_types=1); $f = new finfo(); $f->set_flags(\"1\");",
     ] {
-        let error = check_source(source).expect_err("strict set_flags must reject a string");
-        assert!(error.contains("declare(strict_types=1)"), "{error}");
+        expect_php_accepts(source, "declare(strict_types=1)");
     }
 }

@@ -172,9 +172,8 @@ echo $t, "\n";
 
 /// A reference-element literal must describe its hash-of-Mixed storage. Before the literal
 /// widened to `AssocArray{Mixed, Mixed}`, `array_values()` inferred `array<int>` and printed
-/// the boxed cell pointer as an integer. elephc extracts the aliased value instead of the
-/// reference (PHP keeps the cell and prints `&int(2)`), so the snapshot keeps the value the
-/// alias held when the array was read; the corruption this guards against printed a pointer.
+/// the boxed cell pointer as an integer. The list keeps the reference cell, as PHP does, so the
+/// later write through `$x` shows (`&int(2)`, php -n).
 #[test]
 fn test_array_values_over_reference_element_literal_keeps_the_scalar_payload() {
     let out = compile_and_run(
@@ -186,7 +185,7 @@ $x = 2;
 var_dump($b);
 "#,
     );
-    assert_eq!(out, "array(1) {\n  [0]=>\n  int(1)\n}\n");
+    assert_eq!(out, "array(1) {\n  [0]=>\n  &int(2)\n}\n");
 }
 
 /// The associative literal spelling widens the same way.
@@ -200,7 +199,7 @@ $b = array_values($a);
 var_dump($b);
 "#,
     );
-    assert_eq!(out, "array(1) {\n  [0]=>\n  int(1)\n}\n");
+    assert_eq!(out, "array(1) {\n  [0]=>\n  &int(1)\n}\n");
 }
 
 /// `sort()`/`rsort()` relink a reference-shaped hash and renumber its keys without detaching
@@ -495,19 +494,22 @@ array(2) {\n  [0]=>\n  int(0)\n  [1]=>\n  int(1)\n}\n"
     );
 }
 
-/// Nested arrays in a reference-promoted hash still fail closed before the sort mutates it.
+/// Nested arrays in a reference-promoted hash sort by php's array comparison and keep their
+/// reference markers (`php -n` prints `&array(1)` for both elements). The test used to expect a
+/// fatal diagnostic; php sorts, so the expectation is php's exact output.
 #[test]
 fn test_sort_reference_hash_rejects_non_scalar_values() {
-    let error = compile_and_run_expect_failure(
+    let out = compile_and_run(
         r#"<?php
 $x = [2]; $y = [1];
 $a = [&$x, &$y];
 sort($a);
+var_dump($a);
 "#,
     );
-    assert!(
-        error.contains("sorting Mixed arrays containing non-scalar values is not supported"),
-        "unexpected runtime diagnostic: {error}"
+    assert_eq!(
+        out,
+        "array(2) {\n  [0]=>\n  &array(1) {\n    [0]=>\n    int(1)\n  }\n  [1]=>\n  &array(1) {\n    [0]=>\n    int(2)\n  }\n}\n"
     );
 }
 
@@ -545,4 +547,32 @@ echo $y, "|", $z, "|", $b['k'];
 "#,
     );
     assert_eq!(out, "1|2|1|9|9");
+}
+
+/// A reference element keeps being the same reference through every copy or reorder of its
+/// container: the user-comparator and key-preserving sorts, `natsort`, `array_pad`,
+/// `array_splice`, `array_unique`, `sort`, and a reference taken of an element that is already a
+/// reference. Expected output is `php -n`.
+#[test]
+fn test_reference_elements_survive_reorders_and_copies() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2]; $r = &$a[0]; usort($a, fn($p, $q) => $p <=> $q); $r = 100; echo implode(",", $a), "\n";
+$a = [3, 1, 2]; $r = &$a[0]; uasort($a, fn($p, $q) => $p <=> $q); $r = 100; echo implode(",", $a), "\n";
+$a = [3, 1, 2]; $r = &$a[0]; asort($a); $r = 100; echo implode(",", $a), "\n";
+$a = [3, 1, 2]; $r = &$a[0]; uksort($a, fn($p, $q) => $q <=> $p); $r = 100; echo implode(",", $a), "\n";
+$a = ["a3", "a1", "a2"]; $r = &$a[0]; natsort($a); $r = "zz"; echo implode(",", $a), "\n";
+$x = 1; $y = 2; $z = 3;
+$a = [&$x, &$y]; $p = array_pad($a, 4, 0); $x = 66; echo $p[0], "\n";
+$a = [&$x, &$y, 5]; $s = array_splice($a, 1, 1); $x = 11; $y = 22; echo $s[0], " ", $a[0], "\n";
+$a = [&$x, &$y, &$z]; $u = array_unique($a); $x = 9; echo $u[0], "\n";
+$x1 = 1; $a1 = [&$x1]; $r1 = &$a1[0]; $x1 = 3; echo $r1, $a1[0], "\n";
+$x2 = 1; $a2 = [&$x2]; $o2 = []; $o2[] = &$a2[0]; $x2 = 4; echo $o2[0], "\n";
+$m = [3, 1, 2]; $mr = &$m[0]; sort($m); $mr = 100; echo implode(",", $m), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1,2,100\n1,2,100\n1,2,100\n2,1,100\na1,a2,zz\n66\n22 11\n9\n33\n4\n1,2,100\n"
+    );
 }

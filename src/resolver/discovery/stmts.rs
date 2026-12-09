@@ -8,7 +8,7 @@
 //! Key details:
 //! - Discovery follows PHP statement order so constants and namespace context affect later include paths.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::errors::CompileError;
@@ -102,13 +102,13 @@ fn discover_stmt(
         }
         StmtKind::NamespaceDecl { name } => {
             state.namespace = Some(namespace_string(name));
-            state.const_imports = HashMap::new();
+            state.const_imports = HashMap::default();
         }
         StmtKind::NamespaceBlock { name, body } => {
             let saved_namespace = state.namespace.clone();
             let saved_imports = state.const_imports.clone();
             state.namespace = Some(namespace_string(name));
-            state.const_imports = HashMap::new();
+            state.const_imports = HashMap::default();
             discover_stmts(body, base_dir, loaded_paths, include_chain, state, output)?;
             state.namespace = saved_namespace;
             state.const_imports = saved_imports;
@@ -343,11 +343,31 @@ fn discover_stmt(
             discover_expr(index, base_dir, loaded_paths, include_chain, state, output)?;
             discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
         }
+        StmtKind::StaticPropertyElementRefAssign { index, source, .. } => {
+            discover_expr(index, base_dir, loaded_paths, include_chain, state, output)?;
+            discover_expr(source, base_dir, loaded_paths, include_chain, state, output)?;
+        }
+        StmtKind::DynamicStaticPropertyWrite {
+            property,
+            index,
+            value,
+            ..
+        } => {
+            discover_expr(property, base_dir, loaded_paths, include_chain, state, output)?;
+            if let Some(index) = index {
+                discover_expr(index, base_dir, loaded_paths, include_chain, state, output)?;
+            }
+            discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
+        }
         StmtKind::NestedArrayAssign { target, value } => {
             discover_expr(target, base_dir, loaded_paths, include_chain, state, output)?;
             discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
         }
+        StmtKind::RefAssign { source, .. } => {
+            discover_expr(source, base_dir, loaded_paths, include_chain, state, output)?;
+        }
         StmtKind::PropertyAssign { object, value, .. }
+        | StmtKind::PropertyRefAssign { object, source: value, .. }
         | StmtKind::PropertyArrayPush { object, value, .. } => {
             discover_expr(object, base_dir, loaded_paths, include_chain, state, output)?;
             discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
@@ -356,7 +376,6 @@ fn discover_stmt(
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::FunctionVariantGroup { .. }
         | StmtKind::FunctionVariantMark { .. }
-        | StmtKind::RefAssign { .. }
         | StmtKind::IfDef { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
@@ -366,6 +385,7 @@ fn discover_stmt(
         | StmtKind::PackedClassDecl { .. }
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
+        | StmtKind::ClassLikeActivate { .. }
         | StmtKind::ExternGlobalDecl { .. } => {}
     }
 

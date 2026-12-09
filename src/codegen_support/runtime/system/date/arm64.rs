@@ -71,8 +71,9 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #56]");                                   // save UTC flag across libc calls
 
     // -- if timestamp is -1, get current time --
-    emitter.instruction("cmn x0, #1");                                          // compare x0 with -1 (cmn adds 1, checks if zero)
-    emitter.instruction("b.ne __rt_date_have_time");                            // skip if timestamp provided (not -1)
+    emitter.instruction("mov x9, #0x8000000000000000");                         // the "no timestamp" sentinel is i64::MIN, so an explicit -1 is a real timestamp
+    emitter.instruction("cmp x0, x9");                                          // compare the timestamp with the sentinel
+    emitter.instruction("b.ne __rt_date_have_time");                            // skip if a timestamp was provided
     emitter.instruction("mov x0, #0");                                          // NULL argument
     emitter.bl_c("time");                                            // time(NULL) → x0=current timestamp
     emitter.instruction("str x0, [sp, #0]");                                    // save current timestamp
@@ -430,6 +431,15 @@ pub(super) fn emit_date_arm64(emitter: &mut Emitter) {
     // -- format: U (Unix timestamp) --
     emitter.label("__rt_date_fmt_U");
     emitter.instruction("ldr x0, [sp, #0]");                                    // load original timestamp
+    emitter.instruction("cmp x0, #0");                                          // is the timestamp before the epoch?
+    emitter.instruction("b.ge __rt_date_U_mag");                                // non-negative timestamps print without a sign
+    emitter.instruction("ldr x9, [sp, #32]");                                   // load output position
+    emitter.instruction("mov w12, #45");                                        // '-' (45)
+    emitter.instruction("strb w12, [x9]");                                      // write the leading minus sign php prints for pre-epoch timestamps
+    emitter.instruction("add x9, x9, #1");                                      // advance output position
+    emitter.instruction("str x9, [sp, #32]");                                   // save output position
+    emitter.instruction("neg x0, x0");                                          // format the magnitude of the negative timestamp
+    emitter.label("__rt_date_U_mag");
     emitter.instruction("bl __rt_date_write_uint");                             // write as decimal digits to the live output position
     emitter.instruction("b __rt_date_next");                                    // continue
 

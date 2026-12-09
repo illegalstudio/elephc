@@ -11,7 +11,7 @@
 use crate::ir::block::{BasicBlock, BlockId, Terminator};
 use crate::ir::effects::Effects;
 use crate::ir::function::{Function, LocalKind, LocalSlotId};
-use crate::ir::instr::{Immediate, InstId, Instruction, Op};
+use crate::ir::instr::{Immediate, InstId, Instruction, Op, PassOrigin};
 use crate::ir::types::IrType;
 use crate::ir::value::{Ownership, Value, ValueDef, ValueId};
 use crate::span::Span;
@@ -21,6 +21,12 @@ use crate::types::PhpType;
 pub struct Builder<'f> {
     func: &'f mut Function,
     current: Option<BlockId>,
+    /// Run-time "is defined" flag slot of each PHP local whose definedness lowering tracks.
+    ///
+    /// Set by `crate::ir_lower::local_definedness` for the few locals a read may find
+    /// unassigned; every other function keeps the map empty and pays nothing. Lives on the
+    /// builder rather than the function so a snapshot restore keeps it.
+    definedness_flags: crate::fast_hash::FastMap<String, LocalSlotId>,
 }
 
 impl<'f> Builder<'f> {
@@ -29,7 +35,94 @@ impl<'f> Builder<'f> {
         Self {
             func,
             current: None,
+            definedness_flags: crate::fast_hash::FastMap::default(),
         }
+    }
+
+    /// Installs the run-time definedness flags: every later instruction that writes a slot of
+    /// one of these PHP locals is followed by a store of 1 into its flag.
+    pub fn set_definedness_flags(&mut self, flags: crate::fast_hash::FastMap<String, LocalSlotId>) {
+        self.definedness_flags = flags;
+    }
+
+    /// Returns the definedness flag an instruction that writes a tracked local must set.
+    ///
+    /// Every op that names the local's slot DEFINES the PHP variable, except the ones that only
+    /// read it, release it or pin it for a call: a store, a reference promotion or alias, a
+    /// by-reference argument. A consuming string append is followed by the store that defines. Over-approximating here can only hide an
+    /// `Undefined variable` warning, never invent one. `UnsetLocal` is handled by its caller.
+    ///
+    /// A store of the slot's own value, converted (`array_to_mixed`, a box, a retain), changes
+    /// the representation of whatever the slot holds and defines nothing: a loop's storage
+    /// contract rewrites the entry seed of a local `$a[] = …` creates before php's variable
+    /// exists.
+    fn definedness_flag_written_by(
+        &self,
+        op: Op,
+        operands: &[ValueId],
+        immediate: Option<&Immediate>,
+    ) -> Option<LocalSlotId> {
+        if matches!(
+            op,
+            Op::LoadLocal
+                | Op::LoadRefCell
+                | Op::ReleaseLocalSlot
+                | Op::ReleaseLocalRefCell
+                | Op::RetainLocalRefCell
+                | Op::AcquireRefCell
+                | Op::PushCallOperandOwner
+                | Op::PopCallOperandOwner
+                | Op::IterEnd
+                | Op::StrAppend
+                | Op::UnsetLocal
+                | Op::ZeroLocalSlot
+        ) {
+            return None;
+        }
+        let slot = match immediate? {
+            Immediate::LocalSlot(slot) => *slot,
+            Immediate::LocalSlotPair { first, .. } => *first,
+            _ => return None,
+        };
+        let name = self.local_php_name(slot)?;
+        let flag = self.definedness_flags.get(name).copied()?;
+        if op == Op::StoreLocal && self.value_reloads_local(operands.first().copied(), name) {
+            return None;
+        }
+        Some(flag)
+    }
+
+    /// Returns the PHP variable a slot stores, seeing through a parameter's copy-on-write shadow.
+    fn local_php_name(&self, slot: LocalSlotId) -> Option<&str> {
+        let name = self.func.locals.get(slot.as_raw() as usize)?.name.as_deref()?;
+        Some(name.strip_suffix("#cow").unwrap_or(name))
+    }
+
+    /// Whether `value` is a load of the PHP variable `name`, possibly through single-operand
+    /// conversions.
+    fn value_reloads_local(&self, value: Option<ValueId>, name: &str) -> bool {
+        let Some(mut value) = value else {
+            return false;
+        };
+        for _ in 0..8 {
+            let Some(inst) = self.value_defining_instruction(value) else {
+                return false;
+            };
+            match (inst.op, &inst.immediate) {
+                (Op::LoadLocal | Op::LoadRefCell, Some(Immediate::LocalSlot(slot))) => {
+                    return self.local_php_name(*slot) == Some(name);
+                }
+                _ if inst.operands.len() == 1 => value = inst.operands[0],
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Stores a constant into a definedness flag slot at the insertion point.
+    pub fn emit_definedness_flag_store(&mut self, flag: LocalSlotId, defined: bool) {
+        let value = self.emit_const_i64(i64::from(defined));
+        self.emit_store_local(flag, value);
     }
 
     /// Borrows the function being built.
@@ -145,6 +238,28 @@ impl<'f> Builder<'f> {
         self.current = Some(block);
     }
 
+    /// Returns how many instructions the function holds, the start of the next emitted window.
+    pub fn instruction_count(&self) -> usize {
+        self.func.instructions.len()
+    }
+
+    /// Re-attributes the string conversions emitted since `start` to source line `line`.
+    ///
+    /// php converts a scalar argument inside the callee's receive opcode, so the warning a
+    /// conversion raises (`NAN` to a `string` parameter) names the callee's declaration line.
+    pub fn attribute_string_conversions_to_line(&mut self, start: usize, line: u32) {
+        for inst in self.func.instructions.iter_mut().skip(start) {
+            let converts = matches!(inst.op, Op::FToStr)
+                || (inst.op == Op::Cast && matches!(inst.immediate, Some(Immediate::CastTarget(IrType::Str))));
+            if !converts {
+                continue;
+            }
+            if let Some(span) = inst.span.as_mut() {
+                span.line = line;
+            }
+        }
+    }
+
     /// Moves new ownership preparation and records before an already lowered operand window.
     /// Their operands precede the window or belong to the moved tail; refresh SSA positions.
     pub fn move_trailing_instructions(
@@ -186,6 +301,13 @@ impl<'f> Builder<'f> {
         local.php_type = storage_type;
     }
 
+    /// Replaces a slot's storage type outright, for a slot no store has yet given a real payload.
+    pub fn set_local_storage_type(&mut self, slot: LocalSlotId, php_type: PhpType) {
+        let local = &mut self.func.locals[slot.as_raw() as usize];
+        local.ir_type = local_storage_ir_type(&php_type);
+        local.php_type = php_type;
+    }
+
     /// Returns the storage type a slot WOULD have after widening with `php_type`, unchanged.
     ///
     /// The store lowering decides whether a slot needs a release from the widened type but
@@ -199,6 +321,31 @@ impl<'f> Builder<'f> {
     /// Returns the current frame storage PHP type for a local slot.
     pub fn local_php_type(&self, slot: LocalSlotId) -> PhpType {
         self.func.locals[slot.as_raw() as usize].php_type.clone()
+    }
+
+    /// Returns whether a local slot was created for one of the function's incoming parameters.
+    pub fn local_is_parameter(&self, slot: LocalSlotId) -> bool {
+        self.func.params.get(slot.as_raw() as usize).is_some()
+    }
+
+    /// Records that a by-value parameter slot is passed to a by-reference parameter.
+    pub fn note_by_ref_argument_param_slot(&mut self, slot: LocalSlotId) {
+        if self
+            .func
+            .params
+            .get(slot.as_raw() as usize)
+            .is_some_and(|param| !param.by_ref)
+        {
+            self.func.by_ref_argument_param_slots.insert(slot);
+        }
+    }
+
+    /// Returns whether a local slot holds one of the function's by-reference parameters.
+    pub fn local_is_by_ref_parameter(&self, slot: LocalSlotId) -> bool {
+        self.func
+            .params
+            .get(slot.as_raw() as usize)
+            .is_some_and(|param| param.by_ref)
     }
 
     /// Associates a PHP name with its hidden reference-cell lease, independently of flow facts.
@@ -231,7 +378,12 @@ impl<'f> Builder<'f> {
                 continue;
             };
             let storage_type = &self.func.locals[slot.as_raw() as usize].php_type;
-            if Ownership::php_type_needs_lifetime_tracking(storage_type) {
+            // A consuming store over a slot that looked raw when it was lowered releases the
+            // previous occupant only if the slot's final storage is a boxed cell: a raw slot's
+            // owner already moved into the consuming operation.
+            let boxed_only = inst.origin == Some(PassOrigin::MixedStorageRelease)
+                && !matches!(storage_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+            if !boxed_only && Ownership::php_type_needs_lifetime_tracking(storage_type) {
                 continue;
             }
             // The slot's final storage is a plain scalar: the deferred release
@@ -265,7 +417,7 @@ impl<'f> Builder<'f> {
             value.php_type = php_type.clone();
             let instruction = &mut self.func.instructions[inst_id.as_raw() as usize];
             instruction.result_type = ir_type;
-            instruction.result_php_type = php_type;
+            instruction.result_php_type = (php_type).into();
         }
     }
 
@@ -325,6 +477,184 @@ impl<'f> Builder<'f> {
             inst.immediate = None;
             inst.effects = Op::Nop.default_effects();
         }
+    }
+
+    /// Retypes a slot-occupant release whose load was lowered at a now-stale representation.
+    ///
+    /// `release_stored_local_value` names the value a store is about to overwrite by loading it
+    /// and releasing the load. It types that load with the slot's storage type AS KNOWN THEN, and
+    /// a store lowered LATER can still widen the slot to boxed Mixed — `$a = new C(); $a = new C();
+    /// $a = null;` is the shape, where only the trailing null store widens the slot.
+    ///
+    /// Codegen lays the frame out with the FINAL storage type, so the stale narrow load becomes an
+    /// unbox PLUS a retain (`local_load_requires_owned_mixed_unbox`), and the paired release then
+    /// only gives that retain back: the Mixed box that actually owns the occupant is overwritten
+    /// without ever being released, so the object's refcount never reaches zero and `__destruct`
+    /// never runs (php prints `destruct A1` at the second store; elephc printed nothing).
+    ///
+    /// A load whose ONLY use is that release exists solely to name the occupant — nothing else can
+    /// observe the narrow payload — so retyping it to the slot's final storage type is what the
+    /// release always meant. That is the same rule `lower_release_local_slot` states for the
+    /// deferred form: a slot release is typed by the slot, not by what lowering guessed.
+    ///
+    /// Loads with further uses are left alone: there the release balances a retain codegen really
+    /// does need, which is exactly what `prune_borrowed_local_load_release_ops` keeps it for.
+    pub fn retype_stale_local_load_release_ops(&mut self) {
+        let mut uses = vec![0usize; self.func.values.len()];
+        for inst in &self.func.instructions {
+            for operand in &inst.operands {
+                if let Some(count) = uses.get_mut(operand.as_raw() as usize) {
+                    *count += 1;
+                }
+            }
+        }
+        let count_use = |uses: &mut Vec<usize>, value: ValueId| {
+            if let Some(count) = uses.get_mut(value.as_raw() as usize) {
+                *count += 1;
+            }
+        };
+        for block in &self.func.blocks {
+            match &block.terminator {
+                Some(Terminator::Br { args, .. }) => {
+                    for value in args {
+                        count_use(&mut uses, *value);
+                    }
+                }
+                Some(Terminator::CondBr {
+                    cond,
+                    then_args,
+                    else_args,
+                    ..
+                }) => {
+                    count_use(&mut uses, *cond);
+                    for value in then_args.iter().chain(else_args) {
+                        count_use(&mut uses, *value);
+                    }
+                }
+                Some(Terminator::Switch {
+                    scrutinee,
+                    cases,
+                    default_args,
+                    ..
+                }) => {
+                    count_use(&mut uses, *scrutinee);
+                    for value in default_args {
+                        count_use(&mut uses, *value);
+                    }
+                    for case in cases {
+                        for value in &case.args {
+                            count_use(&mut uses, *value);
+                        }
+                    }
+                }
+                Some(Terminator::Return { value: Some(value) }) => count_use(&mut uses, *value),
+                Some(Terminator::Throw { value }) => count_use(&mut uses, *value),
+                Some(Terminator::GeneratorSuspend {
+                    key,
+                    value,
+                    resume_args,
+                    ..
+                }) => {
+                    for operand in key.iter().chain(value.iter()) {
+                        count_use(&mut uses, *operand);
+                    }
+                    for operand in resume_args {
+                        count_use(&mut uses, *operand);
+                    }
+                }
+                Some(Terminator::Return { value: None })
+                | Some(Terminator::Fatal { .. })
+                | Some(Terminator::Unreachable)
+                | None => {}
+            }
+        }
+        // Where each instruction sits, so a release can be checked against what follows it.
+        let mut position = vec![None; self.func.instructions.len()];
+        for (block_index, block) in self.func.blocks.iter().enumerate() {
+            for (offset, inst) in block.instructions.iter().enumerate() {
+                if let Some(slot) = position.get_mut(inst.as_raw() as usize) {
+                    *slot = Some((block_index, offset));
+                }
+            }
+        }
+        let mut retype = Vec::new();
+        for (release_index, inst) in self.func.instructions.iter().enumerate() {
+            if inst.op != Op::Release {
+                continue;
+            }
+            let Some(source) = inst.operands.first().copied() else {
+                continue;
+            };
+            if inst.operands.len() != 1 {
+                continue;
+            }
+            if uses.get(source.as_raw() as usize).copied() != Some(1) {
+                continue;
+            }
+            let Some(value) = self.func.values.get(source.as_raw() as usize) else {
+                continue;
+            };
+            let ValueDef::Instruction { inst: source_inst, .. } = value.def else {
+                continue;
+            };
+            let Some(load) = self.func.instructions.get(source_inst.as_raw() as usize) else {
+                continue;
+            };
+            if !matches!(load.op, Op::LoadLocal | Op::LoadStaticLocal) {
+                continue;
+            }
+            let Some(Immediate::LocalSlot(slot)) = load.immediate else {
+                continue;
+            };
+            let Some(local) = self.func.locals.get(slot.as_raw() as usize) else {
+                continue;
+            };
+            if !matches!(local.kind, LocalKind::PhpLocal | LocalKind::StaticLocal) {
+                continue;
+            }
+            if !local_load_requires_owned_mixed_unbox(&local.php_type, &value.php_type) {
+                continue;
+            }
+            // Only an OCCUPANT release is retyped: one that names the value a store to the same
+            // slot is about to overwrite. A load released for any other reason -- an expression
+            // statement discarding `$this->{$name} = $temp`'s result -- was lowered as an owned
+            // unbox, and retyping it to the borrowed storage read left its release unbalanced:
+            // the slot's own box was freed while the slot still held it.
+            if !self.slot_store_follows(&position, release_index, slot) {
+                continue;
+            }
+            retype.push((source, source_inst, local.php_type.clone()));
+        }
+        for (value, load_inst, storage_type) in retype {
+            let ir_type = local_storage_ir_type(&storage_type);
+            let value_index = value.as_raw() as usize;
+            self.func.values[value_index].php_type = storage_type.clone();
+            self.func.values[value_index].ir_type = ir_type;
+            let load = &mut self.func.instructions[load_inst.as_raw() as usize];
+            load.result_php_type = (storage_type).into();
+            load.result_type = ir_type;
+        }
+    }
+
+    /// Returns whether a store to `slot` follows instruction `inst_index` in its own block.
+    fn slot_store_follows(
+        &self,
+        position: &[Option<(usize, usize)>],
+        inst_index: usize,
+        slot: LocalSlotId,
+    ) -> bool {
+        let Some(Some((block_index, offset))) = position.get(inst_index).copied() else {
+            return false;
+        };
+        self.func.blocks[block_index].instructions[offset + 1..]
+            .iter()
+            .filter_map(|inst| self.func.instructions.get(inst.as_raw() as usize))
+            .any(|inst| {
+                matches!(
+                    inst.op,
+                    Op::StoreLocal | Op::StoreStaticLocal | Op::StoreRefCell
+                ) && inst.immediate == Some(Immediate::LocalSlot(slot))
+            })
     }
 
     /// Neutralizes exception guards for provisional local owners that stayed borrowed.
@@ -449,7 +779,7 @@ impl<'f> Builder<'f> {
         let php_type = PhpType::Object(class);
         entry.php_type = php_type.clone();
         if let ValueDef::Instruction { inst, .. } = entry.def {
-            self.func.instructions[inst.as_raw() as usize].result_php_type = php_type;
+            self.func.instructions[inst.as_raw() as usize].result_php_type = (php_type).into();
         }
     }
 
@@ -507,6 +837,7 @@ impl<'f> Builder<'f> {
 
     /// Writes the terminator for the current block.
     pub fn terminate(&mut self, term: Terminator) {
+        self.leave_terminated_block();
         let block = self.current_block();
         let block = self.func.block_mut(block).expect("current block exists");
         assert!(
@@ -538,6 +869,13 @@ impl<'f> Builder<'f> {
         )
     }
 
+    /// Records pass provenance on the instruction emitted last.
+    pub fn tag_last_instruction(&mut self, origin: crate::ir::PassOrigin) {
+        if let Some(inst) = self.func.instructions.last_mut() {
+            inst.origin = Some(origin);
+        }
+    }
+
     /// Emits an instruction using explicitly supplied effects and optional source span.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_with_effects(
@@ -551,11 +889,27 @@ impl<'f> Builder<'f> {
         effects: Effects,
         span: Option<Span>,
     ) -> Option<ValueId> {
+        // Set AFTER the write, so the writes whose neighbours the validator pins (a consuming
+        // string append's load, append and store) stay adjacent.
+        let defines = if self.definedness_flags.is_empty() {
+            None
+        } else {
+            self.definedness_flag_written_by(op, &operands, immediate.as_ref())
+        };
+        self.leave_terminated_block();
         let block_id = self.current_block();
         self.assert_can_append(block_id);
         for operand in &operands {
             self.assert_value_exists(*operand);
         }
+        // An unbox's effects follow its result: a refcounted payload is retained and published
+        // (`Op::mixed_unbox_effects`), which the validator requires exactly. Deriving them here
+        // keeps every producer in step instead of each one restating the rule.
+        let effects = if op == Op::MixedUnbox {
+            Op::mixed_unbox_effects(&result_php_type)
+        } else {
+            effects
+        };
 
         let inst_id = InstId::from_raw(self.func.instructions.len() as u32);
         let block_index = block_id.as_raw() as usize;
@@ -589,6 +943,9 @@ impl<'f> Builder<'f> {
             span,
         ));
         self.func.blocks[block_index].instructions.push(inst_id);
+        if let Some(flag) = defines {
+            self.emit_definedness_flag_store(flag, true);
+        }
         result
     }
 
@@ -724,6 +1081,23 @@ impl<'f> Builder<'f> {
         );
     }
 
+    /// Moves insertion to a fresh unreachable block when the current one already ended.
+    ///
+    /// An operand that always diverges (a call on a receiver known to be null, a `throw`) ends
+    /// its block, yet the expression around it is still lowered: the cast, the unary operator,
+    /// the argument list or the interpolation that consumed it emits its own instructions. They
+    /// can never run, so they land in a block no edge reaches, which the unreachable-block
+    /// cleanup drops, instead of every enclosing lowering having to test for the divergence.
+    fn leave_terminated_block(&mut self) {
+        let Some(current) = self.current else {
+            return;
+        };
+        if self.func.blocks[current.as_raw() as usize].terminator.is_some() {
+            let dead = self.create_named_block(super::dead_blocks::DEAD_BLOCK, Vec::new());
+            self.current = Some(dead);
+        }
+    }
+
     /// Panics if an instruction is appended after the current block terminator.
     fn assert_can_append(&self, block: BlockId) {
         let block = &self.func.blocks[block.as_raw() as usize];
@@ -790,22 +1164,42 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
     if current == incoming {
         return current;
     }
+    // `bool` and `int` share the I64 representation but are different PHP values, so a slot that
+    // has held both must keep the tag: widening one into the other made
+    // `$p = false; if (…) { $p = 3; }` read back `int(0)` below the branch, `$p === false` answer
+    // false, and `$x = require_once F;` turn php's `true` for a repeat inclusion into `int(1)`.
+    // `TaggedScalar` is `int|null` only (its tag has no bool), so a bool meeting it is boxed too.
     match (&current, &incoming) {
-        (current, PhpType::Void | PhpType::Never) if local_storage_can_hold_null(current) => {
-            current.clone()
-        }
+        (current, PhpType::Void | PhpType::Never) => current.clone(),
+        (PhpType::TaggedScalar, PhpType::Int | PhpType::TaggedScalar)
+        | (
+            PhpType::Int | PhpType::Void | PhpType::Never,
+            PhpType::TaggedScalar,
+        ) => PhpType::TaggedScalar,
         (PhpType::Array(_), PhpType::Array(_)) => incoming,
         (PhpType::AssocArray { .. }, PhpType::AssocArray { .. }) => incoming,
+        (PhpType::Void | PhpType::Never, PhpType::Int | PhpType::Bool) => incoming,
+        // Two objects of different classes are one pointer word: the slot keeps raw object
+        // storage under the generic `object` class (every load names its own class as a view of
+        // the same pointer, see `local_load_types_share_storage`). Boxing the slot here instead
+        // disagreed with the checker's storage scan, which only boxes locals of different
+        // REPRESENTATIONS: `$t = $wrap; while ($t instanceof Wrap) { $t = $t->inner(); }`
+        // stored raw object pointers on both sides of a store that widened the slot to boxed
+        // `Mixed` afterwards, and the read after the loop took the pointer for a box.
+        //
+        // Only when one side is already the generic `object`: two NAMED classes (`$r = $f ? new
+        // ReflectionMethod(..) : new ReflectionFunction(..)`, then `$r->getParameters()`) are a
+        // union whose method calls dispatch on the runtime class, and collapsing them to the
+        // generic class left `__ElephcReflectionParameter::make` calling through a null entry.
+        (PhpType::Object(left), PhpType::Object(right)) if left.is_empty() || right.is_empty() => {
+            PhpType::Object(String::new())
+        }
         // Both PHP array layouts share one container word, and a null/void binding stores the
         // zero word. Keeping the incoming container type instead of boxing Mixed lets a loop's
         // next iteration read the container it published as a plain pointer.
         (PhpType::Void | PhpType::Never, PhpType::Array(_) | PhpType::AssocArray { .. }) => {
             incoming
         }
-        (
-            PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never,
-            PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never,
-        ) => incoming,
         _ => PhpType::Mixed,
     }
 }
@@ -834,7 +1228,13 @@ pub(crate) fn local_load_types_share_storage(source_ty: &PhpType, result_ty: &Ph
             | (PhpType::AssocArray { .. }, PhpType::AssocArray { .. })
             | (PhpType::Array(_), PhpType::AssocArray { .. })
             | (PhpType::AssocArray { .. }, PhpType::Array(_))
+            // Every object is one pointer, whatever its class: an `instanceof` narrowing is a move.
             | (PhpType::Object(_), PhpType::Object(_))
+            // An `iterable` slot holds the UNBOXED payload (coercing a gradual value to
+            // `iterable` emits `Op::MixedUnbox`), so once `instanceof` has proven the value is
+            // the Traversable half, the pointer already IS the object pointer.
+            | (PhpType::Iterable, PhpType::Object(_))
+            | (PhpType::Object(_), PhpType::Iterable)
             | (PhpType::Pointer(_), PhpType::Pointer(_) | PhpType::Packed(_))
             | (PhpType::Packed(_), PhpType::Pointer(_))
     )
@@ -966,22 +1366,6 @@ fn terminator_uses_value(terminator: &Terminator, value: ValueId) -> bool {
         }
         Terminator::Fatal { .. } | Terminator::Unreachable => false,
     }
-}
-
-/// Returns true when a local storage shape can represent PHP null as a zero pointer.
-fn local_storage_can_hold_null(php_type: &PhpType) -> bool {
-    matches!(
-        php_type,
-        PhpType::Array(_)
-            | PhpType::AssocArray { .. }
-            | PhpType::Object(_)
-            | PhpType::Packed(_)
-            | PhpType::Mixed
-            | PhpType::Union(_)
-            | PhpType::Iterable
-            | PhpType::Buffer(_)
-            | PhpType::Callable
-    )
 }
 
 /// Returns the IR storage class used for a local slot's PHP representation.

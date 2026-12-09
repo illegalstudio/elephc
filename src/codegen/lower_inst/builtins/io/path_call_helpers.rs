@@ -37,20 +37,6 @@ pub(super) fn lower_unary_path_int(
     store_if_result(ctx, inst)
 }
 
-/// Loads a path string, calls an array-returning runtime helper, and stores the array.
-pub(super) fn lower_unary_path_array(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-    runtime_label: &str,
-) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 1)?;
-    let path = expect_operand(inst, 0)?;
-    load_string_to_result(ctx, path, name)?;
-    abi::emit_call_label(ctx.emitter, runtime_label);
-    store_if_result(ctx, inst)
-}
-
 /// Loads a stream resource, calls a boolean fd runtime helper, and stores its result.
 pub(super) fn lower_unary_stream_bool_runtime(
     ctx: &mut FunctionContext<'_>,
@@ -65,48 +51,6 @@ pub(super) fn lower_unary_stream_bool_runtime(
     store_if_result(ctx, inst)
 }
 
-/// Stores `__rt_flock`'s would-block output into a local slot while preserving the return value.
-pub(super) fn store_flock_would_block(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) -> Result<()> {
-    let offset = ctx.local_offset(slot)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_push_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("mov x0, x1");                              // move would_block into the canonical integer register for local storage
-            abi::store_at_offset(ctx.emitter, "x0", offset);
-            abi::emit_pop_reg(ctx.emitter, "x0");
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("mov rax, rdx");                            // move would_block into the canonical integer register for local storage
-            abi::store_at_offset(ctx.emitter, "rax", offset);
-            abi::emit_pop_reg(ctx.emitter, "rax");
-        }
-    }
-    Ok(())
-}
-
-/// Returns the local slot loaded by a stream builtin operand when it came from `load_local`.
-pub(super) fn source_load_local_slot(
-    ctx: &FunctionContext<'_>,
-    value: ValueId,
-) -> Result<Option<LocalSlotId>> {
-    let Some(value_ref) = ctx.function.value(value) else {
-        return Err(CodegenIrError::missing_entry("value", value.as_raw()));
-    };
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Ok(None);
-    };
-    let Some(inst_ref) = ctx.function.instruction(inst) else {
-        return Err(CodegenIrError::missing_entry("instruction", inst.as_raw()));
-    };
-    if inst_ref.op == Op::LoadLocal {
-        if let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate {
-            return Ok(Some(slot));
-        }
-    }
-    Ok(None)
-}
-
 /// Loads two path strings into the runtime ABI, calls a helper, and stores its result.
 pub(super) fn lower_binary_path_call(
     ctx: &mut FunctionContext<'_>,
@@ -114,7 +58,8 @@ pub(super) fn lower_binary_path_call(
     name: &str,
     runtime_label: &str,
 ) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 2)?;
+    // A trailing stream `$context` (`copy($from, $to, $context)`) has no effect on local paths.
+    super::super::ensure_arg_count_between(inst, name, 2, 3)?;
     let first = expect_operand(inst, 0)?;
     let second = expect_operand(inst, 1)?;
     match ctx.emitter.target.arch {

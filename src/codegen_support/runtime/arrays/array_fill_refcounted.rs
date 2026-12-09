@@ -38,17 +38,21 @@ pub fn emit_array_fill_refcounted(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #16]");                                   // save destination array pointer
 
     // -- append retained copies of the payload --
-    emitter.instruction("mov x6, #0");                                          // initialize loop index
-    emitter.label("__rt_array_fill_ref_loop");
+    //    The first copy goes through the push helper, which stamps the array's value_type from the
+    //    payload's heap kind; the rest is one shared run that retains per slot.
     emitter.instruction("ldr x4, [sp, #0]");                                    // reload count
-    emitter.instruction("cmp x6, x4");                                          // compare loop index with count
-    emitter.instruction("b.ge __rt_array_fill_ref_done");                       // finish after pushing count elements
+    emitter.instruction("cmp x4, #0");                                          // nothing to append for an empty fill
+    emitter.instruction("b.le __rt_array_fill_ref_done");                       // return the empty array
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload borrowed payload pointer
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload destination array pointer
-    emitter.instruction("bl __rt_array_push_refcounted");                       // append retained payload into destination array
-    emitter.instruction("str x0, [sp, #16]");                                   // persist destination pointer after possible growth
-    emitter.instruction("add x6, x6, #1");                                      // increment loop index
-    emitter.instruction("b __rt_array_fill_ref_loop");                          // continue filling
+    emitter.instruction("bl __rt_array_push_refcounted");                       // append the first retained copy and stamp the value_type
+    emitter.instruction("str x0, [sp, #16]");                                   // persist destination pointer
+    emitter.instruction("ldr x1, [sp, #0]");                                    // count
+    emitter.instruction("sub x1, x1, #1");                                      // the copies left after the first
+    emitter.instruction("ldr x2, [sp, #8]");                                    // borrowed payload pointer
+    emitter.instruction("mov x3, #1");                                          // retain one reference per slot
+    emitter.instruction("bl __rt_array_fill_run");                              // append the remaining retained copies
+    emitter.instruction("str x0, [sp, #16]");                                   // persist destination pointer
 
     emitter.label("__rt_array_fill_ref_done");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload destination array pointer
@@ -75,17 +79,18 @@ fn emit_array_fill_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because the destination indexed array stores retained child pointers
     emitter.instruction("call __rt_array_new");                                 // allocate the destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the destination indexed-array pointer across repeated refcounted append helper calls
-    emitter.label("__rt_array_fill_ref_loop_x86");
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the fill loop index before appending the next retained child pointer
-    emitter.instruction("cmp rcx, QWORD PTR [rbp - 8]");                        // compare the current fill loop index against the requested element count
-    emitter.instruction("jge __rt_array_fill_ref_done_x86");                    // stop once the destination indexed array contains the requested number of retained child pointers
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the current destination indexed-array pointer before invoking the refcounted append helper
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the borrowed payload pointer before invoking the refcounted append helper
-    emitter.instruction("call __rt_array_push_refcounted");                     // append one retained copy of the borrowed payload into the destination indexed array
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist the possibly-grown destination indexed-array pointer after the refcounted append helper returns
-    emitter.instruction("add rcx, 1");                                          // advance the fill loop index after appending one retained child pointer
-    emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // persist the updated fill loop index across the next append helper call
-    emitter.instruction("jmp __rt_array_fill_ref_loop_x86");                    // continue appending retained payload copies until the destination reaches the requested length
+    emitter.instruction("cmp QWORD PTR [rbp - 8], 0");                          // nothing to append for an empty fill
+    emitter.instruction("jle __rt_array_fill_ref_done_x86");                    // return the empty destination array
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // the destination indexed array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // the borrowed payload pointer
+    emitter.instruction("call __rt_array_push_refcounted");                     // append the first retained copy, which stamps the value_type from the payload's heap kind
+    emitter.instruction("mov rdi, rax");                                        // the destination array after the first append
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // the requested element count
+    emitter.instruction("sub rsi, 1");                                          // the copies left after the first
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // the borrowed payload pointer
+    emitter.instruction("mov ecx, 1");                                          // retain one reference per slot
+    emitter.instruction("call __rt_array_fill_run");                            // append the remaining retained copies
+    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // persist the destination array pointer
     emitter.label("__rt_array_fill_ref_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the filled destination indexed-array pointer in the standard x86_64 integer result register
     emitter.instruction("add rsp, 32");                                         // release the array-fill spill slots before returning

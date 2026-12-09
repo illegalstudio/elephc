@@ -313,6 +313,29 @@ fn eval_trigger_error(
     values.bool_value(true)
 }
 
+/// Reports the 8.4 deprecation of every `T $p = null` parameter a fragment declares.
+///
+/// php raises them while it compiles the fragment, before any of its code runs, at the line of
+/// the parameter inside the eval'd code, through the same handler and `error_reporting` mask as
+/// every other diagnostic. The notes sit in the parsed program, so a cached parse reports them on
+/// each evaluation. Called with the eval's code site already entered, so its file is the
+/// `FILE(LINE) : eval()'d code` label php prints.
+pub(crate) fn eval_report_implicit_nullable_deprecations(
+    program: &crate::eval_ir::EvalProgram,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if program.implicit_nullable_notes().is_empty() {
+        return Ok(());
+    }
+    let (file, _, _, _) = context.call_site();
+    for note in program.implicit_nullable_notes() {
+        let line = usize::try_from(note.line()).ok();
+        eval_dispatch_php_error_at(&note.message(&file), E_DEPRECATED, Some(&file), line, context, values)?;
+    }
+    Ok(())
+}
+
 /// Dispatches one PHP diagnostic through the active handler and reporting mask.
 pub(in crate::interpreter) fn eval_dispatch_php_error(
     message: &str,
@@ -357,6 +380,14 @@ pub(in crate::interpreter) fn eval_dispatch_php_error_at(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let handled = dispatch_user_error_handler(message, level, file, line, context, values)?;
+    if !handled {
+        // php's internal handler records before it consults the reporting mask, so a
+        // diagnostic `@` or `error_reporting(0)` silences is still the last error.
+        let (call_file, _, call_line, _) = context.call_site();
+        let record_file = file.map_or(call_file, str::to_string);
+        let record_line = line.map_or(call_line, |line| line as i64);
+        values.record_last_error(level, message, &record_file, record_line)?;
+    }
     let reporting_mask = match values.runtime_error_reporting(None) {
         Ok(mask) => mask,
         Err(EvalStatus::UnsupportedConstruct) => context.error_reporting_mask(),
@@ -544,6 +575,8 @@ fn core_constant_array(
         }
         return Ok(result.finish());
     }
+    // A name the catalog restricts to other platforms (`PHP_WINDOWS_VERSION_*` off Windows) is
+    // not defined here, so it is not listed either; asking for its value would be refused.
     let supported = constants()
         .iter()
         .filter(|c| !exclude_pgsql || !pgsql_constant(c.name))
@@ -551,7 +584,7 @@ fn core_constant_array(
             matches!(
                 eval_constant_support(constant),
                 BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Interpreter)
-            )
+            ) && eval_constant_defined_on_host(constant)
         })
         .collect::<Vec<_>>();
     let mut result = EvalArrayBuilder::assoc(values, supported.len())?;
@@ -593,7 +626,7 @@ fn eval_get_defined_vars(
     if !args.is_empty() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let entries = scope.map(ElephcEvalScope::visible_entries).unwrap_or_default();
+    let entries = scope.map(defined_variable_entries).unwrap_or_default();
     assoc_from_entries(&entries, values)
 }
 
@@ -606,8 +639,23 @@ pub(in crate::interpreter) fn eval_get_defined_vars_from_scope(
     if !args.is_empty() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let entries = scope.visible_entries();
+    let entries = defined_variable_entries(scope);
     assoc_from_entries(&entries, values)
+}
+
+/// Returns a scope's variables the way php's `get_defined_vars()` lists them.
+///
+/// `$this` is not a variable in php's view and is never listed, though the interpreter keeps it
+/// in the scope of a method body: a Blade-style `get_defined_vars()` inside an eval'd method
+/// reported a `this` entry php never shows.
+fn defined_variable_entries(scope: &ElephcEvalScope) -> Vec<(String, RuntimeCellHandle)> {
+    scope
+        .visible_entries()
+        .into_iter()
+        // The parser's hidden bindings (`\0elephc_foreach_binding:N`, `\0elephc_reference_source:N`)
+        // are scope variables only by implementation; php never lists them.
+        .filter(|(name, _)| name != "this" && !name.starts_with('\0'))
+        .collect()
 }
 
 /// Returns the Core extension's supported function list or false for unknown extensions.

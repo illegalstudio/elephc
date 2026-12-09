@@ -21,9 +21,12 @@
 //!   `session_set_save_handler()`.
 //! - Process-environment copying is omitted when source access and introspection cannot observe it.
 
+use std::path::Path;
+
 use crate::parser::ast::{BinOp, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::synthetic_class::{
-    e_binop, e_call, e_const, e_int, e_static_prop, s_assign, s_expr, s_if, s_try,
+    e_binop, e_bool, e_call, e_closure_call, e_const, e_int, e_not, e_null,
+    e_static_prop, e_var, s_assign, s_expr, s_if, s_try,
 };
 
 use crate::prelude_prune::usage;
@@ -47,9 +50,8 @@ pub use crate::php_version::PhpVersion;
 ///   module) that does not exist here, and library code branches on those names to reach for
 ///   `fastcgi_finish_request()` / `apache_*` functions elephc does not provide.
 ///
-/// Why this matters more than cosmetics: framework code gates on `PHP_SAPI === 'cli'` (Symfony's
-/// `Debug`/`ErrorHandler` and Laravel's `runningInConsole()` both do) to decide whether it is in
-/// a console or a request. Reporting `cli` under `--web` would put every such library on the
+/// Why this matters more than cosmetics: application code can gate on `PHP_SAPI === 'cli'` to
+/// decide whether it is in a console or a request. Reporting `cli` under `--web` would put every library on the
 /// console path inside an HTTP request. `cli-server` is on the "web" side of every such test
 /// while still being a name libraries already know.
 ///
@@ -70,13 +72,46 @@ pub(crate) mod build;
 mod environment;
 
 /// Detects environment observers in the discarded autoload probe before web injection.
+#[allow(dead_code)]
 pub(crate) fn program_observes_environment(program: &[Stmt]) -> bool {
     environment::is_observable(program, &usage::collect_environment(program))
 }
 
-/// Detects `$_REQUEST` observers in the discarded autoload probe before web injection.
-pub(crate) fn program_observes_request(program: &[Stmt]) -> bool {
-    request_is_observable(program, &usage::collect_environment(program))
+/// The autoload probe group for a closure that observes the process environment.
+pub(crate) const ENVIRONMENT_GROUP: &str = "web_environment";
+/// The autoload probe group for a closure that observes `$_REQUEST`.
+pub(crate) const REQUEST_GROUP: &str = "web_request";
+/// The autoload probe group for a closure that can register an exception handler.
+pub(crate) const EXCEPTION_HANDLER_GROUP: &str = "web_exception_handler";
+
+/// The web groups an autoload closure needs, from ONE usage scan shared by both detectors.
+pub(crate) fn autoloaded_web_groups(program: &[Stmt]) -> impl Iterator<Item = &'static str> {
+    let usage = usage::collect_environment(program);
+    [
+        (environment::is_observable(program, &usage), ENVIRONMENT_GROUP),
+        (request_is_observable(program, &usage), REQUEST_GROUP),
+        (may_register_exception_handler(program, &usage), EXCEPTION_HANDLER_GROUP),
+    ]
+    .into_iter()
+    .filter_map(|(found, group)| found.then_some(group))
+}
+
+/// Whether `program` can register a handler with `set_exception_handler()`: it names the function
+/// (a call or a callable string), or it calls something this walk cannot name (`$f()`, an unknown
+/// callable, `eval`, a computed include).
+///
+/// A program that cannot gets the catch-all without the handler call, which is not just shorter:
+/// calling the handler is `$handler($exc)` on a mixed value, and that resolves callable strings,
+/// which keeps every function of the program reachable by name.
+fn may_register_exception_handler(program: &[Stmt], usage: &usage::Usage) -> bool {
+    const NAME: &str = "set_exception_handler";
+    usage.references(NAME)
+        || usage.literals.contains(NAME)
+        || usage.dynamic_function_call
+        || usage.opaque_eval
+        || usage.includes_runtime_php
+        || usage.references("eval")
+        || (usage.callable_names.has_unknown_target() && usage::has_reachable_unknown_callable(program, usage))
 }
 
 /// Which request superglobals the handler body can actually observe.
@@ -123,10 +158,13 @@ fn superglobal_needs(program: &[Stmt], usage: &usage::Usage) -> SuperglobalNeeds
 /// The scan uses the same conservative channels as the environment probe:
 /// direct names, storage slots, compact/eval, and calls whose target is unknown.
 fn request_is_observable(program: &[Stmt], usage: &usage::Usage) -> bool {
+    // The parser rewrites `$GLOBALS['_REQUEST']` to its global alias and a whole-array `$GLOBALS`
+    // read to the globals snapshot call, so both spellings count as observing it.
+    let observed = |name: &str| usage.variables.contains(name) || usage.storage_variables.contains(name);
     ["_REQUEST", "GLOBALS"]
         .iter()
-        .any(|name| usage.variables.contains(*name) || usage.storage_variables.contains(*name))
-        || ["eval", "get_defined_vars", "compact"]
+        .any(|name| observed(name) || observed(&crate::globals_array::alias_name(name)))
+        || ["eval", "get_defined_vars", "compact", crate::globals_array::SNAPSHOT_FUNCTION]
             .iter()
             .any(|name| usage.references(name))
         || ["eval", "get_defined_vars"]
@@ -145,38 +183,179 @@ fn request_is_observable(program: &[Stmt], usage: &usage::Usage) -> bool {
 /// the connection). The `$__elephc_wrap = 0;` placeholder body is replaced with the real
 /// statements by [`inject_if_web`].
 ///
-/// `finally` closes an active session, which is what makes `session_write_close()` run on the
-/// exception path too — `__ElephcSessionState::$shutdown` is the latch a `session_write_close()`
-/// in user code clears so it does not run twice.
+/// `finally` first drains the `register_shutdown_function()` registry — PHP runs those callbacks
+/// after the script body on the success AND the exception path — and then closes an active
+/// session, which is what makes `session_write_close()` run on the exception path too.
+/// `__ElephcSessionState::$shutdown` is the latch a `session_write_close()` in user code clears
+/// so it does not run twice.
+///
+/// It is NOT the only place in a request that qualifies, and believing that was a hole: a handler
+/// that calls `exit()` never reaches this `finally` at all — `lower_exit`'s `--web` arm jumps
+/// straight to the handler epilogue, exactly as the CLI arm jumps to the exit syscall. The
+/// shutdown drain is therefore ALSO emitted at `lower_exit`, which closes that half; the
+/// `session_write_close()` half below is still skipped by an `exit()` and is an open gap.
+///
+/// The drain is spelled as the nullary `__elephc_shutdown_run()` rather than
+/// `__elephc_shutdown_function_state(null, [], 2)` because codegen has to call the same entry by
+/// symbol, with no arguments to marshal. Calling it from here is also what keeps it REACHABLE
+/// under `--web`, where nothing forces its group.
 pub(crate) fn web_wrap_stmt() -> Stmt {
+    web_wrap_stmt_for(true)
+}
+
+/// [`web_wrap_stmt`], with the registered-handler call only when `dispatch_handler` (see
+/// [`uncaught_dispatch`]).
+fn web_wrap_stmt_for(dispatch_handler: bool) -> Stmt {
     crate::synthetic_class::internal_declarations(|| {
         vec![s_try(
             vec![s_assign("__elephc_wrap", e_int(0))],
             vec![(
                 vec!["\\Throwable"],
                 Some(crate::apm_prelude::WEB_CATCH_VAR),
-                vec![s_expr(e_call(
-                    "elephc_web_handle_uncaught_exception",
-                    vec![],
-                ))],
+                uncaught_dispatch(dispatch_handler),
             )],
-            Some(vec![s_if(
-                e_binop(
-                    e_binop(
-                        e_call("elephc_web_session_get_status", vec![]),
-                        BinOp::StrictEq,
-                        e_const("PHP_SESSION_ACTIVE"),
-                    ),
-                    BinOp::And,
-                    e_static_prop("__ElephcSessionState", "shutdown"),
-                ),
-                vec![s_expr(e_call("session_write_close", vec![]))],
-                vec![],
-                None,
-            )]),
+            Some(request_end()),
         )]
     })
-    .remove(0)
+    .into_iter()
+    .next()
+    .expect("the wrapper is one statement")
+}
+
+/// What the catch-all does with an uncaught Throwable, as PHP does at the end of a script: a
+/// handler registered with `set_exception_handler()` receives it and the response stands
+/// (`php -S` answers 200 with whatever the handler printed); with none, or when the handler
+/// throws in turn, the response becomes a 500 (`elephc_web_handle_uncaught_exception`).
+///
+/// Names are spelled fully qualified because the namespaced wrap places this inside the
+/// program's own namespaces.
+///
+/// Without `dispatch_handler` (a program that cannot register a handler, see
+/// `may_register_exception_handler`) there is no handler to call: it is the 500 alone.
+fn uncaught_dispatch(dispatch_handler: bool) -> Vec<Stmt> {
+    let fail = || s_expr(e_call("\\elephc_web_handle_uncaught_exception", vec![]));
+    if !dispatch_handler {
+        return vec![fail()];
+    }
+    vec![
+        s_assign("__elephc_exc_handler", e_call("\\set_exception_handler", vec![e_null()])),
+        s_if(
+            e_binop(e_var("__elephc_exc_handler"), BinOp::StrictNotEq, e_null()),
+            vec![s_try(
+                vec![s_expr(e_closure_call("__elephc_exc_handler", vec![e_var("__elephc_exc")]))],
+                vec![(vec!["\\Throwable"], Some("__elephc_exc"), vec![fail()])],
+                None,
+            )],
+            vec![],
+            Some(vec![fail()]),
+        ),
+    ]
+}
+
+/// What runs once the handler body is done, on the success and the exception path alike: the
+/// `register_shutdown_function()` drain, then an active session's write-close.
+fn request_end() -> Vec<Stmt> {
+    vec![
+        s_expr(e_call(&format!("\\{}", crate::names::SHUTDOWN_RUN_FUNCTION), vec![])),
+        s_if(
+            e_binop(
+                e_binop(
+                    e_call("\\elephc_web_session_get_status", vec![]),
+                    BinOp::StrictEq,
+                    e_const("\\PHP_SESSION_ACTIVE"),
+                ),
+                BinOp::And,
+                e_static_prop("\\__ElephcSessionState", "shutdown"),
+            ),
+            vec![s_expr(e_call("\\session_write_close", vec![]))],
+            vec![],
+            None,
+        ),
+    ]
+}
+
+/// The catch-all for a namespaced program, which cannot be hoisted the way a flat one is: a
+/// `namespace X;` or `namespace X { … }` scopes the declarations after it, so moving them out of
+/// their place would leave them in the wrong namespace. Instead every run of executable
+/// statements is wrapped where it stands, in its own namespace. A run after an uncaught
+/// Throwable is skipped (PHP ends the script there), and the request end runs once, last.
+fn wrap_namespaced_program(program: Program, dispatch_handler: bool) -> Program {
+    crate::synthetic_class::internal_declarations(|| {
+        // The web prelude's own statements already precede the program's first `namespace`.
+        let mut wrapped = vec![s_assign(ABORTED_FLAG, e_bool(false))];
+        wrapped.extend(wrap_runs_in_place(program, dispatch_handler));
+        wrapped.extend(request_end());
+        wrapped
+    })
+}
+
+/// Set once an uncaught Throwable has been dispatched, so the later runs are skipped.
+const ABORTED_FLAG: &str = "__elephc_aborted";
+
+/// Set while a wrapped run executes; still set in the run's `finally` only when a top-level
+/// `return` left the handler from inside it.
+const RUN_OPEN_FLAG: &str = "__elephc_run_open";
+
+/// Wraps each maximal run of executable statements of `body` in a guarded catch-all `try`,
+/// leaving declarations, imports and namespace statements in place.
+fn wrap_runs_in_place(body: Program, dispatch_handler: bool) -> Program {
+    let mut out = Vec::with_capacity(body.len());
+    let mut run: Program = Vec::new();
+    let flush = |out: &mut Program, run: &mut Program| {
+        if run.is_empty() {
+            return;
+        }
+        // A top-level `return` in the run leaves the handler before the trailing request end,
+        // so the run's `finally` runs it then: the open flag is cleared only when the run falls
+        // through or throws, and both of those reach the trailing request end instead.
+        let mut try_body = std::mem::take(run);
+        try_body.push(s_assign(RUN_OPEN_FLAG, e_bool(false)));
+        let mut catch_body = vec![
+            s_assign(RUN_OPEN_FLAG, e_bool(false)),
+            s_assign(ABORTED_FLAG, e_bool(true)),
+        ];
+        catch_body.extend(uncaught_dispatch(dispatch_handler));
+        let left_by_return = vec![s_if(e_var(RUN_OPEN_FLAG), request_end(), vec![], None)];
+        out.push(s_if(
+            e_not(e_var(ABORTED_FLAG)),
+            vec![
+                s_assign(RUN_OPEN_FLAG, e_bool(true)),
+                s_try(
+                    try_body,
+                    vec![(vec!["\\Throwable"], Some("__elephc_exc"), catch_body)],
+                    Some(left_by_return),
+                ),
+            ],
+            vec![],
+            None,
+        ));
+    };
+    for mut stmt in body {
+        match &mut stmt.kind {
+            StmtKind::NamespaceBlock { body, .. } => {
+                flush(&mut out, &mut run);
+                *body = wrap_runs_in_place(std::mem::take(body), dispatch_handler);
+                out.push(stmt);
+            }
+            kind if is_hoistable_decl(kind)
+                || matches!(
+                    kind,
+                    StmtKind::NamespaceDecl { .. }
+                        | StmtKind::UseDecl { .. }
+                        | StmtKind::ConstDecl { .. }
+                        | StmtKind::FunctionVariantGroup { .. }
+                        | StmtKind::FunctionVariantMark { .. }
+                        | StmtKind::ClassLikeActivate { .. }
+                ) =>
+            {
+                flush(&mut out, &mut run);
+                out.push(stmt);
+            }
+            _ => run.push(stmt),
+        }
+    }
+    flush(&mut out, &mut run);
+    out
 }
 
 /// The synthetic function the `--web` entry stub calls before it starts serving.
@@ -205,9 +384,8 @@ pub mod application;
 /// request opens. Running from the entry stub — in the master, before the fork, which is
 /// also where php-src runs preload — means the bytes take the plain `write(1, …)` path.
 ///
-/// Matched by LABEL, not by position: `include_once_label` is a hash of the resolved
-/// preload path, so a `require_once` the user happened to write first cannot be mistaken
-/// for it.
+/// Matched by the guard's canonical source path, not by position, so a `require_once` the user
+/// happened to write first cannot be mistaken for the preload.
 fn lift_preload_to_startup(
     program: Program,
     preload_path: Option<&std::path::Path>,
@@ -215,11 +393,13 @@ fn lift_preload_to_startup(
     let Some(path) = preload_path else {
         return program;
     };
-    let label = crate::resolver::include_once_label(path);
+    // The guard is keyed by the canonical source path of the included file (ours dropped the
+    // hashed `include_once_label`), so the preload is matched by that path.
+    let canonical = crate::source::canonical(&path).unwrap_or_else(|_| path.to_path_buf());
     let mut program = program;
     let preload = program
         .iter_mut()
-        .find_map(|statement| take_preload_boundary(statement, &label));
+        .find_map(|statement| take_preload_boundary(statement, &canonical));
     let Some(preload) = preload else {
         return program;
     };
@@ -234,10 +414,10 @@ fn lift_preload_to_startup(
 /// resolver-only wrappers but never into user control flow. A `return` nested in the preload is
 /// already confined INSIDE the guard's body (`resolver::engine_includes::confine_nested_returns`),
 /// so moving the guard moves that confinement with it.
-fn take_preload_boundary(statement: &mut Stmt, label: &str) -> Option<Stmt> {
+fn take_preload_boundary(statement: &mut Stmt, preload: &std::path::Path) -> Option<Stmt> {
     let span = statement.span;
     match &mut statement.kind {
-        StmtKind::IncludeOnceGuard { label: found, .. } if found == label => {
+        StmtKind::IncludeOnceGuard { source_path: found, .. } if found.as_path() == preload => {
             Some(std::mem::replace(
                 statement,
                 Stmt::new(StmtKind::Synthetic(Vec::new()), span),
@@ -247,7 +427,7 @@ fn take_preload_boundary(statement: &mut Stmt, label: &str) -> Option<Stmt> {
         | StmtKind::IncludeOnceGuard { body, .. }
         | StmtKind::Synthetic(body) => body
             .iter_mut()
-            .find_map(|nested| take_preload_boundary(nested, label)),
+            .find_map(|nested| take_preload_boundary(nested, preload)),
         _ => None,
     }
 }
@@ -265,24 +445,35 @@ pub fn inject_if_web(
     web: bool,
     php_version: PhpVersion,
     ini_overrides: &[(String, String)],
+    entry_path: &Path,
     inventory: &mut crate::optimize::reachability::PreludeInventory,
     preload_path: Option<&std::path::Path>,
 ) -> Program {
     inject_if_web_with_autoload_usage(
-        program, web, php_version, ini_overrides, inventory, preload_path, false, false,
+        program, web, php_version, ini_overrides, entry_path, inventory, preload_path,
+        AutoloadedWebUsage::default(),
     )
 }
 
-/// Injects the web surface while retaining environment use discovered in autoloaded files.
+/// What the autoload probe found in files the program loads, which the web injection cannot see
+/// (see `autoloaded_web_groups`).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AutoloadedWebUsage {
+    pub(crate) observes_environment: bool,
+    pub(crate) observes_request: bool,
+    pub(crate) registers_exception_handler: bool,
+}
+
+/// Injects the web surface while retaining what autoloaded files use.
 pub(crate) fn inject_if_web_with_autoload_usage(
     program: Program,
     web: bool,
     php_version: PhpVersion,
     ini_overrides: &[(String, String)],
+    entry_path: &Path,
     inventory: &mut crate::optimize::reachability::PreludeInventory,
     preload_path: Option<&std::path::Path>,
-    autoload_observes_environment: bool,
-    autoload_observes_request: bool,
+    autoloaded: AutoloadedWebUsage,
 ) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         inject_if_web_on_compiler_stack(
@@ -290,10 +481,10 @@ pub(crate) fn inject_if_web_with_autoload_usage(
             web,
             php_version,
             ini_overrides,
+            entry_path,
             inventory,
             preload_path,
-            autoload_observes_environment,
-            autoload_observes_request,
+            autoloaded,
         )
     })
 }
@@ -304,25 +495,42 @@ fn inject_if_web_on_compiler_stack(
     web: bool,
     php_version: PhpVersion,
     ini_overrides: &[(String, String)],
+    entry_path: &Path,
     inventory: &mut crate::optimize::reachability::PreludeInventory,
     preload_path: Option<&std::path::Path>,
-    autoload_observes_environment: bool,
-    autoload_observes_request: bool,
+    autoloaded: AutoloadedWebUsage,
 ) -> Program {
     if !web {
         return program;
     }
+    // A program that declares one of the SHARED error-handling names for itself loses that
+    // declaration to the prelude's, which is what php does and what elephc already does for a
+    // registry builtin. `if (!function_exists('trigger_error')) { function trigger_error(…) }`
+    // is ordinary library code: php never takes the branch, but elephc EMITS the guarded body
+    // as a symbol anyway, and this prelude declaring the same name failed the link with
+    // `duplicate symbol '_fn_trigger_u_error'`. See
+    // `error_handling_prelude::without_shadowing_declarations` for why the prelude has to be
+    // the side that wins. Scoped to that module's own names — the session and `ini_*` surface
+    // below carries the identical hazard and is deliberately left as it was.
+    let program = crate::error_handling_prelude::without_shadowing_declarations(program);
     let program = lift_preload_to_startup(program, preload_path);
     let user_usage = usage::collect_environment(&program);
     let superglobals = superglobal_needs(&program, &user_usage);
     let needs_callable_session_handler = user_usage.references("session_set_save_handler")
         || user_usage.dynamic_function_call;
-    let mut combined = build::web_declarations_with_environment(
+    let dispatch_handler =
+        autoloaded.registers_exception_handler || may_register_exception_handler(&program, &user_usage);
+    let combined = build::web_declarations_with_environment(
         php_version,
         ini_overrides,
-        superglobals.env || autoload_observes_environment,
-        superglobals.request || autoload_observes_request,
+        superglobals.env || autoloaded.observes_environment,
+        superglobals.request || autoloaded.observes_request,
     );
+    // `$_SERVER['SCRIPT_FILENAME'] / ['DOCUMENT_ROOT'] / ['SCRIPT_NAME'] / ['PHP_SELF']` and
+    // `trigger_error()`'s handler call are built with `__FILE__` / `__DIR__` / `__LINE__`, and
+    // they are introduced AFTER the per-file magic-constant pass has already run, so nothing
+    // else would ever resolve them. They are resolved here against the entry file.
+    let mut combined = crate::magic_constants::substitute_file_constants(combined, entry_path);
     if !needs_callable_session_handler {
         combined.retain(|stmt| !is_callable_session_handler_decl(&stmt.kind));
     }
@@ -352,24 +560,28 @@ fn inject_if_web_on_compiler_stack(
     // declarations are heavy and a program that never mentions `session_set_save_handler` cannot
     // want them, which is a different question from what it can reach.
     inventory.record_program("web", &combined);
+    crate::error_handling_prelude::record_internal_callable_drain(inventory, "web");
     combined.extend(program);
 
     // The catch-all try wrap below reorders the top level (declarations hoisted
     // out, executables wrapped). That reordering is unsafe across namespace
     // boundaries: a `namespace X;` / `namespace X { … }` would be separated from
-    // the declarations it scopes, leaving them in the wrong namespace. A namespaced
-    // program — a framework's `App\…` classes, or the PDO prelude's `Pdo\…` ones —
-    // is wrapped once the name resolver has flattened its namespaces instead
-    // (`wrap_resolved_catch_all`).
+    // the declarations it scopes, leaving them in the wrong namespace. A
+    // namespaced program — a framework's `App\…` classes, or the PDO prelude's `Pdo\…` ones —
+    // has each run of executable statements wrapped where it stands instead
+    // (`wrap_namespaced_program`). Skipping the wrap left an uncaught Throwable to the
+    // process-level path, which ends in `exit`: the response was lost and the worker died.
+    // `wrap_resolved_catch_all` wraps what this left unwrapped once the name resolver has
+    // flattened the namespaces.
     if combined.iter().any(|s| {
         matches!(
             s.kind,
             StmtKind::NamespaceDecl { .. } | StmtKind::NamespaceBlock { .. }
         )
     }) {
-        return combined;
+        return wrap_namespaced_program(combined, dispatch_handler);
     }
-    wrap_in_catch_all(combined, web_wrap_stmt())
+    wrap_in_catch_all(combined, web_wrap_stmt_for(dispatch_handler))
 }
 
 /// Partitions the top level: hoistable declarations (functions, classes, externs) stay
@@ -398,17 +610,35 @@ fn wrap_in_catch_all(program: Program, mut wrapper: Stmt) -> Program {
 const UNCAUGHT_HANDLER: &str = "elephc_web_handle_uncaught_exception";
 
 /// Whether a catch body is a `--web` catch-all's: it answers the exception as uncaught.
+///
+/// The call is a statement of the body, or, when the catch first offers the exception to a
+/// handler registered with `set_exception_handler()` (`uncaught_dispatch`), one of the
+/// branches of the `if` that decides it.
 pub(crate) fn answers_uncaught(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. })
-            if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER))
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. }) => {
+            name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER)
+        }
+        StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
+            answers_uncaught(then_body)
+                || elseif_clauses.iter().any(|(_, body)| answers_uncaught(body))
+                || else_body.as_deref().is_some_and(answers_uncaught)
+        }
+        _ => false,
     })
 }
 
 /// Whether a resolved program's top level already runs inside a catch-all.
+///
+/// A namespaced program the injection already wrapped run by run (`wrap_namespaced_program`)
+/// has the `try` inside a guard `if` instead of at the top level.
 fn has_catch_all(program: &[Stmt]) -> bool {
-    program.iter().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::Try { catches, .. } if catches.iter().any(|clause| answers_uncaught(&clause.body)))
+    program.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Try { catches, .. } => {
+            catches.iter().any(|clause| answers_uncaught(&clause.body))
+        }
+        StmtKind::If { then_body, .. } => has_catch_all(then_body),
+        _ => false,
     })
 }
 
@@ -431,7 +661,7 @@ pub fn wrap_resolved_catch_all(program: Program) -> Program {
 /// user code can reach `session_set_save_handler()` or another dynamic callable
 /// surface; otherwise omitting them avoids compiling ten boxed-Mixed callback
 /// dispatchers into every `--web` binary.
-fn is_callable_session_handler_decl(kind: &StmtKind) -> bool {
+pub(crate) fn is_callable_session_handler_decl(kind: &StmtKind) -> bool {
     match kind {
         StmtKind::ClassDecl { name, .. } => name == "__ElephcCallableSessionHandler",
         StmtKind::FunctionDecl { name, .. } => {
@@ -482,6 +712,40 @@ mod tests {
     fn parse(source: &str) -> Program {
         let tokens = crate::lexer::tokenize(source).expect("fixture must tokenize");
         crate::parser::parse(&tokens).expect("fixture must parse")
+    }
+
+    /// The catch-all calls a registered exception handler only when the program can register
+    /// one, flat or namespaced. Calling it is a call on a mixed value, which keeps every
+    /// function reachable by name (`test_cli_web_prunes_unused_session_surface_from_assembly`
+    /// went red when the call was unconditional), and the autoloaded half arrives as a flag.
+    #[test]
+    fn catch_all_calls_the_exception_handler_only_when_one_can_be_registered() {
+        let calls_handler = |source: &str, autoloaded: AutoloadedWebUsage| {
+            let injected = inject_if_web_with_autoload_usage(
+                parse(source),
+                true,
+                PhpVersion::Php85,
+                &[],
+                Path::new("index.php"),
+                &mut Default::default(),
+                None,
+                autoloaded,
+            );
+            usage::collect(&injected).references("set_exception_handler")
+        };
+        let none = AutoloadedWebUsage::default();
+        let registering = AutoloadedWebUsage { registers_exception_handler: true, ..none };
+        for (source, autoloaded, expected) in [
+            ("<?php echo 'ok';", none, false),
+            ("<?php namespace App; echo 'ok';", none, false),
+            ("<?php echo 'ok';", registering, true),
+            ("<?php namespace App; echo 'ok';", registering, true),
+            ("<?php set_exception_handler(fn($e) => print('h'));", none, true),
+            ("<?php namespace App; \\set_exception_handler('h'); function h($e) {}", none, true),
+            ("<?php $f = $argv[1]; $f();", none, true),
+        ] {
+            assert_eq!(calls_handler(source, autoloaded), expected, "{source}");
+        }
     }
 
     /// Returns the superglobal build decisions for one source fixture.
@@ -686,6 +950,7 @@ mod tests {
             web,
             php_version,
             ini_overrides,
+            Path::new("index.php"),
             &mut inventory,
             // These tests exercise the declaration selection, not the preload hoist.
             None,

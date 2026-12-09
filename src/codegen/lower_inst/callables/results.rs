@@ -20,7 +20,10 @@ pub(in crate::codegen::lower_inst) fn emit_unbox_owned_descriptor_result(
     ty: &PhpType,
     ownership: Ownership,
 ) -> Result<()> {
-    if *ty == PhpType::Str && ownership != Ownership::Owned {
+    // A `MaybeOwned` string is released through the heap-range check, which frees the buffer
+    // the cast detached; the EIR keeps call-result strings conservative by design, so an
+    // interface-receiver first-class callable (`$iface->m(...)`) reached this as `MaybeOwned`.
+    if *ty == PhpType::Str && !matches!(ownership, Ownership::Owned | Ownership::MaybeOwned) {
         return Err(CodegenIrError::invalid_module(format!(
             "concrete descriptor string result must own its detached buffer, got {ownership:?}",
         )));
@@ -39,7 +42,8 @@ pub(in crate::codegen::lower_inst) fn emit_unbox_owned_descriptor_result(
         // A pointer or buffer handle is one raw word boxed as an integer (a `?ptr<T>` null as
         // PHP null), so the integer cast recovers the word, 0 for null: `buffer_ptr(...)` or
         // `ptr_null(...)` forwarded through a `callable` parameter answers its address this way.
-        PhpType::Int | PhpType::Pointer(_) | PhpType::Buffer(_) => "__rt_mixed_cast_int",
+        PhpType::Int | PhpType::Pointer(_) => "__rt_mixed_cast_int",
+        PhpType::Buffer(_) => "__rt_mixed_cast_handle",
         PhpType::Bool => "__rt_mixed_cast_bool",
         PhpType::Float => "__rt_mixed_cast_float",
         PhpType::Str => "__rt_mixed_cast_string",
@@ -210,18 +214,27 @@ mod tests {
     }
 
     /// A concrete descriptor string must carry the owner produced by its Mixed cast.
+    ///
+    /// `MaybeOwned` is accepted on purpose: the EIR keeps call-result strings conservative, so an
+    /// interface-receiver first-class callable (`$iface->m(...)`) reaches this with `MaybeOwned`,
+    /// and the release goes through the heap-range check that frees the buffer the cast detached
+    /// (`ic.php`-style programs print the same bytes as php with a clean heap). A value that is
+    /// borrowed, persistent or not a heap string at all still fails closed, with nothing emitted.
     #[test]
     fn concrete_string_descriptor_results_fail_closed_without_owned_metadata() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for ownership in [Ownership::Borrowed, Ownership::Persistent, Ownership::NonHeap, Ownership::Moved] {
+                let mut emitter = Emitter::new(Target::parse(name).unwrap());
+                let error = emit_unbox_owned_descriptor_result(&mut emitter, &PhpType::Str, ownership)
+                    .unwrap_err();
+                assert!(error.to_string().contains("must own its detached buffer"), "{name}: {error}");
+                assert!(emitter.output().is_empty(), "{name}");
+            }
             let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            let error = emit_unbox_owned_descriptor_result(
-                &mut emitter,
-                &PhpType::Str,
-                Ownership::MaybeOwned,
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains("must own its detached buffer"), "{name}: {error}");
-            assert!(emitter.output().is_empty(), "{name}");
+            emit_unbox_owned_descriptor_result(&mut emitter, &PhpType::Str, Ownership::MaybeOwned)
+                .unwrap();
+            let asm = emitter.output();
+            assert!(asm.find("__rt_mixed_cast_string").unwrap() < asm.find("__rt_decref_mixed").unwrap(), "{name}");
         }
     }
 

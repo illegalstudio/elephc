@@ -86,7 +86,9 @@ fn eval_fopen_path_result(
     match context.stream_resources_mut().open_path(filename, mode) {
         Some(id) => values.resource(id),
         None => {
-            values.warning("Warning: fopen(): Failed to open stream\n")?;
+            for warning in crate::stream_wrappers::open_failure_warnings("fopen", filename) {
+                values.warning(&warning)?;
+            }
             values.bool_value(false)
         }
     }

@@ -196,3 +196,102 @@ fn assert_receiver_cleanup(callable: &str) {
                   unset($object); unset($callback);"),
     );
 }
+
+/// Interpreted `$compiledClosure->bindTo($obj)` hands back a box that owns the bound descriptor
+/// alone: dropping the result releases the descriptor and the bound `$this`, so the receiver's
+/// destructor runs at the `unset()`, as in php. The bridge boxed the fresh descriptor with the
+/// retaining boxer and never dropped its construction reference, leaking descriptor and receiver.
+#[test]
+fn test_eval_bind_to_of_a_compiled_closure_releases_the_bound_receiver() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class BoundReceiver {
+    public $n;
+    function __construct($n) { $this->n = $n; }
+    function __destruct() { echo "destruct {$this->n}\n"; }
+}
+function rebindThroughEval(\Closure $f, object $o, string $code) { return eval($code); }
+$f = function () { return $this->n; };
+$code = $argc > 0 ? 'return $f->bindTo($o);' : '';
+for ($i = 1; $i <= 3; $i++) {
+    $g = rebindThroughEval($f, new BoundReceiver($i), $code);
+    echo $g(), "\n";
+    unset($g);
+    echo "after $i\n";
+}
+echo "end\n";
+"#);
+    assert_eq!(
+        out.stdout,
+        "1\ndestruct 1\nafter 1\n2\ndestruct 2\nafter 2\n3\ndestruct 3\nafter 3\nend\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Interpreted code storing a closure into a compiled `\Closure` property releases the
+/// descriptor the slot held before. The callable arm of the eval property setter published the
+/// converted descriptor with a bare store, so every reassignment leaked the previous one.
+#[test]
+fn test_eval_closure_property_reassignment_releases_the_previous_descriptor() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ClosureHolder { public \Closure $h; }
+function setHolderThroughEval(ClosureHolder $o, string $code) { eval($code); }
+$code = $argc > 0 ? '$o->h = function () { return 1; };' : '';
+for ($i = 0; $i < 3; $i++) {
+    $o = new ClosureHolder();
+    setHolderThroughEval($o, $code);
+    setHolderThroughEval($o, $code);
+    echo ($o->h)(), "\n";
+}
+unset($o);
+echo "end\n";
+"#);
+    assert_eq!(out.stdout, "1\n1\n1\nend\n", "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An assignment inside `function () use (&$x)` stores through the shared reference, which copies
+/// the value, so the statement's own owner has to be released with the entry. Every assignment
+/// leaked one boxed value (object, string, array) until the entry owned it.
+#[test]
+fn test_eval_closure_by_reference_capture_assignment_releases_the_written_value() {
+    let source = r#"<?php
+class ByRefCaptureOwner {
+    public function __construct(public string $label) {}
+    public function __destruct() { echo $this->label, "|"; }
+}
+$source = '$object = new ByRefCaptureOwner("old");
+$callback = function() use (&$object): string { $object = new ByRefCaptureOwner("new"); return $object->label; };
+echo $callback(), ":"; unset($object, $callback); echo "done|";
+$text = "a"; $callback = function() use (&$text) { $text = str_repeat("z", 3); };
+$callback(); unset($callback); echo $text, "|";
+$list = []; $callback = function() use (&$list) { $list = [1, 2]; };
+$callback(); unset($callback); echo count($list);' . ' // ' . $argc;
+eval($source);
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "old|new:new|done|zzz|2", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A compiled call of an eval-created closure that takes a by-reference argument stores through
+/// the caller's slot, which keeps its own copy of the written value: the statement's reference
+/// stays with the closure's scope entry. Treating it as borrowed leaked the string and its box
+/// (the foreign by-reference closure shape behind the SimpleXML reference-argument leaks).
+#[test]
+fn test_eval_closure_by_reference_argument_assignment_releases_the_written_value() {
+    let source = r#"<?php
+function viaMixed(mixed $callback, mixed $x): void { $callback($x); echo $x, "|"; }
+function viaInt(mixed $callback, int $x): void { $callback($x); }
+eval('$foreignReference = function (&$value): void { $value = "ref"; };');
+viaMixed($foreignReference, 5);
+viaInt($foreignReference, 5);
+echo "end";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "ref|end", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

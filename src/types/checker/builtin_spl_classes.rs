@@ -9,7 +9,7 @@
 //! - Public builtin names are checked for redeclaration before synthetic classes are inserted.
 //! - Signature/storage refinements run after class flattening through `patch_builtin_spl_storage_signatures`.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::errors::CompileError;
 use crate::types::traits::FlattenedClass;
@@ -34,6 +34,7 @@ mod recursive;
 mod recursive_array;
 mod recursive_iterator_iterator;
 mod recursive_iterator_iterator_traversal;
+mod recursive_tree_iterator;
 mod regex;
 mod registry;
 
@@ -65,7 +66,7 @@ pub(crate) fn inject_builtin_spl_classes(
     filters::insert_classes(class_map);
     caching::insert_class(class_map);
     recursive::insert_classes(class_map);
-    recursive_iterator_iterator::insert_class(class_map);
+    recursive_iterator_iterator::insert_classes(class_map);
     regex::insert_classes(class_map);
     filesystem::insert_classes(class_map);
     append::insert_classes(class_map);

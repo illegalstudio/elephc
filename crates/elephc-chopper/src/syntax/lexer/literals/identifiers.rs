@@ -12,6 +12,13 @@ use super::super::cursor::Cursor;
 use super::super::token::Token;
 use crate::syntax::errors::CompileError;
 
+/// Returns true if `c` may start a PHP identifier: an ASCII letter, `_`, or any
+/// non-ASCII character. PHP allows identifier bytes 0x80-0xFF, so names like `$café`
+/// are valid; a non-ASCII codepoint encodes to such bytes.
+pub(in crate::syntax::lexer) fn is_ident_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_' || !c.is_ascii()
+}
+
 /// Returns true if `c` may continue a PHP identifier: an ASCII alphanumeric, `_`, or any
 /// non-ASCII character. Matches PHP's `[a-zA-Z0-9_\x80-\xff]*` continuation class.
 pub(in crate::syntax::lexer) fn is_ident_continue(c: char) -> bool {
@@ -21,14 +28,10 @@ pub(in crate::syntax::lexer) fn is_ident_continue(c: char) -> bool {
 /// Projects a variable name, with the cursor after the lexeme for diagnostics.
 pub(in crate::syntax::lexer) fn variable_token(name: &str, cursor: &Cursor) -> Result<Token, CompileError> {
     if name.is_empty() {
-        // `$$name` / `${expr}` are variable variables: the variable name is computed at runtime.
-        // elephc allocates locals to fixed compile-time slots and has no per-frame variable-name
-        // table, so variable variables cannot be supported in the closed-world model.
+        // The lexer lacks enough context to distinguish a valid dynamic static property
+        // (`self::${$name}`) from an unsupported local variable-variable. Let the parser decide.
         if matches!(cursor.peek(), Some('$') | Some('{')) {
-            return Err(CompileError::new(
-                cursor.span(),
-                "Variable variables (`$$name`) are not supported: variable names must be known at compile time",
-            ));
+            return Ok(Token::Dollar);
         }
         return Err(CompileError::new(cursor.span(), "Expected variable name after '$'"));
     }

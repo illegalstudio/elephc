@@ -36,6 +36,10 @@ use sha2::{Digest, Sha256};
 const PCRE2_VERSION: &str = "10.47";
 
 /// Reads the fixture's recipe and source identity from the production catalog.
+///
+/// The catalog identity (recipe revision and source SHA-256) and the project files embedded
+/// below are canonicalized by `examples/date-json-regex/elephc.toml` and
+/// `examples/date-json-regex/elephc.lock`; reading the catalog keeps them from drifting.
 fn fixture_pcre2_version() -> &'static elephc::native_deps::PackageVersion {
     elephc::native_deps::packages()
         .iter()
@@ -89,17 +93,29 @@ pub(crate) fn test_pcre2_shim_build_count() -> usize {
 /// slot then lets one thread run `gcc` and `ar` while every other caller for the
 /// same target waits and receives the same archive path.
 pub(crate) fn test_pcre2_shim_archive(target: Target) -> &'static Path {
-    static SHIMS: LazyLock<Mutex<HashMap<&'static str, Arc<OnceLock<&'static Path>>>>> =
+    type ShimSlot = Arc<Mutex<Option<&'static Path>>>;
+    static SHIMS: LazyLock<Mutex<HashMap<&'static str, ShimSlot>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
 
     let slot = {
         let mut cache = lock_test_cache(&SHIMS);
         cache
             .entry(target.as_str())
-            .or_insert_with(|| Arc::new(OnceLock::new()))
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone()
     };
-    *slot.get_or_init(|| Box::leak(Box::new(compile_test_pcre2_shim(target))))
+    // The slot lock serializes the build, so concurrent callers still share one. The archive is
+    // checked on every use: a temp-dir cleanup that removed it mid-run (it once cost 246 false
+    // failures) makes the next caller rebuild it instead of linking against a vanished file.
+    let mut published = lock_test_cache(&slot);
+    if let Some(path) = *published {
+        if path.exists() {
+            return path;
+        }
+    }
+    let path: &'static Path = Box::leak(Box::new(compile_test_pcre2_shim(target)));
+    *published = Some(path);
+    path
 }
 
 /// Compiles and archives the embedded shim against the selected target's PCRE2 headers.

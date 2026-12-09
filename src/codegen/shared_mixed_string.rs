@@ -4,6 +4,10 @@
 //!
 //! Called from:
 //! - `crate::codegen::block_emit::emit_module()` before the module's own functions.
+//! - `crate::codegen::lower_inst::conversions` at boxed Mixed string sites, to learn
+//!   whether the site calls the helper or keeps the ladder inline.
+//! - `crate::codegen::frame` when deciding whether a function reserves the nested-call
+//!   register.
 //!
 //! Key details:
 //! - A boxed `Mixed` reaching a string context has to find `__toString` on whatever
@@ -112,11 +116,7 @@ fn phar_archive_helper_class(module: &Module, class_name: &str) -> bool {
 /// Neither can produce a call to a label that was not emitted, because the routing
 /// decision reads the same count.
 fn mixed_string_site_count(module: &Module, mode: &MixedStringContextMode) -> usize {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
+    module.scan_user_bodies("shared_mixed_string.rs#1")
         .map(|function| {
             function
                 .instructions

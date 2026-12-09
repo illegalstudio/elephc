@@ -25,6 +25,9 @@ struct Inputs { receiver: String, name: String, rhs: String, owners: Vec<Capture
 pub(super) fn lower_plain_dynamic(
     ctx: &mut LoweringContext<'_, '_>, object: &Expr, property: &Expr, value: &Expr, span: Span,
 ) -> bool {
+    // `$object->$name = &$value` stores a marker over the variable's cell. There is no value to
+    // capture, and the ordinary write below materializes the marker.
+    if matches!(value.kind, ExprKind::ArrayReference(_)) { return false; }
     if !possible(ctx, object, Property::Dynamic(property))
         || !defer_native_property_write_receiver(ctx, object) { return false; }
     let expr = Expr::new(ExprKind::DynamicPropertyAccess {
@@ -62,7 +65,9 @@ pub(crate) fn lower_statement(
         },
     };
     if !possible(ctx, object, Property::Named(property)) || operation(&op).is_none() { return false; }
-    let verb = if matches!(value.kind, ExprKind::BinaryOp { .. }) { "assign" } else { "increment/decrement" };
+    let verb = if matches!(value.kind, ExprKind::BinaryOp { .. })
+        && crate::parser::ast::incdec_step_direction(value).is_none()
+    { "assign" } else { "increment/decrement" };
     let result = lower(ctx, object, Property::Named(property), &op, right, false, false, false, verb, value);
     if !ctx.builder.insertion_block_is_terminated() {
         crate::ir_lower::ownership::release_if_owned(ctx, result, Some(span));
@@ -172,14 +177,14 @@ fn lower(
     // Capturing a concrete ordinary receiver preserves its type even when XML is loaded.
     let native_possible = possible(ctx, &local_expr(&inputs.receiver, expr.span), property);
     let result = if !native_possible {
-        ordinary(ctx, parent, property, &inputs.name, op, &inputs.rhs, post, reread, expr)
+        ordinary(ctx, parent, property, &inputs.name, op, &inputs.rhs, post, reread, verb, expr)
     } else { property_access::native_xml_reads::dispatch(
         ctx, parent, expr, PhpType::Mixed, false,
         |ctx, receiver| lower_method_call_with_receiver(ctx, receiver, "__elephc_property_update", &[
             name_expr.clone(), right_expr.clone(), Expr::new(ExprKind::IntLiteral(code), expr.span),
             Expr::new(ExprKind::BoolLiteral(post), expr.span),
         ], Op::MethodCall, expr),
-        |ctx, receiver| ordinary(ctx, receiver, property, &inputs.name, op, &inputs.rhs, post, reread, expr),
+        |ctx, receiver| ordinary(ctx, receiver, property, &inputs.name, op, &inputs.rhs, post, reread, verb, expr),
     ) };
     stage_call_result(ctx, staging.as_ref(), result, expr.span);
     retire(ctx, inputs.owners, expr.span);
@@ -236,7 +241,7 @@ fn prepare_inputs(
 /// Shares the ordinary receiver snapshot and preserves coerced prefix results.
 fn ordinary(
     ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, property: Property<'_>, name: &str,
-    op: &BinOp, right: &str, post: bool, reread: bool, expr: &Expr,
+    op: &BinOp, right: &str, post: bool, reread: bool, verb: &str, expr: &Expr,
 ) -> LoweredValue {
     let staging = prepublish_call_result(ctx, &PhpType::Mixed, expr.span);
     let mut owners = Vec::new();
@@ -249,7 +254,13 @@ fn ordinary(
     let current = capture(ctx, current, &mut owners, expr.span);
     let current_value = load(ctx, &current, expr.span);
     let right_value = load(ctx, right, expr.span);
-    let next = prepared_binary::lower_prepared_binary(ctx, current_value, op, right_value, expr.span);
+    // `++`/`--` steps by php's kernel (a string carries, a null decrement stays null); the
+    // captured old value stays intact for a postfix result.
+    let next = if verb == "increment/decrement" && matches!(op, BinOp::Add | BinOp::Sub) {
+        super::ordinary_property_incdec::step_value(ctx, current_value, matches!(op, BinOp::Add), true, expr)
+    } else {
+        prepared_binary::lower_prepared_binary(ctx, current_value, op, right_value, expr.span)
+    };
     let next = capture(ctx, next, &mut owners, expr.span);
     let receiver = local_expr(&parent, expr.span);
     let assigned = local_expr(&next, expr.span);

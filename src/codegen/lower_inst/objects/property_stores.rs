@@ -10,6 +10,51 @@
 
 use super::*;
 
+/// Rebinds a declared reference property to an existing managed reference cell.
+pub(in crate::codegen::lower_inst) fn lower_bind_prop_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let source_cell = expect_operand(inst, 1)?;
+    let property = property_name_immediate(ctx, inst)?.to_string();
+    let slot = resolve_property_slot(ctx, object, &property, inst)?;
+    if !slot.is_reference {
+        return Err(CodegenIrError::unsupported(format!(
+            "bind_prop_ref_cell on non-reference property {}::${}",
+            slot.class_name, slot.property
+        )));
+    }
+    let object_reg = abi::symbol_scratch_reg(ctx.emitter);
+    let source_reg = abi::secondary_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(object, object_reg)?;
+    abi::emit_push_reg(ctx.emitter, object_reg);
+    ctx.load_value_to_reg(source_cell, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    abi::emit_call_label(ctx.emitter, "__rt_ref_cell_incref");
+    abi::emit_pop_reg(ctx.emitter, source_reg);
+    abi::emit_pop_reg(ctx.emitter, object_reg);
+
+    abi::emit_push_reg(ctx.emitter, object_reg);
+    abi::emit_push_reg(ctx.emitter, source_reg);
+    abi::emit_load_from_address(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        object_reg,
+        slot.offset,
+    );
+    abi::emit_release_local_ref_cell(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        &slot.php_type,
+    );
+    abi::emit_pop_reg(ctx.emitter, source_reg);
+    abi::emit_pop_reg(ctx.emitter, object_reg);
+    abi::emit_store_to_address(ctx.emitter, source_reg, object_reg, slot.offset);
+    abi::emit_store_zero_to_address(ctx.emitter, object_reg, slot.offset + 8);
+    Ok(())
+}
+
 /// Emits a declared-property store from an SSA value into the object slot.
 pub(super) fn emit_property_store(
     ctx: &mut FunctionContext<'_>,
@@ -27,7 +72,7 @@ pub(super) fn emit_property_store(
     if is_pointer_sized_property_type(&slot.php_type)
         && is_pointer_slot_null_sentinel(ctx, value, &value_ty)?
     {
-        release_previous_property_value(ctx, base_reg, &slot.php_type, slot.offset, None);
+        release_previous_property_value(ctx, base_reg, &slot.release_type(), slot.offset, None);
         abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset);
         abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
         return Ok(());
@@ -77,19 +122,10 @@ pub(super) fn emit_property_store(
             abi::emit_store_to_address(ctx.emitter, tag_reg, base_reg, slot.offset + 8);
         }
         ty if is_pointer_sized_property_type(&ty) => {
-            let int_reg = abi::int_result_reg(ctx.emitter);
             abi::emit_push_reg(ctx.emitter, base_reg);
             load_property_store_value_to_result(ctx, value, slot)?;
             abi::emit_pop_reg(ctx.emitter, base_reg);
-            release_previous_property_value(
-                ctx,
-                base_reg,
-                &slot.php_type,
-                slot.offset,
-                Some(&slot.php_type),
-            );
-            abi::emit_store_to_address(ctx.emitter, int_reg, base_reg, slot.offset);
-            abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
+            publish_pointer_property_then_release_previous(ctx, base_reg, &slot.release_type(), slot.offset);
         }
         _ => {
             return Err(CodegenIrError::unsupported(format!(
@@ -143,9 +179,33 @@ pub(super) fn store_mutated_container_property(
             &value_ty,
         )?;
     } else {
-        release_previous_property_value(ctx, base_reg, &slot.php_type, slot.offset, Some(&value_ty));
+        release_previous_property_value(ctx, base_reg, &slot.release_type(), slot.offset, Some(&value_ty));
         abi::emit_store_to_address(ctx.emitter, value_reg, base_reg, slot.offset);
     }
+    Ok(())
+}
+
+/// Publishes a container mutated IN PLACE through a borrowed property read.
+///
+/// The mutation consumed the property's own reference: an in-place write kept it, a
+/// copy-on-write split or a growth released the old container and returned one reference to
+/// the new one. Either way the slot's reference now IS the returned pointer, so it is stored
+/// as-is -- retaining it or releasing the previous occupant would count that reference twice.
+/// Only a non-reference declared slot comes here; see `lower_hash_set`.
+pub(super) fn store_in_place_container_property(
+    ctx: &mut FunctionContext<'_>,
+    object: crate::ir::ValueId,
+    slot: &PropertySlot,
+    value: crate::ir::ValueId,
+) -> Result<()> {
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    let value_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(object, base_reg)?;
+    abi::emit_push_reg(ctx.emitter, base_reg);
+    ctx.load_value_to_reg(value, value_reg)?;
+    abi::emit_pop_reg(ctx.emitter, base_reg);
+    abi::emit_store_to_address(ctx.emitter, value_reg, base_reg, slot.offset);
+    abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
     Ok(())
 }
 
@@ -340,6 +400,24 @@ pub(super) fn emit_reference_property_write(
     }
     let pointer_reg = reference_pointer_reg(ctx, base_reg);
     abi::emit_load_from_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
+    if matches!(slot.php_type.codegen_repr(), PhpType::Mixed) {
+        // A reference property that aliases a typed property's own cell (`$this->r = &$x` over a
+        // `?int` parameter bound to `int $n`) writes a boxed value into a cell that holds the
+        // typed property's representation. php checks the write against every type source of the
+        // reference, so the guard sees the boxed source first: it is a no-op unless the cell
+        // carries a typed-property rule, and raises php's TypeError for a source the rule refuses
+        // (`null` into an `int` property) instead of storing it as raw payload.
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result);
+        abi::emit_push_reg(ctx.emitter, pointer_reg);
+        abi::emit_push_reg(ctx.emitter, base_reg);
+        abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), result);
+        abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), pointer_reg);
+        abi::emit_call_label(ctx.emitter, "__rt_property_reference_store_guard");
+        abi::emit_pop_reg(ctx.emitter, base_reg);
+        abi::emit_pop_reg(ctx.emitter, pointer_reg);
+        abi::emit_pop_reg(ctx.emitter, result);
+    }
     publish_reference_cell_result_then_release_previous(
         ctx,
         pointer_reg,
@@ -407,6 +485,55 @@ pub(super) fn publish_reference_cell_result_then_release_previous(
     Ok(())
 }
 
+/// Checks a `null` written through a `?int`-shaped reference against the cell's type source.
+///
+/// A `?T` reference parameter bound to a `T` property shares the property's own cell, whose
+/// payload has no representation for `null`. php checks the write against every type source of
+/// the reference and throws `Cannot assign null to reference held by property C::$p of type T`;
+/// the boxed null goes through the same guard a Mixed write does, which is a no-op for a cell
+/// without a typed-property rule. Payload and tag registers and the cell pointer survive.
+fn emit_tagged_null_reference_guard(ctx: &mut FunctionContext<'_>, pointer_reg: &str) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let tag = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
+    let skip = ctx.next_label("tagged_null_guard_skip");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {}, #8", tag));               // is the written value null?
+            ctx.emitter.instruction(&format!("b.ne {}", skip));                 // only null has no representation in a typed cell
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {}, 8", tag));                // is the written value null?
+            ctx.emitter.instruction(&format!("jne {}", skip));                  // only null has no representation in a typed cell
+        }
+    }
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_push_reg(ctx.emitter, tag);
+    abi::emit_push_reg(ctx.emitter, pointer_reg);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 = null
+            ctx.emitter.instruction("mov x1, #0");                              // no low payload word
+            ctx.emitter.instruction("mov x2, #0");                              // no high payload word
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, 8");                              // runtime tag 8 = null
+            ctx.emitter.instruction("xor edi, edi");                            // no low payload word
+            ctx.emitter.instruction("xor esi, esi");                            // no high payload word
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), result);
+    abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), if ctx.emitter.target.arch == Arch::AArch64 { "sp" } else { "rsp" }, 16);
+    abi::emit_call_label(ctx.emitter, "__rt_property_reference_store_guard");
+    abi::emit_pop_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_pop_reg(ctx.emitter, pointer_reg);
+    abi::emit_pop_reg(ctx.emitter, tag);
+    abi::emit_pop_reg(ctx.emitter, result);
+    ctx.emitter.label(&skip);
+}
+
 /// Stores the current result registers into a reference cell.
 pub(super) fn store_current_result_to_reference_cell(
     ctx: &mut FunctionContext<'_>,
@@ -428,6 +555,7 @@ pub(super) fn store_current_result_to_reference_cell(
             );
         }
         PhpType::TaggedScalar => {
+            emit_tagged_null_reference_guard(ctx, pointer_reg);
             abi::emit_store_to_address(
                 ctx.emitter,
                 abi::int_result_reg(ctx.emitter),
@@ -510,6 +638,45 @@ pub(super) fn release_previous_property_value(
     if let Some(result_ty) = preserve_result_ty {
         restore_property_store_result(ctx, &result_ty.codegen_repr());
     }
+}
+
+/// Stores the pointer in the result register into a declared slot, then releases what it held.
+///
+/// The release can run a destructor, and php's destructor already sees the replacement: one
+/// that reads the property (`$holder->items[0]` while `$holder->items = [...]` frees the old
+/// array's last object) read the slot while its old payload was being freed. `base_reg` and the
+/// result register come back unchanged.
+fn publish_pointer_property_then_release_previous(
+    ctx: &mut FunctionContext<'_>,
+    base_reg: &str,
+    prop_ty: &PhpType,
+    offset: usize,
+) {
+    let int_reg = abi::int_result_reg(ctx.emitter);
+    let previous_reg = if base_reg == abi::secondary_scratch_reg(ctx.emitter) {
+        abi::tertiary_scratch_reg(ctx.emitter)
+    } else {
+        abi::secondary_scratch_reg(ctx.emitter)
+    };
+    abi::emit_load_from_address(ctx.emitter, previous_reg, base_reg, offset);
+    abi::emit_store_to_address(ctx.emitter, int_reg, base_reg, offset);
+    abi::emit_store_zero_to_address(ctx.emitter, base_reg, offset + 8);
+    let prop_ty = prop_ty.codegen_repr();
+    if !(matches!(prop_ty, PhpType::Callable) || prop_ty.is_refcounted()) {
+        return;
+    }
+    abi::emit_push_reg(ctx.emitter, base_reg);
+    abi::emit_push_reg(ctx.emitter, int_reg);
+    abi::emit_reg_move(ctx.emitter, int_reg, previous_reg);
+    match prop_ty {
+        PhpType::Callable => callable_descriptor::emit_release_current_descriptor(ctx.emitter),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+        }
+        ty => abi::emit_decref_if_refcounted(ctx.emitter, &ty),
+    }
+    abi::emit_pop_reg(ctx.emitter, int_reg);
+    abi::emit_pop_reg(ctx.emitter, base_reg);
 }
 
 /// Restores a property-store result value saved around previous-slot release.

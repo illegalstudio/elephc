@@ -43,5 +43,24 @@ mod codegen {
     mod spl;
     mod generators;
     mod reflection_enum_declaring_class;
+    mod reflection_object_named_argument;
     mod weak_map_autoload;
+    mod uncaught_locations;
+    mod optional_argument_counts;
+    mod override_widening_counts;
+    mod mixed_method_surplus_arguments;
+    mod outlined_dynamic_properties;
+    mod object_property_review;
+    mod subclass_declared_property_probes;
+    mod throwable_code_untyped;
+    mod array_column_object_rows;
+    mod callable_param_interface_receivers;
+    mod outlined_method_calls;
+    mod deepclone_shapes;
+    mod dynamic_write_tail;
+    mod numeric_string_int_property;
+    mod review_classes_closures;
+    mod run_time_class_semantics;
+    mod throwable_message_default;
+    mod unknown_named_argument;
 }

@@ -12,8 +12,9 @@
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::sentinels::{
-    emit_throwable_creation_line_unknown, x86_64_heap_kind_word, REFERENCE_CELL_HEAP_KIND,
-    UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
+    emit_store_reference_cell_canary, emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
+    REFERENCE_CELL_HEAP_KIND,
+    REFERENCE_CELL_PAYLOAD_BYTES, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
 };
 use crate::types::PhpType;
 
@@ -88,7 +89,7 @@ pub(super) fn emit_reference_cells(emitter: &mut Emitter, native_validation: boo
     if native_validation { static_cells::emit(emitter); }
 }
 
-/// Allocates a zeroed two-word cell; C argument zero supplies its payload descriptor tag.
+/// Allocates a zeroed two-word cell plus its canary; C argument zero supplies its payload descriptor tag.
 fn emit_new(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
@@ -96,8 +97,9 @@ fn emit_new(emitter: &mut Emitter) {
     emitter.label_global("__rt_reference_cell_new");
     abi::emit_frame_prologue(emitter, 32);
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 8);
-    abi::emit_load_int_immediate(emitter, result, 16);
+    abi::emit_load_int_immediate(emitter, result, REFERENCE_CELL_PAYLOAD_BYTES);
     abi::emit_call_label(emitter, "__rt_heap_alloc");
+    emit_store_reference_cell_canary(emitter, result, scratch);
     abi::load_at_offset(emitter, scratch, 8);
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -239,7 +241,37 @@ fn emit_clone(emitter: &mut Emitter) {
         }
     }
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 24);
+    // A separated typed-property cell keeps its typed-reference guard: the clone's alias writes are
+    // judged against the same declared type as the original's.
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::load_at_offset(emitter, "x10", 8);
+            emitter.instruction("ldr x9, [x10, #-8]");                          // read the source cell's header
+            emitter.instruction("ubfx x9, x9, #19, #1");                        // isolate the typed-property marker
+            emitter.instruction("cbz x9, __rt_reference_cell_clone_plain");     // ordinary cells clone as ordinary cells
+            emitter.instruction("ldr x1, [x10, #16]");                          // the source's diagnostic suffix pointer
+            emitter.instruction("ldr x2, [x10, #24]");                          // the source's diagnostic suffix length
+            emitter.instruction("ldr x3, [x10, #32]");                          // the source's acceptance code
+            emitter.instruction("bl __rt_property_reference_cell_new");         // allocate the clone's typed cell
+            emitter.instruction("b __rt_reference_cell_clone_built");           // join the ordinary clone path
+        }
+        Arch::X86_64 => {
+            abi::load_at_offset(emitter, "r10", 8);
+            emitter.instruction("mov r9, QWORD PTR [r10 - 8]");                 // read the source cell's header
+            emitter.instruction("shr r9, 19");                                  // position the typed-property marker
+            emitter.instruction("and r9d, 1");                                  // isolate the typed-property marker
+            emitter.instruction("jz __rt_reference_cell_clone_plain");          // ordinary cells clone as ordinary cells
+            emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");               // the source's diagnostic suffix pointer
+            emitter.instruction("mov rdx, QWORD PTR [r10 + 24]");               // the source's diagnostic suffix length
+            emitter.instruction("mov rcx, QWORD PTR [r10 + 32]");               // the source's acceptance code
+            emitter.instruction("call __rt_property_reference_cell_new");       // allocate the clone's typed cell
+            emitter.instruction("jmp __rt_reference_cell_clone_built");         // join the ordinary clone path
+        }
+    }
+    emitter.label("__rt_reference_cell_clone_plain");
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 24);
     abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    emitter.label("__rt_reference_cell_clone_built");
     abi::store_at_offset(emitter, result, 16);
     abi::load_at_offset(emitter, scratch, 8);
     let word = abi::tertiary_scratch_reg(emitter);
@@ -262,6 +294,7 @@ fn emit_clone(emitter: &mut Emitter) {
     }
     let tag = match emitter.target.arch { Arch::AArch64 => "x9", Arch::X86_64 => "r9" };
     abi::load_at_offset(emitter, tag, 24);
+    emit_clone_string_payload(emitter);
     emit_singleton_mixed_clone_branch(emitter);
     emit_payload_dispatch(emitter, "__rt_reference_cell_clone_retain", "__rt_reference_cell_clone_retain");
     abi::emit_jump(emitter, "__rt_reference_cell_clone_finish");
@@ -286,6 +319,48 @@ fn emit_clone(emitter: &mut Emitter) {
     abi::emit_return(emitter);
     emitter.label("__rt_reference_cell_clone_shared");
     abi::emit_jump(emitter, "__rt_incref");
+}
+
+/// Gives a separated cell holding a `string` its own copy of the string block.
+///
+/// A string payload carries no refcount: its slot owns one `__rt_str_persist` block and every
+/// store into the slot frees the old block outright. The generic retain below would leave the
+/// source cell and its clone pointing at one block, so the first assignment to either freed it
+/// under the other ("free of a still-referenced block" under `--heap-debug`). The payload tag is
+/// in the register the dispatch reads; an uninitialized typed slot keeps its marker word.
+fn emit_clone_string_payload(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x9, #1");                                  // is the separated cell holding a string?
+            emitter.instruction("b.ne __rt_reference_cell_clone_not_string");   // other payloads retain through the generic path
+            abi::load_at_offset(emitter, "x10", 16);
+            emitter.instruction("ldr x1, [x10]");                               // copied string pointer
+            emitter.instruction("ldr x2, [x10, #8]");                           // copied string length or uninitialized marker
+            abi::emit_load_int_immediate(emitter, "x11", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+            emitter.instruction("cmp x2, x11");                                 // is the typed property still uninitialized?
+            emitter.instruction("b.eq __rt_reference_cell_clone_finish");       // an uninitialized slot owns no string block to copy
+            abi::emit_call_label(emitter, "__rt_str_persist");
+            abi::load_at_offset(emitter, "x10", 16);
+            emitter.instruction("str x1, [x10]");                               // the clone's own string pointer
+            emitter.instruction("str x2, [x10, #8]");                           // the clone's own string length
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp r9, 1");                                   // is the separated cell holding a string?
+            emitter.instruction("jne __rt_reference_cell_clone_not_string");    // other payloads retain through the generic path
+            abi::load_at_offset(emitter, "r10", 16);
+            emitter.instruction("mov rax, QWORD PTR [r10]");                    // copied string pointer
+            emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                // copied string length or uninitialized marker
+            abi::emit_load_int_immediate(emitter, "r11", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+            emitter.instruction("cmp rdx, r11");                                // is the typed property still uninitialized?
+            emitter.instruction("je __rt_reference_cell_clone_finish");         // an uninitialized slot owns no string block to copy
+            abi::emit_call_label(emitter, "__rt_str_persist");
+            abi::load_at_offset(emitter, "r10", 16);
+            emitter.instruction("mov QWORD PTR [r10], rax");                    // the clone's own string pointer
+            emitter.instruction("mov QWORD PTR [r10 + 8], rdx");                // the clone's own string length
+        }
+    }
+    abi::emit_jump(emitter, "__rt_reference_cell_clone_finish");
+    emitter.label("__rt_reference_cell_clone_not_string");
 }
 
 /// Separates ordinary Mixed zvals while preserving an independently shared PHP reference wrapper.
@@ -333,7 +408,6 @@ fn emit_singleton_mixed_clone_branch(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_reference_cell_clone_reference");
     emitter.label("__rt_reference_cell_clone_dispatch");
 }
-
 
 /// Finds an exact live cell in constant time, rejecting borrowed and interior addresses.
 fn emit_owner_lookup(emitter: &mut Emitter) {
@@ -445,8 +519,7 @@ fn emit_reference_error_allocator(
     emitter.blank();
     emitter.label_global(entry);
     abi::emit_frame_prologue(emitter, 32);
-    abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 56);
-    abi::emit_call_label(emitter, "__rt_heap_alloc");
+    crate::codegen_support::throwable_layout::emit_allocate(emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("mov x9, #6");                                  // heap kind 6 identifies a throwable object
@@ -455,12 +528,12 @@ fn emit_reference_error_allocator(
             abi::emit_load_symbol_to_reg(emitter, "x9", class_id, 0);
             emitter.instruction("str x9, [x0]");                                // store the selected per-program Throwable class id
             abi::emit_symbol_address(emitter, "x9", message);
-            emitter.instruction("str x9, [x0, #8]");                            // borrow the fixed diagnostic message
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x9");                            // borrow the fixed diagnostic message
             abi::emit_load_int_immediate(emitter, "x9", length);
-            emitter.instruction("str x9, [x0, #16]");                           // publish the complete message pair
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x9");                           // publish the complete message pair
             emitter.instruction("str xzr, [x0, #24]");                          // exception code defaults to zero
             emit_throwable_creation_line_unknown(emitter, "x0");
-            emitter.instruction("str xzr, [x0, #40]");                          // previous defaults to null
+            emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                          // previous defaults to null
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(emitter, "r10", x86_64_heap_kind_word(6) as i64);
@@ -469,11 +542,11 @@ fn emit_reference_error_allocator(
             abi::emit_load_symbol_to_reg(emitter, "r10", class_id, 0);
             emitter.instruction("mov QWORD PTR [rax], r10");                    // store the selected per-program Throwable class id
             abi::emit_symbol_address(emitter, "r10", message);
-            emitter.instruction("mov QWORD PTR [rax + 8], r10");                // borrow the fixed diagnostic message
-            emitter.instruction(&format!("mov QWORD PTR [rax + 16], {length}")); // publish the message byte length
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                // borrow the fixed diagnostic message
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", &length.to_string()); // publish the message byte length
             emitter.instruction("mov QWORD PTR [rax + 24], 0");                 // exception code defaults to zero
             emit_throwable_creation_line_unknown(emitter, "rax");
-            emitter.instruction("mov QWORD PTR [rax + 40], 0");                 // previous defaults to null
+            emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                 // previous defaults to null
         }
     }
     abi::emit_frame_restore(emitter, 32);
@@ -484,6 +557,52 @@ fn emit_reference_error_allocator(
 mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
+    use crate::codegen_support::sentinels::REFERENCE_CELL_CANARY_OFFSET;
+
+    /// The owner check is O(1): it proves a cell start by the address canary, with no branch back
+    /// into its own body. It used to walk the heap from its start to the address (a fifth of a
+    /// compiled Symfony request); a backward branch here brings that walk back.
+    #[test]
+    fn reference_cell_owner_check_is_constant_time() {
+        for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_owner_lookup(&mut emitter);
+            let assembly = emitter.output();
+            let body = assembly
+                .split_once("__rt_reference_cell_owner:")
+                .and_then(|(_, rest)| rest.split_once("__rt_reference_cell_owner_done:"))
+                .map(|(body, _)| body)
+                .unwrap_or_else(|| panic!("{name}: owner check body"));
+            let labels: Vec<&str> = body
+                .lines()
+                .filter_map(|line| line.trim().strip_suffix(':'))
+                .collect();
+            // The only label is the numeric forward-skip of the wide zero branch (`cbnz x0, 1f`),
+            // which cannot be a loop target; the allocator identity check is the constant-time
+            // `__rt_gc_candidate_live`, so any named label here would be a loop.
+            assert!(labels.iter().all(|label| *label == "1"), "{name}: no loop label in the owner check: {labels:?}");
+            // Identity comes from the allocator bitmap, a constant-time lookup, not a canary read.
+            assert!(body.contains("__rt_gc_candidate_live"), "{name}: the owner check proves identity through the allocator index");
+        }
+    }
+
+    /// Every cell allocation stamps the canary the owner check proves; a cell without it would be
+    /// refused as borrowed storage.
+    #[test]
+    fn reference_cell_new_stamps_the_address_canary() {
+        for name in ["macos-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            let arch = emitter.target.arch;
+            emit_new(&mut emitter);
+            let assembly = emitter.output();
+            assert!(assembly.contains(&format!("{REFERENCE_CELL_CANARY_OFFSET}]")), "{name}: canary store");
+            let size = match arch {
+                Arch::AArch64 => format!("#{REFERENCE_CELL_PAYLOAD_BYTES}"),
+                Arch::X86_64 => format!(", {REFERENCE_CELL_PAYLOAD_BYTES}"),
+            };
+            assert!(assembly.contains(&size), "{name}: cells allocate room for the canary");
+        }
+    }
 
     /// The framed clone returns before the separate frameless null path on every supported ABI.
     #[test]

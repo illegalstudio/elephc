@@ -9,31 +9,6 @@
 
 use super::*;
 
-/// Returns true when a property should be visible for `ReflectionClass::hasProperty()`.
-pub(super) fn reflection_property_visible_from_class(
-    info: &crate::types::ClassInfo,
-    reflected_class: &str,
-    property_name: &str,
-    is_static: bool,
-) -> bool {
-    let visibility = if is_static {
-        info.static_property_visibilities.get(property_name)
-    } else {
-        info.property_visibilities.get(property_name)
-    };
-    if visibility != Some(&Visibility::Private) {
-        return true;
-    }
-    let declaring_class = if is_static {
-        info.static_property_declaring_classes.get(property_name)
-    } else {
-        info.property_declaring_classes.get(property_name)
-    };
-    declaring_class
-        .map(|declaring_class| php_symbol_key(declaring_class) == php_symbol_key(reflected_class))
-        .unwrap_or(false)
-}
-
 /// Returns the class that declares one reflected instance or static method.
 pub(super) fn reflection_method_declaring_class_name(
     info: &crate::types::ClassInfo,
@@ -66,6 +41,16 @@ pub(super) fn reflection_class_method_prototype_member(
         reflection_interface_method_prototype_member(ctx, info, method_key, flags.is_static)?
     {
         return Ok(Some(Box::new(member)));
+    }
+    // The Reflection classes do not override their parents' methods in php (`ReflectionFunction`
+    // inherits `getName()` from `ReflectionFunctionAbstract`); the preludes declare a copy in
+    // each owner class only to type it, so a copy has no parent prototype.
+    let reflected = class_name.trim_start_matches('\\');
+    if reflected.starts_with("Reflection")
+        && reflection_parent_class_name(ctx, info)
+            .is_some_and(|parent| parent.trim_start_matches('\\').starts_with("Reflection"))
+    {
+        return Ok(None);
     }
     if !reflection_method_is_declared_on_class(info, class_name, method_key, flags.is_static) {
         // An inherited implementation keeps the parent's prototype, including interfaces
@@ -108,7 +93,7 @@ pub(super) fn reflection_parent_method_prototype_member(
     is_static: bool,
 ) -> Result<Option<ReflectionListedMember>> {
     let mut current = reflection_parent_class_name(ctx, info);
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     while let Some(parent_name) = current {
         if !seen.insert(php_symbol_key(&parent_name)) {
             break;
@@ -220,7 +205,7 @@ pub(super) fn reflection_method_member_flags(
             false,
             visibility,
             info.final_methods.contains(method_key),
-            !info.method_impl_classes.contains_key(method_key),
+            info.abstract_methods.contains(method_key),
             false,
             false,
         ));
@@ -234,7 +219,7 @@ pub(super) fn reflection_method_member_flags(
             true,
             visibility,
             info.final_static_methods.contains(method_key),
-            !info.static_method_impl_classes.contains_key(method_key),
+            info.abstract_static_methods.contains(method_key),
             false,
             false,
         ));

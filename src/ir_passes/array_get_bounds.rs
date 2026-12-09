@@ -15,7 +15,7 @@
 //! - The rewritten result is a raw `Int`, and its only consumers may be the
 //!   null-as-zero `TaggedScalar -> Int` casts that the bounds proof makes redundant.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, CmpPredicate, DataPool, Function, Immediate, InstId, Instruction, IrHeapKind,
@@ -49,6 +49,10 @@ impl IrPass for ArrayGetBounds {
                 inst.op == Op::RuntimeCall && matches!(inst.immediate, Some(Immediate::Data(_)))
             })
         {
+            return false;
+        }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
             return false;
         }
         let dominance = super::dominance::compute_dominance(function);
@@ -314,7 +318,7 @@ fn rewrite_read(function: &mut Function, read: InstId, result: ValueId) -> bool 
     };
     inst.op = Op::ArrayGetUnchecked;
     inst.result_type = IrType::I64;
-    inst.result_php_type = PhpType::Int;
+    inst.result_php_type = (PhpType::Int).into();
     inst.result_ownership = Ownership::NonHeap;
     inst.effects = Op::ArrayGetUnchecked.default_effects();
     inst.origin = Some(PassOrigin::ArrayGetBounds);
@@ -328,7 +332,7 @@ fn rewrite_read(function: &mut Function, read: InstId, result: ValueId) -> bool 
 
 /// Redirects the now-redundant int casts to the raw read and neutralizes them.
 fn retire_narrowing_casts(function: &mut Function, result: ValueId, casts: &[InstId]) {
-    let mut replacements = HashMap::new();
+    let mut replacements = HashMap::default();
     for &cast in casts {
         if let Some(cast_result) = function.instruction(cast).and_then(|inst| inst.result) {
             replacements.insert(cast_result, result);
@@ -364,7 +368,7 @@ pub(super) fn slot_is_private_int_array(function: &Function, slot: LocalSlotId) 
     if !element_ok {
         return false;
     }
-    let mut loads = HashSet::new();
+    let mut loads = HashSet::default();
     for block in &function.blocks {
         for &id in &block.instructions {
             let Some(inst) = function.instruction(id) else {

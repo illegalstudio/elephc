@@ -28,6 +28,20 @@ use elephc_builtin_contract::{
 /// contracts are audited by exactly the same machinery as every other builtin.
 const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 35 } else { 0 };
 
+/// Prelude-provided contracts outside `ext/curl` — the one bucket below that routinely moves.
+///
+/// Named rather than inlined because it is the number a landing prelude family changes, and a
+/// bare literal in the middle of five assertions gives no clue which of them is the live one.
+/// See the derivation note at its use site. 365 = 357 + `addcslashes` + the four
+/// `sodium_crypto_box_*` wrappers `sodium_prelude` declares + `preg_filter` and
+/// `preg_replace_callback_array` (`preg_array_prelude`) + `get_class_vars`
+/// (`class_vars_prelude`) + the 34 prelude surfaces the closed-world Symfony work added
+/// (`array_*` comparators, `password_*`, `proc_*`, `strtok`, `version_compare`, ...), measured
+/// as 399 when this was re-derived.
+// Main's merged registry measured 508 + 123 (pgsql) + 137 + 19 prelude surfaces (the FTP,
+// readline, hash and PostgreSQL families); re-derive after the merged tree builds.
+const PRELUDE_PROVIDED_NON_CURL: usize = 508 + 123 + 137 + 19;
+
 /// The two curl contracts whose eval route needs caller-addressable storage.
 ///
 /// `curl_multi_exec` writes its running-transfer count and `curl_multi_info_read` its
@@ -67,16 +81,14 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
             contract.name
         );
     }
-    // Five language constructs, one dedicated-syntax surface, three compiler transforms,
-    // the prelude-provided functions outside `ext/curl` (including XML, SimpleXML,
-    // fileinfo, tidy, the tokenizer surface, the random surface, the full mysqli
-    // procedural surface, `pack`, `preg_grep`, the filter surface, and the ten deprecated
-    // procedural zip functions), the FTP, readline and PostgreSQL preludes, the thirteen
-    // ext/hash functions the hash prelude provides beyond the incremental four, and the 54
-    // date/calendar functions the name resolver rewrites.
+
+    // Read before the loop below consumes `exceptional`. Main's merged registry measured the
+    // prelude-provided functions outside `ext/curl`, five language constructs, one
+    // dedicated-syntax surface, three compiler transforms and the 54 rewritten date/calendar
+    // functions; the sum asserted below derives the total instead of pasting the number.
     let pgsql = elephc_builtin_contract::pgsql_functions();
     assert_eq!(pgsql.len(), 123, "the complete ext/pgsql PHP surface");
-    assert_eq!(exceptional.len(), 571 + pgsql.len() + 137 + 19);
+    let exceptional_len = exceptional.len();
 
     let mut language_constructs = 0;
     let mut dedicated_syntax = 0;
@@ -110,15 +122,38 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
             ) => unreachable!("{} is a function contract", contract.name),
         }
     }
+    // WHAT EACH NUMBER COUNTS, so the next person can re-derive it instead of pasting
+    // whatever the failure message reported.
+    //
+    // `exceptional` is every contract whose `aot_support()` is not
+    // `Implemented(Registry)`, minus the `curl_*` surface partitioned off above. That is
+    // exhaustively the six buckets below (the compiler transforms are the sixth) — `aot_support` maps each `BuiltinKind` to one
+    // `BackendImplementation` and has no further answer — so the TOTAL is not an independent
+    // fact and is asserted as the sum rather than as a second literal. A standalone
+    // `assert_eq!(exceptional.len(), 410)` used to sit above the loop; it went stale the
+    // moment a prelude family landed and failed every run while the per-bucket numbers
+    // right here said exactly which bucket had moved.
+    //
+    // - `language_constructs` — compiled as syntax, not calls (`isset` and friends).
+    // - `dedicated_syntax` — the one surface with its own parser production.
+    // - `unsupported` — 2: `AOT_IMPLEMENTATION_PENDING` in `support.rs`
+    //   (`register_tick_function`, `unregister_tick_function`). The eval-only reflection list
+    //   it once shared the bucket with is gone: `get_called_class`, `get_class_methods` and
+    //   `get_class_vars` are all compiled now (the last through `crate::class_vars_prelude`,
+    //   which moved it to `preludes`).
+    // - `rewrites` — the date/calendar names the name resolver rewrites.
+    // - `preludes` — every PHP-declared prelude function outside `ext/curl`. To re-derive:
+    //   count `BuiltinKind::PreludeProvided` contracts whose `area` is not `Area::Curl`
+    //   across `catalog_data.rs`, `catalog_xml.rs` and `catalog_surfaces.rs`. It moves
+    //   whenever a prelude family lands, which is the ONLY number here that routinely does.
     assert_eq!(language_constructs, 5);
     assert_eq!(dedicated_syntax, 1);
-    assert_eq!(unsupported, 0);
+    assert_eq!(unsupported, 2);
     assert_eq!(
         compiler_transforms,
         BTreeSet::from(["func_get_arg", "func_get_args", "func_num_args"])
     );
     assert_eq!(rewrites, 54);
-    assert_eq!(preludes.len(), 508 + pgsql.len() + 137 + 19);
     for contract in pgsql {
         assert!(
             preludes.contains(contract.name),
@@ -126,6 +161,17 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
             contract.name
         );
     }
+    assert_eq!(preludes.len(), PRELUDE_PROVIDED_NON_CURL);
+    assert_eq!(
+        exceptional_len,
+        language_constructs
+            + dedicated_syntax
+            + compiler_transforms.len()
+            + unsupported
+            + rewrites
+            + preludes.len(),
+        "every non-registry contract lands in exactly one of the six buckets"
+    );
     for name in [
         "hash_copy",
         "hash_final",
@@ -266,12 +312,12 @@ fn curl_php_surface_is_a_full_parity_citizen() {
         assert_signature_shape(
             name,
             eval_signature(contract),
-            contract.variadic_by_ref,
             &actual.params,
             actual.required_param_count,
             actual.default_param_count,
             actual.variadic.as_deref(),
             &actual.by_ref_params,
+            contract.variadic_by_ref,
         );
 
         assert!(
@@ -414,12 +460,12 @@ fn backend_signature_shapes_derive_from_shared_contracts() {
             assert_signature_shape(
                 contract.name,
                 contract.signature(),
-                contract.variadic_by_ref,
                 &actual.params,
                 actual.required_param_count,
                 actual.default_param_count,
                 actual.variadic.as_deref(),
                 &actual.by_ref_params,
+                contract.variadic_by_ref,
             );
         }
 
@@ -433,12 +479,12 @@ fn backend_signature_shapes_derive_from_shared_contracts() {
             assert_signature_shape(
                 contract.name,
                 eval_signature(contract),
-                contract.variadic_by_ref,
                 &actual.params,
                 actual.required_param_count,
                 actual.default_param_count,
                 actual.variadic.as_deref(),
                 &actual.by_ref_params,
+                contract.variadic_by_ref,
             );
         }
     }
@@ -504,12 +550,12 @@ fn eval_registry_coverage_matches_shared_support_records() {
 fn assert_signature_shape(
     name: &str,
     expected: BuiltinSignature,
-    variadic_by_ref: bool,
     actual_params: &[String],
     actual_required: usize,
     actual_defaults: usize,
     actual_variadic: Option<&str>,
     actual_by_ref: &[String],
+    variadic_by_ref: bool,
 ) {
     let expected_params = expected
         .params
@@ -529,8 +575,8 @@ fn assert_signature_shape(
         .filter(|param| param.by_ref)
         .map(|param| param.name)
         .collect::<Vec<_>>();
-    if variadic_by_ref {
-        expected_by_ref.extend(expected.variadic);
+    if let Some(variadic) = expected.variadic.filter(|_| variadic_by_ref) {
+        expected_by_ref.push(variadic);
     }
 
     assert_eq!(actual_params, expected_params, "{name} parameter names");
@@ -540,6 +586,10 @@ fn assert_signature_shape(
         "{name} required parameter count"
     );
     assert_eq!(actual_defaults, expected_defaults, "{name} default count");
-    assert_eq!(actual_variadic, expected.variadic, "{name} variadic name");
+    assert_eq!(
+        actual_variadic,
+        expected.variadic,
+        "{name} variadic name"
+    );
     assert_eq!(actual_by_ref, expected_by_ref, "{name} by-reference params");
 }

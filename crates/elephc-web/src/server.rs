@@ -92,6 +92,8 @@ const FAST_DEATH: Duration = Duration::from_millis(1000);
 const MAX_FAST_DEATHS: u32 = 10;
 /// Failed application bootstraps count toward startup failure regardless of their duration.
 const BOOTSTRAP_FAILURE_EXIT_CODE: i32 = 87;
+/// Enables opt-in worker-exit diagnostics for web runtime investigations.
+const WORKER_TRACE_ENV: &str = "ELEPHC_WEB_TRACE";
 
 /// Set by the SIGINT/SIGTERM handler so the master supervision loop can break and
 /// shut workers down cleanly. Async-signal-safe: the handler only stores to it.
@@ -211,6 +213,7 @@ fn spawn_worker(
                     std::process::exit(BOOTSTRAP_FAILURE_EXIT_CODE);
                 }
                 APPLICATION_PHASE.store(2, Ordering::Relaxed);
+                source.announce_ready();
                 worker::serve_application(source, callbacks.request, args.worker_config());
                 crate::request_state::set_capture(false);
                 APPLICATION_PHASE.store(3, Ordering::Relaxed);
@@ -268,6 +271,60 @@ fn remove_tracked_worker(
     let index = children.iter().position(|(child, _, _)| *child == pid)?;
     let (_, spawned_at, worker_index) = children.remove(index);
     Some((spawned_at, worker_index))
+}
+
+/// Renders the observable cause of one reaped worker status for opt-in diagnostics.
+fn worker_exit_status_description(status: libc::c_int) -> String {
+    if libc::WIFEXITED(status) {
+        return format!("exit({})", libc::WEXITSTATUS(status));
+    }
+    if libc::WIFSIGNALED(status) {
+        return format!("signal({})", libc::WTERMSIG(status));
+    }
+    format!("status({status})")
+}
+
+/// Emits one reaped-worker diagnostic without changing the server's supervision behavior.
+fn trace_worker_exit(pid: libc::pid_t, status: libc::c_int) {
+    if std::env::var_os(WORKER_TRACE_ENV).is_some() {
+        eprintln!(
+            "elephc-web: worker {pid} ended with {}",
+            worker_exit_status_description(status)
+        );
+    }
+}
+
+extern "C" {
+    /// The generated program's small-bin double-free guard flag, raised by the `--web` entry
+    /// stub. It is a `.comm` slot in the compiled binary, declared here the way `probe_route`
+    /// declares the probe slots; the codegen side spells the label with a leading underscore on
+    /// every target, which is already what a C symbol becomes on Apple platforms.
+    #[cfg_attr(not(target_vendor = "apple"), link_name = "_web_heap_guard_enabled")]
+    static mut web_heap_guard_enabled: u64;
+}
+
+/// Lets `ELEPHC_WEB_HEAP_GUARD=0` turn the small-bin double-free guard off for a measurement.
+///
+/// The guard walks the whole bin chain on EVERY small free looking for the block it is about to
+/// insert, so its cost grows with how full the bin is -- and a profile of a served request put
+/// `__rt_heap_free` at the top of the stack by a factor of two over `__rt_heap_alloc`. There was
+/// no way to price it: the entry stub raises the flag unconditionally before this function runs.
+/// Called before the fork, so every worker and every request child inherits the decision.
+///
+/// It stays ON by default. The guard contains a heap corruption to the one request that caused
+/// it, which is worth its cost in production; this exists so the cost can be MEASURED.
+fn apply_heap_guard_override() {
+    let Ok(value) = std::env::var("ELEPHC_WEB_HEAP_GUARD") else {
+        return;
+    };
+    let enabled = !matches!(value.trim(), "0" | "off" | "false");
+    // Single-threaded here: `elephc_web_run` has not forked or started a runtime yet.
+    unsafe {
+        web_heap_guard_enabled = u64::from(enabled);
+    }
+    if !enabled {
+        eprintln!("elephc-web: small-bin double-free guard DISABLED by ELEPHC_WEB_HEAP_GUARD=0");
+    }
 }
 
 /// Server entry: parse args, prefork workers, supervise. Returns an exit code.
@@ -347,6 +404,7 @@ fn run_server(
         crate::probe_route::apm_follow(isolation == IsolationMode::Worker);
     }
     install_signal_handlers();
+    apply_heap_guard_override();
     // Install the fork gate before binding so a failure cannot leave a
     // stale Unix socket behind.
     #[cfg(target_vendor = "apple")]
@@ -363,7 +421,7 @@ fn run_server(
     // another thread. A bind failure is a master startup error, not a worker
     // crash loop.
     let (master_unix, shared_tcp) = match &args.listen {
-        ListenAddr::Tcp(addr) => match listener::install_shared(*addr, args.workers) {
+        ListenAddr::Tcp(addr) => match listener::install_shared_with(*addr, args.workers, application.is_none()) {
             Ok(shared) => (None, shared),
             Err(error) => {
                 eprintln!("elephc-web: failed to bind {addr}: {error}");
@@ -442,6 +500,7 @@ fn run_server(
             else {
                 continue;
             };
+            trace_worker_exit(pid, status);
             // Whatever the worker was serving when it ended is a failed
             // request; --apm counts it (a no-op otherwise).
             crate::probe_route::note_dead_worker(pid);
@@ -595,6 +654,13 @@ mod tests {
         assert!(!is_planned_recycle(libc::SIGTERM));
     }
 
+    /// Renders normal exits and signal terminations for opt-in worker diagnostics.
+    #[test]
+    fn worker_exit_statuses_are_described() {
+        assert_eq!(worker_exit_status_description(exited_status(0)), "exit(0)");
+        assert_eq!(worker_exit_status_description(exited_status(1)), "exit(1)");
+        assert_eq!(worker_exit_status_description(libc::SIGSEGV), "signal(11)");
+    }
     /// A reparented descendant reaped by the master must not consume a tracked
     /// worker slot or cause the supervisor to spawn an extra worker.
     #[test]

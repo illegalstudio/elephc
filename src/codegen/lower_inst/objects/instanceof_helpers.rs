@@ -16,8 +16,13 @@ pub(super) fn emit_normalized_dynamic_instanceof_value(
     value_ty: &PhpType,
 ) -> Result<()> {
     match value_ty {
-        PhpType::Object(_) => {
+        // `Iterable` joins `Object` for the same reason as the named path: the slot holds the
+        // unboxed payload, so the raw pointer is already the matcher's input.
+        PhpType::Object(_) | PhpType::Iterable => {
             ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
+        }
+        PhpType::Callable => {
+            emit_callable_object_capture_or_null(ctx, value)?;
         }
         PhpType::Mixed | PhpType::Union(_) => {
             ctx.load_value_to_reg(value, abi::int_result_reg(ctx.emitter))?;
@@ -27,6 +32,64 @@ pub(super) fn emit_normalized_dynamic_instanceof_value(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         }
     }
+    Ok(())
+}
+
+/// Extracts an invokable-object receiver from a callable descriptor, or returns null.
+pub(super) fn emit_callable_object_capture_or_null(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+) -> Result<()> {
+    let descriptor_reg = abi::int_result_reg(ctx.emitter).to_string();
+    let kind_reg = abi::secondary_scratch_reg(ctx.emitter).to_string();
+    let false_label = ctx.next_label("callable_instanceof_not_object");
+    let done_label = ctx.next_label("callable_instanceof_object_done");
+    ctx.load_value_to_reg(value, &descriptor_reg)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter
+                .instruction(&format!("cbz {}, {}", descriptor_reg, false_label)); // null descriptors are not object values
+            abi::emit_load_from_address(ctx.emitter, &kind_reg, &descriptor_reg, 0);
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::symbol_scratch_reg(ctx.emitter),
+                callable_descriptor::CALLABLE_DESC_KIND_OBJECT_INVOKE as i64,
+            );
+            ctx.emitter.instruction(&format!(
+                "cmp {}, {}",
+                kind_reg,
+                abi::symbol_scratch_reg(ctx.emitter)
+            )); // identify descriptors created from invokable objects
+            ctx.emitter
+                .instruction(&format!("b.ne {}", false_label));               // non-object callable forms fail instanceof
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!(
+                "test {}, {}",
+                descriptor_reg, descriptor_reg
+            )); // null descriptors are not object values
+            ctx.emitter
+                .instruction(&format!("jz {}", false_label));                  // skip descriptor metadata loads for null
+            abi::emit_load_from_address(ctx.emitter, &kind_reg, &descriptor_reg, 0);
+            ctx.emitter.instruction(&format!(
+                "cmp {}, {}",
+                kind_reg,
+                callable_descriptor::CALLABLE_DESC_KIND_OBJECT_INVOKE
+            )); // identify descriptors created from invokable objects
+            ctx.emitter
+                .instruction(&format!("jne {}", false_label));                 // non-object callable forms fail instanceof
+        }
+    }
+    callable_descriptor::emit_load_runtime_capture_to_result(
+        ctx.emitter,
+        &descriptor_reg,
+        0,
+        &PhpType::Object(String::new()),
+    );
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&false_label);
+    abi::emit_load_int_immediate(ctx.emitter, &descriptor_reg, 0);
+    ctx.emitter.label(&done_label);
     Ok(())
 }
 
@@ -109,7 +172,17 @@ pub(super) fn emit_object_target_metadata(ctx: &mut FunctionContext<'_>) {
             emit_invalid_dynamic_target_error(ctx);
             ctx.emitter.label(&ok_label);
             ctx.emitter.instruction("ldr x0, [x0]");                            // load the runtime class id from the target object header
-            ctx.emitter.instruction("mov x1, #0");                              // object targets always resolve to class target kind
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_template_marker_entries");
+            ctx.emitter.instruction("ldr x10, [x10, x0, lsl #3]");              // a PHPDoc template instantiation tests the class php knows: its marker interface id + 1
+            let class_target = ctx.next_label("instanceof_dynamic_object_target_class");
+            ctx.emitter.instruction(&format!("cbz x10, {}", class_target));     // an ordinary class tests its own class id
+            ctx.emitter.instruction("sub x0, x10, #1");                         // marker interface id becomes the matcher target id
+            ctx.emitter.instruction("mov x1, #1");                              // markers resolve to interface target kind
+            let target_done = ctx.next_label("instanceof_dynamic_object_target_done");
+            ctx.emitter.instruction(&format!("b {}", target_done));
+            ctx.emitter.label(&class_target);
+            ctx.emitter.instruction("mov x1, #0");                              // object targets otherwise resolve to class target kind
+            ctx.emitter.label(&target_done);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rax, rax");                           // null object targets are not valid dynamic instanceof targets
@@ -117,7 +190,18 @@ pub(super) fn emit_object_target_metadata(ctx: &mut FunctionContext<'_>) {
             emit_invalid_dynamic_target_error(ctx);
             ctx.emitter.label(&ok_label);
             ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // load the runtime class id from the target object header
-            ctx.emitter.instruction("xor edx, edx");                            // object targets always resolve to class target kind
+            abi::emit_symbol_address(ctx.emitter, "r10", "_class_template_marker_entries");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r10 + rax * 8]");      // a PHPDoc template instantiation tests the class php knows: its marker interface id + 1
+            let class_target = ctx.next_label("instanceof_dynamic_object_target_class");
+            let target_done = ctx.next_label("instanceof_dynamic_object_target_done");
+            ctx.emitter.instruction("test r10, r10");                           // an ordinary class tests its own class id
+            ctx.emitter.instruction(&format!("je {}", class_target));
+            ctx.emitter.instruction("lea rax, [r10 - 1]");                      // marker interface id becomes the matcher target id
+            ctx.emitter.instruction("mov edx, 1");                              // markers resolve to interface target kind
+            ctx.emitter.instruction(&format!("jmp {}", target_done));
+            ctx.emitter.label(&class_target);
+            ctx.emitter.instruction("xor edx, edx");                            // object targets otherwise resolve to class target kind
+            ctx.emitter.label(&target_done);
         }
     }
 }
@@ -184,7 +268,12 @@ pub(super) fn emit_invalid_dynamic_target_error(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Emits the metadata matcher call with object-or-mixed input already in argument 0.
-pub(in crate::codegen::lower_inst) fn emit_match_call(ctx: &mut FunctionContext<'_>, target_id: u64, target_kind: i64, helper: &str) {
+pub(in crate::codegen::lower_inst) fn emit_match_call(
+    ctx: &mut FunctionContext<'_>,
+    target_id: u64,
+    target_kind: i64,
+    helper: &str,
+) {
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 1),
@@ -199,14 +288,14 @@ pub(in crate::codegen::lower_inst) fn emit_match_call(ctx: &mut FunctionContext<
 }
 
 /// Classifies a named target as a class `(kind 0)` or interface `(kind 1)`.
-pub(in crate::codegen::lower_inst) fn classify_named_target(ctx: &FunctionContext<'_>, class_name: &str) -> Option<(u64, i64)> {
-    let normalized = class_name.trim_start_matches('\\');
-    if let Some(class_info) = ctx.module.class_infos.get(normalized) {
+pub(in crate::codegen::lower_inst) fn classify_named_target(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+) -> Option<(u64, i64)> {
+    if let Some(class_info) = class_info_by_name(ctx, class_name) {
         return Some((class_info.class_id, 0));
     }
-    ctx.module
-        .interface_infos
-        .get(normalized)
+    interface_info_by_name(ctx, class_name)
         .map(|interface_info| (interface_info.interface_id, 1))
 }
 
@@ -230,7 +319,10 @@ pub(super) fn property_name_immediate<'a>(
 }
 
 /// Resolves an instruction class-name immediate into the module data pool.
-pub(super) fn class_name_immediate<'a>(ctx: &'a FunctionContext<'_>, inst: &Instruction) -> Result<&'a str> {
+pub(in crate::codegen::lower_inst) fn class_name_immediate<'a>(
+    ctx: &'a FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<&'a str> {
     let data = expect_data(inst)?;
     ctx.module
         .data

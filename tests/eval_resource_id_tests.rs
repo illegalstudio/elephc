@@ -204,6 +204,73 @@ var_dump($a);
     );
 }
 
+/// Verifies a context created first inside `eval()` takes id 4 and the default context is bound
+/// by the next stream, as in php (`php -n`: `4 6`, then the host's next fopen is 7).
+#[test]
+fn a_context_created_first_in_eval_precedes_the_default_context() {
+    let source = r#"<?php
+eval('$c = stream_context_create([]); $f = fopen("php://memory", "r"); echo get_resource_id($c), " ", get_resource_id($f), "\n";');
+$g = fopen("php://memory", "r");
+echo get_resource_id($g), "\n";
+"#;
+    assert_program_output("elephc_eval_rid_context_first", source, "4 6\n7\n");
+}
+
+/// Verifies `stream_context_get_default()` inside `eval()` is the host's default context: the same
+/// id and the same options, whichever side sets them (`php -n` 8.5.6 output).
+#[test]
+fn the_eval_default_context_is_the_host_default_context() {
+    let source = r#"<?php
+$c = stream_context_create([]);
+eval('
+$d = stream_context_get_default();
+echo get_resource_id($d), " ", get_resource_type($d), "\n";
+var_dump(stream_context_get_options($d));
+stream_context_set_default(["http" => ["timeout" => 3.5]]);
+stream_context_set_option($d, "http", "method", "POST");
+echo json_encode(stream_context_get_options(stream_context_get_default())), "\n";
+$f = fopen("php://memory", "r");
+echo get_resource_id($f), "\n";
+');
+$h = stream_context_get_default();
+echo get_resource_id($h), " ", json_encode(stream_context_get_options($h)), "\n";
+echo json_encode(stream_context_get_options(stream_context_get_default())), "\n";
+stream_context_set_default(["ftp" => ["x" => 1]]);
+eval('echo json_encode(stream_context_get_options(stream_context_get_default())), "\n"; echo count(get_resources("stream-context")), "\n";');
+"#;
+    assert_program_output(
+        "elephc_eval_rid_default_context",
+        source,
+        "5 stream-context\narray(0) {\n}\n{\"http\":{\"timeout\":3.5,\"method\":\"POST\"}}\n6\n5 {\"http\":{\"timeout\":3.5,\"method\":\"POST\"}}\n{\"http\":{\"timeout\":3.5,\"method\":\"POST\"}}\n{\"http\":{\"timeout\":3.5,\"method\":\"POST\"},\"ftp\":{\"x\":1}}\n2\n",
+    );
+}
+
+/// Verifies a context the compiled program created keeps its options when eval reads or edits
+/// it, and the host sees what eval wrote (`php -n` 8.5.6 output).
+#[test]
+fn eval_reads_and_edits_the_options_of_a_host_context() {
+    let source = r#"<?php
+$c = stream_context_create(["http" => ["method" => "GET"]]);
+$empty = stream_context_create();
+eval('
+echo json_encode(stream_context_get_options($c)), "\n";
+stream_context_set_option($c, "http", "timeout", 2);
+stream_context_set_option($c, "ftp", "x", 1);
+echo json_encode(stream_context_get_options($c)), "\n";
+echo json_encode(stream_context_get_options($empty)), "\n";
+stream_context_set_option($empty, "ssl", "verify_peer", false);
+');
+echo json_encode(stream_context_get_options($c)), "\n";
+echo json_encode(stream_context_get_options($empty)), "\n";
+echo json_encode(stream_context_get_options(stream_context_get_default())), "\n";
+"#;
+    assert_program_output(
+        "elephc_eval_rid_host_context_options",
+        source,
+        "{\"http\":{\"method\":\"GET\"}}\n{\"http\":{\"method\":\"GET\",\"timeout\":2},\"ftp\":{\"x\":1}}\n[]\n{\"http\":{\"method\":\"GET\",\"timeout\":2},\"ftp\":{\"x\":1}}\n{\"ssl\":{\"verify_peer\":false}}\n[]\n",
+    );
+}
+
 /// Verifies the SAME program without `eval()` keeps the numbering it always had.
 ///
 /// Guards the direction a change to the eval namespace base would most plausibly break:

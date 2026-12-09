@@ -167,20 +167,19 @@ fn emit_named_parameter_error_aarch64(
     }
     emitter.instruction("stp x1, x2, [sp]");                                    // preserve the message pair across the allocation
 
-    emitter.instruction("mov x0, #56");                                         // canonical Throwable payload size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the Error object payload
+    crate::codegen_support::throwable_layout::emit_allocate(emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
     emitter.instruction("mov x9, #6");                                          // heap kind 6 identifies a throwable object
     emitter.instruction("str x9, [x0, #-8]");                                   // stamp the allocation as a runtime object
     emitter.instruction("bl __rt_object_handle_acquire");                       // bind the Error to its PHP object handle
     abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_error_class_id", 0);
     emitter.instruction("str x9, [x0]");                                        // stamp the per-program Error class id
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    emitter.instruction("str x10, [x0, #8]");                                   // message pointer
-    emitter.instruction("str x11, [x0, #16]");                                  // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x10");                                   // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x11");                                  // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
     emit_throwable_creation_line_from_call_site(emitter, "x0");
-    emitter.instruction("str xzr, [x0, #40]");                                  // previous = null
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                                  // previous = null
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the local frame
@@ -236,8 +235,7 @@ fn emit_named_parameter_error_x86_64(
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the message pointer across the allocation
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the message byte length
 
-    emitter.instruction("mov rax, 56");                                         // canonical Throwable payload size
-    abi::emit_call_label(emitter, "__rt_heap_alloc");                           // allocate the Error object payload (rax = payload)
+    crate::codegen_support::throwable_layout::emit_allocate(emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
     emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(6))); // magic + kind 6 identifies a throwable object
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the uniform heap header
     abi::emit_call_label(emitter, "__rt_object_handle_acquire");                // bind the Error to its PHP object handle
@@ -245,12 +243,12 @@ fn emit_named_parameter_error_x86_64(
     emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the per-program Error class id
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r11");                       // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
     emit_throwable_creation_line_from_call_site(emitter, "rax");
-    emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous = null
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET));                         // previous = null
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
     emitter.instruction("mov rsp, rbp");                                        // release the local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

@@ -66,16 +66,33 @@ impl Checker {
             self.restore_flow_snapshot(&input, &mut label_env);
             let mut entries = Vec::new();
             for condition in conditions {
-                self.infer_type_with_assignment_effects(condition, &mut label_env)?;
+                if let Err(error) = self.infer_type_with_assignment_effects(condition, &mut label_env) {
+                    // A closed world compiles a refused construct as php's run-time fault and
+                    // checks the whole program again: report every refused label at once.
+                    return Err(self.with_other_match_condition_errors(error, arms, &label_env));
+                }
                 entries.push(self.snapshot_flow_exit(&label_env));
             }
             missed = self.snapshot_flow_exit(&label_env);
             self.observe_flow_snapshot(&mut flow, &missed, false);
             let entry = self.join_scoped_flow_snapshots(&entries, &scope).unwrap_or(input);
             let mut arm_env = entry.views.clone();
+            // `match (true) { $x instanceof T => ... }`: a single-condition arm of a boolean subject
+            // runs on the guard's matching edge, so it sees the same narrowing as an `if` body.
+            let arm_guards = match (&subject.kind, conditions.as_slice()) {
+                (ExprKind::BoolLiteral(value), [condition]) => {
+                    Some((*value, self.guard_narrowings(condition, &arm_env)?))
+                }
+                _ => None,
+            };
             let ty = self.with_conditional_flow_arm(&mut flow, &mut arm_env, |checker, env| {
                 checker.restore_flow_snapshot(&entry, env);
-                checker.infer_type_with_assignment_effects(result, env)
+                match &arm_guards {
+                    Some((edge, guards)) => checker.with_flow_narrowings(guards, *edge, env, |checker, env| {
+                        checker.infer_type_with_assignment_effects(result, env)
+                    }),
+                    None => checker.infer_type_with_assignment_effects(result, env),
+                }
             })?;
             Self::merge_short_circuit_storage_effects(env, &arm_env);
             typed_arms.push((result, if matches!(result.kind, ExprKind::Throw(_)) { PhpType::Never } else { ty }));

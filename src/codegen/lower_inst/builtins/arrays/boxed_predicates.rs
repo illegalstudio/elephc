@@ -90,7 +90,7 @@ pub(super) fn acquire_callback_descriptor(
             callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
         }
         _ => {
-            ctx.shared.callable_argument_normalizer = true;
+            ctx.shared.require_callable_argument_normalizer();
             abi::emit_temporary_stack_address(ctx.emitter, result, 32);
             abi::emit_call_label(ctx.emitter, callable_argument_normalizer::CALLABLE_ARGUMENT_NORMALIZER);
         }
@@ -127,7 +127,15 @@ pub(super) fn validate_source_at(
     }
     abi::emit_jump(ctx.emitter, &valid);
     ctx.emitter.label(&invalid);
+    // Unbox the operand again, still on the temporary stack, so the shared dispatch names the
+    // type php reports (`... must be of type array, ArrayIterator given`).
+    abi::emit_temporary_stack_address(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);
-    crate::codegen::lower_inst::exceptions::emit_type_error(ctx, message);
+    let prefix = message.strip_suffix(" must be of type array").unwrap_or(message).to_string();
+    let entry = ctx.next_label("array_predicate_type_error");
+    super::union_type_guard::emit_mixed_wrong_tag_type_error_dispatch(ctx, &entry, &|given| {
+        format!("{prefix} must be of type array, {given} given")
+    });
     ctx.emitter.label(&valid);
 }

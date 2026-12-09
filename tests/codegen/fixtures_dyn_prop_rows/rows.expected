@@ -1,0 +1,389 @@
+== K0
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K0::$prot
+set priv: int(2)
+set f0: float(2)
+set f0: float(2.5)
+TypeError: Cannot assign string to property K0::$f0 of type float
+TypeError: Cannot assign null to property K0::$f0 of type float
+set f0: float(1)
+float(1)
+unset f0
+Error: Typed property K0::$f0 must not be accessed before initialization
+reset f0: float(1)
+set n0: int(5)
+set n0: int(12)
+set n0: NULL
+TypeError: Cannot assign string to property K0::$n0 of type ?int
+set n0: int(2)
+int(2)
+unset n0
+Error: Typed property K0::$n0 must not be accessed before initialization
+reset n0: int(1)
+set t0: string(1) "7"
+TypeError: Cannot assign null to property K0::$t0 of type string
+TypeError: Cannot assign array to property K0::$t0 of type string
+string(1) "7"
+unset t0
+Error: Typed property K0::$t0 must not be accessed before initialization
+reset t0: string(1) "1"
+set b0: bool(false)
+set b0: bool(true)
+TypeError: Cannot assign null to property K0::$b0 of type bool
+bool(true)
+unset b0
+Error: Typed property K0::$b0 must not be accessed before initialization
+reset b0: bool(true)
+set us0: string(1) "7"
+set us0: int(7)
+set us0: int(1)
+TypeError: Cannot assign array to property K0::$us0 of type string|int
+int(1)
+unset us0
+Error: Typed property K0::$us0 must not be accessed before initialization
+reset us0: int(1)
+Error: Cannot access private property K0::$p0
+Error: Cannot access private property K0::$p0
+Error: Cannot access private property K0::$p0
+Error: Cannot access private property K0::$p0
+Error: Cannot access private property K0::$p0
+Error: Cannot access protected property K0::$q0
+Error: Cannot access protected property K0::$q0
+Error: Cannot access protected property K0::$q0
+Error: Cannot access protected property K0::$q0
+Error: Cannot access protected property K0::$q0
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K0::$prot
+Error: Cannot access protected property K0::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K1
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K1::$prot
+set priv: int(2)
+set f1: float(2)
+set f1: float(3)
+float(3)
+unset f1
+Error: Typed property K1::$f1 must not be accessed before initialization
+reset f1: float(1)
+set n1: int(1)
+set n1: NULL
+NULL
+unset n1
+Error: Typed property K1::$n1 must not be accessed before initialization
+reset n1: int(1)
+set t1: string(1) "x"
+set t1: string(1) "8"
+set t1: string(3) "1.5"
+string(3) "1.5"
+unset t1
+Error: Typed property K1::$t1 must not be accessed before initialization
+reset t1: string(1) "1"
+set un1: int(5)
+set un1: int(6)
+TypeError: Cannot assign string to property K1::$un1 of type int
+int(6)
+unset un1
+Error: Typed property K1::$un1 must not be accessed before initialization
+reset un1: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K1::$prot
+Error: Cannot access protected property K1::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K2
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K2::$prot
+set priv: int(2)
+set f2: float(4)
+float(4)
+unset f2
+Error: Typed property K2::$f2 must not be accessed before initialization
+reset f2: float(1)
+set n2: int(3)
+TypeError: Cannot assign string to property K2::$n2 of type ?int
+int(3)
+unset n2
+Error: Typed property K2::$n2 must not be accessed before initialization
+reset n2: int(1)
+set f1: float(9)
+float(9)
+unset f1
+Error: Typed property K1::$f1 must not be accessed before initialization
+reset f1: float(1)
+set un1: int(7)
+int(7)
+unset un1
+Error: Typed property K1::$un1 must not be accessed before initialization
+reset un1: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K2::$prot
+Error: Cannot access protected property K2::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K3
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K3::$prot
+set priv: int(2)
+set f3: float(9.5)
+set f3: float(100)
+float(100)
+unset f3
+Error: Typed property K3::$f3 must not be accessed before initialization
+reset f3: float(1)
+set n3: NULL
+set n3: int(4)
+int(4)
+unset n3
+Error: Typed property K3::$n3 must not be accessed before initialization
+reset n3: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K3::$prot
+Error: Cannot access protected property K3::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K4
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K4::$prot
+set priv: int(2)
+set f4: float(1)
+float(1)
+unset f4
+Error: Typed property K4::$f4 must not be accessed before initialization
+reset f4: float(1)
+set n4: int(2)
+int(2)
+unset n4
+Error: Typed property K4::$n4 must not be accessed before initialization
+reset n4: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K4::$prot
+Error: Cannot access protected property K4::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K5
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K5::$prot
+set priv: int(2)
+set f5: float(1)
+float(1)
+unset f5
+Error: Typed property K5::$f5 must not be accessed before initialization
+reset f5: float(1)
+set n5: int(2)
+int(2)
+unset n5
+Error: Typed property K5::$n5 must not be accessed before initialization
+reset n5: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K5::$prot
+Error: Cannot access protected property K5::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K6
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K6::$prot
+set priv: int(2)
+set f6: float(1)
+float(1)
+unset f6
+Error: Typed property K6::$f6 must not be accessed before initialization
+reset f6: float(1)
+set n6: int(2)
+int(2)
+unset n6
+Error: Typed property K6::$n6 must not be accessed before initialization
+reset n6: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K6::$prot
+Error: Cannot access protected property K6::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb
+== K7
+set i: int(7)
+set i: int(8)
+set i: int(3)
+TypeError: Cannot assign string to property Base::$i of type int
+TypeError: Cannot assign null to property Base::$i of type int
+TypeError: Cannot assign array to property Base::$i of type int
+set i: int(1)
+set s: string(1) "5"
+set s: string(3) "1.5"
+set s: string(1) "1"
+set s: NULL
+set s: string(6) "strobj"
+TypeError: Cannot assign array to property Base::$s of type ?string
+set u: string(1) "v"
+set u: int(3)
+Error: Cannot access protected property K7::$prot
+set priv: int(2)
+set f7: float(1)
+float(1)
+unset f7
+Error: Typed property K7::$f7 must not be accessed before initialization
+reset f7: float(1)
+set n7: int(2)
+int(2)
+unset n7
+Error: Typed property K7::$n7 must not be accessed before initialization
+reset n7: int(1)
+int(1)
+unset i
+string(6) "strobj"
+unset s
+int(3)
+unset u
+Error: Cannot access protected property K7::$prot
+Error: Cannot access protected property K7::$prot
+int(2)
+unset priv
+Error: Typed property Base::$fb must not be accessed before initialization
+unset fb

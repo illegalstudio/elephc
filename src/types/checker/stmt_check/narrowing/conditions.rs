@@ -12,7 +12,8 @@
 use super::{guard_receiver_and_target, Checker, CompileError, Expr, ExprKind, GuardNarrowing, GuardTarget};
 use crate::parser::ast::BinOp;
 use crate::types::{PhpType, TypeEnv};
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap};
+use std::collections::HashSet;
 
 /// Which earlier guard facts still hold after a later boolean operand has been evaluated.
 enum GuardSurvival {
@@ -70,7 +71,7 @@ impl Checker {
         if !matches!((&left.kind, &right.kind),
             (ExprKind::Variable(_), ExprKind::Null) | (ExprKind::Null, ExprKind::Variable(_)))
         { return None; }
-        let (receiver, GuardTarget::Exact(PhpType::Void), negated) = guard_receiver_and_target(condition)? else { return None; };
+        let (receiver, GuardTarget::Exact(PhpType::Void), negated) = guard_receiver_and_target(self, condition)? else { return None; };
         // Only local reads are stable and free of user-code effects at this point.
         let ExprKind::Variable(name) = &receiver.kind else { return None; };
         if !self.local_flow_read_is_stable(name) || !self.definitely_bound_locals.contains(name) { return None; }
@@ -153,15 +154,33 @@ impl Checker {
             if matches!(op, BinOp::And | BinOp::Or) {
                 let operands = chain_operands(condition, op);
                 let mut guards = self.infer_boolean_guard_summary(operands[0], env, with_effects)?;
-                for right in &operands[1..] {
+                for (position, right) in operands[1..].iter().enumerate() {
                     let survival = self.operand_guard_survival(right, env);
                     let mut flow = self.snapshot_conditional_flow(env);
                     let mut right_env = env.clone();
+                    // `isset($v['k']) && $v['k'] > 0`: the left operand proves a never-declared
+                    // probe root set for the right operand only (branch-local `Mixed`).
+                    let isset_roots: Vec<String> = if *op == BinOp::And {
+                        operands[..=position]
+                            .iter()
+                            .flat_map(|left| Self::truthy_isset_fact_roots(left, env))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    for root in &isset_roots {
+                        right_env.entry(root.clone()).or_insert(PhpType::Mixed);
+                    }
                     let right_guards = self.with_conditional_flow_arm(&mut flow,
                         &mut right_env, |checker, env| {
                             checker.with_flow_narrowings(&guards, *op == BinOp::And, env,
                                 |checker, env| checker.infer_boolean_guard_summary(right, env, with_effects))
                         })?;
+                    for root in &isset_roots {
+                        if !env.contains_key(root) && right_env.get(root) == Some(&PhpType::Mixed) {
+                            right_env.remove(root);
+                        }
+                    }
                     if with_effects {
                         Self::merge_short_circuit_storage_effects(env, &right_env);
                         self.finish_conditional_flow(flow, env);
@@ -231,7 +250,9 @@ impl Checker {
                 (self.join_guard_alternatives(&original, left_true, right_true), right_false.clone())
             };
             if then_ty != else_ty {
-                guards.push(GuardNarrowing { var, then_ty, else_ty });
+                // A combined guard never proves a side dead: only a single guard over a binding it
+                // cannot split does, and the join above already widened both sides.
+                guards.push(GuardNarrowing { var, then_ty, else_ty, else_dead: false, then_dead: false });
             }
         }
         Ok(guards)
@@ -290,7 +311,7 @@ impl Checker {
                     && self.condition_preserves_guards(right, env)
             }
             ExprKind::FunctionCall { .. } => {
-                guard_receiver_and_target(expr).is_some_and(|(receiver, _, _)| {
+                guard_receiver_and_target(self, expr).is_some_and(|(receiver, _, _)| {
                     // Only plain-local predicates are known not to invoke a getter or autoload.
                     matches!(receiver.kind, ExprKind::Variable(_))
                         && !matches!(&expr.kind, ExprKind::FunctionCall { name, .. }

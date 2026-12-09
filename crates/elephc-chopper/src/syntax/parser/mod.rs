@@ -25,6 +25,9 @@ mod relative_names;
 mod runtime_templates;
 pub(crate) mod tokenizer_feedback;
 pub mod stmt;
+pub use stmt::{classlike_doc_comment, reset_classlike_doc_comments};
+mod terminal_goto;
+pub mod variable_variables;
 
 pub use attributes::{consume_attribute_lists, parse_attribute_lists};
 pub use relative_names::{
@@ -81,6 +84,22 @@ thread_local! {
     /// Two statements in different included files can share a span line/column, so a
     /// span-derived name is not unique across the merged program.
     static GENERATED_INCDEC_ID: Cell<u64> = const { Cell::new(0) };
+    /// Attribute groups written in front of a runtime closure, keyed by the closure's start
+    /// position (`ExprKind::Closure` has no field for them).
+    static CLOSURE_ATTRIBUTES: RefCell<std::collections::HashMap<(u32, u32), Vec<ast::AttributeGroup>>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Remembers the attributes written before the closure that starts at `span`.
+pub(crate) fn record_closure_attributes(span: Span, groups: Vec<ast::AttributeGroup>) {
+    if !groups.is_empty() {
+        CLOSURE_ATTRIBUTES.with(|map| map.borrow_mut().insert((span.line, span.col), groups));
+    }
+}
+
+/// Takes the attributes written before the runtime closure that starts at `span`.
+pub fn take_closure_attributes(span: Span) -> Vec<ast::AttributeGroup> {
+    CLOSURE_ATTRIBUTES.with(|map| map.borrow_mut().remove(&(span.line, span.col))).unwrap_or_default()
 }
 
 /// Restores the enclosing parser's fragment mode, including on unwind.
@@ -229,8 +248,17 @@ pub fn register_anonymous_class(decl: Stmt) {
 }
 
 /// Removes and returns every anonymous-class declaration collected so far in this thread.
-fn take_anonymous_classes() -> Vec<Stmt> {
+pub fn take_anonymous_classes() -> Vec<Stmt> {
     ANONYMOUS_CLASSES.with(|classes| std::mem::take(&mut *classes.borrow_mut()))
+}
+
+/// Puts back declarations taken with [`take_anonymous_classes`], ahead of any collected since.
+pub fn restore_anonymous_classes(mut earlier: Vec<Stmt>) {
+    ANONYMOUS_CLASSES.with(|classes| {
+        let mut classes = classes.borrow_mut();
+        earlier.append(&mut classes);
+        *classes = earlier;
+    });
 }
 
 /// Parses tokens into an AST program, returning the first error if any.
@@ -285,6 +313,7 @@ pub fn parse_runtime_fragment_in_scope(
     strict_types: bool,
 ) -> Result<(Program, bool, RuntimeTemplateSyntax), CompileError> {
     let _guard = RuntimeFragmentGuard(RUNTIME_FRAGMENT.with(|flag| flag.replace(true)));
+    CLOSURE_ATTRIBUTES.with(|map| map.borrow_mut().clear());
     let _classes = AnonymousClassState::isolate();
     let trace = runtime_templates::Trace::start();
     use crate::syntax::source::{SourceMode, SourceProfile, current_strict_types, with_parse_mode};
@@ -432,8 +461,12 @@ fn parse_checked_tokens(tokens: &[SpannedToken]) -> Result<Program, Vec<CompileE
         if tokens[pos].0 == Token::Eof {
             break;
         }
-        let allows_strict_types = leading_declares && tokens[pos].0 == Token::Declare;
+        let allows_strict_types = leading_declares
+            && tokens
+                .get(declare_context::skip_doc_comments(tokens, pos))
+                .is_some_and(|(token, _)| *token == Token::Declare);
         leading_declares = allows_strict_types;
+        let item_start = stmts.len();
         match stmt::parse_file_or_namespace_scope_item(
             tokens,
             &mut pos,
@@ -443,6 +476,15 @@ fn parse_checked_tokens(tokens: &[SpannedToken]) -> Result<Program, Vec<CompileE
             Ok(()) => {
                 if validate_only {
                     stmts.clear();
+                } else if let Some(offset) = stmts[item_start..].iter().position(|stmt| {
+                    matches!(stmt.kind, crate::syntax::parser::ast::StmtKind::NamespaceDecl { .. })
+                }) {
+                    // A `namespace X;` ends the previous namespace's scope, so the anonymous
+                    // classes hoisted out of it are emitted before it: appended at the end of
+                    // the file they would be resolved in the LAST namespace, with its imports.
+                    let hoisted = take_anonymous_classes();
+                    let at = item_start + offset;
+                    stmts.splice(at..at, hoisted);
                 }
             }
             Err(error) => {
@@ -460,6 +502,12 @@ fn parse_checked_tokens(tokens: &[SpannedToken]) -> Result<Program, Vec<CompileE
     // Append anonymous-class declarations hoisted out of expression position. Their position in
     // the program does not matter: declaration discovery scans all declarations before use.
     stmts.append(&mut take_anonymous_classes());
+
+    if errors.is_empty() {
+        if let Err(error) = terminal_goto::desugar_scope(&mut stmts) {
+            errors.extend(error.flatten());
+        }
+    }
 
     if errors.is_empty() {
         if crate::syntax::source::current_strict_types() {

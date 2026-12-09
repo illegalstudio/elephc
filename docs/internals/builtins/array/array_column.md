@@ -37,12 +37,12 @@ description: "Compiler internals for array_column(): lowering path, type checks,
 ## Signature summary
 
 ```php
-function array_column(array $array, string $column_key): array
+function array_column(array $array, string $column_key, mixed $index_key = null): array
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 2 arguments.
+- **Arity**: takes 2–3 arguments (1 optional).
 
 ## Eval interpreter (magician)
 

@@ -15,6 +15,14 @@ use crate::codegen_support::emit::Emitter;
 
 pub(crate) const CALL_OPERAND_OWNER_RECORD_BYTES: usize = 48;
 
+/// Word 4 of every record published through the shared owner layout.
+///
+/// A saved-frame walker has to tell a call-operand record (visitor at word 5) from a PHP activation
+/// (caller file at word 5, visitor at word 6). The cleanup callback cannot say so: bridges, the
+/// owned-argument boundary and the invokers publish their own. Word 4 is the caller line of an
+/// activation, a small integer, so this constant cannot be mistaken for one.
+pub(crate) const CALL_OPERAND_RECORD_TAG: i64 = 0x4f50_5245_4331;
+
 /// Publishes a value in a preallocated owned-value guard before later code can throw.
 pub(crate) fn emit_guard_owned_at_stack(
     emitter: &mut Emitter,
@@ -42,6 +50,46 @@ pub(crate) fn emit_unguard_owned_at_stack(emitter: &mut Emitter, record_offset: 
 pub(crate) fn emit_push_call_operand_owner(emitter: &mut Emitter, owner_address: &str, callable: bool) {
     emit_reserve_temporary_stack(emitter, CALL_OPERAND_OWNER_RECORD_BYTES);
     emit_link_call_operand_owner_at_stack(emitter, owner_address, callable, 0);
+}
+
+/// Links a caller-owned slot through `__rt_call_operand_link_*` instead of inline stores.
+///
+/// For the standalone `push_call_operand_owner` EIR op only: it is a register-allocation clobber
+/// point, so nothing lives in a caller-saved register across it and an ordinary call is free to
+/// use them. Mid-sequence callers whose argument registers are already loaded keep the inline
+/// [`emit_push_call_operand_owner`].
+pub(crate) fn emit_push_call_operand_owner_call(emitter: &mut Emitter, owner_address: &str, callable: bool) {
+    emitter.comment("publish temporary call operand owner");
+    let (record, owner) = match emitter.target.arch {
+        crate::codegen_support::platform::Arch::AArch64 => ("x0", "x1"),
+        crate::codegen_support::platform::Arch::X86_64 => ("rdi", "rsi"),
+    };
+    if owner_address != owner {
+        emitter.instruction(&format!("mov {}, {}", owner, owner_address));      // pass the owner slot address
+    }
+    if emitter.target.arch == crate::codegen_support::platform::Arch::AArch64 {
+        // The entry reserves the record itself (see `emit_stack_record_entries`).
+        let helper = if callable { "__rt_call_operand_push_descriptor" } else { "__rt_call_operand_push_owner" };
+        emit_call_label(emitter, helper);
+        return;
+    }
+    emit_reserve_temporary_stack(emitter, CALL_OPERAND_OWNER_RECORD_BYTES);
+    emit_temporary_stack_address(emitter, record, 0);
+    let helper = if callable { "__rt_call_operand_link_descriptor" } else { "__rt_call_operand_link_owner" };
+    emit_call_label(emitter, helper);
+}
+
+/// Detaches the innermost record through `__rt_call_operand_unlink`; the EIR-op counterpart of
+/// [`emit_push_call_operand_owner_call`].
+pub(crate) fn emit_pop_call_operand_owner_call(emitter: &mut Emitter) {
+    emitter.comment("detach temporary call operand owner");
+    if emitter.target.arch == crate::codegen_support::platform::Arch::AArch64 {
+        emit_call_label(emitter, "__rt_call_operand_pop");                      // unlink the record and release its stack
+        return;
+    }
+    emit_temporary_stack_address(emitter, "rdi", 0);
+    emit_call_label(emitter, "__rt_call_operand_unlink");
+    emit_release_temporary_stack(emitter, CALL_OPERAND_OWNER_RECORD_BYTES);
 }
 
 /// Links an owner record in preallocated temporary storage without moving the caller's stack base.
@@ -82,6 +130,7 @@ fn emit_link_owner_with_cleanup(
     emit_store_to_sp(emitter, scratch, record_offset + 8);
     emit_load_int_immediate(emitter, scratch, 0);
     emit_store_to_sp(emitter, scratch, record_offset + 24);
+    emit_load_int_immediate(emitter, scratch, CALL_OPERAND_RECORD_TAG);
     emit_store_to_sp(emitter, scratch, record_offset + 32);
     emit_symbol_address(emitter, scratch, visitor);
     emit_store_to_sp(emitter, scratch, record_offset + 40);
@@ -123,7 +172,8 @@ pub(crate) fn emit_link_call_operand_owner_in_frame(
     emit_symbol_address(emitter, scratch, "__rt_cleanup_call_operand_owner");
     emit_store_to_address(emitter, scratch, record, 8);
     emit_store_zero_to_address(emitter, record, 24);
-    emit_store_zero_to_address(emitter, record, 32);
+    emit_load_int_immediate(emitter, scratch, CALL_OPERAND_RECORD_TAG);
+    emit_store_to_address(emitter, scratch, record, 32);
     emit_symbol_address(emitter, scratch, "__rt_gc_operand_frame_owners");
     emit_store_to_address(emitter, scratch, record, 40);
     emit_store_reg_to_symbol(emitter, record, "_exc_call_frame_top", 0);
@@ -212,7 +262,7 @@ mod tests {
             let (owners, detach_inner, detach_outer) = if target == "linux-x86_64" {
                 (["[rsp + 112]", "[rsp + 160]"], "lea r10, [rsp + 144]", "lea r10, [rsp + 96]")
             } else {
-                (["[sp, #112]", "[sp, #160]"], "add x10, x10, #144", "add x10, x10, #96")
+                (["[sp, #112]", "[sp, #160]"], "add x10, sp, #144", "add x10, sp, #96")
             };
             for offset in owners { assert!(asm.contains(offset), "{target}: {asm}"); }
             assert!(asm.rfind(detach_inner).unwrap() < asm.rfind(detach_outer).unwrap(), "{target}: {asm}");

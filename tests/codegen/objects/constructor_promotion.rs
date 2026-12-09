@@ -275,7 +275,11 @@ $dynamic->value = 7;
 echo $shared, ":", $eager->value;
 "#,
     );
-    assert_eq!(out, "42:42:7:1");
+    assert_eq!(
+        out, "42:42:7:1",
+        "the promoted property must read AND write the caller's value through a cell that \
+         outlived the constructor call, as php does"
+    );
 }
 
 /// THE DYNAMIC-NEW CELL-LIFETIME PIN. `new $cls($holder->n)` passes a PROPERTY, not a local,
@@ -310,4 +314,25 @@ echo $dynamic->value, ":", $holder->n, ":", $eager->value;
 "#,
     );
     assert_eq!(out, "42:42:1");
+}
+
+/// A by-reference constructor parameter WITH a default carries the hidden collector, so the
+/// generic dynamic-new arity match used to skip the constructor: the write never reached the
+/// caller (`1` instead of php's `6`) and, for a promoted parameter, a raw int landed where the
+/// cell address belongs and the read segfaulted. Verified against `php -n`: `5:6`.
+#[test]
+fn test_dynamic_new_binds_caller_variable_to_by_ref_parameter_with_default() {
+    let out = compile_and_run(
+        r#"<?php
+class W { public function __construct(int &$x) { $x = 5; } }
+class P { public function __construct(int &$x = 1) { $x = 6; } }
+$v = 1; $cls = "W";
+$o = new $cls($v);
+echo $v, ":";
+$w = 1; $cls = "P";
+$o = new $cls($w);
+echo $w;
+"#,
+    );
+    assert_eq!(out, "5:6");
 }

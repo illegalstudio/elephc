@@ -12,6 +12,23 @@
 
 use super::*;
 
+/// The `isset()`/`empty()` form of [`property_can_be_uninitialized`].
+///
+/// Those constructs ask `__isset` alone (never `__get`) of a receiver that answers through magic.
+/// An opaque receiver (`mixed`, a union of classes) has no slot to name, and the "initialized,
+/// then read" ladder would run the ordinary read -- and so `__get` -- for a class without
+/// `__isset`. The runtime-name presence fetch is mode-aware and stays quiet for an uninitialized
+/// typed slot, so only a receiver with one known class takes the ladder.
+pub(super) fn property_can_be_uninitialized_for_presence(
+    ctx: &LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+) -> bool {
+    let object_ty = ctx.builder.value_php_type(object);
+    property_probe_object_class(&object_ty).is_some()
+        && property_can_be_uninitialized(ctx, object, property)
+}
+
 /// Returns true when reading `property` on `object` can hit PHP's
 /// "must not be accessed before initialization" fatal.
 ///
@@ -32,8 +49,17 @@ pub(super) fn property_can_be_uninitialized(
     if native_property_method_for_value(ctx, object, property,
         elephc_builtin_contract::ObjectProperty::Get).is_some() { return false; }
     let object_ty = ctx.builder.value_php_type(object);
-    let Some(class_name) = property_probe_object_class(&object_ty) else {
+    // A statically-null receiver has no slot to probe; the plain read answers null for it.
+    if matches!(object_ty, PhpType::Void) {
         return false;
+    }
+    let Some(class_name) = property_probe_object_class(&object_ty) else {
+        // No single receiver class to name a slot in: an untyped parameter, a `mixed` local, a
+        // union of two classes. `Op::PropInitialized` dispatches on the runtime class instead and
+        // answers "initialized" for every shape it cannot settle, so the ordinary read still
+        // happens wherever it used to. Turning this away sent `$untyped->typedProp ?? "d"` to the
+        // plain read, which fatals where PHP answers the default.
+        return !matches!(object_ty.codegen_repr(), PhpType::Object(_));
     };
     let Some(info) = ctx.classes.get(class_name) else {
         return false;
@@ -223,7 +249,9 @@ pub(super) fn lower_initialized_property_value(
         crate::ir_lower::ownership::release_if_owned(ctx, object, Some(expr.span));
         unboxed
     } else { object };
-    let read_value = lower_property_get_from_value(ctx, read_object, property, Op::PropGet, expr);
+    let read_value = super::property_access::lower_initialized_slot_read_in_mode(
+        ctx, read_object, property, PropertyFetchMode::Coalesce, expr,
+    );
     // Both arms store into one Mixed temporary, so a slot that is not already boxed has to be.
     let read_value = if matches!(
         ctx.builder.value_php_type(read_value.value).codegen_repr(),

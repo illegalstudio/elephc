@@ -12,7 +12,7 @@
 use crate::names::php_symbol_key;
 use crate::parser::ast::Stmt;
 use crate::prelude_prune::usage::Usage;
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 /// The throwables that must be registered no matter what the program says.
 ///
@@ -118,7 +118,7 @@ fn spl_pulls_in_every_exception(spl_surface_registered: bool) -> bool {
 /// because the always-set is exactly the set of classes such a helper can name, and a test pins
 /// it against the codegen list.
 ///
-/// THREE THINGS REGISTER EVERYTHING, and each names its class somewhere no static walk can read.
+/// FOUR THINGS REGISTER EVERYTHING, and each names its class somewhere no static walk can read.
 /// A runtime-sourced or unparsable `eval` resolves names at runtime, and
 /// `codegen::eval_constructor_helpers::BUILTIN_THROWABLE_CONSTRUCTOR_CLASSES` emits a
 /// constructor bridge for all twenty-five for exactly that reason; a parsable literal fragment
@@ -130,6 +130,15 @@ fn spl_pulls_in_every_exception(spl_surface_registered: bool) -> bool {
 /// of these. It widens even when a literal assigned the variable earlier, because at the `new`
 /// site the name is a variable and nothing connects it back to that assignment.
 ///
+/// The fourth is an `include`/`require` WHOSE PATH IS NOT A LITERAL. It is the same case as
+/// `eval` and was missing: the file is chosen at run time, its text is executed by the same
+/// interpreter, and `throw new RuntimeException(...)` inside it names a class this walk never
+/// sees. Missing it is the one failure this gate promises cannot happen — a runtime helper
+/// materializing a class whose metadata was never emitted — because the eval bridge IS such a
+/// helper and its `__rt_new_by_name` lookup answers null, which the interpreter can only report
+/// as a fatal. Measured: `throw new RuntimeException("boom")` in a runtime-included file printed
+/// `Fatal error: eval() runtime failed` where `php -n` 8.5.6 caught it.
+///
 /// The date/time gate next door has no equivalent case: no `Date*` class is in that dynamic-new
 /// list, so `new $c` cannot conjure one.
 pub(crate) fn throwables_to_register(
@@ -137,13 +146,17 @@ pub(crate) fn throwables_to_register(
     spl_surface_registered: bool,
     reflection_registered: bool,
 ) -> HashSet<String> {
-    let usage = crate::prelude_prune::usage::collect(program);
+    let usage = crate::prelude_prune::usage::collect_shared(program);
     let mut wanted: HashSet<String> = ALWAYS_REGISTERED_THROWABLES
         .iter()
         .map(|name| (*name).to_string())
         .collect();
 
-    if usage.introspects || usage.constructs_dynamic_class || usage.references("unserialize") {
+    if usage.introspects
+        || usage.constructs_dynamic_class
+        || usage.includes_runtime_php
+        || usage.references("unserialize")
+    {
         wanted.extend(every_builtin_throwable().map(str::to_string));
         return wanted;
     }
@@ -193,6 +206,17 @@ fn program_names(usage: &Usage, class_name: &str) -> bool {
 /// and `Generator` is absent from `dynamic_new::supported_dynamic_new_builtin_class_names`, so
 /// `new $c` cannot conjure one either.
 ///
+/// `usage.includes_runtime_php` covers the route the doc comment above used to miss: an
+/// `include`/`require` whose path is not a literal hands the included file to the interpreter at
+/// run time, and that file can contain a `yield` no static walk of THIS program ever sees.
+/// `Kernel::doInitializeBundles()`'s `foreach ($this->registerBundles() as $bundle)` is exactly
+/// this shape in Symfony -- `registerBundles()` is a generator method that lives in a file
+/// reached only through the autoloader's dynamic include, so `uses_yield` and the name scan both
+/// come back empty for the compiled entry point even though the program can and does build a
+/// `Generator` at run time. Without this, `new_object("Generator")` returned null (no class
+/// registered), which `eval_generator_new` turned into a bare `RuntimeFatal` with no message, and
+/// the enclosing `Call`/`MethodCall` picked up the generic "unsupported X expression" label.
+///
 /// A declared `Generator` return type does NOT make a function a generator — the `yield` token
 /// is the whole rule, and a function that merely forwards someone else's generator declares that
 /// type while holding none (issue #1086). It is still covered here, because declaring the type
@@ -201,8 +225,11 @@ fn program_names(usage: &Usage, class_name: &str) -> bool {
 /// When absent, `_generator_class_id` is emitted as `u64::MAX`, a value no object header carries,
 /// so the runtime comparisons simply never match.
 pub(crate) fn program_may_reference_generator(program: &[Stmt]) -> bool {
-    let usage = crate::prelude_prune::usage::collect(program);
-    usage.introspects || usage.uses_yield || program_names(&usage, "Generator")
+    let usage = crate::prelude_prune::usage::collect_shared(program);
+    usage.introspects
+        || usage.uses_yield
+        || usage.includes_runtime_php
+        || program_names(&usage, "Generator")
 }
 
 /// Returns whether `program` can reach the builtin `Fiber` and `FiberError` classes.
@@ -213,7 +240,7 @@ pub(crate) fn program_may_reference_generator(program: &[Stmt]) -> bool {
 /// `FiberError` follows `Fiber` rather than being asked about separately: the fiber runtime
 /// raises it, and `codegen_support::emitted_classes` already seeds it on the same condition.
 pub(crate) fn program_may_reference_fiber(program: &[Stmt]) -> bool {
-    let usage = crate::prelude_prune::usage::collect(program);
+    let usage = crate::prelude_prune::usage::collect_shared(program);
     usage.introspects
         || usage.constructs_dynamic_class
         || program_names(&usage, "Fiber")
@@ -227,10 +254,59 @@ pub(crate) fn program_may_reference_fiber(program: &[Stmt]) -> bool {
 /// class reachable, and a program that calls it without extending the base is already broken in a
 /// way this gate should not be the first to report.
 pub(crate) fn program_may_reference_user_filter(program: &[Stmt]) -> bool {
-    let usage = crate::prelude_prune::usage::collect(program);
+    let usage = crate::prelude_prune::usage::collect_shared(program);
     usage.introspects
         || program_names(&usage, "php_user_filter")
         || usage.references("stream_filter_register")
+}
+
+/// Returns whether `program` can register a userspace stream filter at all.
+///
+/// Only `stream_filter_register()` turns a class into a filter; extending `php_user_filter`, or
+/// naming it in a string (Symfony's `TentativeTypes` table does), does not. Without a registrar a
+/// method named `filter`, `onCreate` or `onClose` is an ordinary method, so it must not keep the
+/// filter contract's raw-argument ABI.
+pub(crate) fn program_may_register_user_filter(program: &[Stmt]) -> bool {
+    crate::prelude_prune::usage::collect_shared(program).references("stream_filter_register")
+}
+
+/// The classes `stream_filter_register()` names literally (`'Up'`, `Up::class`), case-folded, or
+/// `None` when one call names its class at run time, so any class could be the filter.
+///
+/// php instantiates whatever class the call names and calls its `filter()`; a class need not extend
+/// `php_user_filter`. Knowing the names keeps every OTHER method named `filter` an ordinary method:
+/// phpoption's `Some::filter($callable)` kept the filter contract's raw `int` seed in Laravel's
+/// world, which registers a filter, and `$callable($this->value)` was refused.
+pub(crate) fn user_filter_registered_classes(program: &[Stmt]) -> Option<HashSet<String>> {
+    use crate::parser::ast::visit::{walk_nodes, Node};
+    use crate::parser::ast::{ExprKind, StaticReceiver};
+    let mut names = HashSet::default();
+    let mut dynamic = false;
+    walk_nodes(program, &mut |node| {
+        let Node::Expr(expr) = node else {
+            return;
+        };
+        let ExprKind::FunctionCall { name, args } = &expr.kind else {
+            return;
+        };
+        if !name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("stream_filter_register") {
+            return;
+        }
+        let class = args.get(1).map(|arg| match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        });
+        match class.map(|arg| &arg.kind) {
+            Some(ExprKind::StringLiteral(class)) => {
+                names.insert(php_symbol_key(class.trim_start_matches('\\')));
+            }
+            Some(ExprKind::ClassConstant { receiver: StaticReceiver::Named(class) }) => {
+                names.insert(php_symbol_key(class.as_str().trim_start_matches('\\')));
+            }
+            _ => dynamic = true,
+        }
+    });
+    (!dynamic).then_some(names)
 }
 
 /// Adds `name` and every ancestor of it, so `catch (BadMethodCallException $e)` does not leave
@@ -252,6 +328,258 @@ fn insert_with_ancestors(name: &str, wanted: &mut HashSet<String>) {
     }
 }
 
+/// Returns whether `program` stores a value that is not an `int` in a Throwable's `$code`.
+///
+/// php's `Exception::$code` is untyped: a subclass may assign any value to it and `getCode()`
+/// returns that value (Symfony's `InvalidParameterTypeException` assigns a string). elephc's
+/// compact Throwable payload keeps the code as one raw integer word, which is right and cheap
+/// for every program that only ever stores integers, so the slot (and `getCode()`) is widened to
+/// `mixed` only for a program this answers true for.
+///
+/// The scan is syntactic and conservative the other way round from the gates above: a write is
+/// `$this->code = <value>` inside a method of a class whose parent chain reaches a builtin
+/// Throwable, and it only counts when the value is not obviously an integer (an integer literal,
+/// an `(int)` cast, or a parameter declared `int`). A write the scan cannot see (through a
+/// reference, a dynamic property name or a bound closure) keeps the integer-only behaviour.
+pub(crate) fn program_stores_non_int_throwable_code(program: &[Stmt]) -> bool {
+    use crate::parser::ast::visit::{walk_nodes, walk_stmts};
+    use crate::parser::ast::{CastType, ExprKind, StmtKind, TypeExpr};
+    let mut parents: crate::fast_hash::FastMap<String, String> = crate::fast_hash::FastMap::default();
+    walk_stmts(program, &mut |stmt| {
+        if let StmtKind::ClassDecl { name, extends: Some(parent), .. } = &stmt.kind {
+            parents.insert(
+                php_symbol_key(name.trim_start_matches('\\')),
+                php_symbol_key(parent.as_str().trim_start_matches('\\')),
+            );
+        }
+    });
+    let is_throwable_class = |name: &str| {
+        let mut current = php_symbol_key(name.trim_start_matches('\\'));
+        // The chain is finite by construction; the bound only guards a cyclic declaration.
+        for _ in 0..64 {
+            if is_builtin_throwable_class_name(&current) {
+                return true;
+            }
+            match parents.get(&current) {
+                Some(parent) => current = parent.clone(),
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut stores = false;
+    walk_stmts(program, &mut |stmt| {
+        let StmtKind::ClassDecl { name, methods, properties, .. } = &stmt.kind else {
+            return;
+        };
+        if stores || !is_throwable_class(name) {
+            return;
+        }
+        // `protected $code = "E_B";` (or no default: null) redeclares the untyped slot with a value
+        // the raw integer word cannot hold.
+        if properties.iter().any(|property| {
+            property.name == "code"
+                && !matches!(property.default.as_ref().map(|default| &default.kind), Some(ExprKind::IntLiteral(_)))
+        }) {
+            stores = true;
+            return;
+        }
+        for method in methods {
+            let int_params: Vec<&str> = method
+                .params
+                .iter()
+                .filter(|(_, ty, _, by_ref)| !by_ref && matches!(ty, Some(TypeExpr::Int)))
+                .map(|(param, ..)| param.as_str())
+                .collect();
+            walk_nodes(&method.body, &mut |node| {
+                let crate::parser::ast::visit::Node::Stmt(inner) = node else {
+                    return;
+                };
+                let StmtKind::PropertyAssign { object, property, value } = &inner.kind else {
+                    return;
+                };
+                if property != "code" || !matches!(object.kind, ExprKind::This) {
+                    return;
+                }
+                let obviously_int = match &value.kind {
+                    ExprKind::IntLiteral(_) => true,
+                    ExprKind::Cast { target: CastType::Int, .. } => true,
+                    ExprKind::Variable(variable) => int_params.contains(&variable.as_str()),
+                    _ => false,
+                };
+                if !obviously_int {
+                    stores = true;
+                }
+            });
+        }
+    });
+    stores
+}
+
+/// Returns whether `program` can store something that is not a string in a Throwable's
+/// `$message`, or take a reference to it.
+///
+/// php's `Exception::$message` is untyped (`protected $message = ""`): any value may be stored in
+/// it, directly or through a reference, and only `getMessage()` is nominally string-typed.
+/// elephc's compact Throwable payload keeps the message as a raw string (pointer and length), which
+/// is exact and cheap for every program that only stores strings, so the slot (and `getMessage()`)
+/// is widened to a boxed `mixed` only for a program this answers true for, exactly as `$code` is
+/// (`program_stores_non_int_throwable_code`).
+///
+/// The scan is syntactic, inside the methods of a class whose parent chain reaches a builtin
+/// Throwable. It answers true for:
+/// - a redeclaration `protected $message` whose default is not a string literal;
+/// - `$this->message = <value>` where the value is not obviously a string (a string literal, a
+///   concatenation, a `(string)` cast, or a parameter declared `string`);
+/// - `&$this->message` in an array literal and a `PropertyRefAssign` naming `message`;
+/// - `$this->message` passed as an argument of a call or a `new` while the program declares at
+///   least one by-reference parameter somewhere, since the callee may bind it by reference.
+///
+/// A write the scan cannot see (a dynamic property name, a bound closure, eval'd code) keeps the
+/// string-only behaviour.
+pub(crate) fn program_stores_non_string_throwable_message(program: &[Stmt]) -> bool {
+    use crate::parser::ast::visit::{walk_nodes, walk_stmts, Node};
+    use crate::parser::ast::{BinOp, CastType, ExprKind, StmtKind, TypeExpr};
+    let mut parents: crate::fast_hash::FastMap<String, String> = crate::fast_hash::FastMap::default();
+    let mut any_by_ref_parameter = false;
+    walk_nodes(program, &mut |node| match node {
+        Node::Stmt(stmt) => match &stmt.kind {
+            StmtKind::ClassDecl { name, extends, methods, .. } => {
+                if let Some(parent) = extends {
+                    parents.insert(
+                        php_symbol_key(name.trim_start_matches('\\')),
+                        php_symbol_key(parent.as_str().trim_start_matches('\\')),
+                    );
+                }
+                if methods.iter().any(|method| method.params.iter().any(|(_, _, _, by_ref)| *by_ref)) {
+                    any_by_ref_parameter = true;
+                }
+            }
+            StmtKind::FunctionDecl { params, .. } => {
+                if params.iter().any(|(_, _, _, by_ref)| *by_ref) {
+                    any_by_ref_parameter = true;
+                }
+            }
+            _ => {}
+        },
+        Node::Expr(expr) => {
+            if let ExprKind::Closure { params, .. } = &expr.kind {
+                if params.iter().any(|(_, _, _, by_ref)| *by_ref) {
+                    any_by_ref_parameter = true;
+                }
+            }
+        }
+    });
+    let is_throwable_class = |name: &str| {
+        let mut current = php_symbol_key(name.trim_start_matches('\\'));
+        for _ in 0..64 {
+            if is_builtin_throwable_class_name(&current) {
+                return true;
+            }
+            match parents.get(&current) {
+                Some(parent) => current = parent.clone(),
+                None => return false,
+            }
+        }
+        false
+    };
+    let is_message_of_this = |expr: &crate::parser::ast::Expr| {
+        matches!(
+            &expr.kind,
+            ExprKind::PropertyAccess { object, property }
+                if property == "message" && matches!(object.kind, ExprKind::This)
+        )
+    };
+    let obviously_string = |value: &crate::parser::ast::Expr, string_params: &[&str]| match &value.kind {
+        ExprKind::StringLiteral(_) => true,
+        ExprKind::Cast { target: CastType::String, .. } => true,
+        ExprKind::BinaryOp { op: BinOp::Concat, .. } => true,
+        ExprKind::Variable(variable) => string_params.contains(&variable.as_str()),
+        _ => false,
+    };
+    let mut stores = false;
+    walk_stmts(program, &mut |stmt| {
+        let StmtKind::ClassDecl { name, methods, properties, .. } = &stmt.kind else {
+            return;
+        };
+        if stores || !is_throwable_class(name) {
+            return;
+        }
+        if properties.iter().any(|property| {
+            property.name == "message"
+                && !matches!(property.default.as_ref().map(|default| &default.kind), Some(ExprKind::StringLiteral(_)))
+        }) {
+            stores = true;
+            return;
+        }
+        for method in methods {
+            let string_params: Vec<&str> = method
+                .params
+                .iter()
+                .filter(|(_, ty, _, by_ref)| !by_ref && matches!(ty, Some(TypeExpr::Str)))
+                .map(|(param, ..)| param.as_str())
+                .collect();
+            walk_nodes(&method.body, &mut |node| match node {
+                Node::Stmt(inner) => match &inner.kind {
+                    StmtKind::PropertyAssign { object, property, value }
+                        if property == "message" && matches!(object.kind, ExprKind::This) =>
+                    {
+                        if !obviously_string(value, &string_params) {
+                            stores = true;
+                        }
+                    }
+                    StmtKind::PropertyRefAssign { object, property, source }
+                        if (property == "message" && matches!(object.kind, ExprKind::This))
+                            || is_message_of_this(source) =>
+                    {
+                        stores = true;
+                    }
+                    _ => {}
+                },
+                Node::Expr(expr) => match &expr.kind {
+                    ExprKind::ArrayReference(inner) if is_message_of_this(inner) => stores = true,
+                    ExprKind::NewObject { args, .. }
+                    | ExprKind::FunctionCall { args, .. }
+                    | ExprKind::MethodCall { args, .. }
+                    | ExprKind::StaticMethodCall { args, .. }
+                    | ExprKind::ExprCall { args, .. }
+                    | ExprKind::ClosureCall { args, .. }
+                        if any_by_ref_parameter && args.iter().any(|arg| is_message_of_this(arg)) =>
+                    {
+                        stores = true;
+                    }
+                    _ => {}
+                },
+            });
+        }
+    });
+    stores
+}
+
+/// Returns whether a case-folded class name is one of the builtin Throwable classes.
+fn is_builtin_throwable_class_name(key: &str) -> bool {
+    matches!(
+        key,
+        "exception"
+            | "error"
+            | "typeerror"
+            | "argumentcounterror"
+            | "valueerror"
+            | "arithmeticerror"
+            | "divisionbyzeroerror"
+            | "assertionerror"
+            | "unhandledmatcherror"
+            | "compileerror"
+            | "parseerror"
+            | "jsonexception"
+            | "reflectionexception"
+            | "closedgeneratorexception"
+            | "fibererror"
+    ) || SPL_EXCEPTION_PARENTS
+        .iter()
+        .any(|(name, _)| php_symbol_key(name) == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +593,25 @@ mod tests {
     /// Computes required throwable names without enabling optional SPL or reflection surfaces.
     fn registered(source: &str) -> HashSet<String> {
         throwables_to_register(&parse(source), false, false)
+    }
+
+    /// A Throwable whose `$message` can hold a non-string, or be bound by reference, widens the
+    /// slot; a program that only ever stores strings keeps the raw one.
+    #[test]
+    fn a_non_string_message_store_widens_the_message_slot() {
+        let widens = |source: &str| program_stores_non_string_throwable_message(&parse(source));
+        assert!(widens("<?php class E extends Exception { function __construct($v) { $this->message = $v; } }"));
+        assert!(widens("<?php class E extends Exception { function __construct() { $this->message = 5; } }"));
+        assert!(widens("<?php class E extends Exception { protected $message; }"));
+        assert!(widens("<?php class E extends Exception { protected $message = 3; }"));
+        assert!(widens(
+            "<?php class E extends Exception { function __construct() { $h = new class($this->message) { function __construct(&$m) {} }; } }"
+        ));
+        assert!(!widens("<?php class E extends Exception { function __construct() { $this->message = 'a' . 'b'; } }"));
+        assert!(!widens("<?php class E extends Exception { function __construct(string $m) { $this->message = $m; } }"));
+        assert!(!widens("<?php class E extends Exception { protected $message = 'dflt'; }"));
+        assert!(!widens("<?php class P { public $message; function f() { $this->message = 5; } }"));
+        assert!(!widens("<?php echo 1;"));
     }
 
     /// The case the gate exists for. Nine survive; the other sixteen were being registered for a
@@ -284,6 +631,23 @@ mod tests {
         ] {
             assert!(!wanted.contains(name), "{name} should have been gated out");
         }
+    }
+
+    /// An include whose path is decided at run time reaches every builtin throwable, because the
+    /// interpreter runs the chosen file's text and `throw new RuntimeException(...)` inside it is
+    /// a name no walk over THIS program can see. A literal path is a file the compiler resolves
+    /// and inlines, so it stays narrow.
+    #[test]
+    fn a_runtime_include_registers_every_builtin_throwable() {
+        let wanted = registered("<?php $path = $argv[1]; include $path;");
+        for name in every_builtin_throwable() {
+            assert!(wanted.contains(name), "{name} is reachable through the include");
+        }
+        assert!(registered("<?php $x = require $argv[1];").contains("ReflectionException"));
+
+        let literal = registered("<?php include 'lib.php';");
+        assert_eq!(literal.len(), ALWAYS_REGISTERED_THROWABLES.len());
+        assert!(!literal.contains("RuntimeException"), "a literal path is resolved and inlined");
     }
 
     /// Naming `RuntimeException` alone must register it without dragging in the SPL surface.
@@ -460,6 +824,23 @@ mod tests {
         )));
     }
 
+    /// An include whose path is decided at run time can execute a file whose `yield` no static
+    /// walk of THIS program ever sees -- `Kernel::doInitializeBundles()`'s
+    /// `foreach ($this->registerBundles() as $bundle)` over a generator method reached only
+    /// through the autoloader's dynamic include is exactly this shape. A literal path is a file
+    /// the compiler resolves and inlines, so it stays narrow, mirroring
+    /// `a_runtime_include_registers_every_builtin_throwable`.
+    #[test]
+    fn a_runtime_include_registers_generator() {
+        assert!(program_may_reference_generator(&parse(
+            "<?php $path = $argv[1]; include $path;"
+        )));
+        assert!(program_may_reference_generator(&parse(
+            "<?php function load($p) { require $p; } load($argv[1]);"
+        )));
+        assert!(!program_may_reference_generator(&parse("<?php include 'lib.php';")));
+    }
+
     /// Fiber and FiberError are both in the dynamic-new list, so `new $c` widens here too.
     #[test]
     fn fiber_registers_on_a_name_or_a_dynamic_new() {
@@ -491,6 +872,45 @@ mod tests {
         assert!(!program_may_reference_user_filter(&parse(
             "<?php $h = fopen('php://memory', 'r+'); fwrite($h, 'x');"
         )));
+    }
+
+    /// Only the registrar makes a filter; the base class's name alone, in a string or an
+    /// `extends`, does not.
+    #[test]
+    fn only_the_registrar_can_register_a_user_filter() {
+        assert!(program_may_register_user_filter(&parse(
+            "<?php stream_filter_register('up', 'Up');"
+        )));
+        assert!(!program_may_register_user_filter(&parse(
+            "<?php $types = ['php_user_filter' => ['filter' => 'int']];"
+        )));
+        assert!(!program_may_register_user_filter(&parse(
+            "<?php class Up extends php_user_filter {}"
+        )));
+    }
+
+    /// Only a Throwable subclass that stores a value the integer word cannot hold in `$code`
+    /// widens the slot: a string, an untyped parameter, a redeclared non-integer default, through
+    /// a chain of user classes. Integer writes, integer parameters and unrelated `->code` writes
+    /// leave the cheap raw word.
+    #[test]
+    fn only_non_integer_throwable_code_stores_widen_the_slot() {
+        assert!(program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends InvalidArgumentException { function __construct(string $t) { $this->code = $t; } }"
+        )));
+        assert!(program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends Exception {} class B extends A { function f($v) { $this->code = $v; } }"
+        )));
+        assert!(program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends Exception { protected $code = 'E'; }"
+        )));
+        assert!(!program_stores_non_int_throwable_code(&parse(
+            "<?php class A extends Exception { protected $code = 404; function __construct(int $c) { $this->code = $c; $this->code = 5; $this->code = (int) 'x'; } }"
+        )));
+        assert!(!program_stores_non_int_throwable_code(&parse(
+            "<?php class Response { function f($v) { $this->code = $v; } } class P { public $code; function f($v) { $this->code = $v; } }"
+        )));
+        assert!(!program_stores_non_int_throwable_code(&parse("<?php echo 1;")));
     }
 
     /// The parent edges here and the injection table in `builtin_spl_exceptions` are two copies

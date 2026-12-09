@@ -23,7 +23,7 @@
 //!   the proofs every body that reaches it ended with.
 //! - Conflicting authoritative visits disable the site, and storage probes publish nothing.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use super::Checker;
 use crate::parser::ast::{Expr, ExprKind};
@@ -290,7 +290,7 @@ impl Checker {
     /// after it against the same checker state, so without a scope the skipped arm's proof
     /// would authorize a cast in the arm that does run.
     pub(crate) fn begin_proof_scope(&mut self) -> HashMap<String, PhpType> {
-        self.proof_scope_invalidations.push(HashSet::new());
+        self.proof_scope_invalidations.push(HashSet::default());
         self.proven_local_views.clone()
     }
 
@@ -330,7 +330,7 @@ impl Checker {
 
     /// Opens the scope of a body that always runs after proofs waiting to be recorded.
     pub(crate) fn begin_proof_carry(&mut self) {
-        self.proof_scope_invalidations.push(HashSet::new());
+        self.proof_scope_invalidations.push(HashSet::default());
     }
 
     /// Records the proofs carried past a body opened with `begin_proof_carry`.

@@ -259,7 +259,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_url_stat_result(
         class.name(),
         &url_stat,
         object,
-        positional_args(vec![path, flags]),
+        positional_owned_args(vec![path, flags]),
         context,
         values,
     );
@@ -288,7 +288,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
         &info.class_name,
         &stream_read,
         info.object,
-        positional_args(vec![length]),
+        positional_owned_args(vec![length]),
         context,
         values,
     )?;
@@ -321,7 +321,7 @@ fn eval_user_wrapper_write_bytes(
         &info.class_name,
         &stream_write,
         info.object,
-        positional_args(vec![data]),
+        positional_owned_args(vec![data]),
         context,
         values,
     )?;
@@ -423,7 +423,7 @@ fn eval_user_wrapper_seek_bool(
         &info.class_name,
         &stream_seek,
         info.object,
-        positional_args(vec![offset, whence]),
+        positional_owned_args(vec![offset, whence]),
         context,
         values,
     )?;
@@ -436,7 +436,7 @@ fn eval_user_wrapper_seek_bool(
 }
 
 /// Builds the four PHP arguments passed to a wrapper `stream_open()` method.
-fn eval_user_wrapper_stream_open_args(
+pub(in crate::interpreter) fn eval_user_wrapper_stream_open_args(
     filename: &str,
     mode: &str,
     values: &mut impl RuntimeValueOps,
@@ -478,7 +478,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_method(
     class_name: &str,
     method_name: &str,
     context: &ElephcEvalContext,
-) -> Option<(String, EvalClassMethod)> {
+) -> Option<(String, EvalClassMethodRef)> {
     let (declaring_class, method) = context.class_method(class_name, method_name)?;
     if method.visibility() != EvalVisibility::Public || method.is_static() || method.is_abstract() {
         return None;

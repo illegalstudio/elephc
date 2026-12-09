@@ -10,7 +10,7 @@
 //! - Instance dispatch unions every concrete implementation reachable from the receiver type.
 //! - Dynamic eval dispatch retains full bridge effects; other unresolved targets keep defaults.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::ir::{
     Effects, Function, Immediate, Module, Op, Terminator, ValueDef, ValueId,
@@ -25,14 +25,89 @@ use static_calls::static_call_effects;
 
 const MAX_EFFECT_ITERATIONS: usize = 64;
 
+/// Class-hierarchy answers every refinement iteration asks, computed once per module.
+///
+/// `receiver_runtime_classes` used to walk every class's parent chain per receiver, per
+/// instruction, per fixpoint iteration (a fifth of a Symfony build's lowering phase).
+struct ClassIndex {
+    /// Each class name as it appears in a parent chain -> the concrete classes whose chain
+    /// reaches it (the class itself included), in the class table's iteration order.
+    concrete_descendants: crate::fast_hash::FastMap<String, Vec<String>>,
+    /// Folded class key -> the class table's spelling.
+    by_symbol_key: crate::fast_hash::FastMap<String, String>,
+    /// Each class name as it appears in a parent chain -> every class, abstract ones included,
+    /// whose chain reaches it (the class itself included), in the class table's iteration order.
+    /// A `static::` call unions these; each such call walked every class's chain per round.
+    subclasses: crate::fast_hash::FastMap<String, Vec<String>>,
+}
+
+impl ClassIndex {
+    /// Builds the index from the checked class table.
+    fn new(classes: &crate::fast_hash::FastMap<String, ClassInfo>) -> Self {
+        let mut concrete_descendants: crate::fast_hash::FastMap<String, Vec<String>> =
+            crate::fast_hash::FastMap::default();
+        let mut by_symbol_key = crate::fast_hash::FastMap::default();
+        let mut subclasses: crate::fast_hash::FastMap<String, Vec<String>> =
+            crate::fast_hash::FastMap::default();
+        for (candidate, class) in classes {
+            by_symbol_key.entry(php_symbol_key(candidate)).or_insert_with(|| candidate.clone());
+            // The walk `static_calls::class_is_same_or_subclass` made per call: the chain from the
+            // class itself, cut where it loops.
+            let mut current = Some(candidate.as_str());
+            let mut hops = 0usize;
+            while let Some(class_name) = current {
+                let entry = subclasses.entry(class_name.to_string()).or_default();
+                if entry.last() != Some(candidate) {
+                    entry.push(candidate.clone());
+                }
+                hops += 1;
+                if hops > classes.len() {
+                    break;
+                }
+                current = classes.get(class_name).and_then(|class| class.parent.as_deref());
+            }
+            if class.is_abstract {
+                continue;
+            }
+            let mut current = Some(candidate.as_str());
+            let mut hops = 0usize;
+            while let Some(class_name) = current {
+                let entry = concrete_descendants.entry(class_name.to_string()).or_default();
+                if entry.last() != Some(candidate) {
+                    entry.push(candidate.clone());
+                }
+                hops += 1;
+                if hops > classes.len() {
+                    break;
+                }
+                current = classes.get(class_name).and_then(|class| class.parent.as_deref());
+            }
+        }
+        Self { concrete_descendants, by_symbol_key, subclasses }
+    }
+}
+
 /// Read-only module facts used while summarizing and rewriting instructions.
 struct RefinementContext<'a> {
     data: &'a crate::ir::DataPool,
-    classes: &'a HashMap<String, ClassInfo>,
+    classes: &'a crate::fast_hash::FastMap<String, ClassInfo>,
+    index: &'a ClassIndex,
     summaries: &'a HashMap<String, Effects>,
     parameters: &'a HashMap<String, Vec<CallParameter>>,
     /// True when the runtime eval bridge can register subclasses absent from `classes`.
     has_dynamic_class_barrier: bool,
+    /// While a summary is computed, the callee keys it read from `summaries`.
+    reads: Option<&'a std::cell::RefCell<Vec<String>>>,
+}
+
+impl RefinementContext<'_> {
+    /// The fixed-point summary of `key`, noted as read when the caller is being summarized.
+    fn summary(&self, key: &str) -> Option<Effects> {
+        if let Some(reads) = self.reads {
+            reads.borrow_mut().push(key.to_string());
+        }
+        self.summaries.get(key).copied()
+    }
 }
 
 /// Caller-visible parameter facts needed to model backend call-boundary coercions.
@@ -44,60 +119,20 @@ struct CallParameter {
 /// Refines every eligible instruction from whole-module callable and class metadata.
 pub(super) fn refine_module(module: &mut Module) {
     let has_dynamic_class_barrier = module.required_runtime_features.eval_bridge;
-    let mut summaries = all_functions(module)
-        .map(|function| (callable_key(&function.name), Effects::PURE))
-        .collect::<HashMap<_, _>>();
-    let parameters = all_functions(module)
-        .map(|function| {
-            let hidden_prefix = usize::from(function.flags.is_static);
-            let parameters = function
-                .params
-                .iter()
-                .skip(hidden_prefix)
-                .map(|parameter| CallParameter {
-                    php_type: parameter.php_type.clone(),
-                    by_ref: parameter.by_ref,
-                })
-                .collect();
-            (callable_key(&function.name), parameters)
-        })
-        .collect::<HashMap<_, _>>();
-
-    for iteration in 0..MAX_EFFECT_ITERATIONS {
-        let context = RefinementContext {
-            data: &module.data,
-            classes: &module.class_infos,
-            summaries: &summaries,
-            parameters: &parameters,
-            has_dynamic_class_barrier,
-        };
-        let next = all_functions(module)
-            .map(|function| {
-                (
-                    callable_key(&function.name),
-                    summarize_function(function, &context),
-                )
-            })
-            .collect::<HashMap<_, _>>();
-        if next == summaries {
-            summaries = next;
-            break;
-        }
-        summaries = next;
-        assert!(
-            iteration + 1 < MAX_EFFECT_ITERATIONS,
-            "EIR effect refinement did not converge after {MAX_EFFECT_ITERATIONS} iterations"
-        );
-    }
+    let index = ClassIndex::new(&module.class_infos);
+    let parameters = call_parameters(module);
+    let summaries = fixed_point_summaries(module, &index, &parameters, has_dynamic_class_barrier, true);
 
     let data = &module.data;
     let classes = &module.class_infos;
     let context = RefinementContext {
         data,
         classes,
+        index: &index,
         summaries: &summaries,
         parameters: &parameters,
         has_dynamic_class_barrier,
+        reads: None,
     };
     for function in &mut module.functions {
         refine_function(function, &context);
@@ -122,11 +157,105 @@ pub(super) fn refine_module(module: &mut Module) {
     }
 }
 
-/// Iterates every function-like EIR body stored in a module.
-fn all_functions(module: &Module) -> impl Iterator<Item = &Function> {
+/// The caller-visible parameters of every callable body, by callable key.
+fn call_parameters(module: &Module) -> HashMap<String, Vec<CallParameter>> {
+    call_targets(module)
+        .map(|function| {
+            let hidden_prefix = usize::from(function.flags.is_static);
+            let parameters = function
+                .params
+                .iter()
+                .skip(hidden_prefix)
+                .map(|parameter| CallParameter {
+                    php_type: parameter.php_type.clone(),
+                    by_ref: parameter.by_ref,
+                })
+                .collect();
+            (callable_key(&function.name), parameters)
+        })
+        .collect::<HashMap<_, _>>()
+}
+
+/// The monotone fixed point of the callable summaries, by callable key.
+///
+/// A Jacobi iteration: each round summarizes bodies from the previous round's summaries. When
+/// `incremental`, a body none of whose callees' summaries changed last round keeps its summary,
+/// since it would read the same values and produce the same one. Most bodies settle in the first
+/// round, and summarizing them all again each round was most of this pass on Symfony. The full
+/// form is kept for the test that proves the two agree.
+fn fixed_point_summaries(
+    module: &Module,
+    index: &ClassIndex,
+    parameters: &HashMap<String, Vec<CallParameter>>,
+    has_dynamic_class_barrier: bool,
+    incremental: bool,
+) -> HashMap<String, Effects> {
+    let mut summaries = call_targets(module)
+        .map(|function| (callable_key(&function.name), Effects::PURE))
+        .collect::<HashMap<_, _>>();
+    let targets: Vec<&Function> = call_targets(module).collect();
+    let keys: Vec<String> = targets.iter().map(|function| callable_key(&function.name)).collect();
+    let mut values = vec![Effects::PURE; targets.len()];
+    let mut reads: Vec<Vec<String>> = vec![Vec::new(); targets.len()];
+    let mut changed: Option<crate::fast_hash::FastSet<String>> = None;
+    let recorder = std::cell::RefCell::new(Vec::new());
+    for iteration in 0..MAX_EFFECT_ITERATIONS {
+        let context = RefinementContext {
+            data: &module.data,
+            classes: &module.class_infos,
+            index,
+            summaries: &summaries,
+            parameters,
+            has_dynamic_class_barrier,
+            reads: Some(&recorder),
+        };
+        for (position, function) in targets.iter().enumerate() {
+            let stale = !incremental
+                || changed.as_ref().is_none_or(|changed| {
+                    reads[position].iter().any(|key| changed.contains(key))
+                });
+            if !stale {
+                continue;
+            }
+            #[cfg(test)]
+            EFFECT_SUMMARIES_COMPUTED.with(|count| count.set(count.get() + 1));
+            values[position] = summarize_function(function, &context);
+            reads[position] = std::mem::take(&mut *recorder.borrow_mut());
+        }
+        let next = keys
+            .iter()
+            .cloned()
+            .zip(values.iter().copied())
+            .collect::<HashMap<_, _>>();
+        let now_changed: crate::fast_hash::FastSet<String> = next
+            .iter()
+            .filter(|(key, value)| summaries.get(*key) != Some(*value))
+            .map(|(key, _)| key.clone())
+            .collect();
+        summaries = next;
+        if now_changed.is_empty() {
+            break;
+        }
+        changed = Some(now_changed);
+        assert!(
+            iteration + 1 < MAX_EFFECT_ITERATIONS,
+            "EIR effect refinement did not converge after {MAX_EFFECT_ITERATIONS} iterations"
+        );
+    }
+    summaries
+}
+
+/// Iterates every function-like EIR body a call can name, keyed by name in the summaries.
+///
+/// The entry function is left out: it is named `main` like a user `function main()`, and no
+/// call reaches it. Keyed with it, the entry's summary replaced the user function's, so a
+/// file-scope `main();` whose only effect was that call proved itself pure and was deleted:
+/// the program printed nothing.
+fn call_targets(module: &Module) -> impl Iterator<Item = &Function> {
     module
         .functions
         .iter()
+        .filter(|function| !function.flags.is_main)
         .chain(module.class_methods.iter())
         .chain(module.closures.iter())
         .chain(module.fiber_wrappers.iter())
@@ -141,13 +270,15 @@ fn summarize_function(function: &Function, context: &RefinementContext<'_>) -> E
     // A generator constructor runs its EIR validator eagerly before the lazy body starts.
     if function.flags.is_generator {
         let validator = crate::names::generator_parameter_guard_name(&function.name);
-        if let Some(summary) = context.summaries.get(&callable_key(&validator)) {
-            effects |= *summary;
+        // Through `summary`, so the incremental fixed point records this read and recomputes the
+        // generator when the validator's summary grows after the first round.
+        if let Some(summary) = context.summary(&callable_key(&validator)) {
+            effects |= summary;
         }
     }
     let borrowed_roots = if context.has_dynamic_class_barrier {
         // Dynamic scope operations may write a parameter by name instead of a visible slot op.
-        std::collections::HashSet::new()
+        crate::fast_hash::FastSet::default()
     } else {
         crate::ir::parameter_roots::borrowed_parameter_roots(function)
     };
@@ -301,7 +432,7 @@ fn resolved_callable_effects(
     parameter_offset: usize,
     context: &RefinementContext<'_>,
 ) -> Option<Effects> {
-    let summary = context.summaries.get(target).copied()?;
+    let summary = context.summary(target)?;
     let parameters = context.parameters.get(target)?.get(parameter_offset..)?;
     Some(summary | call_argument_coercion_effects(function, instruction,
         parameters.iter().map(|parameter| (&parameter.php_type, parameter.by_ref))))
@@ -511,7 +642,7 @@ fn receiver_runtime_classes_for_value(
         return None;
     }
     let receiver_type = function.value(receiver)?.php_type.clone();
-    receiver_runtime_classes(&receiver_type, context.classes)
+    receiver_runtime_classes(&receiver_type, context.classes, context.index)
 }
 
 /// Traces identity-like ownership instructions to a statically fixed `object_new`.
@@ -547,16 +678,14 @@ fn method_summary_for_class(
     let class = context.classes.get(runtime_class)?;
     let method_key = php_symbol_key(method);
     let implementation = class.method_impl_classes.get(&method_key)?;
-    context
-        .summaries
-        .get(&callable_key(&format!("{implementation}::{method_key}")))
-        .copied()
+    context.summary(&callable_key(&format!("{implementation}::{method_key}")))
 }
 
 /// Expands an object or nullable-object type to all concrete checked runtime classes.
 fn receiver_runtime_classes(
     receiver_type: &PhpType,
-    classes: &HashMap<String, ClassInfo>,
+    classes: &crate::fast_hash::FastMap<String, ClassInfo>,
+    index: &ClassIndex,
 ) -> Option<Vec<String>> {
     let mut bases = Vec::new();
     match receiver_type {
@@ -583,34 +712,13 @@ fn receiver_runtime_classes(
         if !classes.contains_key(&base) {
             return None;
         }
-        for (candidate, class) in classes {
-            if !class.is_abstract
-                && class_is_same_or_subclass(classes, candidate, &base)
-                && !runtime_classes.contains(candidate)
-            {
+        for candidate in index.concrete_descendants.get(&base).into_iter().flatten() {
+            if !runtime_classes.contains(candidate) {
                 runtime_classes.push(candidate.clone());
             }
         }
     }
     (!runtime_classes.is_empty()).then_some(runtime_classes)
-}
-
-/// Returns true when one class is the requested base or inherits from it.
-fn class_is_same_or_subclass(
-    classes: &HashMap<String, ClassInfo>,
-    candidate: &str,
-    base: &str,
-) -> bool {
-    let mut current = Some(candidate);
-    while let Some(class_name) = current {
-        if class_name == base {
-            return true;
-        }
-        current = classes
-            .get(class_name)
-            .and_then(|class| class.parent.as_deref());
-    }
-    false
 }
 
 /// Returns a constant string operand from its defining EIR instruction.
@@ -640,19 +748,108 @@ fn callable_key(name: &str) -> String {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Callable summaries the effect fixed point computed, on this thread.
+    pub(crate) static EFFECT_SUMMARIES_COMPUTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ir::PropertyFetchMode;
+
+    /// A `static::` call unions the implementations of its class and every subclass, abstract
+    /// ones included. The index lists exactly the classes the per-call parent-chain walk accepted,
+    /// in table order, and a call visits only those: 30 unrelated classes add no candidate.
+    #[test]
+    fn static_calls_visit_only_their_hierarchy() {
+        let mut source = String::from(
+            "<?php\nabstract class Shape { public static function make(): static { return new static(); } public static function build(): int { return static::sides(); } public static function sides(): int { return 0; } }\n\
+             class Square extends Shape { public static function sides(): int { return 4; } }\n\
+             abstract class Polygon extends Shape {}\n\
+             class Hexagon extends Polygon { public static function sides(): int { if (PHP_INT_SIZE < 0) { throw new \\Exception('x'); } return 6; } }\n",
+        );
+        for index in 0..30 {
+            source.push_str(&format!("class Other{index} {{ public static function sides(): int {{ return {index}; }} }}\n"));
+        }
+        source.push_str("echo Square::build(), Hexagon::build(), Other3::sides(), \"\\n\";\n");
+        static_calls::STATIC_CALL_CANDIDATES.with(|count| count.set(0));
+        static_calls::STATIC_CALL_CHAIN_WALKS.with(|count| count.set(0));
+        let module = crate::ir_lower::tests::lower_source_at_for_target(
+            &source,
+            &std::env::temp_dir().join("static_calls.php"),
+            &std::env::temp_dir(),
+            crate::codegen::platform::Target::parse("macos-aarch64").expect("target"),
+        );
+        let visited = static_calls::STATIC_CALL_CANDIDATES.with(|count| count.get());
+        let walks = static_calls::STATIC_CALL_CHAIN_WALKS.with(|count| count.get());
+        assert_eq!(walks, 0, "static:: calls walked {walks} parent chains instead of reading the index");
+        assert!(visited > 0, "the fixture no longer reaches a static:: call");
+        // Shape, Square, Polygon and Hexagon, per summary of `build` across the rounds.
+        assert_eq!(visited % 4, 0, "{visited} candidates visited");
+        assert!(visited <= 4 * MAX_EFFECT_ITERATIONS, "{visited} candidates visited");
+        let index = ClassIndex::new(&module.class_infos);
+        for base in module.class_infos.keys() {
+            let walked = module
+                .class_infos
+                .keys()
+                .filter(|candidate| static_calls::class_is_same_or_subclass(&module.class_infos, candidate, base))
+                .collect::<Vec<_>>();
+            let indexed = index.subclasses.get(base.as_str()).map(|list| list.iter().collect::<Vec<_>>()).unwrap_or_default();
+            assert_eq!(indexed, walked, "subclasses of {base}");
+        }
+    }
+
+    /// A throw at the end of a call chain reaches its head one round at a time, so the fixed
+    /// point takes as many rounds as the chain is long. Only the bodies whose callees' summaries
+    /// changed are summarized again: the program's other bodies are summarized once, not once
+    /// per round. The final effects are those of the full iteration: the chain's head may throw
+    /// and a pure body stays pure.
+    #[test]
+    fn effect_rounds_resummarize_only_bodies_whose_callees_changed() {
+        let mut source = String::from("<?php\n");
+        for index in 0..40 {
+            source.push_str(&format!("function pure{index}(int $x): int {{ return $x + {index}; }}\n"));
+        }
+        source.push_str("function link8(int $x): int { if ($x > 100) { throw new \\Exception('far'); } return $x; }\n");
+        for index in (1..8).rev() {
+            source.push_str(&format!("function link{index}(int $x): int {{ return link{}($x) + 1; }}\n", index + 1));
+        }
+        source.push_str("$n = 0;\nfor ($i = 0; $i < 3; $i++) { $n += link1($i)");
+        for index in 0..40 {
+            source.push_str(&format!(" + pure{index}($i)"));
+        }
+        source.push_str("; }\necho $n, \"\\n\";\n");
+        EFFECT_SUMMARIES_COMPUTED.with(|count| count.set(0));
+        let module = crate::ir_lower::tests::lower_source_at_for_target(
+            &source,
+            &std::env::temp_dir().join("effect_rounds.php"),
+            &std::env::temp_dir(),
+            crate::codegen::platform::Target::parse("macos-aarch64").expect("target"),
+        );
+        let computed = EFFECT_SUMMARIES_COMPUTED.with(|count| count.get());
+        let bodies = call_targets(&module).count();
+        assert!(bodies >= 48, "{bodies} bodies");
+        // Eight rounds of the chain; summarizing everything each round is at least 8 x 48.
+        assert!(computed < 2 * bodies, "{computed} summaries for {bodies} bodies");
+        // The incremental rounds reach exactly the full iteration's fixed point.
+        let index = ClassIndex::new(&module.class_infos);
+        let parameters = call_parameters(&module);
+        let incremental = fixed_point_summaries(&module, &index, &parameters, false, true);
+        let full = fixed_point_summaries(&module, &index, &parameters, false, false);
+        assert_eq!(incremental, full);
+        assert!(full.get("link1").is_some_and(|effects| effects.contains(Effects::MAY_THROW)));
+    }
 
     /// Builds a `DynamicPropGet` carrying one fetch mode, or no immediate at all.
     fn dynamic_prop_get(mode: Option<PropertyFetchMode>) -> crate::ir::Instruction {
         crate::ir::Instruction {
             op: Op::DynamicPropGet,
-            operands: Vec::new(),
+            operands: Vec::new().into(),
             immediate: mode.map(Immediate::PropertyFetchMode),
             result: None,
             result_type: crate::ir::IrType::Void,
-            result_php_type: PhpType::Mixed,
+            result_php_type: PhpType::Mixed.into(),
             result_ownership: crate::ir::Ownership::Borrowed,
             effects: Op::DynamicPropGet.default_effects(),
             span: None,
@@ -701,7 +898,60 @@ mod tests {
     }
 
     /// Type-checks a fixture and hands back its flattened class metadata.
-    fn checked_classes(source: &str) -> HashMap<String, ClassInfo> {
+    /// The per-receiver scan the class index replaced: every concrete class whose parent chain
+    /// reaches `base`, in class-table order. Kept as the oracle the index must reproduce.
+    fn scanned_runtime_classes(
+        classes: &crate::fast_hash::FastMap<String, ClassInfo>,
+        base: &str,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        for (candidate, class) in classes {
+            let mut current = Some(candidate.as_str());
+            let mut reaches = false;
+            while let Some(class_name) = current {
+                if class_name == base {
+                    reaches = true;
+                    break;
+                }
+                current = classes.get(class_name).and_then(|class| class.parent.as_deref());
+            }
+            if reaches && !class.is_abstract {
+                out.push(candidate.clone());
+            }
+        }
+        out
+    }
+
+    /// The class index answers exactly what the per-receiver scan answered, order included,
+    /// for every class of a hierarchy with abstract levels, siblings and an unrelated root.
+    #[test]
+    fn class_index_matches_the_per_receiver_scan() {
+        let classes = checked_classes(
+            "<?php abstract class A {} class B extends A {} abstract class C extends B {} class D extends C {} class E extends A {} class F {} class G extends D {}",
+        );
+        let index = ClassIndex::new(&classes);
+        for base in ["A", "B", "C", "D", "E", "F", "G"] {
+            let expected = scanned_runtime_classes(&classes, base);
+            let indexed = receiver_runtime_classes(&PhpType::Object(base.to_string()), &classes, &index)
+                .unwrap_or_default();
+            assert_eq!(indexed, expected, "{base}");
+        }
+        let union = PhpType::Union(vec![
+            PhpType::Object("E".to_string()),
+            PhpType::Object("B".to_string()),
+            PhpType::Void,
+        ]);
+        let mut expected = scanned_runtime_classes(&classes, "E");
+        for class in scanned_runtime_classes(&classes, "B") {
+            if !expected.contains(&class) {
+                expected.push(class);
+            }
+        }
+        assert_eq!(receiver_runtime_classes(&union, &classes, &index), Some(expected));
+        assert_eq!(receiver_runtime_classes(&PhpType::Object("Missing".to_string()), &classes, &index), None);
+    }
+
+    fn checked_classes(source: &str) -> crate::fast_hash::FastMap<String, ClassInfo> {
         let tokens = crate::lexer::tokenize(source).expect("tokenize failed");
         let program = crate::parser::parse(&tokens).expect("parse failed");
         crate::types::check_with_target(
@@ -726,18 +976,21 @@ mod tests {
         assert!(classes.contains_key("D"), "fixture class must be checked");
         let (function, receiver) = function_with_receiver(PhpType::Object("D".to_string()));
         let data = crate::ir::DataPool::default();
-        let summaries = HashMap::new();
-        let parameters = HashMap::new();
+        let summaries = HashMap::default();
+        let parameters = HashMap::default();
+        let index = ClassIndex::new(&classes);
         let context = RefinementContext {
             data: &data,
             classes: &classes,
+            index: &index,
             summaries: &summaries,
             parameters: &parameters,
             has_dynamic_class_barrier: false,
+            reads: None,
         };
         for mode in [PropertyFetchMode::Read, PropertyFetchMode::Probe] {
             let mut instruction = dynamic_prop_get(Some(mode));
-            instruction.operands = vec![receiver];
+            instruction.operands = vec![receiver].into();
             let effects = refined_instruction_effects(&function, &instruction, &context);
             assert!(
                 effects.contains(Effects::MAY_THROW),
@@ -775,10 +1028,12 @@ mod tests {
                 builder.terminate(Terminator::Return { value: None });
             }
             crate::ir::validate_function(&function).unwrap();
-            let classes = HashMap::new(); let summaries = HashMap::new();
-            let parameters = HashMap::new();
-            let context = RefinementContext { data: &data, classes: &classes, summaries: &summaries,
-                parameters: &parameters, has_dynamic_class_barrier: false };
+            let classes = crate::fast_hash::FastMap::default(); let summaries = HashMap::default();
+            let parameters = HashMap::default();
+            let index = ClassIndex::new(&classes);
+            let context = RefinementContext { data: &data, classes: &classes, index: &index,
+                summaries: &summaries, parameters: &parameters, has_dynamic_class_barrier: false,
+                reads: None };
             let store = function.instructions.iter().find(|inst| inst.op == Op::PropSet).unwrap();
             let effects = refined_instruction_effects(&function, store, &context);
             assert_eq!(effects, if php_type == PhpType::Mixed { Op::PropSet.default_effects() }

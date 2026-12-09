@@ -26,7 +26,7 @@ use super::super::super::{Checker, GuardedLocalStorage};
 /// retyped independently of the other. This mirrors what `$target = &$source` records,
 /// because both spellings create the same managed reference cell.
 fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
-    let ExprKind::Reference(inner) = &value.kind else {
+    let (ExprKind::Reference(inner) | ExprKind::ArrayReference(inner)) = &value.kind else {
         return;
     };
     let ExprKind::Variable(name) = &inner.kind else {
@@ -34,7 +34,28 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
     };
     checker.record_reference_alias_root(inner);
     checker.record_ref_assign_alias_root(inner);
-    checker.active_ref_params.insert(name.clone());
+    if checker.active_ref_params.insert(name.clone()) {
+        checker.element_reference_sources.insert(name.clone());
+    }
+}
+
+/// Types the value of `$array[$index] = $value` the way `&$source` is typed in its statement form.
+///
+/// The parser's `ArrayReference` marker stands for the element sharing the source's cell, which
+/// the array literal reads as `mixed` storage. An element assignment keeps the source's own
+/// checked type, as the `Reference` spelling does: lowering holds the boxed cell, and the
+/// checked value type is what a later read of the element is proven against.
+fn element_value_type(
+    checker: &mut Checker,
+    value: &Expr,
+    env: &mut TypeEnv,
+) -> Result<PhpType, CompileError> {
+    match &value.kind {
+        ExprKind::ArrayReference(inner) if matches!(inner.kind, ExprKind::Variable(_)) => {
+            checker.infer_type_with_assignment_effects(inner, env)
+        }
+        _ => checker.infer_type_with_assignment_effects(value, env),
+    }
 }
 
 /// Validates and updates the type environment for `$array[$index] = $value` assignments.
@@ -59,9 +80,10 @@ pub(super) fn check_array_assign(
     // PHP auto-vivifies an undefined variable on `$a[$k] = ...`: the write creates an
     // array (associative for a string key, indexed for an integer key). Mirror that
     // instead of rejecting the target, exactly as the append form already does.
-    if !env.contains_key(array) {
+    // A write to a `$GLOBALS`-aliased name has no local binding; it reads as mixed storage.
+    if !env.contains_key(array) && !crate::globals_array::is_alias(array) {
         let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
-        let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+        let val_ty = element_value_type(checker, value, env)?;
         checker.record_element_value_view(value, &val_ty, env);
         record_reference_element_source(checker, value);
         let val_ty = checker.element_storage_type(value, val_ty);
@@ -78,7 +100,7 @@ pub(super) fn check_array_assign(
         return Ok(());
     }
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
-    let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = element_value_type(checker, value, env)?;
     checker.record_element_value_view(value, &val_ty, env);
     record_reference_element_source(checker, value);
     super::locals::update_callable_assignment_metadata(checker, array, value, &val_ty, env)?;
@@ -90,12 +112,17 @@ pub(super) fn check_array_assign(
     let had_nullable_read = nullable.is_some();
     let arr_ty = nullable.unwrap_or(current);
     if matches!(arr_ty, PhpType::Array(_) | PhpType::AssocArray { .. }) || arr_ty.is_php_array() { env.insert(array.to_string(), arr_ty.clone()); }
+    // Same storage-over-narrowing rule as `check_array_push`: an indexed element write moves the
+    // slot's contents, so the ELEMENT TYPE it contributes has to describe the slot. Only the array
+    // element merges below read it — the string-offset, `buffer<T>` and `ArrayAccess` arms are
+    // acceptance CHECKS against a declared element type, and they must keep judging the value the
+    // program actually wrote rather than the representation it is carried in.
+    let element_val_ty = checker.stored_element_type(value, val_ty.clone());
     if arr_ty == PhpType::Str {
-        if matches!(value.kind, ExprKind::Reference(_)) {
-            return Err(CompileError::new(
-                span,
-                "Cannot create references to/from string offsets",
-            ));
+        // php accepts `$text[0] = &$value` and throws "Cannot create references to/from string
+        // offsets" when it runs; lowering compiles that throw.
+        if matches!(value.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
+            return Ok(());
         }
         return check_string_offset_assign(array, index, &idx_ty, value, span);
     }
@@ -186,12 +213,12 @@ pub(super) fn check_array_assign(
                 merge_array_key_types(PhpType::Int, normalized_idx_ty)
             };
             let merged_value = if matches!(elem_ty.as_ref(), PhpType::Never) {
-                val_ty
-            } else if elem_ty.as_ref() == &val_ty {
+                element_val_ty.clone()
+            } else if elem_ty.as_ref() == &element_val_ty {
                 *elem_ty.clone()
             } else {
                 checker
-                    .merge_array_element_type(elem_ty, &val_ty)
+                    .merge_array_element_type(elem_ty, &element_val_ty)
                     .unwrap_or(PhpType::Mixed)
             };
             env.insert(
@@ -206,9 +233,9 @@ pub(super) fn check_array_assign(
                 array.to_string(),
                 PhpType::Array(Box::new(PhpType::Mixed)),
             );
-        } else if **elem_ty != val_ty {
+        } else if **elem_ty != element_val_ty {
             let merged_ty = checker
-                .merge_array_element_type(elem_ty, &val_ty)
+                .merge_array_element_type(elem_ty, &element_val_ty)
                 .unwrap_or(PhpType::Mixed);
             // A DECLARED element type (`array<int> $a = …`) is a contract, exactly like a
             // declared scalar local: widening it here would silently rewrite the array's
@@ -233,7 +260,7 @@ pub(super) fn check_array_assign(
             *key.clone(),
             normalized_array_key_type(index, idx_ty),
         );
-        let merged_value = if **existing_value == val_ty {
+        let merged_value = if **existing_value == element_val_ty {
             *existing_value.clone()
         } else {
             // Pointers and `null` share the pointer word (`?ptr<T>` values).
@@ -440,6 +467,7 @@ pub(super) fn check_nested_array_assign(
     {
         checker.infer_type_with_assignment_effects(value, env)?;
     }
+    widen_nested_root_storage(checker, target, env);
     match arr_ty {
         PhpType::Mixed => Ok(()),
         PhpType::Array(_) | PhpType::AssocArray { .. } => Ok(()),
@@ -542,6 +570,51 @@ fn check_promoted_nested_update_value(
     }
 }
 
+/// Widens the root local or `$this->property` of a nested write to generic array storage.
+///
+/// A chain such as `$map[$first][$second] = $value` autovivifies an inner array. The checker must
+/// expose that inner container to subsequent reads and `foreach` bindings even though its exact
+/// indexed-or-hash shape depends on runtime keys. Object roots retain the same refinement only for
+/// untyped `$this` properties; declared property contracts remain authoritative.
+fn widen_nested_root_storage(checker: &mut Checker, target: &Expr, env: &mut TypeEnv) {
+    let mut current = target;
+    loop {
+        match &current.kind {
+            ExprKind::ArrayAccess { array, .. } => current = array,
+            ExprKind::Variable(name) => {
+                // Only an array (or a name nothing has bound yet) is widened: an `ArrayAccess`
+                // object or a `mixed` root keeps its own type, since the inner container it
+                // hands back is not this local's storage.
+                if matches!(
+                    env.get(name),
+                    None | Some(PhpType::Array(_)) | Some(PhpType::AssocArray { .. })
+                ) {
+                    env.insert(
+                        name.clone(),
+                        PhpType::Array(Box::new(PhpType::Mixed)),
+                    );
+                }
+                return;
+            }
+            ExprKind::PropertyAccess { object, property }
+                if matches!(&object.kind, ExprKind::This) =>
+            {
+                let Some(class_name) = checker.current_class.clone() else {
+                    return;
+                };
+                super::properties::refine_object_property_type(
+                    checker,
+                    &class_name,
+                    property,
+                    &PhpType::Array(Box::new(PhpType::Mixed)),
+                );
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
 /// Validates and updates the type environment for `$array[] = $value` (push) assignments.
 ///
 /// Type-checks the value, then merges it into the element type of the array.
@@ -564,7 +637,8 @@ pub(super) fn check_array_push(
     // PHP 8 auto-vivifies an undefined variable on `$a[] = ...`: the append creates an
     // empty array and stores the value. Mirror that here instead of rejecting the write;
     // the generic Mixed element keeps subsequent pushes of other types representable.
-    if !env.contains_key(array) {
+    // A write to a `$GLOBALS`-aliased name has no local binding; it reads as mixed storage.
+    if !env.contains_key(array) && !crate::globals_array::is_alias(array) {
         let _ = checker.infer_type_with_assignment_effects(value, env)?;
         env.insert(array.to_string(), PhpType::Array(Box::new(PhpType::Mixed)));
         return Ok(());
@@ -584,15 +658,22 @@ pub(super) fn check_array_push(
     if arr_ty == PhpType::Str && !array.starts_with(NESTED_APPEND_TEMP_PREFIX) {
         return Err(CompileError::new(span, "[] operator not supported for strings"));
     }
+    // The element type is the value's STORAGE, not its narrowed PHP type: a push moves whatever
+    // the slot holds, and the array's element type is what decides how the payload is read back
+    // — here and, through the body's inferred return type, in every caller. The `ArrayAccess`
+    // arm below keeps the inferred type: it judges the receiver, not an element representation.
+    let element_val_ty = checker.stored_element_type(value, val_ty.clone());
     let integer_element =
         record_array_append_element_type(checker, array, &arr_ty, value, &val_ty, span, env);
+    // Integer arithmetic appended to a declared `array<int>` is converted to its element.
+    let element_val_ty = if integer_element { PhpType::Int } else { element_val_ty };
     // A boxed, volatile source (a global, a by-reference capture) is appended as the box it is;
     // integer arithmetic appended to a declared `array<int>` is converted to its element.
     let val_ty = if integer_element { PhpType::Int } else { checker.element_storage_type(value, val_ty) };
     if let PhpType::Array(elem_ty) = &arr_ty {
-        if **elem_ty != val_ty {
+        if **elem_ty != element_val_ty {
             let merged_ty = checker
-                .merge_array_element_type(elem_ty, &val_ty)
+                .merge_array_element_type(elem_ty, &element_val_ty)
                 .unwrap_or(PhpType::Mixed);
             env.insert(array.to_string(), PhpType::Array(Box::new(merged_ty)));
         }
@@ -602,7 +683,7 @@ pub(super) fn check_array_push(
     } = &arr_ty
     {
         let merged_key = merge_array_key_types(*key.clone(), PhpType::Int);
-        let merged_value = if **existing_value == val_ty {
+        let merged_value = if **existing_value == element_val_ty {
             *existing_value.clone()
         } else {
             // Pointers and `null` share the pointer word, as in the keyed write above.

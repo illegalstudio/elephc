@@ -43,9 +43,8 @@ echo $second['value'];
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
-/// Eval stores owned name strings, which repeated AOT map reads must continue borrowing. The
-/// only block left live is the enum case the eval-built `ReflectionEnum` materialized for its
-/// constant map, as a compiled `ReflectionEnum` does.
+/// Eval stores owned name strings, which repeated AOT map reads must continue borrowing, and the
+/// eval-backed `getStaticProperties()` map releases the key and value temporaries it builds.
 #[test]
 fn test_eval_reflector_static_name_lifetimes_bundle() {
     let source = r#"<?php
@@ -90,15 +89,13 @@ echo 'done';
     let output = compile_and_run_with_heap_debug(source);
     assert!(output.success, "status={} stdout={} stderr={}", output.status, output.stdout, output.stderr);
     assert_eq!(output.stdout, "1:11|1:11|1:11|1:11|0:-|1:2:1|0:-|done");
-    let live = output.stderr.lines().filter(|line| line.starts_with("HEAP DEBUG: live offset="))
-        .collect::<Vec<_>>();
-    assert_eq!(live.len(), 1, "{}", output.stderr);
-    assert!(live[0].contains("kind=4 refs=1 ") && live[0].ends_with("class=EvalStaticNameEnum"),
-        "{}", output.stderr);
+    // The enum case singleton the eval-built `ReflectionEnum` materializes is retired at shutdown.
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
 /// Generic class accessors use populated enum slots on builtin and user-derived reflectors.
-/// The enum case keeps its ordinary process-lifetime owner after an enum cases array is released.
+/// The enum case keeps its ordinary process-lifetime owner after an enum cases array is released,
+/// and that owner is retired at shutdown.
 #[test]
 fn test_reflection_enum_inherited_collections_use_enum_metadata() {
     let source = r#"<?php
@@ -137,12 +134,10 @@ unset($case, $cases);
             .expect("heap debug allocation summary");
         let count = |prefix: &str| summary.split_whitespace()
             .find_map(|field| field.strip_prefix(prefix)).unwrap().parse::<u64>().unwrap();
-        assert_eq!(count("allocs=") - count("frees="), 1, "{diagnostic}");
-        assert_eq!(count("live_blocks="), 1, "{diagnostic}");
-        let live = diagnostic.lines().filter(|line| line.starts_with("HEAP DEBUG: live offset="))
-            .collect::<Vec<_>>();
-        assert_eq!(live.len(), 1, "{diagnostic}");
-        assert!(live[0].contains("kind=4 refs=1 ")
-            && live[0].ends_with("class=InheritedReflectionEnumSubject"), "{diagnostic}");
+        // The enum case singleton is retired at shutdown, so nothing stays live (it used to be
+        // the one `kind=4 refs=1` block of the enum's class).
+        assert_eq!(count("allocs=") - count("frees="), 0, "{diagnostic}");
+        assert_eq!(count("live_blocks="), 0, "{diagnostic}");
+        assert!(diagnostic.contains("HEAP DEBUG: leak summary: clean"), "{diagnostic}");
     }
 }

@@ -88,6 +88,12 @@ impl Asm<'_> {
         }
     }
 
+    /// Copies one argument register into another.
+    pub fn mov(&mut self, dst: usize, src: usize) {
+        let (d, s) = (self.reg(dst), self.reg(src));
+        abi::emit_reg_move(self.emitter, d, s);
+    }
+
     /// Adds a small signed constant to an argument register.
     pub fn offset(&mut self, reg: usize, amount: i64) {
         // -- advance a bounded sort cursor --

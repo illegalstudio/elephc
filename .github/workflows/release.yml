@@ -268,6 +268,8 @@ jobs:
             libelephc_pgsql.a \
             libelephc_sysv.a \
             libelephc_tokenizer.a \
+            libelephc_highlight.a \
+            libelephc_ini.a \
             libelephc_magician.a \
             libelephc_reference.a \
             libelephc_curl.a \
@@ -500,6 +502,8 @@ jobs:
               lib.install "libelephc_pgsql.a"
               lib.install "libelephc_sysv.a"
               lib.install "libelephc_tokenizer.a"
+              lib.install "libelephc_highlight.a"
+              lib.install "libelephc_ini.a"
               lib.install "libelephc_magician.a"
               lib.install "libelephc_reference.a"
               lib.install "libelephc_curl.a"

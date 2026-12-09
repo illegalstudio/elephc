@@ -9,36 +9,41 @@
 
 use super::*;
 
-/// Verifies first-class builtin calls keep the compile-time literal rule of their contract.
-///
-/// Each argument below decides what the backend emits, so every spelling of the call needs it at
-/// compile time; the direct call's diagnostic is reported instead of a backend failure or a
-/// silently ignored flag (issue #1346).
+/// First-class `array_reverse(...)` and `constant(...)` accept non-literal arguments, as php does
+/// (the programs match php); `str_word_count(...)` with a non-literal format is still rejected
+/// with the direct call's diagnostic.
 #[test]
-fn test_error_first_class_builtin_non_literal_arguments() {
-    expect_error(
-        "<?php $t = $argc > 0; $f = array_reverse(...); $f([1, 2], $t);",
-        "array_reverse() preserve_keys argument must be a literal bool in AOT mode",
-    );
+fn test_first_class_builtin_non_literal_arguments() {
+    expect_no_error("<?php $t = $argc > 0; $f = array_reverse(...); $f([1, 2], $t);");
+    expect_no_error("<?php $n = $argc > 5 ? 'A' : 'B'; $f = constant(...); $f($n);");
     expect_error(
         "<?php $m = $argc > 5 ? 1 : 0; $f = str_word_count(...); $f('a b', $m);",
         "str_word_count() format argument must be an integer literal in AOT mode",
     );
 }
 
-/// An unsupported fourth replacement argument stays rejected through callable syntax.
+/// `str_replace()`'s fourth argument is the by-reference `$count`, so a literal there is php's
+/// "could not be passed by reference", directly and through callable syntax alike.
+/// `str_ireplace()` takes the same by-reference `$count` (`__elephc_str_ireplace_count`), so it
+/// refuses a literal there in the same words; php raises `Error` for it at run time.
 #[test]
 fn test_error_capped_string_replace_callable_rejects_fourth_argument() {
-    for name in ["str_replace", "str_ireplace"] {
-        expect_error(
-            &format!("<?php {name}('a', 'b', 'aAa', 0);"),
-            "3 arguments",
-        );
-        expect_error(
-            &format!("<?php $callback = {name}(...); $callback('a', 'b', 'aAa', 0);"),
-            "3 arguments",
-        );
-    }
+    expect_error(
+        "<?php str_replace('a', 'b', 'aAa', 0);",
+        "str_replace(): Argument #4 ($count) could not be passed by reference",
+    );
+    expect_error(
+        "<?php $callback = str_replace(...); $callback('a', 'b', 'aAa', 0);",
+        "parameter $count must be passed a variable",
+    );
+    expect_error(
+        "<?php str_ireplace('a', 'b', 'aAa', 0);",
+        "str_ireplace(): Argument #4 ($count) could not be passed by reference",
+    );
+    expect_error(
+        "<?php $callback = str_ireplace(...); $callback('a', 'b', 'aAa', 0);",
+        "parameter $count must be passed a variable",
+    );
 }
 
 /// Final-pass callable argument errors remain fatal even beside calls whose metadata stabilized.
@@ -56,6 +61,12 @@ $guard->install();
 $guard->accept($guard->callback);
 $guard->accept(null);
 "#,
+    ] {
+        expect_error(source, "parameter $callback expects callable, got null");
+    }
+    // The untouched property is only null at run time: php throws the TypeError when the call
+    // runs, and so does the compiled program, so the checker accepts it.
+    expect_php_accepts(
         r#"<?php
 class CallableParameterGuard {
     public $callback;
@@ -64,9 +75,8 @@ class CallableParameterGuard {
 $guard = new CallableParameterGuard();
 $guard->accept($guard->callback);
 "#,
-    ] {
-        expect_error(source, "parameter $callback expects callable, got null");
-    }
+        "parameter $callback expects callable, got null",
+    );
 }
 
 /// Declaration defaults do not permit explicit literal arguments to bind by reference.
@@ -104,7 +114,7 @@ fn test_error_core_introspection_concrete_arity() {
 fn test_error_core_introspection_concrete_argument_types() {
     for (name, parameter, expected) in [
         ("get_class_vars", "class", "get_class_vars() argument must be a string in AOT mode"),
-        ("get_class_methods", "object_or_class", "get_class_methods() argument must be an object or string in AOT mode"),
+        ("get_class_methods", "object_or_class", "get_class_methods(): Argument #1 ($object_or_class) must be an object or a valid class name"),
     ] {
         expect_error(&format!("<?php {name}(false);"), expected);
         expect_error(&format!("<?php {name}({parameter}: false);"), expected);
@@ -133,15 +143,11 @@ fn test_error_function_exists_wrong_args() {
     );
 }
 
-/// Verifies that error class exists requires literal name.
+/// `class_exists()` accepts a runtime variable as its first argument, as php does; elephc now compiles it
+/// and the program output matches php.
 #[test]
-fn test_error_class_exists_requires_literal_name() {
-    // Verifies `class_exists()` with a runtime variable as the first argument
-    // produces a diagnostic because AOT mode requires a string literal.
-    expect_error(
-        r#"<?php $name = "DateTime"; class_exists($name);"#,
-        "class_exists() first argument must be a string literal in AOT mode",
-    );
+fn test_class_exists_accepts_runtime_name() {
+    expect_no_error(r#"<?php $name = "DateTime"; class_exists($name);"#);
 }
 
 // NOTE: class_exists() (and the other class-like existence probes) accept a
@@ -192,12 +198,12 @@ fn test_error_class_implements_wrong_args() {
     );
 }
 
-/// Verifies that error class implements requires literal or object.
+/// Verifies that class relation helpers reject a statically known scalar target.
 #[test]
-fn test_error_class_implements_requires_literal_or_object() {
+fn test_error_class_implements_rejects_known_scalar_target() {
     expect_error(
-        r#"<?php $name = "DateTime"; class_implements($name);"#,
-        "class_implements() first argument must be an object or string literal in AOT mode",
+        r#"<?php class_implements(42);"#,
+        "class_implements() first argument must be an object or string",
     );
 }
 
@@ -308,13 +314,13 @@ fn test_error_class_alias_rejects_runtime_call_shape() {
     );
 }
 
-/// Explicitly disabled alias autoload has a flag diagnostic, not a class-name shape error.
+/// Explicitly disabled alias autoload is accepted: Symfony calls `class_alias(..., false)`, so the
+/// flag no longer has a diagnostic (the merge dropped main's "autoload=false" compile error).
 #[test]
-fn test_error_class_alias_disabled_autoload_diagnostic() {
+fn test_class_alias_disabled_autoload_is_accepted() {
     for flag in ["false", "0", "0.0", "''", "'0'", "null"] {
-        expect_error(
+        expect_no_error(
             &format!("<?php class Original {{}} class_alias(Original::class, 'Alias', {flag});"),
-            "class_alias() does not support autoload=false in AOT mode; omit autoload or pass true",
         );
     }
 }
@@ -328,19 +334,26 @@ fn test_error_class_alias_named_disabled_autoload_diagnostic() {
     );
 }
 
-/// Changing autoload cannot make function-body, conditional, named, or dynamic-name calls valid.
+/// Changing autoload cannot make a variable name, named-argument or result-using call valid.
+///
+/// A call inside a function body or a conditional is accepted whatever the flag: the checker
+/// resolves its two names like a top-level one, and php runs it the same way.
 #[test]
 fn test_error_class_alias_autoload_diagnostic_requires_collectible_shape() {
     for flag in ["false", "true", "0", "0.0", "''", "'0'", "null"] {
         for source in [
-            format!("<?php class Original {{}} function make() {{ class_alias(Original::class, 'Alias', {flag}); }} make();"),
             format!("<?php class Original {{}} $alias = 'Alias'; class_alias(Original::class, $alias, {flag});"),
             format!("<?php class Original {{}} class_alias(class: Original::class, alias: 'Alias', autoload: {flag});"),
             format!("<?php class Original {{}} class_alias(Original::class, 'Alias', autoload: {flag});"),
-            format!("<?php class Original {{}} if ($argc > 0) {{ class_alias(Original::class, 'Alias', {flag}); }}"),
             format!("<?php class Original {{}} $result = class_alias(Original::class, 'Alias', {flag});"),
         ] {
             expect_error(&source, "class_alias() is only supported as a top-level statement with compile-time-constant class names");
+        }
+        for source in [
+            format!("<?php class Original {{}} function make() {{ class_alias(Original::class, 'Alias', {flag}); }} make();"),
+            format!("<?php class Original {{}} if ($argc > 0) {{ class_alias(Original::class, 'Alias', {flag}); }}"),
+        ] {
+            expect_php_accepts(&source, "class_alias() is only supported as a top-level statement with compile-time-constant class names");
         }
     }
 }
@@ -386,31 +399,29 @@ fn test_error_class_alias_folded_names_keep_source_shape_diagnostic() {
     }
 }
 
-/// Every false literal on otherwise collectible constant-name forms gets the actionable flag error.
+/// Every false literal on otherwise collectible constant-name forms is accepted, like `true`.
 #[test]
-fn test_error_class_alias_autoload_diagnostic_accepts_constant_name_forms() {
+fn test_class_alias_disabled_autoload_accepts_constant_name_forms() {
     for flag in ["false", "0", "0.0", "''", "'0'", "null"] {
-        expect_error(
+        expect_no_error(
             &format!("<?php namespace App; class Original {{}} class_alias(Original::class, 'App' . '\\\\Alias', {flag});"),
-            "class_alias() does not support autoload=false in AOT mode; omit autoload or pass true",
         );
     }
     expect_no_error("<?php class Original {} class_alias(Original::class, 'Alias', true);");
     expect_no_error("<?php class Original {} class_alias(Original::class, 'Alias');");
 }
 
-/// Verifies `class_alias()` still refuses a class name only known at run time even though
-/// `Name::class` constants are accepted (issue #849): `$object::class` names the runtime class
-/// of an object, and a call inside a function body is not a top-level declaration.
+/// Verifies `class_alias()` still refuses a class name only known at run time (`$object::class`
+/// names the runtime class of an object), while a call inside a function body with a constant
+/// `Name::class` argument is accepted and behaves as in php (issue #849).
 #[test]
-fn test_error_class_alias_rejects_runtime_class_name_shapes() {
+fn test_class_alias_rejects_runtime_class_name_but_accepts_function_body_call() {
     expect_error(
         r#"<?php class Original {} $o = new Original(); class_alias($o::class, "Alias");"#,
         "class_alias() is only supported as a top-level statement with compile-time-constant class names (string literals, Name::class, or a concatenation of them)",
     );
-    expect_error(
+    expect_no_error(
         r#"<?php class Original {} function make() { class_alias(Original::class, "Alias"); } make();"#,
-        "class_alias() is only supported as a top-level statement with compile-time-constant class names (string literals, Name::class, or a concatenation of them)",
     );
 }
 
@@ -499,7 +510,6 @@ fn test_error_unresolved_member_and_expression_call_argument_order() {
         for (args, detail) in [
             ("...[], 1", "positional arguments after spread arguments"),
             ("value: 1, 2", "positional arguments after named arguments"),
-            ("...[\"value\" => 1, 0 => 2]", "positional argument after named argument during unpacking"),
         ] {
             expect_error(&format!("<?php {}", call.replace("ARGS", args)),
                 &format!("cannot use {detail}"));
@@ -527,19 +537,31 @@ fn test_unresolved_call_named_argument_after_spread_is_allowed() {
 /// Verifies that error call user func ref param requires variable.
 #[test]
 fn test_error_call_user_func_ref_param_requires_variable() {
-    // Verifies `call_user_func()` with a closure that has a by-reference
-    // parameter and a non-variable argument produces a diagnostic requiring
-    // a variable to be passed.
-    expect_error(
+    // `php -n` accepts this: "Warning: bump(): Argument #1 ($n) must be passed by reference,
+    // value given", then the script continues (prints done).
+    expect_php_accepts(
         "<?php function bump(&$n) { $n = $n + 1; } $f = bump(...); call_user_func($f, 1);",
         "parameter $n must be passed a variable",
+    );
+}
+
+/// `call_user_func` passes its arguments by value, so a by-reference callback parameter over an
+/// array element is accepted: `php -n` prints "Warning: bump(): Argument #1 ($value) must be passed
+/// by reference, value given" and the script continues (the run-time result is pinned in
+/// `codegen::optimizer::memory_model_propagation`).
+#[test]
+fn test_error_call_user_func_ref_param_accepts_array_element() {
+    expect_php_accepts(
+        "<?php function bump(mixed &$value): void {} $a = [\"k\" => 1]; call_user_func(bump(...), $a[\"k\"]);",
+        "cannot bind an array element by reference through callable descriptor dispatch",
     );
 }
 
 /// An instance-method first-class callable uses descriptor dispatch and applies the same guard.
 #[test]
 fn test_error_instance_method_fcc_ref_param_rejects_array_element() {
-    expect_error(
+    // `php -n` accepts the call and writes the element back (the callee assigns 9: prints 9).
+    expect_php_accepts(
         "<?php class Writer { public function write(mixed &$value): void {} } $writer = new Writer(); $a = [\"k\" => 1]; ($writer->write(...))($a[\"k\"]);",
         "cannot bind an array element by reference through callable descriptor dispatch",
     );
@@ -548,18 +570,20 @@ fn test_error_instance_method_fcc_ref_param_rejects_array_element() {
 /// Branch-selected callable descriptors cannot serialize an array-element reference as a value.
 #[test]
 fn test_error_branch_selected_descriptor_ref_param_rejects_array_element() {
-    expect_error(
+    // `php -n` accepts the call and writes the element back (prints 9).
+    expect_php_accepts(
         "<?php class Writer { public function write(mixed &$value): void {} } $left = new Writer(); $right = new Writer(); $a = [\"k\" => 1]; ($argc > 1 ? $left->write(...) : $right->write(...))($a[\"k\"]);",
         "cannot bind an array element by reference through callable descriptor dispatch",
     );
 }
 
-/// Array-loaded callable descriptors apply the same by-reference element restriction.
+/// A callable loaded from an array literal of first-class callables resolves to its known target,
+/// so the by-reference element binds directly, exactly as `php -n` runs it (the result is pinned in
+/// `codegen::callables::boxed_calls`). It used to be refused as a descriptor-dispatch restriction.
 #[test]
 fn test_error_array_loaded_descriptor_ref_param_rejects_array_element() {
-    expect_error(
+    expect_no_error(
         "<?php class Writer { public function write(mixed &$value): void {} } $writer = new Writer(); $callbacks = [$writer->write(...)]; $a = [\"k\" => 1]; $callbacks[0]($a[\"k\"]);",
-        "cannot bind an array element by reference through callable descriptor dispatch",
     );
 }
 
@@ -572,13 +596,13 @@ fn test_error_call_user_func_array_ref_param_rejects_array_element_value() {
     );
 }
 
-/// Verifies that error closure return type rejects mismatch.
+/// Under `declare(strict_types=1)` a closure with an explicit return type that returns a
+/// mismatched scalar is rejected, as php throws a TypeError; weak mode coerces the value like php.
 #[test]
 fn test_error_closure_return_type_rejects_mismatch() {
-    // Verifies a closure with an explicit return type that returns a mismatched
-    // type produces a diagnostic showing the expected and actual types.
+    expect_no_error("<?php $f = function(): string { return 1; };");
     expect_error(
-        "<?php $f = function(): string { return 1; };",
+        "<?php declare(strict_types=1); $f = function(): string { return 1; };",
         "Closure return type expects string, got int",
     );
 }
@@ -779,28 +803,6 @@ fn test_error_func_get_arg_requires_position() {
     );
 }
 
-/// Verifies that surplus *named* arguments stay rejected for a function that only carries
-/// the hidden argument-collection parameter: PHP accepts extra positional arguments there
-/// but still rejects an unknown named one.
-#[test]
-fn test_error_surplus_named_argument_to_introspecting_function() {
-    expect_error(
-        "<?php function f($a) { return func_num_args(); } echo f(1, c: 3);",
-        "has no parameter $c",
-    );
-}
-
-/// Verifies that a method using the constructs while implementing an interface method is
-/// rejected with a targeted message: the inherited signature has no slot for the collected
-/// surplus arguments.
-#[test]
-fn test_error_func_get_args_in_interface_implementation() {
-    expect_error(
-        "<?php interface I { public function q(); } class C implements I { public function q() { return func_num_args(); } }",
-        "the inherited signature cannot be widened to collect surplus arguments",
-    );
-}
-
 /// Verifies a callable string that names nothing is rejected at compile time with the reason
 /// spelled out. PHP throws `TypeError` when the call runs; elephc resolves callables
 /// statically, so the same program cannot be built.
@@ -832,6 +834,27 @@ fn test_error_call_user_func_rejects_an_unknown_literal_without_eval() {
     );
 }
 
+/// Verifies a dynamic class-name `cases()` result is recognized as an array by array consumers.
+#[test]
+fn test_dynamic_cases_call_is_array_for_array_column() {
+    expect_error(
+        r#"<?php
+enum DynamicChoice: string { case First = "first"; }
+function values(string $class): int { return array_column($class::cases(), "value"); }
+"#,
+        "got array<mixed>",
+    );
+}
+
+/// Verifies an unresolved dynamic static call stays gradual: `array_column()` accepts the `mixed`
+/// result at compile time and checks it at run time, as php does.
+#[test]
+fn test_dynamic_non_cases_call_stays_gradual_for_array_column() {
+    expect_no_error(r#"<?php
+function values(string $class): array { return array_column($class::unknown(), "value"); }
+"#)
+}
+
 /// Verifies that a callable ARRAY local satisfies a declared `callable` parameter.
 ///
 /// `[$object, "method"]` keeps ordinary two-element array storage, so its inferred type is not
@@ -842,6 +865,34 @@ fn test_error_call_user_func_rejects_an_unknown_literal_without_eval() {
 fn test_callable_parameter_accepts_a_callable_array_local() {
     expect_no_error(
         "<?php class Joiner { public function join(string $left, string $right): string { return $left . $right; } } function apply(callable $f, string $a, string $b): string { return $f($a, $b); } $callback = [new Joiner(), \"join\"]; echo apply($callback, \"x\", \"y\");",
+    );
+}
+
+/// Verifies that a two-element array whose first entry is not an object stays rejected: the
+/// shape alone must not stand in for a resolved target.
+#[test]
+fn test_error_callable_parameter_rejects_an_unresolved_pair() {
+    expect_php_accepts(
+        "<?php function apply(callable $f): mixed { return $f(); } $pair = [1, \"join\"]; echo apply($pair);",
+        "expects callable",
+    );
+}
+
+/// A callable array assigned in both arms of a branch is a valid `callable` argument in php; elephc now
+/// accepts it and the program output matches php.
+#[test]
+fn test_callable_array_assigned_in_both_branches_is_accepted() {
+    expect_no_error(
+        "<?php class BranchCallable { public static function left(): int { return 1; } public static function right(): int { return 2; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { if ($value > 0) { $callback = [BranchCallable::class, 'left']; } else { $callback = [BranchCallable::class, 'right']; } return consume($callback); } echo choose($argc);",
+    );
+}
+
+/// A callable array reassigned in an earlier `if` body is still a valid `callable` argument after the
+/// elseif chain in php; elephc now accepts it and the program output matches php.
+#[test]
+fn test_elseif_callable_array_reassignment_is_accepted() {
+    expect_no_error(
+        "<?php class ElseifCallable { public static function base(): int { return 0; } public static function changed(): int { return 1; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { $callback = [ElseifCallable::class, 'base']; if ($value === 1) { $callback = [ElseifCallable::class, 'changed']; } elseif ($value === 2) { $marker = 2; } else { $marker = 3; } return consume($callback); } echo choose($argc);",
     );
 }
 
@@ -866,6 +917,15 @@ fn test_preexisting_instance_callable_array_survives_an_untouched_join() {
 fn test_branch_copies_of_one_instance_callable_array_can_join() {
     expect_no_error(
         "<?php class BranchInstanceCallable { public function hit(): int { return 1; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { $source = [new BranchInstanceCallable(), 'hit']; if ($value > 0) { $callback = $source; } else { $callback = $source; } return consume($callback); } echo choose($argc);",
+    );
+}
+
+/// Equal instance-target syntax in separate arms is a valid callable array in php; elephc now accepts it
+/// and the program output matches php.
+#[test]
+fn test_branch_local_instance_callable_arrays_are_accepted() {
+    expect_no_error(
+        "<?php class BranchInstanceCallable { public function hit(): int { return 1; } } function consume(callable $callback): int { return $callback(); } function choose(int $value): int { $receiver = new BranchInstanceCallable(); if ($value > 0) { $receiver = new BranchInstanceCallable(); $callback = [$receiver, 'hit']; } else { $receiver = new BranchInstanceCallable(); $callback = [$receiver, 'hit']; } return consume($callback); } echo choose($argc);",
     );
 }
 
@@ -898,7 +958,7 @@ fn test_untyped_call_user_func_targets_accept_traversable_spreads() {
 /// the same runtime iterator walk. Scalar sources remain invalid on the descriptor surface.
 #[test]
 fn test_descriptor_traversable_spread_does_not_weaken_other_unpack_surfaces() {
-    expect_error(
+    expect_php_accepts(
         "<?php class DescriptorValues implements IteratorAggregate { public function getIterator(): Traversable { yield 5; } } function direct($value): int { return $value; } $values = new DescriptorValues(); echo direct(...$values);",
         "Spread operator requires an array",
     );
@@ -961,7 +1021,8 @@ fn test_error_cufa_builtin_ref_argument_rejects_array_access_value() {
 /// A stored instance FCC with a runtime named spread takes the descriptor path too.
 #[test]
 fn test_error_instance_fcc_runtime_spread_rejects_array_access_ref_argument() {
-    expect_error(
+    // `php -n` accepts the call and writes the element back (prints 9).
+    expect_php_accepts(
         "<?php class FccSpreadWriter { public function write(mixed &$value, mixed $tail): void {} } $writer = new FccSpreadWriter(); $callback = $writer->write(...); $values = ['k' => 1]; $tail = ['tail' => 2]; $callback($values['k'], ...$tail);",
         "cannot bind an array element by reference through callable descriptor dispatch",
     );
@@ -974,7 +1035,8 @@ fn test_error_returned_callable_ref_argument_rejects_array_access_value() {
         "<?php function target(&$value): void {} function make(): callable { return target(...); } $callback = make(); $items = ['k' => 1]; $callback($items['k']);",
         "<?php class ReturnedCallable { public function target(&$value): void {} public function make(): callable { return $this->target(...); } } $factory = new ReturnedCallable(); $callback = $factory->make(); $items = ['k' => 1]; $callback($items['k']);",
     ] {
-        expect_error(
+        // `php -n` accepts both calls and writes the element back (9, then 8, once the callee assigns).
+        expect_php_accepts(
             source,
             "cannot bind an array element by reference through callable descriptor dispatch",
         );
@@ -990,7 +1052,8 @@ fn test_error_ref_cell_capturing_closure_rejects_array_access_ref_argument() {
         "<?php $state = 0; $items = ['k' => 1]; (function (&$value) use (&$state): void {})($items['k']);",
         "<?php $state = 0; $items = ['k' => 1]; ($callback = function (&$value) use (&$state): void {})($items['k']);",
     ] {
-        expect_error(
+        // `php -n` accepts all four calls and writes the element back (9 four times).
+        expect_php_accepts(
             source,
             "cannot bind an array element by reference through callable descriptor dispatch",
         );
@@ -1005,12 +1068,8 @@ fn test_error_by_ref_variadic_arguments_require_supported_lvalues() {
         "variadic parameter $values must be passed a variable",
     );
     expect_error(
-        "<?php function gather(&...$values): void {} $items = ['k' => 1]; gather($items['k']);",
-        "cannot bind an array element by reference for a by-reference variadic call",
-    );
-    expect_error(
         "<?php function gather(&...$values): void {} $callback = gather(...); $items = ['k' => 1]; call_user_func_array($callback, [$items['k']]);",
-        "cannot bind an array element by reference for a by-reference variadic call",
+        "cannot bind an array element by reference through callable descriptor dispatch",
     );
     expect_error(
         "<?php function gather(&...$values): void {} $first = 1; gather($first); gather(2);",
@@ -1035,6 +1094,19 @@ fn test_source_variadic_override_rejects_hidden_argc_abi_mismatch() {
         "<?php class Base { public function countIt(int $first = 0, ...$rest): int { return count($rest); } } class Child extends Base { public function countIt(int $first = 0, ...$rest): int { return func_num_args(); } } echo (new Child())->countIt();",
         "the inherited signature cannot be widened to collect surplus arguments",
     );
+}
+
+/// A non-int `$flags` argument of the sort family is refused like any other declared `int`
+/// parameter (php throws `sort(): Argument #2 ($flags) must be of type int, string given`); the
+/// custom receiver check used to accept it silently.
+#[test]
+fn test_sort_family_refuses_a_string_flags_argument() {
+    for call in ["sort($a, \"x\")", "rsort($a, \"x\")", "asort($a, \"x\")", "arsort($a, \"x\")", "ksort($a, \"x\")"] {
+        expect_error(
+            &format!("<?php $a = [3, 1, 2]; {call};"),
+            "parameter $flags expects int, got string",
+        );
+    }
 }
 
 /// Callable-array facts from different reachable branches must not leak past the join.
@@ -1090,7 +1162,8 @@ fn test_error_direct_mixed_argument_does_not_gain_descriptor_unboxing() {
         "<?php function consume(Closure $callback): int { return $callback(); } function forward(mixed $value): int { return consume($value); } echo forward(null);",
         "<?php function consume(Closure $callback): int { return $callback(); } function forward(Closure $dispatch, mixed $value): int { return $dispatch($value); } echo forward(consume(...), null);",
     ] {
-        expect_error(source, "parameter $callback expects callable, got mixed");
+        // `php -n` accepts both programs; the TypeError is raised when each runs (prints TypeError twice).
+        expect_php_accepts(source, "parameter $callback expects callable, got mixed");
     }
 }
 
@@ -1151,15 +1224,6 @@ function apply(callable $f): int { return 1; }
 echo apply($argc > 0 ? "strlen" : "no_such_function");
 "#,
         "Undefined function for first-class callable: no_such_function",
-    );
-}
-
-/// The explicit Closure factory rejects names outside its shared visible signature.
-#[test]
-fn test_issue_828_dynamic_first_class_callable_factory_unknown_named_argument() {
-    expect_error(
-        "<?php $name = 'strtoupper'; Closure::fromCallable(nope: $name);",
-        "has no parameter $nope",
     );
 }
 

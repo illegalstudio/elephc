@@ -67,6 +67,35 @@ try {
     assert_eq!(out, "Error|dynamic:payload");
 }
 
+/// Verifies PHP's internal Exception fields remain constructible through ReflectionProperty.
+#[test]
+fn test_exception_reflection_declares_internal_properties() {
+    let out = compile_and_run(
+        r#"<?php
+$trace = new ReflectionProperty(Exception::class, 'trace');
+$previous = new ReflectionProperty(Exception::class, 'previous');
+$message = new ReflectionProperty(Exception::class, 'message');
+echo $trace->getName(), '|', $previous->getName(), '|', $message->getName();
+"#,
+    );
+    assert_eq!(out, "trace|previous|message");
+}
+
+/// Verifies a compact builtin Throwable still exposes an array through `getTrace()`.
+#[test]
+fn test_exception_get_trace_returns_array_after_internal_property_metadata() {
+    let out = compile_and_run(
+        r#"<?php
+try {
+    throw new Exception('trace probe');
+} catch (Exception $exception) {
+    echo gettype($exception->getTrace());
+}
+"#,
+    );
+    assert_eq!(out, "array");
+}
+
 /// Verifies exception try catch same function.
 #[test]
 fn test_exception_try_catch_same_function() {
@@ -77,6 +106,26 @@ fn test_exception_try_catch_same_function() {
         "<?php class MyException extends Exception {} try { throw new MyException(); } catch (MyException $e) { echo 42; }",
     );
     assert_eq!(out, "42");
+}
+
+/// Verifies throwing a direct construction whose class is unavailable at AOT time preserves
+/// PHP's runtime ordering: class lookup raises a catchable `Error` before the throw consumes it.
+#[test]
+fn test_throw_runtime_only_class_reports_class_not_found_error() {
+    let out = compile_and_run(
+        r#"<?php
+function fail_at_runtime(): void {
+    throw new RuntimeOnlyFailure();
+}
+
+try {
+    fail_at_runtime();
+} catch (Error $error) {
+    echo get_class($error), ":", $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "Error:Class \"RuntimeOnlyFailure\" not found");
 }
 
 /// Verifies builtin exception try catch.
@@ -115,8 +164,11 @@ fn test_builtin_error_is_not_caught_by_exception() {
 #[test]
 fn test_builtin_exception_message_api() {
     let out = compile_and_run(
-        "<?php $e = new Exception(\"boom\"); echo $e->message; echo \":\"; echo $e->getMessage();",
+        "<?php class Boom extends Exception { public function raw(): string { return $this->message; } } \
+         $e = new Boom(\"boom\"); echo $e->raw(); echo \":\"; echo $e->getMessage();",
     );
+    // php: `message` is protected, so reading it from outside a subclass is a fatal error; a
+    // subclass reads it through `$this->message`.
     assert_eq!(out, "boom:boom");
 }
 
@@ -127,7 +179,11 @@ fn test_builtin_exception_get_message_does_not_consume_payload() {
     let out = compile_and_run(
         "<?php $e = new Exception(\"boom\"); echo $e->getMessage(); echo \":\"; echo $e->getMessage(); echo \":\"; echo $e->__toString();",
     );
-    assert_eq!(out, "boom:boom:boom");
+    // `__toString()` is php's full rendering, which starts with the class and the message.
+    assert!(
+        out.starts_with("boom:boom:Exception: boom in ") && out.ends_with("\nStack trace:\n#0 {main}"),
+        "unexpected getMessage/__toString output: {out:?}"
+    );
 }
 
 /// Checks that Exception messages built from temporary string results survive the throw.
@@ -203,14 +259,30 @@ try {
 /// every run. `getLine()` is `1` because the whole probe is one line — and it is the line of the
 /// `new`, which is what PHP records; the two coincide here only because they are the same line.
 ///
-/// `getTrace()`/`getTraceAsString()` stay empty: elephc keeps no call stack to render, where
-/// reference PHP would report `#0 {main}`.
+/// Oracle: `php -n` 8.5 — a top-level exception has no trace frame, `getTraceAsString()` is
+/// `#0 {main}`, and `__toString()` is `Exception: caught in FILE:1`, `Stack trace:` and that
+/// listing. elephc used to answer an empty listing and the bare message.
 #[test]
 fn test_builtin_throwable_catch_exposes_standard_api() {
     let out = compile_and_run(
         "<?php try { throw new Exception(\"caught\", 42); } catch (Throwable $e) { echo $e->getMessage(); echo \":\"; echo $e->getCode(); echo \":\"; echo $e->getFile() === __FILE__ ? \"file\" : \"BAD(\" . $e->getFile() . \")\"; echo \":\"; echo $e->getLine(); echo \":\"; echo count($e->getTrace()); echo \":\"; echo $e->getTraceAsString(); echo \":\"; echo $e->getPrevious() === null ? \"none\" : \"some\"; echo \":\"; echo $e->__toString(); }",
     );
-    assert_eq!(out, "caught:42:file:1:0::none:caught");
+    assert!(
+        out.starts_with("caught:42:file:1:0:#0 {main}:none:Exception: caught in ")
+            && out.ends_with("test.php:1\nStack trace:\n#0 {main}"),
+        "unexpected Throwable API output: {out:?}"
+    );
+}
+
+/// A user subclass that forwards to `parent::__construct`, and an `ErrorException` built with an
+/// explicit file and line, report the same location through getFile/getLine as a builtin throwable.
+/// Every Throwable keeps its creation line in the declared `line` slot, whatever its heap kind.
+#[test]
+fn test_user_subclass_and_error_exception_report_file_and_line() {
+    let out = compile_and_run(
+        "<?php\nclass MyEx extends RuntimeException {\n    public function __construct(string $m) { parent::__construct($m, 7); }\n}\n$a = new MyEx('x');\necho $a->getFile() === __FILE__ ? 'file' : 'BAD(' . $a->getFile() . ')', '|', $a->getLine(), '|', $a->getCode(), \"\\n\";\n$b = new ErrorException('err', 1, E_WARNING, 'some/file.php', 42);\necho $b->getFile(), '|', $b->getLine(), \"\\n\";\ntry { throw new MyEx('y'); } catch (MyEx $e) { echo $e->getLine(), \"\\n\"; }\n",
+    );
+    assert_eq!(out, "file|5|7\nsome/file.php|42\n9\n");
 }
 
 /// Tests a user-defined interface (AppThrowable) that extends Throwable and an
@@ -272,7 +344,7 @@ try {
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr.contains("Warning: file_get_contents()"),
+        out.stderr.contains("Warning: file_get_contents(missing.txt): Failed to open stream: No such file or directory"),
         "expected runtime warning after unwinding @ scope, got stderr={}",
         out.stderr
     );
@@ -286,6 +358,29 @@ fn test_exception_multi_catch_matches_each_type() {
         "<?php class AException extends Exception {} class BException extends Exception {} function boom($flag) { if ($flag) { throw new AException(); } throw new BException(); } try { boom(true); } catch (AException | BException $e) { echo 1; } try { boom(false); } catch (AException | BException $e) { echo 2; }",
     );
     assert_eq!(out, "12");
+}
+
+/// Verifies an unresolved catch type never matches and later known handlers still receive errors.
+#[test]
+fn test_exception_unresolved_catch_type_is_a_non_matching_arm() {
+    let out = compile_and_run(
+        r#"<?php
+function describeThrowable(Throwable $e): string {
+    return $e->getMessage();
+}
+
+try {
+    echo "try:";
+    throw new Exception("ok");
+} catch (MissingRuntimeException $e) {
+    echo describeThrowable($e);
+    throw $e;
+} catch (Exception $e) {
+    echo $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "try:ok");
 }
 
 /// Verifies exception catch without variable.
@@ -330,6 +425,99 @@ fn test_throw_expression_in_ternary() {
     assert_eq!(out, "23");
 }
 
+/// Verifies a terminating operand of logical negation does not emit a dead condition branch.
+#[test]
+fn test_throw_expression_under_not_in_if_condition() {
+    let out = compile_and_run(
+        r#"<?php
+try {
+    if (!(throw new Exception("stop"))) {
+        echo "unreachable";
+    }
+} catch (Exception $error) {
+    echo $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "stop");
+}
+
+/// Verifies a terminating assignment receiver inside `return` does not emit a stale result load.
+///
+/// The operand that terminates is a `throw` in the receiver call's argument: these three tests
+/// used `newInstanceArgs()` on a run-time array, which lowered to a fatal until it became an
+/// ordinary call. Any expression that ends the block exercises the same guard.
+#[test]
+fn test_terminating_returned_assignment_receiver_stops_lowering() {
+    let out = compile_and_run(
+        r#"<?php
+class AssignedAfterTermination {
+    public int $value = 0;
+}
+
+function receiver(mixed $unused): AssignedAfterTermination {
+    return new AssignedAfterTermination();
+}
+
+function assign_after_termination(): int {
+    return receiver(throw new Exception("receiver"))->value = 1;
+}
+
+try {
+    assign_after_termination();
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "receiver\n");
+}
+
+/// Verifies a terminating foreach source does not emit an iterator in the dead block.
+#[test]
+fn test_terminating_foreach_source_stops_lowering() {
+    let out = compile_and_run(
+        r#"<?php
+function iterate_after_termination(): void {
+    foreach ((throw new Exception("source")) as $value) {
+        echo $value;
+    }
+}
+
+try {
+    iterate_after_termination();
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "source\n");
+}
+
+/// Verifies a terminating property RHS does not emit the property store in the dead block.
+#[test]
+fn test_terminating_property_assignment_value_stops_lowering() {
+    let out = compile_and_run(
+        r#"<?php
+class PropertyValueAfterTermination {
+    public mixed $value = null;
+}
+
+function write_after_termination(): void {
+    $target = new PropertyValueAfterTermination();
+    $target->value = throw new Exception("value");
+}
+
+try {
+    write_after_termination();
+} catch (Exception $error) {
+    echo $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "value\n");
+}
+
 /// Throws a custom exception from a callee and catches it in the caller.
 /// Verifies the unwind across function boundaries and that the catch runs.
 #[test]
@@ -338,6 +526,96 @@ fn test_exception_try_catch_cross_function() {
         "<?php class MyException extends Exception {} function boom() { throw new MyException(); } try { boom(); } catch (MyException $e) { echo 7; }",
     );
     assert_eq!(out, "7");
+}
+
+/// Verifies protected returns and loop exits unlink their handler before a later outer throw.
+///
+/// A handler record lives in its owner's native frame. Returning, breaking, or continuing out of
+/// a protected block must therefore restore the previous record; otherwise a subsequent throw
+/// can longjmp into a frame that has already been reused.
+#[test]
+fn test_try_handler_unlinks_on_return_break_and_continue_exits() {
+    let out = compile_and_run(
+        r#"<?php
+function leaveByReturn(): string {
+    try {
+        return 'return';
+    } catch (RuntimeException $exception) {
+        return 'wrong-return-catch';
+    }
+}
+
+function leaveConditionalTry(bool $early): string {
+    try {
+        if ($early) {
+            return 'if-return';
+        }
+        return 'else-return';
+    } catch (RuntimeException $exception) {
+        return 'wrong-conditional-catch';
+    }
+}
+
+function leaveLoopTry(bool $run): string {
+    try {
+        while ($run) {
+            return 'loop-return';
+        }
+        return 'after-loop';
+    } catch (RuntimeException $exception) {
+        return 'wrong-loop-catch';
+    }
+}
+
+function leaveByBreak(): void {
+    while (true) {
+        try {
+            break;
+        } catch (RuntimeException $exception) {
+            echo 'wrong-break-catch';
+        }
+    }
+}
+
+function leaveByContinue(): void {
+    $iteration = 0;
+    while ($iteration++ === 0) {
+        try {
+            continue;
+        } catch (RuntimeException $exception) {
+            echo 'wrong-continue-catch';
+        }
+    }
+}
+
+function breakInnerLoopInsideTry(): string {
+    try {
+        while (true) {
+            break;
+        }
+        throw new RuntimeException('inside');
+    } catch (RuntimeException $exception) {
+        return 'inner-break-kept-handler:' . $exception->getMessage();
+    }
+}
+
+echo leaveByReturn(), '|';
+echo leaveConditionalTry(true), ':', leaveConditionalTry(false), '|';
+echo leaveLoopTry(true), ':', leaveLoopTry(false), '|';
+leaveByBreak();
+leaveByContinue();
+echo breakInnerLoopInsideTry(), '|';
+try {
+    throw new RuntimeException('outer');
+} catch (RuntimeException $exception) {
+    echo 'outer-catch:', $exception->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "return|if-return:else-return|loop-return:after-loop|inner-break-kept-handler:inside|outer-catch:outer"
+    );
 }
 
 /// Verifies nested try-catch where the inner catch handles InnerException and
@@ -609,7 +887,7 @@ fn test_readonly_class_property_write_is_catchable_error() {
 /// Verifies that an uncaught private method call produces a fatal exit (issue #383).
 #[test]
 fn test_private_method_access_uncaught_is_fatal() {
-    let output = compile_and_run_capture_raw(
+    let output = compile_and_run_capture_php_stdout(
         "<?php class C { private function secret() {} } $c = new C(); $c->secret();",
     );
     assert!(!output.success, "expected a fatal exit");
@@ -628,7 +906,7 @@ fn test_private_method_access_uncaught_is_fatal() {
 /// Verifies that an uncaught readonly property write produces a fatal exit (issue #383).
 #[test]
 fn test_readonly_property_write_uncaught_is_fatal() {
-    let output = compile_and_run_capture_raw(
+    let output = compile_and_run_capture_php_stdout(
         "<?php class Box { public readonly int $x; public function __construct() { $this->x = 1; } } $b = new Box(); $b->x = 2;",
     );
     assert!(!output.success, "expected a fatal exit");
@@ -955,6 +1233,106 @@ echo '|', intdiv(7, 2), '|', fdiv(1, 0), '|', (1 * $n) << (3 * $n), '|', (-8 * $
     assert_eq!(out, "1|1|4|3|3|INF|8|-4");
 }
 
+/// Verifies a Throwable subclass with additional instance storage keeps the general object layout
+/// while its inherited builtin constructor initializes the canonical message, code, and previous
+/// slots consumed by the Throwable intrinsics.
+#[test]
+fn test_inherited_builtin_exception_constructor_with_own_property() {
+    let out = compile_and_run(
+        r#"<?php
+class DetailedException extends RuntimeException {
+    public string $path = "unset";
+}
+$previous = new Exception("cause");
+$error = new DetailedException("boom", 17, $previous);
+$error->path = "config";
+echo $error->getMessage(), ":", $error->getCode(), ":", $error->path, ":", $error->getPrevious()->getMessage();
+"#,
+    );
+    assert_eq!(out, "boom:17:config:cause");
+}
+
+/// Verifies an otherwise-empty Throwable subclass with a user-defined parent constructor and
+/// storage reaches the general object backend instead of the compact builtin Throwable path.
+#[test]
+fn test_throwable_child_inherits_user_constructor_and_property_layout() {
+    let out = compile_and_run(
+        r#"<?php
+class ContextError extends Error {
+    public array $context;
+
+    public function __construct(
+        string $message,
+        array $context,
+        int $code = 0,
+        ?Throwable $previous = null,
+    ) {
+        parent::__construct($message, $code, $previous);
+        $this->context = $context;
+    }
+}
+
+class ChildContextError extends ContextError {}
+
+$error = new ChildContextError("boom", ["source" => "child"]);
+echo $error->getMessage(), ":", $error->context["source"];
+"#,
+    );
+    assert_eq!(out, "boom:child");
+}
+
+/// Verifies gradual `mixed` throws transfer valid Throwables and raise PHP's dynamic Errors for
+/// scalar or non-Throwable object payloads.
+#[test]
+fn test_throw_mixed_runtime_validation() {
+    let out = compile_and_run(
+        r#"<?php
+function throw_mixed(mixed $value): void { throw $value; }
+
+try {
+    throw_mixed(new RuntimeException("ok"));
+} catch (Throwable $error) {
+    echo $error->getMessage();
+}
+
+try {
+    throw_mixed(42);
+} catch (Error $error) {
+    echo ":", $error->getMessage();
+}
+
+class NotThrowable {}
+try {
+    throw_mixed(new NotThrowable());
+} catch (Error $error) {
+    echo ":", $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "ok:Can only throw objects:Cannot throw objects that do not implement Throwable"
+    );
+}
+
+/// Verifies builtin throwable construction applies ordinary weak string coercion to gradual messages.
+#[test]
+fn test_builtin_throwable_coerces_mixed_message() {
+    let out = compile_and_run(
+        r#"<?php
+function fail_with(mixed $message): void {
+    throw new RuntimeException($message);
+}
+try {
+    fail_with(42);
+} catch (RuntimeException $error) {
+    echo $error->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "42");
+}
+
 /// The caught exception shadows whatever its name held before the `try`.
 ///
 /// A catch binds its variable from the handler's first statement. The constant
@@ -1099,6 +1477,89 @@ echo overwritten();
 "#,
     );
     assert_eq!(out, "9");
+}
+
+/// A module that throws and catches but never reads a trace used to emit print-only frame
+/// readers while `new` still asked every reader to materialize its frame (print index -1), so
+/// each caught exception wrote `#-1 file(line): fn(args)` lines to stdout. php prints nothing.
+#[test]
+fn test_a_caught_exception_writes_nothing_to_stdout_when_no_trace_is_read() {
+    let out = compile_and_run(
+        r#"<?php
+function inner(string $h, string $n, int $o = 0): int { throw new RuntimeException('x'); }
+function outer(string $h): int { return inner($h, 'c'); }
+try { outer('abc'); } catch (RuntimeException $e) { echo "caught"; }
+"#,
+    );
+    assert_eq!(out, "caught");
+}
+
+/// A function bound under `if (!function_exists(...))` is compiled under an internal variant
+/// symbol; its trace frame must show the public name, and (like php) omit a defaulted argument
+/// the caller did not pass. The expected text is what `php -n` printed for this program.
+#[test]
+fn test_a_conditionally_declared_function_shows_its_public_name_in_a_trace() {
+    let out = compile_and_run(
+        r#"<?php
+if (!function_exists('gpos')) {
+    function gpos(string $h, string $n, int $o = 0): string {
+        throw new RuntimeException('x');
+    }
+}
+function plain(string $h, string $n, int $o = 0): string { return gpos($h, $n); }
+try { plain('abc', 'c'); } catch (RuntimeException $e) {
+    echo str_replace(__FILE__, 'F', $e->getTraceAsString()), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "#0 F(7): gpos('abc', 'c')\n#1 F(8): plain('abc', 'c')\n#2 {main}\n"
+    );
+}
+
+/// A `continue`/`break` that stays inside a `try` must not run its `finally`, and every exit
+/// that does leave it must. Each jump used to inline the innermost finalizer whatever loop it
+/// targeted, then drop the frame for the rest of the protected body: Symfony's
+/// `InlineServiceDefinitionsPass` nulled its graph on the first skipped definition, and a later
+/// `break` out of a `try` skipped the finalizer entirely.
+#[test]
+fn test_loop_jumps_run_finally_only_when_they_leave_the_try() {
+    let out = compile_and_run(
+        r#"<?php
+final class P {
+    private ?string $graph = null;
+    public function inside(): void {
+        try {
+            $this->graph = 'g';
+            foreach (['a' => 1, 'b' => 2, 'c' => 3] as $id => $v) {
+                if ($v === 1) { continue; }
+                if ($v === 3) { break; }
+                echo $id, ':', $this->graph ?? 'null', "\n";
+            }
+        } finally {
+            $this->graph = null;
+            echo "fin\n";
+        }
+    }
+    public function outside(): void {
+        foreach ([1, 2, 3] as $v) {
+            try {
+                if ($v === 1) { continue; }
+                if ($v === 3) { break; }
+                echo "o$v\n";
+            } finally {
+                echo "f$v\n";
+            }
+        }
+    }
+}
+$p = new P();
+$p->inside();
+$p->outside();
+"#,
+    );
+    assert_eq!(out, "b:g\nfin\nf1\no2\nf2\nf3\n");
 }
 
 /// Exception's seven accessors are final, while its constructor and string conversion stay overridable.
@@ -1284,4 +1745,538 @@ echo "n=$n\n";
          iter CAUGHT:iter2\n\
          n=3\n"
     );
+}
+
+/// A subclass writing `$this->message` from a value of another type keeps `getMessage()` working.
+///
+/// The builtin Throwable payload holds `message` as a raw string. One subclass assigning an
+/// untyped value (Twig's `Error::updateRepr()` copies its untyped `rawMessage`) widened the
+/// untyped slot to `mixed` for the whole hierarchy: writes were boxed while the native
+/// constructor and `getMessage()` kept the raw shape, so every subclass reported "" -- Twig's
+/// "Unable to find template" reached the log as an empty LoaderError.
+#[test]
+fn test_subclass_message_writes_keep_the_builtin_message_slot() {
+    let out = compile_and_run(
+        r#"<?php
+class A extends Exception {
+    public function __construct(string $m) { parent::__construct(''); $this->message = $m; }
+}
+class B extends Exception {
+    public function __construct(string $m) { parent::__construct(''); $this->set($m); }
+    private function set(string $m): void { $this->message = $m; }
+}
+class C extends Exception {
+    public function __construct(string $m) { $this->message = $m; }
+}
+class D extends Exception {
+    private $raw;
+    public function __construct(string $m) { parent::__construct(''); $this->raw = $m; $this->message = $this->raw; }
+}
+foreach ([new A('a'), new B('b'), new C('c'), new D('d')] as $e) {
+    echo get_class($e), '=[', $e->getMessage(), '] ';
+}
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "A=[a] B=[b] C=[c] D=[d] \n");
+}
+
+/// A frame's trace `args` list a variadic's surplus arguments after the fixed ones, as php does:
+/// `collect(1, 2, 3)` reports `[1,2,3]`. The surplus used to be left out, which also let the
+/// objects passed through `...$rest` die before a same-frame catch instead of living in the trace.
+/// Output captured from php 8.5.
+#[test]
+fn test_native_trace_args_include_the_variadic_surplus() {
+    let out = compile_and_run(
+        r#"<?php
+function collect(int $first, ...$rest) { return (new Exception("x"))->getTrace()[0]["args"]; }
+echo json_encode(collect(1, 2, 3)), json_encode(collect(1)), "\n";
+"#,
+    );
+    assert_eq!(out, "[1,2,3][1]\n");
+}
+
+/// A declared return type the body can fall off the end of is php's run-time `TypeError`, not a
+/// compile error: php compiles all of these and raises only when a call really falls off.
+/// Symfony's `TagAwareAdapter::getItem(): CacheItem` returns from inside a `foreach` with nothing
+/// after it, and the compile-time refusal kept the cache component out of the build.
+#[test]
+fn test_falling_off_a_declared_return_type_throws_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public function first(array $xs): ?C { foreach ($xs as $x) { return $x; } } }
+function g(bool $ok): int { if ($ok) { return 1; } }
+function h(): string|int {}
+foreach ([fn() => (new C)->first([]), fn() => g(false), fn() => h()] as $call) {
+    try { $call(); echo "no|"; } catch (TypeError $e) { echo $e->getMessage(), "|"; }
+}
+echo g(true), " ", get_class((new C)->first([new C])), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "C::first(): Return value must be of type ?C, none returned|g(): Return value must be of type int, none returned|h(): Return value must be of type string|int, none returned|1 C\n"
+    );
+}
+
+/// A method call whose receiver is an owning temporary (`(new X())->m()`) and whose callee lets an
+/// exception propagate used to strand the receiver: its release followed the call in SSA, which a
+/// throw never reaches, so the object and everything it held leaked once per caught throw.
+#[test]
+fn test_exception_out_of_method_on_temporary_receiver_leaves_a_clean_heap() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Thrower {
+    public function __construct(protected array $items = []) {}
+    public function boom(callable $f): int { $x = array_map($f, $this->items); throw new LogicException('no'); }
+    public function plain(): int { throw new LogicException('plain'); }
+}
+for ($i = 0; $i < 10; $i++) {
+    try {
+        (new Thrower(['a', 'b']))->boom(fn($x) => $x);
+    } catch (LogicException $e) {
+        $m = $e->getMessage();
+    }
+    try {
+        (new Thrower(['c']))->plain();
+    } catch (LogicException $e) {
+        $m .= $e->getMessage();
+    }
+}
+echo $m, "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "noplain\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The receiver is also pinned while the ARGUMENTS are evaluated, and on the chained, nullable and
+/// nullsafe call paths, which each release their temporary receiver after the call.
+#[test]
+fn test_exception_from_argument_or_chained_call_releases_temporary_receiver() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Thrower {
+    public function __construct(protected array $items = []) {}
+    public function boom(): int { throw new LogicException('boom'); }
+    public function me(): static { return $this; }
+    public function other(): Thrower { return new Thrower(['q', 'r']); }
+    public function maybe(): ?Thrower { return new Thrower(['q']); }
+    public function take(int $v): int { return $v; }
+}
+function bad(): int { throw new LogicException('bad'); }
+$m = '';
+for ($i = 0; $i < 10; $i++) {
+    try { (new Thrower(['a', 'b']))->take(bad()); } catch (LogicException $e) { $m = $e->getMessage(); }
+    try { (new Thrower(['a']))->other()->boom(); } catch (LogicException $e) { $m = $e->getMessage(); }
+    try { (new Thrower(['a']))->maybe()->boom(); } catch (LogicException $e) { $m = $e->getMessage(); }
+    try { (new Thrower(['a']))->maybe()?->boom(); } catch (LogicException $e) { $m = $e->getMessage(); }
+    try { (new Thrower(['a']))?->me()->boom(); } catch (LogicException $e) { $m = $e->getMessage(); }
+}
+echo $m, (new Thrower([1]))->other()->me()->take(3), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "boom3\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An array or hash literal is the only owner of the elements already stored in it, so an element
+/// expression that throws mid-construction must release the half-built container.
+#[test]
+fn test_exception_while_building_array_literal_leaves_a_clean_heap() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function bad(): int { throw new LogicException('no'); }
+$m = '';
+for ($i = 0; $i < 10; $i++) {
+    try { $r = ['a' . $i, ['n' . $i], bad()]; } catch (LogicException $e) { $m = $e->getMessage(); }
+    try { $r = [1, bad()]; } catch (LogicException $e) { $m = $e->getMessage(); }
+    try { $r = ['k' => 'a' . $i, 'j' => bad()]; } catch (LogicException $e) { $m = $e->getMessage(); }
+}
+echo $m, "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "no\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An exception thrown by a method reached through a spread call
+/// (`static function (...$args) use (&$listener) { return $listener(...$args); }`, how Symfony's
+/// event dispatcher calls a lazy listener) with more arguments than the method declares. The
+/// surplus collector arrives as a HASH: the trace builder read it as packed boxed slots (a
+/// segfault, then `0, 12` as arguments) and read the leading optional-argument count from hash
+/// metadata, slicing the list past its end. Symfony's 404 page died rendering that trace.
+/// Arguments and rendering are php's; the heap stays clean.
+#[test]
+fn test_trace_of_a_method_reached_through_a_spread_call_lists_its_arguments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Listener {
+    public function exact(object $event): void { throw new RuntimeException("exact"); }
+    public function optional(object $event, string $name = 'none'): void { throw new RuntimeException("optional " . $name); }
+}
+$l = new Listener();
+foreach (['exact', 'optional'] as $method) {
+    $listener = [$l, $method];
+    $wrapped = static function (...$args) use (&$listener) { return $listener(...$args); };
+    foreach ([[new stdClass()], [new stdClass(), 'kernel.request', 42]] as $args) {
+        try {
+            $wrapped(...$args);
+        } catch (RuntimeException $e) {
+            $frame = $e->getTrace()[0];
+            echo $e->getMessage(), ":", count($frame['args']), ":";
+            echo strstr(strstr($e->getTraceAsString(), 'Listener->'), "\n", true), "|";
+        }
+    }
+}
+if ($argc > 5) { eval('echo 1;'); }
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "exact:1:Listener->exact(Object(stdClass))|\
+         exact:3:Listener->exact(Object(stdClass), 'kernel.request', 42)|\
+         optional none:1:Listener->optional(Object(stdClass))|\
+         optional kernel.request:3:Listener->optional(Object(stdClass), 'kernel.request', 42)|"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Regression for elephc-k542: an uncaught builtin or operator error reaches the uncaught-exception
+/// renderer, which prints `Stack trace:` and `thrown in` through the Throwable string helpers, even
+/// when the source spells no throwable type. The helpers were only rooted for a program that named
+/// one, so `1 % 0` printed the `Fatal error` line alone.
+///
+/// Oracle: `php -n` prints the line, `Stack trace:`, `#0 {main}` and `  thrown in FILE on line 2`.
+#[test]
+fn test_uncaught_modulo_by_zero_prints_trace_without_spelling_a_throwable() {
+    let err = compile_and_run_expect_failure("<?php\n$x = 1 % 0;\n");
+    assert!(
+        err.contains("Fatal error: Uncaught DivisionByZeroError: Modulo by zero in "),
+        "missing fatal line: {err:?}"
+    );
+    assert!(
+        err.contains("\nStack trace:\n#0 {main}\n  thrown in ") && err.contains(" on line 2"),
+        "missing Stack trace / thrown lines: {err:?}"
+    );
+}
+
+/// Same for `intdiv()`. Its internal-function frame (`#0 FILE(3): intdiv(1, 0)`) is a separate
+/// gap (bead elephc-9d0); the trailer is asserted here.
+#[test]
+fn test_uncaught_intdiv_by_zero_prints_trace_without_spelling_a_throwable() {
+    let err = compile_and_run_expect_failure("<?php\n\necho intdiv(1, 0);\n");
+    assert!(
+        err.contains("Fatal error: Uncaught DivisionByZeroError: Division by zero in "),
+        "missing fatal line: {err:?}"
+    );
+    assert!(
+        err.contains("\nStack trace:\n#") && err.contains("{main}\n  thrown in ") && err.contains(" on line 3"),
+        "missing Stack trace / thrown lines: {err:?}"
+    );
+}
+
+/// An uncaught `ValueError` from a builtin, again with no throwable type in the source.
+#[test]
+fn test_uncaught_builtin_error_prints_trace_without_spelling_a_throwable() {
+    let err = compile_and_run_expect_failure("<?php\necho str_repeat(\"a\", -1);\n");
+    assert!(
+        err.contains("Fatal error: Uncaught ValueError: str_repeat(): Argument #2 ($times) must be greater than or equal to 0 in "),
+        "missing fatal line: {err:?}"
+    );
+    assert!(
+        err.contains("\nStack trace:\n#") && err.contains("{main}\n  thrown in ") && err.contains(" on line 2"),
+        "missing Stack trace / thrown lines: {err:?}"
+    );
+}
+
+/// The size win of b9a7b231d0 that the fix must keep: a program that cannot raise does not root the
+/// Throwable helpers, so `echo 1;` lowers only a handful of functions.
+#[test]
+fn test_program_that_cannot_raise_does_not_root_throwable_helpers() {
+    let dir = make_cli_test_dir("elephc_k542_ir");
+    let php_path = dir.join("main.php");
+    fs::write(&php_path, "<?php echo 1;").expect("write fixture");
+    let output = elephc_cli_command(&dir)
+        .arg("--emit-ir")
+        .arg(&php_path)
+        .output()
+        .expect("run elephc --emit-ir");
+    assert!(output.status.success(), "emit-ir failed");
+    let text = String::from_utf8(output.stdout).expect("EIR is UTF-8");
+    let functions = text.lines().filter(|line| line.starts_with("  function ")).count();
+    let _ = fs::remove_dir_all(dir);
+    assert!(functions <= 20, "echo 1; lowered {functions} functions");
+    assert!(!text.contains("__elephc_throwable_to_string"), "helpers rooted for echo 1;");
+}
+
+/// Under `strict_types`, the `TypeError` for a scalar argument of a user or built-in constructor
+/// (and a function, method, static method) is catchable, including from a nested try and a try
+/// with a `finally`. Expected output taken from `php -n`.
+#[test]
+fn test_strict_types_constructor_type_errors_are_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function f(string $m) { return $m; }
+class A { function __construct(string $m = "", public int $c = 0) {} function meth(int $x) {} static function mk(string $s) {} }
+function short(Throwable $t) { return explode(", called in", $t->getMessage())[0]; }
+try { f(12345); echo "no\n"; } catch (TypeError $t) { echo "fn: ", short($t), "\n"; }
+try { $e = new A(12345); echo "no\n"; } catch (TypeError $t) { echo "ctor: ", get_class($t), "|", short($t), "\n"; }
+try { $e = new A("x", "7"); echo "no\n"; } catch (TypeError $t) { echo "ctor2: ", short($t), "\n"; }
+try { (new A)->meth("s"); } catch (TypeError $t) { echo "meth: ", short($t), "\n"; }
+try { A::mk(1); } catch (TypeError $t) { echo "static: ", short($t), "\n"; }
+try { try { $e = new Exception(12345); } finally { echo "finally\n"; } } catch (TypeError $t) { echo "exc: ", short($t), "\n"; }
+try { try { $e = new RuntimeException("m", "7"); } catch (LogicException $l) { echo "wrong\n"; } } catch (TypeError $t) { echo "nested: ", short($t), "|", $t->getLine(), "\n"; }
+function g() { return new A(1.5); }
+try { g(); } catch (Error $t) { echo "infn: ", short($t), "\n"; }
+$e = new Exception("ok", 5);
+echo $e->getMessage(), $e->getCode(), "\n";
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "fn: f(): Argument #1 ($m) must be of type string, int given\n\
+         ctor: TypeError|A::__construct(): Argument #1 ($m) must be of type string, int given\n\
+         ctor2: A::__construct(): Argument #2 ($c) must be of type int, string given\n\
+         meth: A::meth(): Argument #1 ($x) must be of type int, string given\n\
+         static: A::mk(): Argument #1 ($s) must be of type string, int given\n\
+         finally\n\
+         exc: Exception::__construct(): Argument #1 ($message) must be of type string, int given\n\
+         nested: Exception::__construct(): Argument #2 ($code) must be of type int, string given|12\n\
+         infn: A::__construct(): Argument #1 ($m) must be of type string, float given\n\
+         ok5\nend\n"
+    );
+}
+
+/// Outside `strict_types`, the scalar bindings php still rejects (a non-numeric string at `int`,
+/// an array at `string`, for functions and for user and built-in constructors) raise a catchable
+/// `TypeError`, while the coercions it accepts (`"12"` at `int`, `5` at `string`) bind. Expected
+/// output taken from `php -n`.
+#[test]
+fn test_coercive_mode_scalar_binding_type_errors_are_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+function fi(int $n) { return $n; }
+function fs(string $s) { return $s; }
+class A { function __construct(int $c = 0) {} }
+function short(Throwable $t) { return explode(", called in", $t->getMessage())[0]; }
+try { fi("abc"); echo "no\n"; } catch (TypeError $t) { echo "str->int: ", short($t), "\n"; }
+try { fs([1]); echo "no\n"; } catch (TypeError $t) { echo "arr->str: ", short($t), "\n"; }
+try { $e = new A("abc"); echo "no\n"; } catch (TypeError $t) { echo "ctor: ", short($t), "\n"; }
+try { $e = new Exception([1]); echo "no\n"; } catch (TypeError $t) { echo "exc arr: ", short($t), "\n"; }
+try { echo fi("12"), fs(5), "\n"; } catch (TypeError $t) { echo "bad\n"; }
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "str->int: fi(): Argument #1 ($n) must be of type int, string given\n\
+         arr->str: fs(): Argument #1 ($s) must be of type string, array given\n\
+         ctor: A::__construct(): Argument #1 ($c) must be of type int, string given\n\
+         exc arr: Exception::__construct(): Argument #1 ($message) must be of type string, array given\n\
+         125\nend\n"
+    );
+}
+
+/// Outside `strict_types`, a built-in Throwable constructor coerces a scalar `$message` / `$code`
+/// the way php's coercive binding does (`new Exception(12345)` stores "12345"); it is no
+/// compile-time refusal. Expected output taken from `php -n`.
+#[test]
+fn test_throwable_constructor_coerces_scalar_arguments_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class MyEx extends RuntimeException {}
+$e = new Exception(12345, "7");
+var_dump($e->getMessage(), $e->getCode());
+$e = new RuntimeException(1.5, 3.0);
+var_dump($e->getMessage(), $e->getCode());
+$e = new ErrorException(true, 2.0, 1, "f", 4);
+var_dump($e->getMessage(), $e->getCode());
+$e = new MyEx(99);
+var_dump($e->getMessage());
+$e = new TypeError(5, 6);
+var_dump($e->getMessage(), $e->getCode());
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(5) \"12345\"\nint(7)\nstring(3) \"1.5\"\nint(3)\nstring(1) \"1\"\nint(2)\nstring(2) \"99\"\nstring(1) \"5\"\nint(6)\n"
+    );
+}
+
+/// A boxed value (`mixed`, a union local) bound to a declared `int` or `float` parameter in
+/// coercive mode binds by its runtime tag as php does: numeric strings (padded, float-form,
+/// exponent) convert, and a non-numeric or leading-numeric string, `""`, an array, an object or
+/// null raise the callee's catchable `TypeError` instead of the silent cast; deprecations for
+/// fractional values print. Expected output taken from `php -n`.
+#[test]
+fn test_boxed_value_binds_to_scalar_parameter_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+function fi(int $n) { return $n; }
+function ff(float $x) { return $x; }
+function fis(int|string $n) { return $n; }
+class K { function __construct(public int $c = 0) {} function m(float $f) { return $f; } }
+set_error_handler(function ($no, $msg) { echo "[", $msg, "]"; return true; });
+function show(callable $f) {
+    try { var_dump($f()); } catch (TypeError $t) { echo "TypeError ", explode(", called in", $t->getMessage())[0], "\n"; }
+}
+$vals = ["12", "zzz", " 12", "12 ", "12abc", "1.5", "1e3", "", true, false, 3.0, 3.5, null, [1], "0x1A", ".5", "  ", "-7", "+3", new stdClass];
+foreach ($vals as $i => $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- #$i\n";
+    echo "fi: "; show(fn() => fi($m));
+    echo "ff: "; show(fn() => ff($m));
+    echo "fis: "; if (is_string($m) || is_int($m)) { show(fn() => fis($m)); } else { echo "skip\n"; }
+    echo "K: "; show(fn() => (new K($m))->c);
+    echo "m: "; show(fn() => (new K)->m($m));
+}
+"#,
+    );
+    assert_eq!(out, "--- #0\nfi: int(12)\nff: float(12)\nfis: string(2) \"12\"\nK: int(12)\nm: float(12)\n--- #1\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(3) \"zzz\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #2\nfi: int(12)\nff: float(12)\nfis: string(3) \" 12\"\nK: int(12)\nm: float(12)\n--- #3\nfi: int(12)\nff: float(12)\nfis: string(3) \"12 \"\nK: int(12)\nm: float(12)\n--- #4\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(5) \"12abc\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #5\nfi: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nff: float(1.5)\nfis: string(3) \"1.5\"\nK: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nm: float(1.5)\n--- #6\nfi: int(1000)\nff: float(1000)\nfis: string(3) \"1e3\"\nK: int(1000)\nm: float(1000)\n--- #7\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(0) \"\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #8\nfi: int(1)\nff: float(1)\nfis: skip\nK: int(1)\nm: float(1)\n--- #9\nfi: int(0)\nff: float(0)\nfis: skip\nK: int(0)\nm: float(0)\n--- #10\nfi: int(3)\nff: float(3)\nfis: skip\nK: int(3)\nm: float(3)\n--- #11\nfi: [Implicit conversion from float 3.5 to int loses precision]int(3)\nff: float(3.5)\nfis: skip\nK: [Implicit conversion from float 3.5 to int loses precision]int(3)\nm: float(3.5)\n--- #12\nfi: TypeError fi(): Argument #1 ($n) must be of type int, null given\nff: TypeError ff(): Argument #1 ($x) must be of type float, null given\nfis: skip\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, null given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, null given\n--- #13\nfi: TypeError fi(): Argument #1 ($n) must be of type int, array given\nff: TypeError ff(): Argument #1 ($x) must be of type float, array given\nfis: skip\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, array given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, array given\n--- #14\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(4) \"0x1A\"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #15\nfi: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nff: float(0.5)\nfis: string(2) \".5\"\nK: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nm: float(0.5)\n--- #16\nfi: TypeError fi(): Argument #1 ($n) must be of type int, string given\nff: TypeError ff(): Argument #1 ($x) must be of type float, string given\nfis: string(2) \"  \"\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, string given\n--- #17\nfi: int(-7)\nff: float(-7)\nfis: string(2) \"-7\"\nK: int(-7)\nm: float(-7)\n--- #18\nfi: int(3)\nff: float(3)\nfis: string(2) \"+3\"\nK: int(3)\nm: float(3)\n--- #19\nfi: TypeError fi(): Argument #1 ($n) must be of type int, stdClass given\nff: TypeError ff(): Argument #1 ($x) must be of type float, stdClass given\nfis: skip\nK: TypeError K::__construct(): Argument #1 ($c) must be of type int, stdClass given\nm: TypeError K::m(): Argument #1 ($f) must be of type float, stdClass given\n");
+}
+
+/// A boxed value bound to a nullable int or float parameter: null passes as null, every other value binds or raises the callee's TypeError like the non-nullable parameter (it used to arrive as the box address). Expected output taken from `php -n`.
+#[test]
+fn test_boxed_value_binds_to_nullable_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+function fni(?int $n) { return $n; }
+function fnf(?float $x) { return $x; }
+class K { function __construct(public ?int $c = 0) {} function m(?float $f) { return $f; } }
+set_error_handler(function ($no, $msg) { echo "[", $msg, "]"; return true; });
+function show(callable $f) {
+    try { var_dump($f()); } catch (TypeError $t) { echo "TypeError ", explode(", called in", $t->getMessage())[0], "\n"; }
+}
+$vals = ["12", "zzz", " 12", "12 ", "12abc", "1.5", "1e3", "", true, false, 3.0, 3.5, null, [1], "0x1A", ".5", "  ", "-7", 5, new stdClass];
+foreach ($vals as $i => $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- #$i\n";
+    echo "fni: "; show(fn() => fni($m));
+    echo "fnf: "; show(fn() => fnf($m));
+    echo "K: "; show(fn() => (new K($m))->c);
+    echo "m: "; show(fn() => (new K)->m($m));
+}
+"#);
+    assert_eq!(out, "--- #0\nfni: int(12)\nfnf: float(12)\nK: int(12)\nm: float(12)\n--- #1\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #2\nfni: int(12)\nfnf: float(12)\nK: int(12)\nm: float(12)\n--- #3\nfni: int(12)\nfnf: float(12)\nK: int(12)\nm: float(12)\n--- #4\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #5\nfni: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nfnf: float(1.5)\nK: [Implicit conversion from float-string \"1.5\" to int loses precision]int(1)\nm: float(1.5)\n--- #6\nfni: int(1000)\nfnf: float(1000)\nK: int(1000)\nm: float(1000)\n--- #7\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #8\nfni: int(1)\nfnf: float(1)\nK: int(1)\nm: float(1)\n--- #9\nfni: int(0)\nfnf: float(0)\nK: int(0)\nm: float(0)\n--- #10\nfni: int(3)\nfnf: float(3)\nK: int(3)\nm: float(3)\n--- #11\nfni: [Implicit conversion from float 3.5 to int loses precision]int(3)\nfnf: float(3.5)\nK: [Implicit conversion from float 3.5 to int loses precision]int(3)\nm: float(3.5)\n--- #12\nfni: NULL\nfnf: NULL\nK: NULL\nm: NULL\n--- #13\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, array given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, array given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, array given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, array given\n--- #14\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #15\nfni: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nfnf: float(0.5)\nK: [Implicit conversion from float-string \".5\" to int loses precision]int(0)\nm: float(0.5)\n--- #16\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, string given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, string given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, string given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, string given\n--- #17\nfni: int(-7)\nfnf: float(-7)\nK: int(-7)\nm: float(-7)\n--- #18\nfni: int(5)\nfnf: float(5)\nK: int(5)\nm: float(5)\n--- #19\nfni: TypeError fni(): Argument #1 ($n) must be of type ?int, stdClass given\nfnf: TypeError fnf(): Argument #1 ($x) must be of type ?float, stdClass given\nK: TypeError K::__construct(): Argument #1 ($c) must be of type ?int, stdClass given\nm: TypeError K::m(): Argument #1 ($f) must be of type ?float, stdClass given\n");
+}
+
+/// Passing null to a non-nullable scalar parameter of an internal constructor binds the type's zero after php's 8.1 deprecation, naming the declaring class and the parameter (message, code, severity of Exception, Error and ErrorException). Expected output taken from `php -n`.
+#[test]
+fn test_null_to_internal_throwable_constructor_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $no, "] ", $msg, " @", $line, "\n"; return true; });
+$e = new Exception(null);
+var_dump($e->getMessage(), $e->getCode());
+$e = new Exception("m", null);
+var_dump($e->getMessage(), $e->getCode());
+$e = new RuntimeException(null, null);
+var_dump($e->getMessage(), $e->getCode());
+class MyEx extends LogicException {}
+$e = new MyEx(null);
+var_dump($e->getMessage());
+$e = new ErrorException(null, null, null, null, null);
+var_dump($e->getMessage(), $e->getCode(), $e->getSeverity(), $e->getLine());
+$e = new TypeError(null);
+var_dump($e->getMessage());
+"#);
+    assert_eq!(out, "[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @3\nstring(0) \"\"\nint(0)\n[8192] Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @5\nstring(1) \"m\"\nint(0)\n[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @7\n[8192] Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @7\nstring(0) \"\"\nint(0)\n[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @10\nstring(0) \"\"\n[8192] ErrorException::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @12\n[8192] ErrorException::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @12\n[8192] ErrorException::__construct(): Passing null to parameter #3 ($severity) of type int is deprecated @12\nstring(0) \"\"\nint(0)\nint(0)\nint(12)\n[8192] Error::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @14\nstring(0) \"\"\n");
+}
+
+/// The same deprecation and zero coercion applies to every internal constructor, not only the Throwables (ArrayObject flags, SplFixedArray size). Expected output taken from `php -n`.
+#[test]
+fn test_null_to_internal_constructor_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $no, "] ", $msg, " @", $line, "\n"; return true; });
+$a = new ArrayObject([1], null);
+echo count($a), "\n";
+$s = new SplFixedArray(null);
+echo $s->getSize(), "\n";
+"#);
+    assert_eq!(out, "[8192] ArrayObject::__construct(): Passing null to parameter #2 ($flags) of type int is deprecated @3\n1\n[8192] SplFixedArray::__construct(): Passing null to parameter #1 ($size) of type int is deprecated @5\n0\n");
+}
+
+/// An empty or whitespace-only string is "now" for the DateTime and DateTimeImmutable constructors and date_create(), as in php. Expected output taken from `php -n`.
+#[test]
+fn test_datetime_empty_string_is_now_like_php() {
+    let out = compile_and_run(r#"<?php
+foreach (['', ' ', "\t"] as $s) {
+  try { $d = new DateTime($s); echo "ok DateTime\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+  try { $d = new DateTimeImmutable($s); echo "ok Immutable\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+  try { $d = date_create($s); echo $d === false ? "false\n" : "ok create\n"; } catch (Throwable $e) { echo get_class($e), "\n"; }
+}
+"#);
+    assert_eq!(out, "ok DateTime\nok Immutable\nok create\nok DateTime\nok Immutable\nok create\nok DateTime\nok Immutable\nok create\n");
+}
+
+/// The float and float-string precision deprecations of a boxed value bound to an int parameter name the callee's declaration line (function and constructor), as php raises them inside the callee. Expected output taken from `php -n`.
+#[test]
+fn test_boxed_value_deprecation_names_the_callee_declaration_line_like_php() {
+    let out = compile_and_run(r#"<?php
+function fi(int $n) { return $n; }
+
+function ff(float $x) { return $x; }
+class K {
+    function __construct(public int $c = 0) {}
+    function m(float $f) { return $f; }
+}
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $msg, " @", $line, "]"; return true; });
+foreach (["1.5", 3.5, "12", 7] as $i => $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- #$i\n";
+    var_dump(fi($m));
+    var_dump(ff($m));
+    var_dump((new K($m))->c);
+    var_dump((new K)->m($m));
+}
+"#);
+    assert_eq!(out, "--- #0\n[Implicit conversion from float-string \"1.5\" to int loses precision @2]int(1)\nfloat(1.5)\n[Implicit conversion from float-string \"1.5\" to int loses precision @6]int(1)\nfloat(1.5)\n--- #1\n[Implicit conversion from float 3.5 to int loses precision @2]int(3)\nfloat(3.5)\n[Implicit conversion from float 3.5 to int loses precision @6]int(3)\nfloat(3.5)\n--- #2\nint(12)\nfloat(12)\nint(12)\nfloat(12)\n--- #3\nint(7)\nfloat(7)\nint(7)\nfloat(7)\n");
+}
+
+/// A boxed value holding null at an internal method's non-nullable scalar parameter takes the 8.1 deprecation and the type's zero; any other value converts as before. Expected output taken from `php -n`.
+#[test]
+fn test_boxed_null_to_internal_scalar_parameter_like_php() {
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[", $no, "] ", $msg, " @", $line, "\n"; return true; });
+foreach ([null, 7] as $v) {
+    $m = $argc > 50 ? 1 : $v;
+    echo "--- ", var_export($v, true), "\n";
+    $e = new Exception($m);
+    var_dump($e->getMessage());
+    $e = new Exception("m", $m);
+    var_dump($e->getCode());
+    $a = new ArrayObject([1], $m);
+    var_dump(count($a));
+    $s = new SplFixedArray($m);
+    var_dump($s->getSize());
+}
+"#);
+    assert_eq!(out, "--- NULL\n[8192] Exception::__construct(): Passing null to parameter #1 ($message) of type string is deprecated @6\nstring(0) \"\"\n[8192] Exception::__construct(): Passing null to parameter #2 ($code) of type int is deprecated @8\nint(0)\n[8192] ArrayObject::__construct(): Passing null to parameter #2 ($flags) of type int is deprecated @10\nint(1)\n[8192] SplFixedArray::__construct(): Passing null to parameter #1 ($size) of type int is deprecated @12\nint(0)\n--- 7\nstring(1) \"7\"\nint(7)\nint(1)\nint(7)\n");
+}
+
+/// A catch variable that no try body can reach stays null, and the `if (null !== $e) { throw $e; }`
+/// that follows is a branch the guard rules out: php runs the program (the dead `throw` is never
+/// reached) and elephc must not refuse it as "throw requires an object value". php -n prints 1.
+#[test]
+fn test_throw_under_a_null_guard_after_an_unreachable_catch_is_not_refused() {
+    let out = compile_and_run(
+        r#"<?php
+function run2(bool $f) {
+    $x = null;
+    try {
+        $f ? 1 : 2;
+    } catch (\Throwable $x) {
+    }
+    if (null !== $x) { throw $x; }
+    return 1;
+}
+echo run2(true), "\n";
+"#,
+    );
+    assert_eq!(out, "1\n");
 }

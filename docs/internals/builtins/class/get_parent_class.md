@@ -37,7 +37,7 @@ description: "Compiler internals for get_parent_class(): lowering path, type che
 ## Signature summary
 
 ```php
-function get_parent_class(mixed $object_or_class = null): string
+function get_parent_class(mixed $object_or_class = null): string|false
 ```
 
 ## What the type checker enforces

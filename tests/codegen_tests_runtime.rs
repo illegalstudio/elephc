@@ -39,6 +39,7 @@ mod codegen {
     mod destructor_unwind_calls;
     mod reference_property_payload;
     mod references;
+    mod php_accepts_former_checker_refusals;
     mod runtime_gc;
     mod runtime_reachability;
     mod runtime_introspection;
@@ -54,4 +55,7 @@ mod codegen {
     mod stack_guard;
     mod descriptor_reference_layouts;
     mod typed_element_reference_args;
+    mod array_references;
+    mod array_reference_aliases;
+    mod runtime_fast_paths;
 }

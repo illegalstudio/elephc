@@ -306,7 +306,7 @@ function mysqli_get_client_stats(): array {
     $_out = [];
     foreach (mysqli::__elephcStatKeys() as $_key) {
         $_name = (string) $_key;
-        $_out[$_name] = mysqli::__elephcWireStat(-1, $_name) ?? mysqli::__elephcStatString((int) ($_counters[$_name] ?? 0));
+        $_out[$_name] = (string) (mysqli::__elephcWireStat(-1, $_name) ?? mysqli::__elephcStatString((int) ($_counters[$_name] ?? 0)));
     }
     return $_out;
 }

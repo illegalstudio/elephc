@@ -5674,7 +5674,7 @@ mod tests {
             std::env::set_var("ELEPHC_TRACEPARENT", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
         }
         let _serial = ENABLED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { std::ptr::addr_of_mut!(super::elephc_probe_trace_fn).write(probe as usize) };
+        unsafe { std::ptr::addr_of_mut!(super::elephc_probe_trace_fn).write(probe as *const () as usize) };
         ENABLED.store(false, Ordering::Relaxed);
         elephc_instr_trace_begin(std::ptr::null(), 0, std::ptr::null(), 0);
         assert_eq!(SEEN.load(Ordering::Relaxed), 1, "a dormant profiler still hands it on");
@@ -6012,7 +6012,7 @@ mod tests {
         }
         let _serial = ENABLED_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let was_enabled = ENABLED.swap(false, Ordering::Relaxed);
-        unsafe { std::ptr::addr_of_mut!(super::elephc_probe_apm_event_fn).write(record as usize) };
+        unsafe { std::ptr::addr_of_mut!(super::elephc_probe_apm_event_fn).write(record as *const () as usize) };
         elephc_instr_io();
         elephc_instr_wait(7_000);
         elephc_instr_network();

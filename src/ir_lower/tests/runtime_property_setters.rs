@@ -31,9 +31,11 @@ runtimeHookAssignBase($object, 'derived');
 runtimeStringHookAssign(new RuntimeStringHookTarget(), 'string');
 "#, std::path::Path::new("main.php"), std::path::Path::new("."),
         crate::codegen::platform::Target::parse(target).unwrap());
-    let function = module.functions.iter().find(|function| function.name == "runtimeHookAssign").unwrap();
-    assert!(function.instructions.iter().any(|inst| inst.op == Op::RuntimeCall
-        && inst.immediate == Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::GetClass)))),
+    // The assignment through a boxed receiver lowers inside its shared helper (`erased_writes`).
+    let function = super::erased_write_helper(&module, "assign", "value");
+    assert!(function.instructions.iter().any(|inst| inst.op == Op::ObjectClassId
+        || (inst.op == Op::RuntimeCall
+            && inst.immediate == Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::GetClass))))),
         "{target}: boxed receivers require exact runtime class selection");
     let setter = function.instructions.iter().find(|inst| inst.op == Op::MethodCall
         && matches!(inst.immediate, Some(Immediate::Data(data))
@@ -56,7 +58,7 @@ runtimeStringHookAssign(new RuntimeStringHookTarget(), 'string');
         && base.value(inst.operands[0]).unwrap().php_type == PhpType::Mixed
         && base.value(inst.operands[2]).unwrap().php_type == PhpType::Mixed),
         "{target}: boxed fallback receivers and values must use the runtime property guard");
-    let strings = module.functions.iter().find(|function| function.name == "runtimeStringHookAssign").unwrap();
+    let strings = super::erased_write_helper(&module, "assign", "text");
     let (call_position, setter) = strings.instructions.iter().enumerate().find(|(_, inst)| inst.op == Op::MethodCall
         && matches!(inst.immediate, Some(Immediate::Data(data))
             if module.data.strings[data.as_raw() as usize] == "__propset_text")).unwrap();
@@ -128,11 +130,17 @@ unset($capability);
     for name in ["dynamicHookUpdate", "namedHookUpdate"] {
         let function = module.functions.iter().find(|function| function.name == name).unwrap();
         for method in ["__propget_value", "__propset_value"] {
-            assert!(function.instructions.iter().any(|instruction| instruction.op == Op::MethodCall
+            assert!(super::any_with_erased_writes(&module, function, |instruction| instruction.op == Op::MethodCall
                 && matches!(instruction.immediate, Some(Immediate::Data(id))
                     if module.data.strings[id.as_raw() as usize] == method)),
                 "{target}: runtime property names must invoke {method}\n{}", crate::ir::print_function(function));
         }
+        // The setter call sits in the function, or in the shared helper of the write it belongs to.
+        let function = super::with_erased_write_helpers(&module, function).into_iter().find(|body|
+            body.instructions.iter().any(|instruction| instruction.op == Op::MethodCall
+                && matches!(instruction.immediate, Some(Immediate::Data(id))
+                    if module.data.strings[id.as_raw() as usize] == "__propset_value")))
+            .unwrap();
         let (position, setter) = function.instructions.iter().enumerate().find(|(_, instruction)|
             instruction.op == Op::MethodCall && matches!(instruction.immediate,
                 Some(Immediate::Data(id)) if module.data.strings[id.as_raw() as usize] == "__propset_value"))
@@ -185,14 +193,15 @@ echo runtimeDynamicHookRead(new GetterViewBase(), 'text');
             && matches!(instruction.immediate, Some(Immediate::Data(id))
                 if module.data.strings[id.as_raw() as usize] == "__propget_text")).collect::<Vec<_>>();
         assert!(!calls.is_empty(), "{target}: {name}: getter dispatch must remain present");
+        // The merged shape keeps the receiver physically boxed: the getter call goes through the
+        // shared mixed-method dispatch, which selects the class's slot and passes the real object
+        // (a compiled `runtimeHookRead(new GetterViewChild())` prints `child`, as php does). The
+        // shape the test used to pin, a concrete unboxed receiver at every site, would give each
+        // site its own class ladder.
         for call in calls {
             let receiver = function.value(call.operands[0]).unwrap();
-            assert!(matches!(&receiver.php_type, PhpType::Object(class)
-                if class == "GetterViewBase" || class == "GetterViewChild"),
-                "{target}: {name}: guarded getter receiver must be concrete: {:?}", receiver.php_type);
-            assert!(function.instructions.iter().any(|instruction| instruction.op == Op::MixedUnbox
-                && instruction.result.is_some_and(|value| function.value(value).unwrap().php_type == receiver.php_type)),
-                "{target}: {name}: boxed storage needs real extraction, not metadata relabeling");
+            assert_eq!(receiver.php_type.codegen_repr(), PhpType::Mixed,
+                "{target}: {name}: the guarded getter keeps its physical boxed receiver");
         }
     }
     crate::ir::validate_module(&module).unwrap();
@@ -224,14 +233,23 @@ unset($capability);
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
     let function = module.functions.iter().find(|function| function.name == "guardedWriteFetch").unwrap();
-    let calls = function.instructions.iter().filter(|instruction| instruction.op == Op::MethodCall
-        && matches!(instruction.immediate, Some(Immediate::Data(id))
-            if module.data.strings[id.as_raw() as usize] == "__elephc_property_write_fetch")).collect::<Vec<_>>();
-    assert!(!calls.is_empty(), "{target}: the native write-fetch must remain present");
-    assert!(calls.iter().all(|call| function.value(call.operands[0]).unwrap().php_type.codegen_repr() == PhpType::Mixed),
-        "{target}: selected XML calls retain their physical boxed receiver");
-    assert!(!crate::ir::print_function(function).contains("method.selected.select"),
-        "{target}: a guarded XML operation must not repeat global argument planning");
+    // The writes through a receiver that lost its class live in the shared erased-write helpers the
+    // function calls (one body per write form), so the fetch is looked for there as well.
+    let bodies = super::with_erased_write_helpers(&module, function);
+    let mut calls = 0;
+    for body in &bodies {
+        for call in body.instructions.iter().filter(|instruction| instruction.op == Op::MethodCall
+            && matches!(instruction.immediate, Some(Immediate::Data(id))
+                if module.data.strings[id.as_raw() as usize] == "__elephc_property_write_fetch"))
+        {
+            calls += 1;
+            assert_eq!(body.value(call.operands[0]).unwrap().php_type.codegen_repr(), PhpType::Mixed,
+                "{target}: selected XML calls retain their physical boxed receiver");
+        }
+        assert!(!crate::ir::print_function(body).contains("method.selected.select"),
+            "{target}: a guarded XML operation must not repeat global argument planning");
+    }
+    assert!(calls > 0, "{target}: the native write-fetch must remain present");
     let ordinary = module.functions.iter().find(|function| function.name == "ordinaryWriteFetchName").unwrap();
     assert!(crate::ir::print_function(ordinary).contains("method.selected.select"),
         "{target}: an ordinary same-name call still needs magic dispatch");
@@ -259,8 +277,23 @@ writeUnknownMixedProperty(new LiteralWriteOther(), 'unrelatedWriteSlot');
         let symbol = crate::names::function_symbol(name);
         let body = assembly.split_once(&format!("{symbol}:\n")).unwrap().1;
         let body = body.split("\n.globl ").next().unwrap();
-        assert!(body.contains("mixed_dyn_prop_set_chosen_"), "{target}: preserve matching slot dispatch");
-        assert_eq!(body.contains("mixed_dyn_prop_set_unrelatedWriteSlot_"), dynamic,
+        // A computed name reaches the program's shared dynamic-write helper (the merged shape: one
+        // body for every site); a literal name keeps its own ladder pruned to the slots it reaches.
+        assert_eq!(body.contains("_eir_shared_dyn_prop_set_"), dynamic,
+            "{target}: {name}: only computed names use the shared helper");
+        let scope = if dynamic {
+            let helper = assembly.split_once("\n_eir_shared_dyn_prop_set_").map(|(_, rest)| rest)
+                .expect("the shared dynamic-write helper is emitted");
+            helper.split("\n.globl ").next().unwrap()
+        } else {
+            // A literal name keeps its ladder in the shared helper of that write (`erased_writes`).
+            let helper = super::erased_write_helper(&module, "assign", "chosen");
+            let helper_symbol = crate::names::function_symbol(&helper.name);
+            let helper_body = assembly.split_once(&format!("{helper_symbol}:\n")).unwrap().1;
+            helper_body.split("\n.globl ").next().unwrap()
+        };
+        assert!(scope.contains("mixed_dyn_prop_set_chosen_"), "{target}: preserve matching slot dispatch");
+        assert_eq!(scope.contains("mixed_dyn_prop_set_unrelatedWriteSlot_"), dynamic,
             "{target}: only computed names need unrelated declared candidates");
     }
 }
@@ -285,15 +318,20 @@ unset($capability);
 "#;
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
-    let function = module.functions.iter().find(|function| function.name == "childSharingProbe").unwrap();
-    let reads = function.instructions.iter().filter(|inst| inst.immediate == Some(Immediate::RuntimeCall(
-        crate::ir::RuntimeCallTarget::PropertyHashRead)) && function.value(inst.operands[0])
-            .is_some_and(|value| value.php_type == PhpType::Object(String::new()))).collect::<Vec<_>>();
+    let probe = module.functions.iter().find(|function| function.name == "childSharingProbe").unwrap();
+    // The write goes through the shared erased-write helper of its form, which holds the one
+    // shared child read of the program.
+    let bodies = super::with_erased_write_helpers(&module, probe);
+    let reads = bodies.iter().flat_map(|body| body.instructions.iter().map(move |inst| (*body, inst)))
+        .filter(|(body, inst)| inst.immediate == Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::PropertyHashRead)) && body.value(inst.operands[0])
+                .is_some_and(|value| value.php_type == PhpType::Object(String::new()))).collect::<Vec<_>>();
     assert_eq!(reads.len(), 1, "{target}: all eligible dynamic hashes share one owned child read");
-    let object = function.value(reads[0].operands[0]).unwrap();
+    let (function, read) = reads[0];
+    let object = function.value(read.operands[0]).unwrap();
     assert_eq!(object.php_type, PhpType::Object(String::new()), "{target}: hash protocols require a raw object");
     assert_eq!(object.ownership, crate::ir::Ownership::Borrowed);
-    assert!(function.instructions.iter().any(|inst| inst.op == Op::MixedUnbox && inst.result == Some(reads[0].operands[0])),
+    assert!(function.instructions.iter().any(|inst| inst.op == Op::MixedUnbox && inst.result == Some(read.operands[0])),
         "{target}: the boxed receiver must be physically extracted");
     assert!(function.instructions.iter().any(|inst| inst.op == Op::PropInitialized),
         "{target}: declared fields retain independent initialization checks");

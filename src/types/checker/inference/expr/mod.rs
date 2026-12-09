@@ -20,7 +20,7 @@ mod class_refs;
 mod conditional_flow;
 mod conditional_operands;
 pub(in crate::types::checker) use conditional_flow::{ConditionalFlow, FlowSnapshot};
-mod effects;
+pub(in crate::types::checker) mod effects;
 mod eager_operands;
 mod calls_objects;
 mod null_coalesce;
@@ -40,6 +40,116 @@ impl Checker {
     /// references. The result feeds statement checking, function call
     /// validation, and optimizer-visible type metadata.
     pub fn infer_type(&mut self, expr: &Expr, env: &TypeEnv) -> Result<PhpType, CompileError> {
+        let result = self.infer_type_of_kind(expr, env);
+        if !self.iterable_as_mixed_spans.is_empty()
+            && matches!(result, Ok(PhpType::Iterable))
+            && self.iterable_as_mixed_spans.contains(&expr.span)
+        {
+            return Ok(PhpType::Mixed);
+        }
+        match result {
+            Err(error) if error.kind == crate::errors::CompileErrorKind::UnknownNamedArgument => {
+                self.defer_unknown_named_argument(expr, env, error)
+            }
+            Err(error)
+                if self.tolerating_runtime_faults_in.is_some()
+                    && self.current_function.is_none()
+                    && error.runtime_fault.is_some()
+                    && error.span == expr.span
+                    && self.tolerable_fault_spans.contains(&error.span)
+                    && error.related.is_empty() =>
+            {
+                self.tolerate_runtime_fault(expr, env, error)
+            }
+            result => result,
+        }
+    }
+
+    /// Defers a named argument no parameter declares to the call's run time.
+    ///
+    /// php raises `Error: Unknown named parameter $x` when the call RUNS, so the program loads and
+    /// the error is catchable. The planner reports the refusal at the offending argument; this
+    /// runs at the CALL expression that owns that argument (a nested call converts its own first),
+    /// checks the argument values, and records the site lowering turns into the throw. The call's
+    /// value is never observed -- the throw leaves first -- so it is typed `mixed`.
+    fn defer_unknown_named_argument(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+        error: CompileError,
+    ) -> Result<PhpType, CompileError> {
+        let args: &[Expr] = match &expr.kind {
+            ExprKind::FunctionCall { args, .. }
+            | ExprKind::ClosureCall { args, .. }
+            | ExprKind::ExprCall { args, .. }
+            | ExprKind::MethodCall { args, .. }
+            | ExprKind::NullsafeMethodCall { args, .. }
+            | ExprKind::StaticMethodCall { args, .. } => args,
+            _ => return Err(error),
+        };
+        let Some(unknown) = args.iter().find_map(|arg| match &arg.kind {
+            ExprKind::NamedArg { name, .. } if arg.span == error.span => Some(name.clone()),
+            _ => None,
+        }) else {
+            return Err(error);
+        };
+        for arg in args {
+            let value = match &arg.kind {
+                ExprKind::NamedArg { value, .. } => value.as_ref(),
+                _ => arg,
+            };
+            self.infer_type(value, env)?;
+        }
+        crate::types::checker::record_throw_access_site(
+            &mut self.throw_access_sites,
+            self.current_loop_storage_scope.clone(),
+            expr.span,
+            crate::types::ThrowAccessInfo {
+                span: expr.span,
+                kind: crate::types::ThrowAccessKind::UnknownNamedParameter {
+                    message: if error.message.ends_with("does not accept unknown named parameters") {
+                        error.message.clone()
+                    } else {
+                        format!("Unknown named parameter ${unknown}")
+                    },
+                },
+            },
+        );
+        Ok(PhpType::Mixed)
+    }
+
+    /// Records a fault `CheckOptions::tolerate_runtime_faults` lets through, and types `expr` as
+    /// the node `autoload::runtime_faults` compiles it to (`runtime_faults::tolerated_form`): a
+    /// by-name helper call for an instance member, a `throw` for the rest. That node is TYPED, not
+    /// assumed: the helper's signature is resolved by the call as the rewritten program resolves
+    /// it, and a closure among the call's arguments is checked where it now sits.
+    fn tolerate_runtime_fault(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+        error: CompileError,
+    ) -> Result<PhpType, CompileError> {
+        let Some(form) = error
+            .runtime_fault
+            .as_ref()
+            .and_then(|fault| crate::autoload::runtime_faults::tolerated_form(expr, fault))
+        else {
+            return Err(error);
+        };
+        let ty = self.infer_type(&form, env)?;
+        let declaration = self.tolerating_runtime_faults_in.clone().unwrap_or_default();
+        let error = error.within_declaration(declaration);
+        if !self
+            .body_tolerated_faults
+            .iter()
+            .any(|seen| seen.span == error.span && seen.message == error.message)
+        {
+            self.body_tolerated_faults.push(error);
+        }
+        Ok(ty)
+    }
+
+    fn infer_type_of_kind(&mut self, expr: &Expr, env: &TypeEnv) -> Result<PhpType, CompileError> {
         match &expr.kind {
             ExprKind::Runtime(_) => Err(CompileError::new(expr.span, "Runtime fragment syntax must be lowered by Magician")),
             ExprKind::Reference(inner) => {
@@ -54,6 +164,7 @@ impl Checker {
             | ExprKind::IntLiteral(_)
             | ExprKind::FloatLiteral(_)
             | ExprKind::Variable(_)
+            | ExprKind::ArrayReference(_)
             | ExprKind::Negate(_)
             | ExprKind::Not(_)
             | ExprKind::ErrorSuppress(_)
@@ -96,6 +207,7 @@ impl Checker {
             | ExprKind::NullsafePropertyAccess { .. }
             | ExprKind::NullsafeDynamicPropertyAccess { .. }
             | ExprKind::StaticPropertyAccess { .. }
+            | ExprKind::DynamicStaticPropertyAccess { .. }
             | ExprKind::MethodCall { .. }
             | ExprKind::NullsafeMethodCall { .. }
             | ExprKind::NullsafeDynamicMethodCall { .. }
@@ -105,6 +217,7 @@ impl Checker {
             | ExprKind::ClassConstant { .. }
             | ExprKind::ObjectClassName { .. }
             | ExprKind::ScopedConstantAccess { .. }
+            | ExprKind::DynamicScopedConstantAccess { .. }
             | ExprKind::NewScopedObject { .. }
             | ExprKind::Yield { .. }
             | ExprKind::YieldFrom(_)
@@ -121,8 +234,27 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         env.get(name)
             .map(|ty| self.binding_read_type(name, ty, env))
+            .or_else(|| self.globals_alias_type(name))
             .or_else(|| self.eval_barrier_active.then_some(PhpType::Mixed))
-            .ok_or_else(|| CompileError::new(span, &format!("Undefined variable: ${}", name)))
+            .ok_or_else(|| {
+                CompileError::new(
+                    span,
+                    &format!("Undefined variable: {}", crate::globals_array::display_name(name)),
+                )
+            })
+    }
+
+    /// Returns the storage type of a literal-key `$GLOBALS` alias.
+    ///
+    /// Ordinary globals use boxed `Mixed` storage; request superglobal aliases preserve their
+    /// associative-array contract. An absent literal key remains gradual instead of becoming a
+    /// compile-time undefined-variable error, matching PHP's runtime global creation semantics.
+    fn globals_alias_type(&self, name: &str) -> Option<PhpType> {
+        let target = crate::globals_array::alias_target(name)?;
+        if crate::superglobals::is_superglobal(target) {
+            return Some(crate::superglobals::superglobal_type());
+        }
+        Some(PhpType::Mixed)
     }
 
     /// Merges ordinary elements and spread values for a literal that may carry string keys.

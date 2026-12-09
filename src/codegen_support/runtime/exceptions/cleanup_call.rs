@@ -185,13 +185,15 @@ mod tests {
                 assert!(protected.contains("__rt_cleanup_invoke_caught"), "{name}, pic={pic}");
                 let (tag, branch) = if target.arch == Arch::AArch64 { ("cmp x10, #", "b.eq") }
                     else { ("cmp r10, ", "je") };
-                for ty in [crate::types::PhpType::Int, crate::types::PhpType::Float,
-                    crate::types::PhpType::Bool, crate::types::PhpType::Void] {
+                // 738723a7aa: a string-tagged box owns plain bytes, so it joins the direct gate.
+                for ty in [crate::types::PhpType::Int, crate::types::PhpType::Str,
+                    crate::types::PhpType::Float, crate::types::PhpType::Bool,
+                    crate::types::PhpType::Void] {
                     let value = crate::codegen_support::value_boxing::runtime_value_tag(&ty);
                     assert!(fast.contains(&format!("{tag}{value}")), "{name}, pic={pic}: {ty:?}");
                 }
-                assert_eq!(fast.matches(&format!("{branch} __rt_cleanup_invoke_direct")).count(), 4,
-                    "{name}, pic={pic}: only four scalar tags qualify");
+                assert_eq!(fast.matches(&format!("{branch} __rt_cleanup_invoke_direct")).count(), 5,
+                    "{name}, pic={pic}: only five scalar tags qualify");
             }
         }
     }

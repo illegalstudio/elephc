@@ -37,7 +37,7 @@
 //! - `StmtKind::PackedClassDecl` is not one of those blind spots at all: a packed class declares
 //!   typed FIELDS only, with no method bodies and no expressions, so there is nothing in it to walk.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
@@ -57,6 +57,41 @@ struct GlobalScan {
 /// assignment prelude and an enum method count like any named function — see the module preamble
 /// for why the expression descent is part of the contract.
 pub(crate) fn collect_global_var_names(statements: &[Stmt]) -> HashSet<String> {
+    let mut names = collect_declared_global_var_names(statements);
+    if declared_bodies_run_dynamic_php(statements) {
+        // A function or method that runs `eval()` or a runtime `include` executes PHP text this
+        // walk cannot see, and that text may write `global $g` (or `$GLOBALS['g']`) for ANY
+        // top-level name. A top-level variable that stays in main's frame slot is invisible to
+        // it: `function h() { eval('global $g; $g = 7;'); }` changed a global main never read.
+        // Every name the top level spells is program-global storage then, as in php.
+        // Compiler-internal names (`$__elephc_body_len` in the web request prelude, generated
+        // temporaries) are not PHP variables: no PHP text can name them, and promoting them to
+        // boxed global storage erased the types their builtins require
+        // (`__elephc_ptr_read_string(..., $__elephc_body_len)` refused a Mixed length).
+        let top_level = top_level_code(statements);
+        // A top-level name bound by `$a =& $b` lives in a frame reference cell that `load_global`
+        // and `store_global` never see: reading either side through the program symbol returned
+        // the stale value (`$alias =& $text; g($text); echo $alias;` printed ""). Those names keep
+        // their frame slot, like a name this walk does not widen at all; only text that spells
+        // `global $name` for one of them stays unreachable, as it is for `global`-declared names.
+        let reference_bound = top_level_reference_bound(&top_level);
+        names.extend(
+            crate::prelude_prune::usage::collect(&top_level)
+                .variables
+                .into_iter()
+                .filter(|name| {
+                    !name.starts_with("__elephc")
+                        && !crate::names::is_generated_local_name(name)
+                        && !reference_bound.contains(name)
+                }),
+        );
+    }
+    names
+}
+
+/// The names some body declares `global` in the source, without the widening a body that runs
+/// dynamic PHP adds (see `collect_global_var_names`).
+pub(crate) fn collect_declared_global_var_names(statements: &[Stmt]) -> HashSet<String> {
     let mut scan = GlobalScan::default();
     collect_in_body(statements, &mut scan);
     scan.names
@@ -80,6 +115,65 @@ pub(crate) fn find_dynamic_globals_key(statements: &[Stmt]) -> Option<Span> {
     let mut scan = GlobalScan::default();
     collect_in_body(statements, &mut scan);
     scan.dynamic_key
+}
+
+/// Returns whether a named function or a class-like method body runs PHP text unknown at compile
+/// time (`eval`, or an `include`/`require` of a computed path).
+fn declared_bodies_run_dynamic_php(statements: &[Stmt]) -> bool {
+    let runs_dynamic = |body: &[Stmt]| {
+        // Only code that can EXECUTE text: `introspects` also covers computed-name probes
+        // (`function_exists($f)`), which reach no variable.
+        let usage = crate::prelude_prune::usage::collect(body);
+        usage.references("eval") || usage.includes_runtime_php
+    };
+    declarations_run_dynamic_php(statements, &runs_dynamic)
+}
+
+/// Applies `runs_dynamic` to every function and method body declared in `statements`, descending
+/// into braced `namespace` blocks, whose declarations are as much a part of the file scope.
+fn declarations_run_dynamic_php(statements: &[Stmt], runs_dynamic: &dyn Fn(&[Stmt]) -> bool) -> bool {
+    statements.iter().any(|stmt| match &stmt.kind {
+        StmtKind::FunctionDecl { body, .. } => runs_dynamic(body),
+        StmtKind::ClassDecl { methods, .. }
+        | StmtKind::EnumDecl { methods, .. }
+        | StmtKind::TraitDecl { methods, .. } => {
+            methods.iter().any(|method| runs_dynamic(&method.body))
+        }
+        StmtKind::NamespaceBlock { body, .. } => declarations_run_dynamic_php(body, runs_dynamic),
+        _ => false,
+    })
+}
+
+/// Returns the plain variables a statement list binds with `$target =& $source` (both sides).
+fn top_level_reference_bound(statements: &[Stmt]) -> HashSet<String> {
+    let mut bound = HashSet::default();
+    crate::parser::ast::visit::walk_stmts(statements, &mut |stmt| {
+        if let StmtKind::RefAssign { target, source } = &stmt.kind {
+            bound.insert(target.clone());
+            if let ExprKind::Variable(name) = &source.kind {
+                bound.insert(name.clone());
+            }
+        }
+    });
+    bound
+}
+
+/// Returns the top-level statements that run in the global scope (every declaration removed).
+fn top_level_code(statements: &[Stmt]) -> Vec<Stmt> {
+    let mut code = Vec::new();
+    for stmt in statements {
+        match &stmt.kind {
+            StmtKind::FunctionDecl { .. }
+            | StmtKind::ClassDecl { .. }
+            | StmtKind::EnumDecl { .. }
+            | StmtKind::TraitDecl { .. }
+            | StmtKind::InterfaceDecl { .. } => {}
+            // The statements of a braced namespace run in the global scope too.
+            StmtKind::NamespaceBlock { body, .. } => code.extend(top_level_code(body)),
+            _ => code.push(stmt.clone()),
+        }
+    }
+    code
 }
 
 /// Recursively scans statement bodies for `global` declarations.
@@ -215,7 +309,15 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::ArrayPush { value, .. }
         | StmtKind::StaticPropertyAssign { value, .. }
         | StmtKind::StaticPropertyArrayPush { value, .. } => collect_in_expr(value, scan),
-        StmtKind::RefAssign { source, .. } => {
+        StmtKind::RefAssign { target, source } => {
+            // `$GLOBALS['k'] = &$v` binds `k`'s global cell to `v`'s: `v` must be program-global
+            // storage too, or the cell the rebind takes is a fresh one no top-level read of `$v`
+            // ever sees.
+            if crate::globals_array::is_alias(target) {
+                if let ExprKind::Variable(name) = &source.kind {
+                    scan.names.insert(name.clone());
+                }
+            }
             collect_globals_write_root(source, scan);
             collect_in_expr(source, scan);
         }
@@ -262,6 +364,11 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
         | StmtKind::ExternGlobalDecl { .. }
+        // Statement kinds with no walked children here. A `global` reaches the others only
+        // through a closure body or an assignment prelude, which the arms above already cover.
+        | StmtKind::PropertyRefAssign { .. }
+        | StmtKind::StaticPropertyElementRefAssign { .. }
+        | StmtKind::DynamicStaticPropertyWrite { .. }
         // Leaves: no sub-statements and no sub-expressions.
         | StmtKind::Return(None)
         | StmtKind::Break(_)
@@ -273,7 +380,8 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::UseDecl { .. }
         // Variant groups/marks carry function NAMES; the bodies live in their own `FunctionDecl`s.
         | StmtKind::FunctionVariantGroup { .. }
-        | StmtKind::FunctionVariantMark { .. } => {}
+        | StmtKind::FunctionVariantMark { .. }
+        | StmtKind::ClassLikeActivate { .. } => {}
     }
 }
 
@@ -453,6 +561,13 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                 collect_in_expr(key, scan);
                 collect_in_expr(value, scan);
             }
+        }
+        ExprKind::ArrayReference(inner)
+        | ExprKind::DynamicScopedConstantAccess { receiver: inner, .. } => {
+            collect_in_expr(inner, scan);
+        }
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+            collect_in_expr(property, scan);
         }
         ExprKind::ArrayLiteralMixed(entries) => {
             for entry in entries {

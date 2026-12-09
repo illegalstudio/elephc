@@ -40,6 +40,14 @@ pub(super) fn inherits_lexical_private_static(
 ) -> bool {
     let Some(scope) = ctx.lexical_class() else { return false; };
     if class_name == scope { return false; }
+    // The walk below only answers true on reaching `scope`, so a class whose precomputed parent
+    // chain does not hold it is rejected by one lookup instead of a walk to the root.
+    #[cfg(test)]
+    super::SHARED_ANCESTOR_LOOKUPS.with(|count| count.set(count.get() + 1));
+    let ancestors = ctx.shared.class_ancestors(|| super::module_class_ancestors(ctx.module));
+    if !ancestors.get(class_name.trim_start_matches('\\')).is_some_and(|chain| chain.iter().any(|parent| parent == scope)) {
+        return false;
+    }
     let mut current = class_name;
     loop {
         if current == scope { return true; }

@@ -209,7 +209,10 @@ pub(super) fn read_method(open_basedir: Option<&str>) -> MethodBuilder {
     body.push(s_if(prefix("glob://"), super::streams::failure(e_str("wrapper does not support stream open")), vec![], None));
     body.push(s_if(e_not(e_method_call(e_this(), "__elephc_is_stream", vec![e_var("filename"), e_var("_function"), e_int(1)])), local_bytes(open_basedir), vec![], None));
     body.extend([
+        // A nested php://filter resource opens quietly: the outer stream reports the failure once.
+        s_expr(e_call("elephc_runtime_stream_open_quiet", vec![e_not(e_var("_report_errors"))])),
         s_assign("_stream", e_call("fopen", vec![e_var("filename"), e_str("rb"), e_bool(false), e_var("context")])),
+        s_expr(e_call("elephc_runtime_stream_open_quiet", vec![e_int(0)])),
         s_if(eq(e_var("_stream"), e_bool(false)), vec![s_return(e_bool(false))], vec![], None),
         s_assign("_pending", e_var("_stream")), s_return(e_str("")),
     ]);

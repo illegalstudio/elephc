@@ -29,6 +29,15 @@ pub(super) fn load_property_store_value_to_result(
                 crate::types::diagnostic_names::php_type_name(slot_ty))
         };
         property_values::emit_nonnull_object_store_guard(ctx, value, slot_ty, &message)?;
+        // A boxed value reaches the shared weak guard below, which refuses a null source with the
+        // same text (its refusal descriptor carries the class, the property and the type at run
+        // time). The inline null test, its message and its throw are then 17 instructions and a
+        // data record per store site for nothing: a runtime-name ladder paid them once per class.
+        let guard_refuses_null = matches!(value_ty.codegen_repr(), PhpType::Mixed)
+            && weak_guard_refuses_null(ctx, slot)?;
+        if !guard_refuses_null {
+            property_values::emit_nonnull_scalar_store_guard(ctx, value, slot_ty, &message)?;
+        }
     }
     // A `false`-declared slot accepts ONLY the exact false bool: route a boxed mixed/union
     // source through the false-slot guard instead of the bool truthiness cast, which would
@@ -104,6 +113,24 @@ fn load_accepted_property_store_value_to_result(
         emit_loaded_indexed_array_to_mixed(ctx, &source_elem.codegen_repr());
         return Ok(());
     }
+    // An empty `[]` stored into a hash slot (`public array $m = ['k' => 1]` refines to a
+    // `Str => Int` hash) is a fresh empty hash of the SLOT's value tag: the indexed array
+    // pointer must never be stored where every reader and writer expects a hash. The empty source
+    // stays owned by its own release.
+    if is_empty_array_for_array_property(&value_ty, slot_ty) {
+        if let PhpType::AssocArray { value: slot_value, .. } = slot_ty.codegen_repr() {
+            crate::codegen::literal_defaults::emit_empty_assoc_array_literal_to_result(ctx, &slot_value);
+            return Ok(());
+        }
+    }
+    if can_convert_indexed_array_to_assoc_property(&value_ty, slot_ty) {
+        let first_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        ctx.load_value_to_reg(value, first_arg)?;
+        // The conversion builds a fresh hash and retains every refcounted payload, so the
+        // original SSA array remains independently owned until its normal release.
+        abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
+        return Ok(());
+    }
     if can_store_assoc_array_as_mixed_property(&value_ty, slot_ty) {
         let loaded_ty = ctx.load_value_to_result(value)?.codegen_repr();
         let PhpType::AssocArray {
@@ -123,6 +150,11 @@ fn load_accepted_property_store_value_to_result(
         if source_value.codegen_repr() != PhpType::Mixed {
             emit_loaded_assoc_array_to_mixed(ctx);
         }
+        return Ok(());
+    }
+    if can_widen_int_to_float_property(&value_ty, slot_ty) {
+        ctx.load_value_to_result(value)?;
+        abi::emit_int_result_to_float_result(ctx.emitter);
         return Ok(());
     }
     if can_store_value_as_tagged_scalar_property(&value_ty, slot_ty) {
@@ -177,12 +209,16 @@ fn load_accepted_property_store_value_to_result(
                 property_values::emit_mixed_object_for_property_store(ctx);
                 release_adopted_mixed_source(ctx, value, &PhpType::Object(String::new()))?;
             }
+            PhpType::Callable => property_values::emit_mixed_callable_for_property_store(ctx),
             // An `iterable` slot stores the raw container/object pointer, not the cell wrapping
             // it, so the payload is promoted out of the box and retained on its own. The box's
             // own reference then has no owner left here, which is what the release ends.
             PhpType::Iterable => {
                 emit_mixed_iterable_for_property_store(ctx);
                 release_adopted_mixed_source(ctx, value, &PhpType::Iterable)?;
+            }
+            PhpType::Array(_) | PhpType::AssocArray { .. } => {
+                property_values::emit_mixed_array_for_property_store(ctx, slot_ty)
             }
             _ => {}
         }

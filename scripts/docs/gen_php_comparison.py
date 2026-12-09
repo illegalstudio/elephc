@@ -69,6 +69,7 @@ KNOWN_VALUE_DIVERGENCES = {
     "PCRE_VERSION": "names the managed PCRE2 package elephc links (10.47) rather than the baseline build's PCRE2",
     "PCRE_VERSION_MAJOR": "names the managed PCRE2 package elephc links (10.47) rather than the baseline build's PCRE2",
     "PCRE_VERSION_MINOR": "names the managed PCRE2 package elephc links (10.47) rather than the baseline build's PCRE2",
+    "STREAM_PF_INET6": "AF_INET6 is platform-defined (30 on macOS, 10 on Linux); the catalog holds one value, the macOS one, while the baseline was dumped on Linux",
 }
 
 # php-src PHP-8.5/ext/pcntl/pcntl.stub.php guards these even on Linux builds.

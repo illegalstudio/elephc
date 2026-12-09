@@ -38,7 +38,7 @@ use crate::parser::ast::{
     CallableTarget, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind, TypeExpr,
 };
 use crate::types::PhpType;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use super::hierarchy::type_expr_is_non_destructible;
 
@@ -241,13 +241,13 @@ impl ExceptionFlowAnalysis {
         class_context: Option<&ExceptionClassContext>,
     ) -> ThrownTypes {
         match &expr.kind {
-            ExprKind::FunctionCall { name, .. } if self.checker_retirement_types.is_some()
+            ExprKind::FunctionCall { name, .. } if self.retirement_types().is_some()
                 && name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("unset") =>
                     ThrownTypes::default(),
-            ExprKind::Variable(_) if self.checker_retirement_types.is_some() =>
+            ExprKind::Variable(_) if self.retirement_types().is_some() =>
                 self.local_retirement_throws(expr),
             ExprKind::Assignment { target, result_target, .. }
-                if self.checker_retirement_types.is_some() =>
+                if self.retirement_types().is_some() =>
                     self.local_retirement_throws(result_target.as_deref().unwrap_or(target)),
             // Non-heap operands: there is no runtime value here for this site to retire.
             ExprKind::StringLiteral(_)

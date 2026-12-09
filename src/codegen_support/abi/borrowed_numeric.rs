@@ -29,6 +29,17 @@ use super::{
 /// Unsupported operations return `false` without emitting anything.
 #[must_use]
 pub fn emit_mixed_numeric_integer_rhs_call(emitter: &mut Emitter, op: MixedNumericOp) -> bool {
+    emit_mixed_numeric_integer_rhs_call_at(emitter, op, None)
+}
+
+/// Same call, recording the pair `(label after the call, call-site record)` in the numeric
+/// call-site table when `site` is given (see `emit_numeric_site_entry`).
+#[must_use]
+pub fn emit_mixed_numeric_integer_rhs_call_at(
+    emitter: &mut Emitter,
+    op: MixedNumericOp,
+    site: Option<(&str, &str)>,
+) -> bool {
     let helper = match op {
         MixedNumericOp::Add => "__rt_mixed_numeric_add",
         MixedNumericOp::Sub => "__rt_mixed_numeric_sub",
@@ -55,6 +66,9 @@ pub fn emit_mixed_numeric_integer_rhs_call(emitter: &mut Emitter, op: MixedNumer
     }
     emit_temporary_stack_address(emitter, rhs, 0);
     emit_call_label(emitter, helper);
+    if let Some((after_call, record)) = site {
+        crate::codegen_support::runtime::emit_numeric_site_entry(emitter, after_call, record);
+    }
     emit_release_temporary_stack(emitter, 32);
     true
 }

@@ -17,7 +17,7 @@
 
 use crate::errors::CompileError;
 use crate::names::{php_symbol_key, property_hook_get_method};
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::parser::ast::{
     BinOp, CallableTarget, Expr, ExprKind, StaticReceiver, Stmt, StmtKind, Visibility,
@@ -67,7 +67,7 @@ fn promoted_by_ref_foreach_root_type(ty: &PhpType) -> Option<PhpType> {
 }
 
 /// Widens local or static property storage when foreach exposes mutable element references.
-fn widen_by_ref_foreach_source_storage(
+pub(super) fn widen_by_ref_foreach_source_storage(
     checker: &mut Checker,
     source: &Expr,
     env: &mut TypeEnv,
@@ -94,7 +94,7 @@ fn widen_by_ref_foreach_source_storage(
         else {
             return Ok(());
         };
-        let mut reachable_declarations = HashSet::from([declaring_class]);
+        let mut reachable_declarations = HashSet::from_iter([declaring_class]);
         if matches!(receiver, StaticReceiver::Static) {
             for (class_name, info) in &checker.classes {
                 if class_name != &access_class
@@ -198,6 +198,251 @@ fn widen_by_ref_foreach_source_storage(
     Ok(())
 }
 
+/// Gives `$object->property` the storage an array element can share: an object-owned reference
+/// cell holding a boxed `Mixed`.
+///
+/// `$a[$k] = &$o->p` and `[&$this->p]` store a marker over the property's cell, and the marker
+/// writes boxed values through it (`ArrayLocalRefCell`). A property still stored as its concrete
+/// representation read those boxes back as raw payloads -- `$a['r'] = 7; echo $o->p;` printed a
+/// pointer. An untyped property (or one whose declared type already is `Mixed` storage) is
+/// widened; a scalar-typed one keeps its type, the marker carrying the cell's tag instead; returns
+/// `false` for any other, which the caller refuses.
+pub(in crate::types::checker) fn widen_property_for_element_reference(
+    checker: &mut Checker,
+    object: &Expr,
+    property: &str,
+    env: &TypeEnv,
+) -> Result<bool, CompileError> {
+    let object_ty = checker.infer_type(object, env)?;
+    let Some(access_class) = crate::types::checker::single_object_class_name(&object_ty) else {
+        return Ok(widen_property_for_unknown_receiver_reference(checker, property));
+    };
+    let access_class = access_class.trim_start_matches('\\').to_string();
+    let Some(info) = checker.classes.get(&access_class) else {
+        return Ok(false);
+    };
+    let Some(declaring_class) = info.property_declaring_classes.get(property).cloned() else {
+        return Ok(false);
+    };
+    let Some(slot) = info.visible_property_index(property) else {
+        return Ok(false);
+    };
+    let declared = info.declared_properties.contains(property);
+    let widenable = !declared || info.properties[slot].1.codegen_repr() == PhpType::Mixed;
+    // A scalar-typed property is widened too (`private int $cursor`, which Symfony's
+    // `OrderedHashMapIterator` shares as `$this->managedCursors[$id] = &$this->cursor`): the
+    // element markers' readers (the `array_splice()` prelude among them) only follow boxed cells.
+    // The one php behaviour this gives up is the TypeError for a wrong-typed write through the
+    // reference.
+    // A nullable scalar (`private ?int $remaining`, a tagged scalar) and an array
+    // (`private array $info`) are widened the same way: symfony/http-client's `NativeResponse`
+    // shares both with `[&$this->pauseExpiry, ..., &$this->remaining, &$this->info, ...]`.
+    let typed_scalar = declared
+        && matches!(
+            info.properties[slot].1.codegen_repr(),
+            PhpType::Int
+                | PhpType::Float
+                | PhpType::Bool
+                | PhpType::Str
+                | PhpType::TaggedScalar
+                | PhpType::Array(_)
+                | PhpType::AssocArray { .. }
+        );
+    let addressable = !info
+        .methods
+        .contains_key(&php_symbol_key(&property_hook_get_method(property)))
+        && matches!(
+            crate::types::resolve_property_name(
+                &checker.classes,
+                &access_class,
+                property,
+                checker.current_class.as_deref(),
+            ),
+            crate::types::PropertyNameResolution::Visible
+                | crate::types::PropertyNameResolution::ScopePrivate { .. }
+        );
+    if !(widenable || typed_scalar) || !addressable {
+        return Ok(false);
+    }
+    checker
+        .reference_property_promotions
+        .insert((access_class, property.to_string()));
+    for info in checker.classes.values_mut() {
+        if info.property_declaring_classes.get(property) != Some(&declaring_class) {
+            continue;
+        }
+        if let Some(slot) = info.visible_property_index(property) {
+            info.properties[slot].1 = PhpType::Mixed;
+        }
+    }
+    Ok(true)
+}
+
+/// Gives `$property` boxed `Mixed` reference-cell storage on every class that declares it, for a
+/// reference whose receiver class is only known at run time (`$t = &$object->n` with an untyped
+/// `$object`).
+///
+/// The reference is read and written as `Mixed`, and the class-id ladder that resolves its cell
+/// can land on any declaring class, so every one of them has to store a box: a cell left as a raw
+/// `int` received the box pointer itself (`echo $a->n` printed an address). Classes whose
+/// `$property` is hooked or not visible from this scope keep their storage and get no arm, which
+/// raises php's no-cell `Error` at run time. As for element references, the one php behaviour
+/// given up is the TypeError for a wrong-typed write through the reference. Returns whether any
+/// class was widened.
+pub(in crate::types::checker) fn widen_property_for_unknown_receiver_reference(
+    checker: &mut Checker,
+    property: &str,
+) -> bool {
+    widen_properties_for_unknown_receiver_reference(checker, |name| name == property)
+}
+
+/// Widens every property whose name satisfies `selects` the way
+/// [`widen_property_for_unknown_receiver_reference`] widens one, for a reference whose NAME is
+/// also only known at run time (`$r = &$object->$name`, Symfony's `PropertyAccessor`). Readonly
+/// properties are left alone: php refuses a reference to them.
+pub(in crate::types::checker) fn widen_properties_for_unknown_receiver_reference(
+    checker: &mut Checker,
+    selects: impl Fn(&str) -> bool,
+) -> bool {
+    widen_properties_for_receiver_reference(checker, None, selects)
+}
+
+/// [`widen_properties_for_unknown_receiver_reference`] limited to `receivers` (a known class
+/// and its subclasses) when given: `&$known->$name` can only reach a property of the runtime
+/// class, so widening every class in scope would change layouts the receiver never has.
+pub(in crate::types::checker) fn widen_properties_for_receiver_reference(
+    checker: &mut Checker,
+    receivers: Option<&HashSet<String>>,
+    selects: impl Fn(&str) -> bool,
+) -> bool {
+    let mut selected = Vec::new();
+    for (class_name, info) in &checker.classes {
+        if crate::types::checker::builtin_stdclass::is_stdclass(class_name)
+            || receivers.is_some_and(|receivers| !receivers.contains(class_name))
+        {
+            continue;
+        }
+        for (property, _) in &info.properties {
+            if !selects(property)
+                || info.readonly_properties.contains(property)
+                || info
+                    .methods
+                    .contains_key(&php_symbol_key(&property_hook_get_method(property)))
+                || !matches!(
+                    crate::types::resolve_property_name(
+                        &checker.classes,
+                        class_name,
+                        property,
+                        checker.current_class.as_deref(),
+                    ),
+                    crate::types::PropertyNameResolution::Visible
+                        | crate::types::PropertyNameResolution::ScopePrivate { .. }
+                )
+            {
+                continue;
+            }
+            let Some(declaring) = info.property_declaring_classes.get(property) else {
+                continue;
+            };
+            selected.push((class_name.clone(), property.clone(), declaring.clone()));
+        }
+    }
+    if selected.is_empty() {
+        return false;
+    }
+    let declarers = selected
+        .iter()
+        .map(|(_, property, declaring)| (property.clone(), declaring.clone()))
+        .collect::<HashSet<_>>();
+    for (class_name, property, _) in selected {
+        if checker.is_native_throwable_payload_property(&class_name, &property) {
+            continue;
+        }
+        checker
+            .reference_property_promotions
+            .insert((class_name, property));
+    }
+    for info in checker.classes.values_mut() {
+        for slot in 0..info.properties.len() {
+            let property = &info.properties[slot].0;
+            let shares_declarer = info
+                .property_declaring_classes
+                .get(property)
+                .is_some_and(|declaring| declarers.contains(&(property.clone(), declaring.clone())));
+            if shares_declarer && info.visible_property_index(property) == Some(slot) {
+                info.properties[slot].1 = PhpType::Mixed;
+            }
+        }
+    }
+    true
+}
+
+/// Widens a local array to the storage a reference into one of its (possibly nested) elements
+/// needs, before the reference's own type is inferred.
+///
+/// `$cell = &$nested['x']['y']` auto-vivifies `$nested['x']` and makes the leaf a reference
+/// marker that can later hold a value of ANY type. The checker therefore has to stop describing
+/// the container with the initializer's narrow shape: an empty literal (`array<never>`) has no
+/// element type to index into, and a hash of fixed-type rows would read the marker back as a raw
+/// value. A chain of two or more levels promotes its root to boxed `Mixed` values so every
+/// intermediate level reads as `Mixed` and dispatches on the runtime tag; a single level over an
+/// empty literal takes the shape its first key selects, as an ordinary keyed write does.
+///
+/// Only a plain local root is handled here; property and static-property roots go through
+/// [`widen_by_ref_foreach_source_storage`].
+pub(super) fn widen_local_root_for_element_reference(
+    checker: &mut Checker,
+    source: &Expr,
+    env: &mut TypeEnv,
+) -> Result<(), CompileError> {
+    let ExprKind::ArrayAccess { array, .. } = &source.kind else {
+        return Ok(());
+    };
+    let nested = matches!(array.kind, ExprKind::ArrayAccess { .. });
+    // `root_index` ends as the key of the access made directly on the root variable.
+    let mut root_index = None;
+    let mut root = source;
+    while let ExprKind::ArrayAccess { array: inner, index } = &root.kind {
+        root_index = Some(index.as_ref());
+        root = inner;
+    }
+    let (ExprKind::Variable(name), Some(root_index)) = (&root.kind, root_index) else {
+        return Ok(());
+    };
+    let Some(root_ty) = env.get(name).cloned() else {
+        return Ok(());
+    };
+    if matches!(&root_ty, PhpType::Array(elem) if matches!(elem.as_ref(), PhpType::Never)) {
+        // The reference creates the first element of an empty literal: key the container like a
+        // keyed write would.
+        let key_ty = checker.infer_type(root_index, env)?;
+        let widened = match crate::types::normalized_array_key_type(root_index, key_ty) {
+            PhpType::Int => PhpType::Array(Box::new(PhpType::Mixed)),
+            key @ (PhpType::Str | PhpType::Mixed) => PhpType::AssocArray {
+                key: Box::new(key),
+                value: Box::new(PhpType::Mixed),
+            },
+            _ => return Ok(()),
+        };
+        env.insert(name.clone(), widened);
+        return Ok(());
+    }
+    if nested {
+        // `&$maps[0][$key]` over a list of WeakMaps: the last level is an object place, so the
+        // container keeps its object element type instead of becoming boxed Mixed values.
+        if matches!(
+            checker.infer_type(array, env),
+            Ok(PhpType::Object(ref class)) if class.eq_ignore_ascii_case("WeakMap")
+        ) {
+            return Ok(());
+        }
+        if let Some(widened) = promoted_by_ref_foreach_root_type(&root_ty) {
+            env.insert(name.clone(), widened);
+        }
+    }
+    Ok(())
+}
+
 /// Restores a narrowed variable in the environment to its previously saved type after a guarded
 /// branch, removing it when it had no prior type. Used to keep `if`/`else` type narrowing scoped
 /// to its branch.
@@ -223,7 +468,7 @@ fn joined_callable_array_targets(
     versions: &[HashMap<String, u64>],
 ) -> (HashMap<String, CallableTarget>, HashMap<String, u64>) {
     let Some(first) = exits.first() else {
-        return (HashMap::new(), HashMap::new());
+        return (HashMap::default(), HashMap::default());
     };
     let targets = first
         .iter()
@@ -336,12 +581,16 @@ impl Checker {
                 // checker rejects became one that miscompiles. Marking `$v` here is the same
                 // permanent marking a `=&` target receives, and restores the hard error.
                 //
-                // The source container is aliased before inference. Capture the displaced
-                // value after source effects and before this statement creates its new alias.
-                let source_had_reference = matches!(&array.kind, ExprKind::Variable(name)
-                    if self.ref_aliased_locals.contains(name));
+                // The source container is aliased before inference, so an iterable that fails to
+                // type is still treated as aliased. Capture the displaced value after source
+                // effects and before this statement creates its new alias.
+                //
+                // Both names are REF-BOUND rather than merely lent: `$v` is a cell
+                // `typed_foreach` keeps alive across the whole loop (and past it, as PHP
+                // leaves it bound to the last element), and the iterable holds the elements
+                // those cells point into. Neither slot may be re-represented by a widening.
                 if *value_by_ref {
-                    self.record_reference_alias_root(array);
+                    self.record_ref_bound_alias_root(array);
                 }
                 let value_was_bound = env.contains_key(value_var);
                 let arr_ty = self.infer_type_with_assignment_effects(array, env);
@@ -351,12 +600,41 @@ impl Checker {
                     self.ref_aliased_locals.insert(value_var.clone());
                     self.non_builtin_ref_aliased_locals
                         .insert(value_var.clone());
+                    self.ref_bound_locals.insert(value_var.clone());
+                    // Same rule as `=&`: a by-reference foreach binds the element cell,
+                    // which is not the boxed capture cell the exemption is about.
+                    self.by_ref_capture_boxed_locals.remove(value_var);
                 }
                 let arr_ty = arr_ty?;
-                // A refined Iterable view can still occupy a boxed reference-local, which
-                // already uses runtime dispatch for by-reference indexed and hash payloads.
-                let boxed_iterable_source = arr_ty == PhpType::Iterable
-                    && source_had_reference && self.boxed_reference_layout_precedes(array);
+                // A by-reference walk of a variable that may hold an iterator object: dispatch on
+                // the value at run time (array / ArrayObject / ArrayIterator / anything else).
+                // Only worth the code when the program has the SPL classes the walk can reach.
+                if *value_by_ref
+                    && matches!(array.kind, ExprKind::Variable(_))
+                    && !self.iterator_by_ref_inner_spans.contains(&stmt.span)
+                    && match &arr_ty {
+                        PhpType::Mixed | PhpType::Iterable => true,
+                        PhpType::Union(members) => members
+                            .iter()
+                            .any(|member| matches!(member, PhpType::Object(_) | PhpType::Mixed)),
+                        _ => false,
+                    }
+                    && (self.program_names_array_iterators || self.program_contains_eval)
+                    && (self.classes.contains_key("ArrayObject")
+                        || self.classes.contains_key("ArrayIterator"))
+                {
+                    let walk = self.by_ref_iterator_walk(
+                        array, key_var.as_deref(), value_var, body, stmt.span, true,
+                        // An `eval()` earlier in a function may have written the slot back; at top
+                        // level an `unset` of a never-bound name that is bound later is refused
+                        // (see `null_probe`), and main's slots are not written back that way.
+                        value_was_bound
+                            || (self.program_contains_eval && !self.null_probe_scope_is_top_level),
+                    );
+                    return self.check_stmt(&walk, env);
+                }
+                let warning_site = (self.current_loop_storage_scope.clone(), stmt.span);
+                self.foreach_warnings.remove(&warning_site);
                 self.record_foreach_entry_exception_flow(stmt, &arr_ty, env);
                 if *value_by_ref {
                     widen_by_ref_foreach_source_storage(self, array, env)?;
@@ -428,28 +706,85 @@ impl Checker {
                         }
                     }
                 } else if let PhpType::Object(class_name) = &arr_ty {
+                    let is_iter = self.class_implements_interface(class_name, "Iterator")
+                        || self.interface_extends_interface(class_name, "Iterator");
+                    let is_iter_agg = self
+                        .class_implements_interface(class_name, "IteratorAggregate")
+                        || self.interface_extends_interface(class_name, "IteratorAggregate");
+                    let is_traversable_marker = class_name
+                        .trim_start_matches('\\')
+                        .eq_ignore_ascii_case("Traversable")
+                        || self.interface_extends_interface(class_name, "Traversable");
+                    // php compiles a by-reference walk of a Traversable and throws when the loop
+                    // starts ("An iterator cannot be used with foreach by reference"), so the
+                    // function must still build and only run the throw if the loop does.
+                    if *value_by_ref
+                        && (is_iter
+                            || is_iter_agg
+                            || is_traversable_marker
+                            || self.object_type_implements_iterable(class_name))
+                    {
+                        let walk = self.by_ref_iterator_walk(
+                            array, key_var.as_deref(), value_var, body, stmt.span, false, false,
+                        );
+                        return self.check_stmt(&walk, env);
+                    }
                     // An instantiation inferred THIS round is not in the class table yet; the
                     // next monomorphization round checks the loop against the spliced class.
                     let pending = self.awaits_generic_instantiation(class_name);
-                    if !pending && !self.object_type_implements_iterable(class_name) {
-                        return Err(CompileError::new(
-                            stmt.span,
-                            &format!(
-                                "foreach over object requires {} to implement Iterator or IteratorAggregate",
-                                class_name
-                            ),
-                        ));
-                    }
-                    let (key_ty, value_ty) =
-                        self.foreach_object_key_value_types(class_name, array);
+                    let (key_ty, value_ty) = if !pending
+                        && !is_iter
+                        && !is_iter_agg
+                        && !is_traversable_marker
+                        && !self.object_type_implements_iterable(class_name)
+                    {
+                        // A by-value walk is the scope-filtered property projection
+                        // (`get_object_vars()` from the loop's scope), so it works anywhere: outside
+                        // the class only the public properties are visited, as in php. A
+                        // by-reference walk binds property slots in place, which only the declaring
+                        // scope supports.
+                        if *value_by_ref
+                            && crate::types::checker::builtin_stdclass::is_stdclass(class_name)
+                        {
+                            if let Some(walk) = crate::stdclass_by_ref_walk::rewrite(
+                                array,
+                                key_var.as_deref(),
+                                value_var,
+                                body,
+                                stmt.span,
+                            ) {
+                                self.stdclass_by_ref_walk_sites.insert(stmt.span);
+                                return self.check_stmt(&walk, env);
+                            }
+                        }
+                        if *value_by_ref
+                            && !self.current_class.as_deref().is_some_and(|current| {
+                                crate::names::php_symbol_key(current)
+                                    == crate::names::php_symbol_key(class_name)
+                            })
+                        {
+                            return Err(CompileError::new(
+                                stmt.span,
+                                &format!(
+                                    "foreach over object requires {} to implement Iterator or IteratorAggregate outside its declaring scope",
+                                    class_name
+                                ),
+                            ));
+                        }
+                        (PhpType::Str, PhpType::Mixed)
+                    } else {
+                        self.foreach_object_key_value_types(class_name, array)
+                    };
                     self.bind_foreach_iteration(array, value_var, value_ty,
                         key_var.as_deref().map(|name| (name, key_ty)), retired_value, env);
                     self.clear_foreach_callable_metadata(value_var);
                     if let Some(k) = key_var { self.clear_foreach_callable_metadata(k); }
                 } else if matches!(
                     arr_ty,
-                    PhpType::Iterable | PhpType::Mixed | PhpType::Union(_)
+                    PhpType::Iterable | PhpType::Mixed | PhpType::Union(_) | PhpType::Never
                 ) {
+                    // `Never` is a source that cannot produce a value (`foreach ((throw $e) as ...)`):
+                    // the loop body is dead, but it is still checked like any other walk.
                     self.bind_foreach_iteration(array, value_var, PhpType::Mixed,
                         key_var.as_deref().map(|name| (name, PhpType::Mixed)), retired_value, env);
                     self.clear_foreach_callable_metadata(value_var);
@@ -464,20 +799,20 @@ impl Checker {
                     // `src/codegen/lower_inst/iterators.rs`). Compiler-internal types
                     // (`Packed`, `Pointer`, `Buffer`, `Never`, `Callable`, `TaggedScalar`)
                     // have no PHP-visible spelling and stay a hard error below.
-                    self.warnings.push(crate::errors::CompileWarning::new(
-                        stmt.span,
-                        &format!(
-                            "foreach() argument must be of type array|object, {} given; the loop body will never run",
-                            type_name
-                        ),
-                    ));
+                    self.foreach_warnings.insert(
+                        warning_site,
+                        (self.current_function.clone(), crate::errors::CompileWarning::new(
+                            stmt.span,
+                            &format!(
+                                "foreach() argument must be of type array|object, {} given; the loop body will never run",
+                                type_name
+                            ),
+                        )),
+                    );
                     // The body is still type-checked, so bind both loop variables the way
                     // the `Mixed` source path does.
-                    if let Some(k) = key_var {
-                        env.insert(k.clone(), PhpType::Mixed);
-                        self.clear_foreach_callable_metadata(k);
-                    }
-                    env.insert(value_var.clone(), PhpType::Mixed);
+                    self.bind_foreach_iteration(array, value_var, PhpType::Mixed,
+                        key_var.as_deref().map(|name| (name, PhpType::Mixed)), retired_value, env);
                     self.clear_foreach_callable_metadata(value_var);
                 } else {
                     return Err(CompileError::new(
@@ -504,17 +839,46 @@ impl Checker {
                 // aggregate (FFI), so there is no engine reference binding to reject.
                 let ffi_receiver = matches!(&arr_ty, PhpType::Object(name)
                     if name.eq_ignore_ascii_case("FFI\\CData") || name.eq_ignore_ascii_case("FFI"));
-                if *value_by_ref && !ffi_receiver
-                    && (matches!(arr_ty, PhpType::Object(_))
-                        || (arr_ty == PhpType::Iterable && !boxed_iterable_source)) {
+                // An `iterable` source is accepted: php binds an array by reference and raises
+                // "An iterator cannot be used with foreach by reference" at run time for an object.
+                if *value_by_ref && !ffi_receiver && matches!(arr_ty, PhpType::Object(_)) {
                     return Err(CompileError::new(
                         stmt.span,
-                        "by-reference foreach over Iterator/IteratorAggregate objects or iterable-typed values is not supported; use an array source or remove &",
+                        "by-reference foreach over Iterator/IteratorAggregate objects is not supported; use an array source or remove &",
                     ));
                 }
+                // A by-REFERENCE value variable is a cell INTO the iterated array, so every
+                // assignment to it is an element write and has to reach the storage fixed point
+                // as one. Only a plain local source qualifies: the contract re-types a NAME, and
+                // `$this->items` has no name in this environment to re-type.
+                let ref_value_binding = match (*value_by_ref, &array.kind) {
+                    (true, ExprKind::Variable(source)) => {
+                        Some((source.as_str(), value_var.as_str()))
+                    }
+                    _ => None,
+                };
                 // Widen after the key/value bindings are in the environment so a push of
                 // the foreach value variable joins with its real element type.
-                stabilize_loop_storage(self, stmt.span, body, None, None, env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, None, ref_value_binding, env, None);
+                if !*value_by_ref {
+                    self.prove_foreach_value_binding(value_var, env);
+                }
+                // The contract may have just widened the SOURCE's payload — `array<string>` ->
+                // `array<mixed>` for `foreach ($chunks as &$chunk) { $chunk = new Chunk($chunk); }`
+                // — and the value variable is bound to that payload. Re-read it, or the body is
+                // checked against the element type the array had BEFORE the preheader conversion
+                // EIR lowering is about to emit, and the store into the cell is refused (or, worse
+                // under `--strict-locals` lifted, lowered at the narrower representation).
+                if let Some((source, value)) = ref_value_binding {
+                    let element = match env.get(source).map(PhpType::codegen_repr) {
+                        Some(PhpType::Array(element)) => Some(*element),
+                        Some(PhpType::AssocArray { value, .. }) => Some(*value),
+                        _ => None,
+                    };
+                    if let Some(element) = element {
+                        env.insert(value.to_string(), element);
+                    }
+                }
                 let errors = self.check_break_continue_target_body(stmt, body, env);
                 self.end_foreach_views(bound_views);
                 self.callable_array_targets.clear();
@@ -644,6 +1008,8 @@ impl Checker {
                 );
                 let mut callable_target_exits = Vec::new();
                 let mut callable_target_version_exits = Vec::new();
+                // Bindings an `unset()` removed on some branch: the join cannot call them bound.
+                let mut unbound_by_branch: Vec<String> = Vec::new();
                 // The proofs each arm that falls through ended with, joined after an `else`.
                 let mut arm_exit_proofs = Vec::new();
 
@@ -657,22 +1023,52 @@ impl Checker {
                     let branch_entry_bound = self.definitely_bound_locals.clone();
 
                     let guards = self.guard_narrowings(cond, env)?;
+                    // `isset($never)` binds `$never` for the true branch only. Narrowing it would
+                    // publish the false edge's `null` as a binding after the `if`, and PHP's
+                    // `isset()` creates nothing.
+                    let isset_roots = Self::truthy_isset_fact_roots(cond, env);
+                    let guards: Vec<_> = guards
+                        .into_iter()
+                        .filter(|guard| !isset_roots.contains(&guard.var))
+                        .collect();
                     applied_any_guard |= !guards.is_empty();
                     let saved: Vec<_> = guards.iter().map(|guard| {
                         (guard.var.clone(), env.get(&guard.var).cloned())
                     }).collect();
                     for guard in &guards {
+                        self.box_iterable_local_narrowed_to_array(guard, env);
                         if !saved_vars.iter().any(|(v, _)| v == &guard.var) {
                             saved_vars.push((guard.var.clone(), env.get(&guard.var).cloned()));
                         }
+                        // A branch the guard rules out cannot run for this binding
+                        // (`if (null !== $e) { throw $e; }` after a try the exception analysis
+                        // proved cannot throw, leaving `$e` null): it is checked with the
+                        // binding `mixed`, like the dead arm of a ternary, so nothing the dead
+                        // body does with it is refused.
+                        let branch_ty = if guard.then_dead { PhpType::Mixed } else { guard.then_ty.clone() };
                         saved_origins.push(self.enter_flow_narrowing(
-                            &guard.var, env.get(&guard.var), &guard.then_ty,
+                            &guard.var, env.get(&guard.var), &branch_ty,
                         ));
-                        env.insert(guard.var.clone(), guard.then_ty.clone());
+                        env.insert(guard.var.clone(), branch_ty);
                     }
+                    // A probe root the condition proved set is a fact of this branch only: bound
+                    // `Mixed` for the body, dropped again before the branch exit is joined.
+                    let installed_isset_roots: Vec<String> = isset_roots
+                        .iter()
+                        .filter(|root| !env.contains_key(*root))
+                        .cloned()
+                        .collect();
                     chain_join.enter_clause(env);
+                    for root in &installed_isset_roots {
+                        env.insert(root.clone(), PhpType::Mixed);
+                    }
                     errors.extend(self.check_body(body, env));
                     arm_exit_proofs.extend(self.body_exit_proofs.take());
+                    for root in &installed_isset_roots {
+                        if env.get(root) == Some(&PhpType::Mixed) {
+                            env.remove(root);
+                        }
+                    }
                     if !crate::termination::block_guarantees_function_exit_with_divergence(
                         body, &|expr| self.expr_is_declared_never_call(expr),
                     ) {
@@ -698,6 +1094,14 @@ impl Checker {
                                             matches!((member, ty), (PhpType::Int, PhpType::Int)
                                                 | (PhpType::Object(_), PhpType::Object(_)))
                                                 && self.type_contains_values(member, ty)))));
+                        // A local the guard narrowed and the branch then rebuilt as an array
+                        // (`if (is_string($x)) { $x = [$x]; }`): the join is the array the branch
+                        // left unioned with the complement, not the pre-`if` type.
+                        let rebuilt_array_local = !Self::narrowed_place_key_is_property(&guard.var)
+                            && branch_exit.is_some_and(|ty| *ty != guard.then_ty
+                                && matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+                                && saved.iter().any(|(name, original)| name == &guard.var
+                                    && original.as_ref().is_some_and(|original| original != ty)));
                         // `if (is_string($tz)) { $tz = new DateTimeZone($tz); }` stores a member
                         // of the union the guard narrowed: the exit joins with the complement.
                         let union_storage = saved.iter().find(|(name, _)| name == &guard.var)
@@ -708,7 +1112,8 @@ impl Checker {
                                 && branch_exit.is_some_and(|ty| !self.type_contains_values(ty, original)
                                     && self.merged_assignment_type(original, ty).as_ref() == Some(original)));
                         if (Self::narrowed_place_key_is_property(&guard.var) || nullable_initialized_local
-                            || union_storage.is_some())
+                            || union_storage.is_some()
+                            || rebuilt_array_local)
                             && !self.body_cannot_fall_through(body)
                             && branch_exit.is_some_and(|ty| *ty != guard.then_ty)
                         {
@@ -727,6 +1132,13 @@ impl Checker {
                     self.boxed_ref_aliased_locals = branch_entry_boxed_refs;
                     self.restore_statement_flow_storage(&flow, &branch_entry_reads);
                     self.restore_conditional_read_inputs(&branch_entry_reads, env);
+                    if !self.body_cannot_fall_through(body) {
+                        unbound_by_branch.extend(
+                            branch_entry_bound.iter()
+                                .filter(|name| !self.definitely_bound_locals.contains(*name))
+                                .cloned(),
+                        );
+                    }
                     self.definitely_bound_locals = branch_entry_bound;
                     for (var, previous) in &saved {
                         restore_narrowed_var(env, var, previous);
@@ -745,9 +1157,17 @@ impl Checker {
                 let mut else_exit_ty: Option<Option<PhpType>> = None;
                 let mut else_falls_through = else_body.is_none();
                 if let Some(body) = else_body {
+                    let else_entry_bound = self.definitely_bound_locals.clone();
                     errors.extend(self.check_body(body, env));
                     arm_exit_proofs.extend(self.body_exit_proofs.take());
                     else_falls_through = !self.body_cannot_fall_through(body);
+                    if else_falls_through {
+                        unbound_by_branch.extend(
+                            else_entry_bound.iter()
+                                .filter(|name| !self.definitely_bound_locals.contains(*name))
+                                .cloned(),
+                        );
+                    }
                     if !crate::termination::block_guarantees_function_exit_with_divergence(
                         body, &|expr| self.expr_is_declared_never_call(expr),
                     ) {
@@ -760,6 +1180,9 @@ impl Checker {
                 }
                 if else_falls_through && else_body.is_none() {
                     self.observe_conditional_binding_exit(&mut flow);
+                }
+                for name in &unbound_by_branch {
+                    self.definitely_bound_locals.remove(name);
                 }
                 if else_falls_through {
                     callable_target_exits.push(self.callable_array_targets.clone());
@@ -823,7 +1246,8 @@ impl Checker {
                 };
                 let joined_local_key = joined.as_ref().filter(|(key, ty)|
                     !Self::narrowed_place_key_is_property(key)
-                        && (matches!(ty, PhpType::Int | PhpType::Object(_)) || union_join.is_some()))
+                        && (matches!(ty, PhpType::Int | PhpType::Object(_)
+                            | PhpType::Array(_) | PhpType::AssocArray { .. }) || union_join.is_some()))
                     .map(|(key, _)| key.clone());
                 if !keep_complement_after_if {
                     self.restore_guarded_storage_provenance(&storage_entry);
@@ -892,7 +1316,7 @@ impl Checker {
             }
             StmtKind::DoWhile { body, condition } => {
                 self.boxed_ref_aliased_locals.clear();
-                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), None, env, None);
                 let flow = self.snapshot_loop_flow(env);
                 self.begin_loop_flow(flow, false, !crate::termination::expr_is_truthy_literal(condition));
                 let mut errors = self.check_loop_body(body, env);
@@ -915,7 +1339,7 @@ impl Checker {
             }
             StmtKind::While { condition, body } => {
                 self.boxed_ref_aliased_locals.clear();
-                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), None, env, None);
                 self.infer_type_with_assignment_effects(condition, env)?;
                 let flow = self.snapshot_loop_flow(env);
                 // The condition is re-evaluated before every iteration, so a guard on it
@@ -935,13 +1359,33 @@ impl Checker {
                 }
                 let can_exit = !crate::termination::expr_is_truthy_literal(condition);
                 self.begin_loop_flow(flow, can_exit, can_exit);
+                let entry_env = env.clone();
                 let errors = self.check_loop_body(body, env);
+                let after_body_env = env.clone();
                 let frame = self.pop_loop_flow();
                 for saved_origin in saved_origins.into_iter().rev() {
                     self.exit_flow_narrowing(saved_origin);
                 }
                 for (var, previous) in &saved {
                     restore_narrowed_var(env, var, previous);
+                }
+                // A variable the body REASSIGNED with another class carries what the body stored
+                // into it back to the header and out of the loop: `$t = $b; while ($t instanceof
+                // Wrap) { $t = $t->inner(); }` leaves `$t` whatever `inner()` returns, not the
+                // `Wrap` it held on entry. Restoring the pre-loop type alone dropped the
+                // loop-carried write, and the read after the loop (and the guard itself) took the
+                // stale class.
+                for (var, before) in &entry_env {
+                    let Some(after) = after_body_env.get(var) else { continue };
+                    if after != before
+                        && matches!(before, PhpType::Object(_))
+                        && matches!(after, PhpType::Object(_) | PhpType::Union(_))
+                        && !guards.iter().any(|guard| &guard.var == var && &guard.then_ty == after)
+                    {
+                        let joined = self.join_flow_views(before, after);
+                        self.record_loop_object_widening(stmt.span, var, before, &joined);
+                        env.insert(var.clone(), joined);
+                    }
                 }
                 self.publish_loop_flow(frame, env);
                 self.callable_array_targets.clear();
@@ -1005,6 +1449,7 @@ impl Checker {
                     body,
                     update.as_deref(),
                     condition.as_ref(),
+                    None,
                     env,
                     packed_counter_name.as_deref(),
                 );
@@ -1012,7 +1457,7 @@ impl Checker {
                 // The rest of the arm re-walks this same body, so the counter stays registered
                 // through it — the storage decision must not come out differently on the second
                 // walk than on the first — and is restored on every exit, error paths included.
-                let outcome = self.check_for_tail(condition.as_ref(), update.as_deref(), body, env);
+                let outcome = self.check_for_tail(condition.as_ref(), update.as_deref(), body, env, stmt.span);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 self.packed_loop_counter = saved_packed_counter;
@@ -1035,15 +1480,11 @@ impl Checker {
                     for raw_exception_type in &catch_clause.exception_types {
                         let exception_type =
                             self.resolve_catch_type_name(raw_exception_type, stmt.span)?;
-                        if !self.classes.contains_key(&exception_type)
-                            && !self.interfaces.contains_key(&exception_type)
+                        let catch_type_is_known = self.classes.contains_key(&exception_type)
+                            || self.interfaces.contains_key(&exception_type);
+                        if catch_type_is_known
+                            && !self.object_type_implements_throwable(&exception_type)
                         {
-                            return Err(CompileError::new(
-                                stmt.span,
-                                &format!("Undefined class: {}", exception_type),
-                            ));
-                        }
-                        if !self.object_type_implements_throwable(&exception_type) {
                             return Err(CompileError::new(
                                 stmt.span,
                                 &format!(
@@ -1052,6 +1493,12 @@ impl Checker {
                                 ),
                             ));
                         }
+                        if !catch_type_is_known {
+                            self.unresolved_catch_types.insert(exception_type.clone());
+                        }
+                        // PHP permits unresolved catch names: if the class never loads, that arm
+                        // simply cannot match. Keep the declared nominal type so unreachable-arm
+                        // analysis does not erase callback and collection element precision.
                         resolved_types.push(exception_type);
                     }
                     resolved_catches.push(resolved_types);
@@ -1148,6 +1595,30 @@ impl Checker {
             }
             _ => unreachable!("non-control-flow statement routed to control-flow checker"),
         }
+    }
+
+    /// Gives an `iterable` local that a guard narrows to an array boxed `Mixed` storage for its
+    /// whole frame, from the incoming-parameter store on.
+    ///
+    /// `iterable` storage is a bare heap pointer (an array or a `Traversable`). The narrowed reads
+    /// still load that pointer, which array builtins cannot take (`implode()` was refused), and a
+    /// by-reference one wrote an array back through it as if the slot were one: Symfony's
+    /// `if (!is_array($providers)) { $providers = iterator_to_array($providers); }
+    /// array_unshift($providers, ...)` produced garbage. A boxed slot takes every builtin's
+    /// run-time-checked `Mixed` path instead.
+    fn box_iterable_local_narrowed_to_array(&mut self, guard: &super::narrowing::GuardNarrowing, env: &TypeEnv) {
+        let narrows_to_array = |ty: &PhpType| {
+            matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+        };
+        if env.get(&guard.var).map(PhpType::codegen_repr) != Some(PhpType::Iterable)
+            || !(narrows_to_array(&guard.then_ty) || narrows_to_array(&guard.else_ty))
+        {
+            return;
+        }
+        self.by_ref_local_storage_types.insert(
+            (self.current_loop_storage_scope.clone(), guard.var.clone()),
+            PhpType::Mixed,
+        );
     }
 
     /// Returns the static key and value types exposed by foreach over an object iterator.
@@ -1286,13 +1757,90 @@ impl Checker {
     }
 
     /// Checks the condition, body, and update in PHP execution order.
+    /// Builds (and records for the lowering) the run-time walk of a by-reference `foreach` over a
+    /// Traversable, see `stdclass_by_ref_walk::iterator_rewrite`. `mixed_source` is a variable
+    /// whose static type does not say whether it holds an array or an object: the loop then
+    /// dispatches on the value, arrays keeping their ordinary by-reference walk.
+    fn by_ref_iterator_walk(
+        &mut self, array: &Expr, key_var: Option<&str>, value_var: &str, body: &[Stmt],
+        span: crate::span::Span, mixed_source: bool, value_bound: bool,
+    ) -> Stmt {
+        let mut classes = 0u8;
+        // The hidden accessors the walk reads hand the storage out BY REFERENCE; a builtin
+        // class's bodies are not checked, so the property promotion a
+        // `function &f() { return $this->prop; }` records is made here.
+        if self.classes.contains_key("ArrayObject") {
+            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_OBJECT;
+            self.reference_property_promotions
+                .insert(("ArrayObject".to_string(), "storage".to_string()));
+        }
+        if self.classes.contains_key("ArrayIterator") {
+            classes |= crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR;
+            self.reference_property_promotions
+                .insert(("ArrayIterator".to_string(), "values".to_string()));
+        }
+        let mut overloaded: Vec<String> = Vec::new();
+        if classes & crate::stdclass_by_ref_walk::SITE_ARRAY_ITERATOR != 0 {
+            for (name, info) in &self.classes {
+                if name != "ArrayIterator"
+                    && self.is_subclass_of(name, "ArrayIterator")
+                    && !info.is_internal
+                    && ["rewind", "valid", "key", "current", "next"].iter().any(|method| {
+                        info.method_decls.iter().any(|declared| {
+                            declared.span.is_from_source() && declared.name.eq_ignore_ascii_case(method)
+                        })
+                    })
+                {
+                    overloaded.push(name.clone());
+                }
+            }
+            overloaded.sort();
+        }
+        if mixed_source {
+            classes |= crate::stdclass_by_ref_walk::SITE_MIXED_SOURCE;
+            if value_bound {
+                classes |= crate::stdclass_by_ref_walk::SITE_VALUE_BOUND;
+            }
+            self.iterator_by_ref_inner_spans
+                .insert(crate::stdclass_by_ref_walk::mixed_source_inner_span(span));
+        }
+        let walk = crate::stdclass_by_ref_walk::iterator_rewrite(
+            array, key_var, value_var, body, span, classes, &overloaded,
+        );
+        self.iterator_by_ref_foreach_sites.insert(span, (classes, overloaded));
+        walk
+    }
+
+    /// Records that a loop writes another class into an object local: the lowering retypes the
+    /// local at loop entry from this contract, so the header (and a folded `instanceof`) never
+    /// claims the class it held on entry, and the exit reads the wider one.
+    fn record_loop_object_widening(
+        &mut self, loop_span: crate::span::Span, var: &str, before: &PhpType, joined: &PhpType,
+    ) {
+        if !matches!(before, PhpType::Object(_))
+            || !matches!(joined, PhpType::Object(_) | PhpType::Union(_))
+            || joined == before
+        {
+            return;
+        }
+        let key = (self.current_loop_storage_scope.clone(), loop_span);
+        if !self.loop_storage_types.contains_key(&key) {
+            self.loop_storage_scope_spans.entry(key.0.clone()).or_default().push(loop_span);
+        }
+        self.loop_storage_types.entry(key).or_default().insert(var.to_string(), joined.clone());
+    }
+
     fn check_for_tail(
         &mut self, condition: Option<&Expr>, update: Option<&Stmt>,
-        body: &[Stmt], env: &mut TypeEnv,
+        body: &[Stmt], env: &mut TypeEnv, loop_span: crate::span::Span,
     ) -> Result<(), CompileError> {
+        let entry_env = env.clone();
         if let Some(condition) = condition {
             self.infer_type_with_assignment_effects(condition, env)?;
         }
+        // Each clause can define what the other reads: the update runs after the body, on the
+        // back edge, so nette's `Process` writing `$bytes` in the body of
+        // `for ($written = 0; $written < $length; $written += $bytes)` reads it there.
         let flow = self.snapshot_loop_flow(env);
         let can_exit = condition.is_some_and(|condition| !crate::termination::expr_is_truthy_literal(condition));
         self.begin_loop_flow(flow, can_exit, can_exit);
@@ -1310,6 +1858,18 @@ impl Checker {
         }
         self.record_loop_tail_end(&tail_env, backedge.is_some());
         if backedge.is_some() { *env = tail_env; }
+        for (var, before) in &entry_env {
+            if let Some(after) = env.get(var).cloned() {
+                if &after != before
+                    && matches!(before, PhpType::Object(_))
+                    && matches!(after, PhpType::Object(_) | PhpType::Union(_))
+                {
+                    let joined = self.join_flow_views(before, &after);
+                    self.record_loop_object_widening(loop_span, var, before, &joined);
+                    env.insert(var.clone(), joined);
+                }
+            }
+        }
         let frame = self.pop_loop_flow();
         self.publish_loop_flow(frame, env);
         if errors.is_empty() { Ok(()) } else { Err(CompileError::from_many(errors)) }
@@ -1400,6 +1960,10 @@ impl Checker {
 
     /// Clears callable metadata for a foreach key or value binding.
     fn clear_foreach_callable_metadata(&mut self, dest: &str) {
+        self.record_string_suffix_binding(
+            (self.current_loop_storage_scope.clone(), dest.to_string()),
+            None,
+        );
         self.mark_callable_array_target_write(dest);
         self.closure_return_types.remove(dest);
         self.callable_sigs.remove(dest);

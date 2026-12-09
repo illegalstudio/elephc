@@ -27,6 +27,7 @@
 //!   remain distinguishable from arguments the caller supplied.
 
 mod build;
+mod method_families;
 mod walk;
 
 use crate::errors::CompileError;
@@ -123,6 +124,8 @@ impl IntrospectionCall {
 /// the same stack budget.
 pub fn desugar(program: Program) -> Result<Program, CompileError> {
     crate::compiler_stack::with_compiler_stack(|| {
+        // Same moment, same reason: autoloaded files are spliced in and the checker has not run.
+        let program = crate::literal_format_split::split_ternary_literal_formats(program);
         desugar_on_compiler_stack(program)
     })
 }
@@ -138,7 +141,12 @@ fn desugar_on_compiler_stack(program: Program) -> Result<Program, CompileError> 
         return Ok(program);
     }
     let mut rewriter = walk::Rewriter::new(capture_all_frames, rewrite_introspection);
+    rewriter.set_variant_function_names(&program);
+    if capture_all_frames {
+        rewriter.set_capture_opt_outs(method_families::capture_all_opt_outs(&program));
+    }
     rewriter.walk_stmts(&mut program);
+    method_families::propagate(&mut program);
     match rewriter.into_errors() {
         errors if errors.is_empty() => Ok(program),
         errors => Err(CompileError::from_many(errors)),
@@ -178,6 +186,46 @@ pub(crate) fn sig_collects_surplus_args(sig: &FunctionSig) -> bool {
     sig.variadic.as_deref() == Some(HIDDEN_ARGS_PARAM)
 }
 
+/// Returns `sig` as PHP declares it: without the hidden variadic this pass appends.
+///
+/// The hidden parameter is an ABI detail. A PHP-visible contract must not carry it: handed to
+/// the interpreter as an interface requirement, it demanded a variadic parameter from every class
+/// implementing the interface there.
+pub(crate) fn php_visible_signature(sig: &FunctionSig) -> FunctionSig {
+    if sig_carries_count_only_argc(sig) {
+        let mut visible = sig.clone();
+        if visible.params.last().is_some_and(|(name, _)| name == HIDDEN_ARGC_PARAM) {
+            let keep = visible.params.len() - 1;
+            visible.params.truncate(keep);
+            visible.param_type_exprs.truncate(keep);
+            visible.param_attributes.truncate(keep);
+            visible.defaults.truncate(keep);
+            visible.ref_params.truncate(keep);
+            visible.declared_params.truncate(keep);
+        }
+        return visible;
+    }
+    if !sig_collects_surplus_args(sig) {
+        return sig.clone();
+    }
+    let mut visible = sig.clone();
+    if visible
+        .params
+        .last()
+        .is_some_and(|(name, _)| name == HIDDEN_ARGS_PARAM)
+    {
+        let keep = visible.params.len() - 1;
+        visible.params.truncate(keep);
+        visible.param_type_exprs.truncate(keep);
+        visible.param_attributes.truncate(keep);
+        visible.defaults.truncate(keep);
+        visible.ref_params.truncate(keep);
+        visible.declared_params.truncate(keep);
+    }
+    visible.variadic = None;
+    visible
+}
+
 /// Returns whether the hidden collector must begin with the actual PHP argument count.
 pub(crate) fn sig_collects_optional_arg_count(sig: &FunctionSig) -> bool {
     if !sig_collects_surplus_args(sig) {
@@ -188,6 +236,13 @@ pub(crate) fn sig_collects_optional_arg_count(sig: &FunctionSig) -> bool {
         .iter()
         .take(regular)
         .any(|default| default.is_some())
+}
+
+/// Returns whether the signature carries the count-only hidden argc: the internal actual-count
+/// parameter on a signature with no variadic, filled by every caller with the number of
+/// arguments it passes (`-1` when unknown), so a trace lists only what PHP lists.
+pub(crate) fn sig_carries_count_only_argc(sig: &FunctionSig) -> bool {
+    sig.variadic.is_none() && sig_has_hidden_argc_param(sig)
 }
 
 /// Returns whether a source-variadic signature carries the internal actual-count parameter.

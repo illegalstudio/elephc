@@ -10,6 +10,18 @@
 use super::*;
 
 /// Dispatches one generated/AOT method reached through PHP static-call syntax.
+///
+/// `__construct` needs its own branch here: a native class's constructor has no entry in
+/// `eval_aot_method_dispatch_metadata_in_hierarchy` (that index is built from
+/// `collect_eval_native_instance_methods`, which deliberately skips `__construct` -- it has its
+/// own registration table keyed for allocation-time dispatch, `new X()`, not for `parent::`
+/// static-call syntax). `parent::__construct(...)` called from an eval-declared class whose
+/// resolved parent is native (e.g. `class Sub extends \LogicException { function __construct() {
+/// parent::__construct(...); } }`) therefore fell through every branch below and reached the
+/// "undefined method" fallback. PHP runs the parent's constructor against the SAME object
+/// (`$this`), not a freshly allocated one, which is exactly what `construct_object_for_class`
+/// (via `eval_native_constructor_with_evaluated_args`) already does for `new X()` when `X` has no
+/// own constructor and resolution walks up to a native ancestor -- reuse it here bound to `$this`.
 pub(super) fn eval_native_static_syntax_method_result(
     class_name: &str,
     called_class_scope: Option<&str>,
@@ -19,14 +31,30 @@ pub(super) fn eval_native_static_syntax_method_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if method_name.eq_ignore_ascii_case("__construct") {
+        if let Some(object) =
+            eval_static_syntax_instance_receiver(class_name, lexical_scope, context, values)?
+        {
+            eval_native_constructor_with_evaluated_args(
+                class_name,
+                object,
+                evaluated_args,
+                context,
+                values,
+            )?;
+            return values.null().map(Some);
+        }
+    }
     let Some((declaring_class, visibility, is_static, is_abstract)) =
         eval_aot_method_dispatch_metadata_in_hierarchy(class_name, method_name, context, values)?
     else {
         if eval_native_static_magic_method_available(class_name, context, values)? {
-            return eval_native_static_method_with_evaluated_args(
+            return eval_native_static_method_with_evaluated_args_bridge_scope(
                 class_name,
                 method_name,
                 evaluated_args,
+                None,
+                called_class_scope,
                 context,
                 values,
             )
@@ -44,8 +72,9 @@ pub(super) fn eval_native_static_syntax_method_result(
     }
     if validate_eval_member_access(&declaring_class, visibility, context).is_err() {
         if eval_native_static_magic_method_available(class_name, context, values)? {
-            return eval_native_magic_static_method_call(
+            return eval_native_magic_static_method_call_as(
                 class_name,
+                called_class_scope,
                 method_name,
                 evaluated_args,
                 context,
@@ -94,7 +123,7 @@ pub(super) fn eval_native_static_syntax_method_result(
             values,
         );
     }
-    eval_native_static_method_with_evaluated_args_bridge_scope(
+    let result = eval_native_static_method_with_evaluated_args_bridge_scope(
         class_name,
         method_name,
         evaluated_args,
@@ -102,8 +131,117 @@ pub(super) fn eval_native_static_syntax_method_result(
         called_class_scope,
         context,
         values,
+    )?;
+    eval_native_date_factory_as_called_class(
+        &declaring_class,
+        called_class_scope,
+        method_name,
+        result,
+        context,
+        values,
     )
     .map(Some)
+}
+
+/// Rebuilds a native `DateTime`/`DateTimeImmutable` factory result as the late-static class.
+///
+/// php's `createFromFormat()` and the other `create*` factories return `static`: called as
+/// `parent::createFromFormat()` from a subclass, they build the SUBCLASS. The compiled factory
+/// cannot allocate an interpreted class, so it answers a plain `DateTime`, and Carbon's
+/// `rawCreateFromFormat()` (behind `Carbon::create()`, `parse()` and Laravel's dates) then held a
+/// `DateTime` where it needed a Carbon. The subclass is allocated here without its constructor and
+/// its native part is built from the factory's result, which keeps the date, the microseconds and
+/// the time zone. A factory that failed (`false`) is returned as it is.
+fn eval_native_date_factory_as_called_class(
+    declaring_class: &str,
+    called_class_scope: Option<&str>,
+    method_name: &str,
+    result: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let Some(called_class) = called_class_scope else {
+        return Ok(result);
+    };
+    let date_class = ["DateTime", "DateTimeImmutable"]
+        .into_iter()
+        .find(|native| declaring_class.trim_start_matches('\\').eq_ignore_ascii_case(native));
+    let Some(date_class) = date_class else {
+        return Ok(result);
+    };
+    let factory = matches!(
+        method_name.to_ascii_lowercase().as_str(),
+        "createfromformat" | "createfrominterface" | "createfromimmutable" | "createfrommutable"
+            | "createfromtimestamp"
+    );
+    if !factory
+        || called_class.eq_ignore_ascii_case(date_class)
+        || context.class(called_class).is_none()
+        || values.type_tag(result)? != 6
+    {
+        return Ok(result);
+    }
+    let Some(object) = eval_new_object_without_constructor_result(called_class, context, values)?
+    else {
+        return Ok(result);
+    };
+    // The native binder borrows every evaluated operand, so each cell made here is given back
+    // by this function, on the failure paths too.
+    let format = values.string("Y-m-d H:i:s.u")?;
+    let rendered = eval_native_method_with_evaluated_args_bridge_scope(
+        result.borrowed(),
+        date_class,
+        "format",
+        vec![EvaluatedCallArg { evaluation_owner: None, name: None, value: format, ref_target: None }],
+        None,
+        None,
+        context,
+        values,
+    );
+    values.release(format)?;
+    let rendered = match rendered {
+        Ok(rendered) => rendered,
+        Err(status) => {
+            values.release(object)?;
+            return Err(status);
+        }
+    };
+    let timezone = eval_native_method_with_evaluated_args_bridge_scope(
+        result.borrowed(),
+        date_class,
+        "getTimezone",
+        Vec::new(),
+        None,
+        None,
+        context,
+        values,
+    );
+    let timezone = match timezone {
+        Ok(timezone) => timezone,
+        Err(status) => {
+            values.release(rendered)?;
+            values.release(object)?;
+            return Err(status);
+        }
+    };
+    let built = eval_native_constructor_with_evaluated_args(
+        date_class,
+        object.borrowed(),
+        vec![
+            EvaluatedCallArg { evaluation_owner: None, name: None, value: rendered, ref_target: None },
+            EvaluatedCallArg { evaluation_owner: None, name: None, value: timezone, ref_target: None },
+        ],
+        context,
+        values,
+    );
+    values.release(rendered)?;
+    values.release(timezone)?;
+    if let Err(status) = built {
+        values.release(object)?;
+        return Err(status);
+    }
+    values.release(result)?;
+    Ok(object)
 }
 
 /// Returns `$this` when PHP permits static-call syntax to target an instance method.
@@ -400,12 +538,7 @@ pub(super) fn eval_throw_value_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let exception = values.new_object("ValueError")?;
-    let message = values.string(message)?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception_with_code("ValueError", message, 0, context, values)
 }
 
 /// Creates and schedules a `ReflectionException` through eval's normal Throwable channel.
@@ -414,12 +547,7 @@ pub(super) fn eval_throw_reflection_exception(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let exception = values.new_object("ReflectionException")?;
-    let message = values.string(message)?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception_with_code("ReflectionException", message, 0, context, values)
 }
 
 /// Schedules the Throwable category required by one ReflectionClass instantiation error.

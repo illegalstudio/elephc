@@ -60,6 +60,8 @@ env:
     -p elephc-pgsql
     -p elephc-zip
     -p elephc-tokenizer
+    -p elephc-highlight
+    -p elephc-ini
     -p elephc-filter
     -p elephc-magician
     -p elephc-reference

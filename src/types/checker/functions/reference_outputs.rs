@@ -212,6 +212,20 @@ impl Checker {
         }
     }
 
+    /// Whether `arg` names a local whose frame storage is forced to boxed `Mixed` in this scope.
+    fn forced_boxed_by_ref_local(&self, arg: &Expr) -> bool {
+        let mut arg = arg;
+        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
+            arg = value;
+        }
+        let ExprKind::Variable(name) = &arg.kind else {
+            return false;
+        };
+        self.by_ref_local_storage_types
+            .get(&(self.current_loop_storage_scope.clone(), name.clone()))
+            == Some(&PhpType::Mixed)
+    }
+
     /// Records a local whose reference binding requires canonical boxed storage after the call.
     ///
     /// A `null` local bound to a `?ptr<T>` parameter leaves the call as that `?ptr<T>`: the
@@ -273,6 +287,12 @@ impl Checker {
             promoted
         } else if let Some(storage) = guarded_storage {
             storage
+        } else if expected.codegen_repr() == PhpType::Mixed && self.forced_boxed_by_ref_local(arg) {
+            // The call's own storage preparation already boxed this local (`env` reads `Mixed`
+            // here), but lowering may still see a narrower flow view of it: an `instanceof`
+            // branch types the read `R58Flag` while the cell is `Mixed`. Authorize the promotion
+            // at this argument so lowering gives the callee the cell, not the narrowed value.
+            PhpType::Mixed
         } else {
             return Ok(());
         };
@@ -396,13 +416,48 @@ impl Checker {
             .is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed)
     }
 
-    /// Finds an earlier boxed-layout promotion without reusing it after explicit reference rebinding.
-    pub(crate) fn boxed_reference_layout_precedes(&self, arg: &Expr) -> bool {
-        let ExprKind::Variable(name) = &arg.kind else { return false; };
-        !self.ref_assign_aliased_locals.contains(name) && arg.span.identifies_a_node()
-            && self.boxed_reference_promotion_sites.iter().any(|((scope, span), names)|
-                scope == &self.current_loop_storage_scope && span.identifies_a_node()
-                    && (span.line, span.col) < (arg.span.line, arg.span.col) && names.contains(name))
+    /// Records the hash storage a by-reference unpack leaves its source local in.
+    ///
+    /// A direct `f(...$a)` whose unpack reaches a by-reference parameter suffix walks `$a` by
+    /// reference, as `foreach ($a as &$v)` does (`by_ref_suffix_start`), and that walk turns an
+    /// indexed array into hash storage. Later expressions must see it: `f(...$refs);
+    /// g(...$refs);` otherwise sliced the hash as an indexed array and crashed.
+    pub(crate) fn record_by_ref_unpack_outputs(
+        &mut self,
+        sig: &crate::types::FunctionSig,
+        args: &[Expr],
+        call_span: Span,
+        env: &TypeEnv,
+    ) {
+        let mut positional = 0usize;
+        for arg in args {
+            match &arg.kind {
+                ExprKind::Spread(inner) => {
+                    if crate::types::call_args::by_ref_suffix_start(sig, positional).is_none() {
+                        continue;
+                    }
+                    let ExprKind::Variable(name) = &inner.kind else { continue; };
+                    let storage = match env.get(name).map(PhpType::codegen_repr) {
+                        Some(PhpType::Array(_)) => PhpType::AssocArray {
+                            key: Box::new(PhpType::Int),
+                            value: Box::new(PhpType::Mixed),
+                        },
+                        Some(PhpType::AssocArray { key, value })
+                            if value.codegen_repr() != PhpType::Mixed =>
+                        {
+                            PhpType::AssocArray { key, value: Box::new(PhpType::Mixed) }
+                        }
+                        _ => continue,
+                    };
+                    self.boxed_reference_outputs
+                        .entry((self.current_loop_storage_scope.clone(), call_span))
+                        .or_default()
+                        .insert(name.clone(), storage);
+                }
+                ExprKind::NamedArg { .. } => {}
+                _ => positional += 1,
+            }
+        }
     }
 
     /// Declares a by-reference argument that the caller had never assigned.

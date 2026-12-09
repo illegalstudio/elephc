@@ -43,6 +43,26 @@ pub(super) fn coerce(
             return (target.codegen_repr(), false);
         }
     }
+    // A scalar parameter of an internal `ext/uri` method is checked by the scalar guard below,
+    // under `strict_types=1` only: php coerces a coercive caller's `null` there, so the
+    // declared-parameter refusal (which would reject it) is skipped for that parameter.
+    let internal_scalar_parameter = ctx.scalar_parameter.is_some()
+        && ctx.scalar_guards.as_ref().is_some_and(|guards| guards.strict_only);
+    if let (Some((index, _)), Some(target)) = (ctx.declared_parameter.clone(), target_ty) {
+        if !internal_scalar_parameter
+            && matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        {
+            if let Some((tags, _)) = crate::codegen::lower_inst::declared_parameter_contract(target) {
+                let labels = ctx.next_label("declared_parameter");
+                let table_reg = super::invoker_table_reg(emitter.target.arch);
+                let numeric_strings =
+                    matches!(target.codegen_repr(), PhpType::Int | PhpType::Float);
+                crate::codegen::lower_inst::emit_boxed_declared_parameter_guard(
+                    emitter, index, tags, numeric_strings, table_reg, &labels,
+                );
+            }
+        }
+    }
     if let (Some(parameter), Some(guards)) = (ctx.scalar_parameter.clone(), ctx.scalar_guards.clone()) {
         if matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
             && target_ty.is_some_and(|ty| ty.codegen_repr() == parameter.declared)
@@ -59,7 +79,13 @@ pub(super) fn coerce(
     {
         let string_label = ctx.next_label("owned_string_argument");
         let persist_label = ctx.next_label("persist_string_argument");
+        if ctx.decl_line != 0 {
+            super::emit_decl_site_enter(emitter);
+        }
         abi::emit_owned_mixed_string(emitter, &string_label, &persist_label);
+        if ctx.decl_line != 0 {
+            super::emit_decl_site_leave(emitter);
+        }
         return (PhpType::Str, false);
     }
     let coerced = super::coerce_current_value_to_target(emitter, ctx, data, source_ty, target_ty);

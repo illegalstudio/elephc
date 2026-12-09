@@ -272,7 +272,9 @@ fn keys_are_sorted_ascending() {
     let bin = compile(&dir, src, "app");
     let (out, _) = run_binary(&bin);
     assert_eq!(
-        out, "SORTED\narg_separator.input\nopen_basedir\n",
+        // The last key was `opcache.validate_timestamps` until the Core `output_buffering`
+        // directive joined the catalog; `output_buffering` sorts after every `opcache.*` key.
+        out, "SORTED\narg_separator.input\noutput_buffering\n",
         "ini_get_all keys must be sorted ascending"
     );
 }

@@ -57,16 +57,17 @@ fn displaced_caller_blocks(source: &str, caller: &str, dir_name: &str) -> usize 
 
 /// A thunk minted inside a function must not be followed by any of that function's own blocks.
 ///
-/// `strlen(...)` is what mints the thunk: a first-class callable naming a builtin needs a PHP-ABI
-/// wrapper, and it is needed in the middle of the body, before the `foreach` and the `if` whose
-/// blocks follow it. A pristine `origin/main` displaces 304 of this caller's blocks. Restoring the
+/// `mb_strlen(...)` is what mints the thunk: a first-class callable naming a builtin that has no
+/// direct call form needs a PHP-ABI wrapper, and it is needed in the middle of the body, before
+/// the `foreach` and the `if` whose blocks follow it (`strlen(...)` is now called directly and
+/// mints nothing). A pristine `origin/main` displaces 304 of this caller's blocks. Restoring the
 /// old splice — jump included — at the one site this goes through makes the test fail with 302
 /// while the program still prints `12`, so it fails on the layout and not on a side effect.
 #[test]
 fn test_a_thunk_minted_mid_body_does_not_split_its_caller() {
     let source = r#"<?php
 function layout_probe_caller(array $a, int $n): int {
-    $len = strlen(...);
+    $len = mb_strlen(...);
     $total = 0;
     foreach ($a as $s) { $total += $len($s); }
     if ($n > 0) { $total += 7; } else { $total += 9; }

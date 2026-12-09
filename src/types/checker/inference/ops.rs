@@ -21,6 +21,20 @@ use super::super::Checker;
 use super::syntactic::infer_return_type_syntactic;
 
 impl Checker {
+    /// Whether a declared class has internal operator handlers, recomputed only when the class
+    /// table grew (see the `operator_classes` field).
+    pub(crate) fn program_has_operator_classes(&self) -> bool {
+        let size = self.classes.len();
+        if let Some((seen, answer)) = self.operator_classes.get() {
+            if seen == size {
+                return answer;
+            }
+        }
+        let answer = crate::types::object_operators::names_an_operator_class(self.classes.keys());
+        self.operator_classes.set(Some((size, answer)));
+        answer
+    }
+
     /// Infers the result type of a binary operator expression.
     ///
     /// Validates operand types according to PHP operator semantics (e.g., numeric
@@ -47,7 +61,7 @@ impl Checker {
                 || matches!(rt.codegen_repr(), PhpType::Mixed | PhpType::Union(_)))
             && supports_dynamic_arithmetic_operand(self, &lt, op)
             && supports_dynamic_arithmetic_operand(self, &rt, op)
-            && self.classes.keys().any(|name| elephc_builtin_contract::lookup_class(name).is_some_and(|class| class.operators.is_some()))
+            && self.program_has_operator_classes()
         {
             return Ok(PhpType::Mixed);
         }
@@ -87,6 +101,14 @@ impl Checker {
                 if is_array_like_type(&lt) || is_array_like_type(&rt) {
                     return self.infer_array_union_type(&lt, &rt, left, right, expr);
                 }
+                // A boxed union on either side defers the whole decision to PHP's runtime
+                // numeric/array dispatch, which `is_arithmetic_operand_type` cannot express.
+                if is_runtime_add_operand_type(self, &lt)
+                    && is_runtime_add_operand_type(self, &rt)
+                    && (matches!(&lt, PhpType::Union(_)) || matches!(&rt, PhpType::Union(_)))
+                {
+                    return Ok(PhpType::Mixed);
+                }
                 let lt_ok = is_arithmetic_operand_type(self, &lt);
                 let rt_ok = is_arithmetic_operand_type(self, &rt);
                 if !lt_ok || !rt_ok {
@@ -124,10 +146,19 @@ impl Checker {
                     ));
                 }
                 self.check_arithmetic_string_operands(left, &lt, right, &rt, expr)?;
-                // Division always returns float (PHP compat: 10/3 → 3.333...); keep that
-                // policy even when an operand is a numeric string.
-                if *op == BinOp::Div || lt == PhpType::Float || rt == PhpType::Float {
+                // PHP converts both modulo operands to integers and always returns an integer,
+                // even when either source operand is a float. Keep this before the general
+                // float propagation so the checker agrees with EIR's `ISMod` result.
+                if *op == BinOp::Mod {
+                    Ok(PhpType::Int)
+                } else if lt == PhpType::Float || rt == PhpType::Float {
                     Ok(PhpType::Float)
+                // php's `int / int` is an `int` when exact (`3600 / 60`) and a double otherwise
+                // (`7 / 2`): two literals are folded to whichever it is, and every other
+                // non-float division is `Mixed` like an overflow-capable `+`/`-`/`*` (lowered to
+                // `ICheckedDiv`, or `__rt_mixed_numeric_div` for a boxed or string operand).
+                } else if *op == BinOp::Div {
+                    Ok(literal_int_division_type(left, right).unwrap_or(PhpType::Mixed))
                 } else if matches!(op, BinOp::Sub | BinOp::Mul) {
                     if uses_mixed_numeric_dispatch(&lt)
                         || uses_mixed_numeric_dispatch(&rt)
@@ -159,21 +190,10 @@ impl Checker {
                 Ok(PhpType::Bool)
             }
             BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq => {
-                let numeric_ok =
-                    is_numeric_operand_type(self, &lt) && is_numeric_operand_type(self, &rt);
-                let datetime_ok =
-                    is_datetime_family_object(&lt) && is_datetime_family_object(&rt);
-                // Two strings order by PHP's own rule — numeric comparison when BOTH sides
-                // are numeric strings, byte comparison otherwise — which
-                // `__rt_php_compare`'s two-string leg already implements. Rejecting them
-                // made the ordinary character-range idiom (`$c >= '0' && $c <= '9'`) a
-                // compile error and pushed callers onto `ord()` (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
-                let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
-                if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
+                if !is_php_order_comparable_type(&lt) || !is_php_order_comparable_type(&rt) {
                     return Err(CompileError::new(
                         expr.span,
-                        "Comparison operators require numeric or string operands",
+                        "Comparison operators require PHP values",
                     ));
                 }
                 Ok(PhpType::Bool)
@@ -184,9 +204,37 @@ impl Checker {
             }
             BinOp::Concat => Ok(PhpType::Str),
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
-                let lt_ok = is_integer_operand_type(self, &lt);
-                let rt_ok = is_integer_operand_type(self, &rt);
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor
+                if lt == PhpType::Str && rt == PhpType::Str =>
+            {
+                Ok(PhpType::Str)
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let lt_ok = is_bitwise_operand_type(self, &lt);
+                let rt_ok = is_bitwise_operand_type(self, &rt);
+                if !lt_ok || !rt_ok {
+                    return Err(CompileError::new(
+                        expr.span,
+                        "Bitwise operators require integer or string operands",
+                    ));
+                }
+                // php returns a string only when BOTH operands are strings; any other pair is
+                // converted to int. An operand that can never be a string (`int`, `float`, `bool`,
+                // `null`, an arithmetic union such as the `int|float` of a checked `+`) therefore
+                // settles the result as `int` even when the other side is boxed, which keeps
+                // `$mask = ($argc + 8) & 1023` and `$n ^= array_sum($a)` raw-int accumulators.
+                if may_be_string_operand(&lt) && may_be_string_operand(&rt) {
+                    Ok(PhpType::Mixed)
+                } else {
+                    Ok(PhpType::Int)
+                }
+            }
+            BinOp::ShiftLeft | BinOp::ShiftRight => {
+                // A string operand converts like any arithmetic operand: numeric (or
+                // leading-numeric, with a warning) strings give the number, any other string
+                // raises php's `Unsupported operand types` TypeError.
+                let lt_ok = is_integer_operand_type(self, &lt) || lt == PhpType::Str;
+                let rt_ok = is_integer_operand_type(self, &rt) || rt == PhpType::Str;
                 if !lt_ok || !rt_ok {
                     return Err(CompileError::new(
                         expr.span,
@@ -196,19 +244,10 @@ impl Checker {
                 Ok(PhpType::Int)
             }
             BinOp::Spaceship => {
-                let numeric_ok =
-                    is_numeric_operand_type(self, &lt) && is_numeric_operand_type(self, &rt);
-                let datetime_ok =
-                    is_datetime_family_object(&lt) && is_datetime_family_object(&rt);
-                // `<=>` is the same ordering as `<` and `>`, only reported as -1/0/1, so it
-                // accepts the same two-string pair rather than leaving `"a" <=> "b"` a
-                // compile error while `"a" < "b"` works (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
-                let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
-                if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
+                if !is_php_order_comparable_type(&lt) || !is_php_order_comparable_type(&rt) {
                     return Err(CompileError::new(
                         expr.span,
-                        "Spaceship operator requires numeric or string operands",
+                        "Spaceship operator requires PHP values",
                     ));
                 }
                 Ok(PhpType::Int)
@@ -251,7 +290,7 @@ impl Checker {
         &mut self,
         operand: &Expr,
         ty: &PhpType,
-        expr: &Expr,
+        _expr: &Expr,
     ) -> Result<(), CompileError> {
         if *ty != PhpType::Str {
             return Ok(());
@@ -265,10 +304,9 @@ impl Checker {
                 self.push_arithmetic_warning(operand.span, "A non-numeric value encountered");
                 Ok(())
             }
-            NumericStringClass::NonNumeric => Err(CompileError::new(
-                expr.span,
-                "Arithmetic operators require numeric operands",
-            )),
+            // php raises a catchable `TypeError` ("Unsupported operand types: string + int") when
+            // the expression runs, so the program compiles and the runtime throws it.
+            NumericStringClass::NonNumeric => Ok(()),
         }
     }
 
@@ -305,14 +343,16 @@ impl Checker {
                 if is_empty_indexed_array_literal(right) {
                     return Ok(PhpType::Array(left_elem.clone()));
                 }
-                self.merge_array_element_type(left_elem, right_elem)
+                // Two lists whose element storages differ (`Level::NAMES + Level::VALUES`, strings
+                // and ints -- Monolog's `Logger`) union into a gradual hash: lowering copies both
+                // into one (`numeric_binary::indexed_union_via_hash`) and php's key rule applies.
+                Ok(self
+                    .merge_array_element_type(left_elem, right_elem)
                     .map(|elem| PhpType::Array(Box::new(elem)))
-                    .ok_or_else(|| {
-                        CompileError::new(
-                            expr.span,
-                            "Array union requires compatible indexed array element types",
-                        )
-                    })
+                    .unwrap_or_else(|| PhpType::AssocArray {
+                        key: Box::new(PhpType::Mixed),
+                        value: Box::new(PhpType::Mixed),
+                    }))
             }
             (
                 PhpType::AssocArray {
@@ -352,6 +392,16 @@ impl Checker {
                     key: Box::new(merge_array_key_types(*key.clone(), PhpType::Int)),
                     value: Box::new(value),
                 })
+            }
+            (left, right)
+                if is_gradual_array_union_operand(left) && is_array_like_type(right) =>
+            {
+                Ok(gradual_array_union_result_type())
+            }
+            (left, right)
+                if is_array_like_type(left) && is_gradual_array_union_operand(right) =>
+            {
+                Ok(gradual_array_union_result_type())
             }
             _ => Err(CompileError::new(
                 expr.span,
@@ -518,6 +568,7 @@ impl Checker {
             variadic_by_ref,
             variadic_type,
             captures,
+            capture_refs,
             expr.span,
             env,
             param_hints,
@@ -540,6 +591,9 @@ impl Checker {
         // this statement and write through the reference, so `$x` is aliased there from here
         // on. Recorded before entering the closure scope, which saves and restores the
         // enclosing set.
+        // REF-BOUND, not merely lent: the closure keeps the cell for as long as it lives, and
+        // `expr::closures` ref-binds the enclosing name to it, so the slot's representation is
+        // no longer this body's to widen.
         for capture in capture_refs {
             self.pending_ref_capture_invalidations.insert(capture.clone());
             self.ref_aliased_locals.insert(capture.clone());
@@ -548,6 +602,14 @@ impl Checker {
             if expr.span.identifies_a_node() {
                 self.array_push_capture_sites.entry(capture.clone())
                     .or_default().insert(expr.span);
+            }
+            self.ref_bound_locals.insert(capture.clone());
+            // …and separately, the subset whose cell `expr::closures` has ALREADY widened to
+            // `Mixed`, because a PHP reference has no type and the cell must hold whatever the
+            // closure stores through it. The same predicate on the same body and name, so the two
+            // cannot drift. A capture the body only READS keeps its exact type and is not in it.
+            if crate::ir_lower::body_writes_local(body, capture) {
+                self.by_ref_capture_boxed_locals.insert(capture.clone());
             }
         }
         // Every closure parameter is bound unconditionally on entry, so all of them are
@@ -563,6 +625,26 @@ impl Checker {
         // class method: the closure may be bound to an object later. Track the
         // nesting so `infer_this_type` can allow it (as a runtime-dispatched
         // receiver) rather than rejecting it.
+        // A closure's own `callable` parameters are callable PARAMETERS, exactly as a function's
+        // or a method's are, and both of those register them here for the length of the body.
+        // Without it a call through one took the strict-arity path: `symfony/cache`'s
+        // `ContractsTrait::setCallbackWrapper` wraps its callback in
+        // `static fn (callable $callback, …) => $callback($item, $save)`, and the two-argument
+        // call was refused against a one-argument signature inferred from some other site.
+        // php binds a userland callable's declared parameters and ignores the surplus, which is
+        // what the advisory-arity path already knows.
+        let declared_callable_params: Vec<String> = params
+            .iter()
+            .zip(closure_sig.params.iter())
+            .filter(|((_, type_ann, _, _), (_, param_ty))| {
+                type_ann.is_some() && param_ty == &PhpType::Callable
+            })
+            .map(|((name, _, _, _), _)| name.clone())
+            .collect();
+        let saved_callable_param_names = self.callable_param_names.clone();
+        for name in &declared_callable_params {
+            self.callable_param_names.insert(name.clone());
+        }
         self.closure_depth += 1;
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return =
@@ -579,6 +661,28 @@ impl Checker {
         );
         self.clear_loop_storage_scope(&loop_storage_scope);
         self.begin_promotable_walk(&loop_storage_scope);
+        // A `use (&$x)` capture IS the enclosing body's local: widening its cell here widens the
+        // enclosing body's too (`cell_widening`), so the link between the two scopes is recorded.
+        for capture in capture_refs {
+            if let Some(ty) = env.get(capture) {
+                self.cell_birth_types
+                    .entry((loop_storage_scope.clone(), capture.clone()))
+                    .or_insert_with(|| ty.clone());
+            }
+            self.capture_links.insert((
+                loop_storage_scope.clone(),
+                previous_loop_storage_scope.clone(),
+                capture.clone(),
+            ));
+        }
+        let saved_capture_refs = std::mem::replace(
+            &mut self.current_capture_refs,
+            capture_refs.iter().cloned().collect(),
+        );
+        let saved_ref_variadic = std::mem::replace(
+            &mut self.current_ref_variadic,
+            variadic.clone().filter(|_| variadic_by_ref),
+        );
         self.current_loop_storage_scope = loop_storage_scope;
         // The storage this closure's frame ALREADY holds on entry: its by-VALUE captures, each
         // with the type it arrives with, read from the ENCLOSING environment. Deliberately not
@@ -587,11 +691,12 @@ impl Checker {
         // pre-bound, and silenced a FRESH closure local whose name merely collided with one.
         // Parameters are added too, so the map means "the frame's own pre-bound storage"; the
         // marking excludes them anyway.
-        let pre_bound_own_storage: std::collections::HashMap<String, PhpType> = captures
+        let pre_bound_own_storage: crate::fast_hash::FastMap<String, PhpType> = captures
             .iter()
             .chain(params.iter().map(|(name, _, _, _)| name))
             .filter_map(|name| env.get(name).map(|ty| (name.clone(), ty.clone())))
             .collect();
+        Self::seed_vivified_array_locals(&mut closure_sig.env, body);
         let return_facts = crate::optimize::ReturnBoundaryFacts::new(return_type.as_ref(),
             params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), body);
         let body_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
@@ -600,6 +705,9 @@ impl Checker {
             pre_bound_own_storage,
             body,
             |checker| {
+                if let (Some(variadic), true) = (variadic, variadic_by_ref) {
+                    checker.raw_array_ref_params.insert(variadic.clone());
+                }
                 checker.boxed_parameter_locals.extend(params.iter()
                     .filter(|(_, annotation, _, _)| annotation.is_none())
                     .map(|(name, _, _, _)| name.clone()));
@@ -614,10 +722,21 @@ impl Checker {
         // The enclosing body's walk repeats when this closure denies a view.
         let closure_scope = self.current_loop_storage_scope.clone();
         self.end_promotable_walk(&closure_scope);
+        // A by-value capture the body stores pointers into is a pointer word in the enclosing
+        // frame too, so a `null` it holds there stays address 0 and arrives as such.
+        for capture in captures {
+            if self.pointer_word_locals.contains(&(closure_scope.clone(), capture.clone())) {
+                self.pointer_word_locals
+                    .insert((previous_loop_storage_scope.clone(), capture.clone()));
+            }
+        }
         self.current_loop_storage_scope = previous_loop_storage_scope;
+        self.current_capture_refs = saved_capture_refs;
+        self.current_ref_variadic = saved_ref_variadic;
         self.current_by_ref_return = prev_by_ref_return;
         self.current_return_declares_callable = prev_return_declares_callable;
         self.closure_depth -= 1;
+        self.callable_param_names = saved_callable_param_names;
         body_result?;
         // A `use (&$cap)` capture is aliased, so a body write is observable outside. Record
         // every capture whose type the body widened so the enclosing scope can adopt it —
@@ -664,10 +783,27 @@ impl Checker {
         let var_ty = env.get(var).cloned().ok_or_else(|| {
             CompileError::new(expr.span, &format!("Undefined variable: ${}", var))
         })?;
-        if !var_ty.is_callable_like() {
-            if matches!(var_ty.codegen_repr(), PhpType::Str | PhpType::Mixed) {
-                // A boxed array read can carry any runtime callable shape.
-                // The callee is only known at runtime, but PHP rejects
+        if var_ty.is_callable_like() || var_ty.is_closure_object() {
+            // A `callable` value can be any callable at run time, whatever signature the checker
+            // joined for it from the sites it saw (lowering asks the descriptor's passing mode);
+            // a joined by-value closure signature is not a promise either.
+            for arg in args {
+                self.promote_runtime_selected_reference_place(arg, env)?;
+            }
+        }
+        if !var_ty.is_callable_like() && !var_ty.is_closure_object() {
+            if matches!(var_ty, PhpType::Mixed | PhpType::Union(_)) {
+                self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
+                // A boxed value can carry any runtime callable shape, so no signature governs
+                // the arguments: alias them conservatively.
+                self.record_unresolved_callee_argument_aliases(args);
+                for arg in args {
+                    self.infer_descriptor_call_arg_type(arg, env)?;
+                }
+                return Ok(PhpType::Mixed);
+            }
+            if matches!(var_ty.codegen_repr(), PhpType::Str) {
+                // The callee name is only known at runtime, but PHP rejects
                 // unpacking after named arguments while compiling the call.
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
                 self.record_unresolved_callee_argument_aliases(args);
@@ -734,13 +870,22 @@ impl Checker {
                 let strict_sig =
                     self.first_class_prelude_strict_adapter_signature(&target, &specialized_sig);
                 let validation_sig = strict_sig.as_ref().unwrap_or(&specialized_sig);
+                // php names the captured internal function in its TypeError, not the variable.
+                let callee_desc = match (&strict_sig, &target) {
+                    (Some(_), CallableTarget::Function(name)) => format!(
+                        "Function '{}'",
+                        self.canonical_function_name_folded(name.as_str())
+                            .unwrap_or_else(|| name.as_str().to_string())
+                    ),
+                    _ => format!("callable ${}", var),
+                };
                 if descriptor_args {
                     return self.check_known_callable_call_allowing_by_ref_spread(
                         validation_sig,
                         args,
                         expr.span,
                         env,
-                        &format!("callable ${}", var),
+                        &callee_desc,
                     );
                 }
                 return self.check_known_callable_call(
@@ -748,7 +893,7 @@ impl Checker {
                     args,
                     expr.span,
                     env,
-                    &format!("callable ${}", var),
+                    &callee_desc,
                 );
             }
             let specialized_sig = self.specialize_callable_var_sig_from_args(
@@ -770,7 +915,7 @@ impl Checker {
                     &format!("callable ${}", var),
                 );
             }
-            return self.check_known_callable_call(
+            return self.check_callable_value_call(
                 &specialized_sig,
                 args,
                 expr.span,
@@ -908,9 +1053,19 @@ impl Checker {
                 );
             }
         }
+        if matches!(callee_ty, PhpType::Mixed | PhpType::Union(_)) {
+            self.require_valid_unresolved_call_argument_order(args, "callable expression")?;
+            for arg in args {
+                self.infer_call_argument_type(arg, env)?;
+            }
+            return Ok(PhpType::Mixed);
+        }
         let nullable_callable =
             Self::is_nullable_callable_from_nullsafe_chain(callee, &callee_ty);
-        if !callee_ty.is_callable_like() && !nullable_callable {
+        if !callee_ty.is_callable_like()
+            && !callee_ty.is_closure_object()
+            && !nullable_callable
+        {
             return Err(CompileError::new(
                 expr.span,
                 &format!(
@@ -948,13 +1103,22 @@ impl Checker {
                         let strict_sig = self
                             .first_class_prelude_strict_adapter_signature(&target, &specialized_sig);
                         let validation_sig = strict_sig.as_ref().unwrap_or(&specialized_sig);
+                        // php names the captured internal function in its TypeError.
+                        let callee_desc = match (&strict_sig, &target) {
+                            (Some(_), CallableTarget::Function(name)) => format!(
+                                "Function '{}'",
+                                self.canonical_function_name_folded(name.as_str())
+                                    .unwrap_or_else(|| name.as_str().to_string())
+                            ),
+                            _ => format!("callable ${}", var_name),
+                        };
                         let ret_ty = if descriptor_args {
                             self.check_known_callable_call_allowing_by_ref_spread(
                                 validation_sig,
                                 args,
                                 expr.span,
                                 env,
-                                &format!("callable ${}", var_name),
+                                &callee_desc,
                             )?
                         } else {
                             self.check_known_callable_call(
@@ -962,7 +1126,7 @@ impl Checker {
                                 args,
                                 expr.span,
                                 env,
-                                &format!("callable ${}", var_name),
+                                &callee_desc,
                             )?
                         };
                         return Ok(self.nullable_callable_result(ret_ty, nullable_callable));
@@ -1012,6 +1176,15 @@ impl Checker {
                     self.specialize_first_class_callable_target(target, args, expr.span, env)?
                 };
                 let strict_sig = self.first_class_prelude_strict_adapter_signature(target, &sig);
+                // php names the captured internal function in its TypeError.
+                let callee_desc = match (&strict_sig, target) {
+                    (Some(_), CallableTarget::Function(name)) => format!(
+                        "Function '{}'",
+                        self.canonical_function_name_folded(name.as_str())
+                            .unwrap_or_else(|| name.as_str().to_string())
+                    ),
+                    _ => "first-class callable".to_string(),
+                };
                 let sig = strict_sig.unwrap_or(sig);
                 let ret_ty = if descriptor_dispatch {
                     self.check_known_callable_call_allowing_by_ref_spread(
@@ -1019,7 +1192,7 @@ impl Checker {
                         args,
                         expr.span,
                         env,
-                        "first-class callable",
+                        &callee_desc,
                     )?
                 } else {
                     self.check_known_callable_call(
@@ -1027,7 +1200,7 @@ impl Checker {
                         args,
                         expr.span,
                         env,
-                        "first-class callable",
+                        &callee_desc,
                     )?
                 };
                 return Ok(self.nullable_callable_result(ret_ty, nullable_callable));
@@ -1100,6 +1273,37 @@ impl Checker {
             self.infer_descriptor_call_arg_type(arg, env)?;
         }
         Ok(PhpType::Mixed)
+    }
+
+    /// Infers one call argument while permitting runtime-validated unpack of a gradual array.
+    pub(crate) fn infer_call_argument_type(
+        &mut self,
+        arg: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
+        let ExprKind::Spread(inner) = &arg.kind else {
+            return self.infer_type(arg, env);
+        };
+        match self.infer_type(inner, env)? {
+            PhpType::Array(elem_ty) => Ok(*elem_ty),
+            PhpType::AssocArray { value, .. } => Ok(*value),
+            PhpType::Iterable | PhpType::Mixed | PhpType::Union(_) => Ok(PhpType::Mixed),
+            // `callable` is a PREDICATE, not a storage shape: a value that satisfies it may be
+            // the two-element `[$object, 'method']` array PHP unpacks happily. The slot holds a
+            // descriptor rather than that array, so the element type is gradual — EIR lowering
+            // rebuilds each element from the descriptor.
+            //
+            // Refusing it here is what stopped Symfony's `ControllerEvent::setController`, whose
+            // `method_exists(...$controller)` is exactly this shape.
+            PhpType::Callable | PhpType::DeclaredCallable => Ok(PhpType::Mixed),
+            PhpType::Object(name) if self.object_type_implements_iterable(&name) => {
+                Ok(PhpType::Mixed)
+            }
+            _ => Err(CompileError::new(
+                arg.span,
+                "Spread operator requires an array",
+            )),
+        }
     }
 
     /// Returns true when an array type can represent a callable array selected at runtime.
@@ -1370,7 +1574,15 @@ impl Checker {
             ExprKind::Closure { .. } | ExprKind::FirstClassCallable(_) | ExprKind::Variable(_) => {
                 false
             }
-            ExprKind::Assignment { value, .. } => self.expr_produces_captured_callable(value),
+            // An assignment whose value is a CLOSURE LITERAL is exactly as statically known as
+            // the closure written on its own: the assignment only also stores it. Refusing it
+            // rejected ordinary PHP -- `array_walk_recursive($a, $f = static function (&$v) use
+            // (&$f) { … })` is how a recursive closure names itself, and Symfony's `UrlGenerator`
+            // writes it -- for being "complex".
+            ExprKind::Assignment { value, .. } => match &value.kind {
+                ExprKind::Closure { .. } => false,
+                _ => self.expr_produces_captured_callable(value),
+            },
             ExprKind::Ternary {
                 then_expr,
                 else_expr,
@@ -1614,7 +1826,7 @@ impl Checker {
             let actual_ty = if descriptor_args {
                 self.infer_descriptor_call_arg_type(arg, env)?
             } else {
-                self.infer_type(arg, env)?
+                self.infer_call_argument_type(arg, env)?
             };
             if matches!(arg.kind, ExprKind::Spread(_)) {
                 continue;
@@ -1626,13 +1838,25 @@ impl Checker {
                     .copied()
                     .unwrap_or(false)
                 && !sig.ref_params.get(param_idx).copied().unwrap_or(false)
-                && sig.params[param_idx].1 == PhpType::Mixed
                 && actual_ty != PhpType::Never
                 // `Void` would close the parameter to null alone; see the doc comment.
                 && actual_ty != PhpType::Void
             {
-                sig.params[param_idx].1 = actual_ty;
-                changed = true;
+                let current = &sig.params[param_idx].1;
+                if *current == PhpType::Mixed {
+                    sig.params[param_idx].1 = actual_ty;
+                    changed = true;
+                } else if !Self::types_compatible(current, &actual_ty)
+                    && !self.type_accepts(current, &actual_ty)
+                {
+                    // An untyped parameter accepts anything; the type an earlier call narrowed
+                    // it to is only the checker's guess. The closure itself is compiled with a
+                    // `mixed` parameter, so a later call with another type is ordinary PHP —
+                    // `$f = fn($x) => $x; $f("a"); $f(2);` was refused with
+                    // "callable $f parameter $x expects Str, got Int".
+                    sig.params[param_idx].1 = PhpType::Mixed;
+                    changed = true;
+                }
             }
             param_idx += 1;
         }
@@ -1658,6 +1882,15 @@ impl Checker {
         members.iter().any(PhpType::is_callable_like)
             && members.iter().any(|member| *member == PhpType::Void)
             && expr_contains_nullsafe_member(callee)
+    }
+}
+
+/// Returns whether a type has a PHP runtime-value representation accepted by ordered comparison.
+fn is_php_order_comparable_type(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Buffer(_) | PhpType::Packed(_) | PhpType::Pointer(_) => false,
+        PhpType::Union(members) => members.iter().all(is_php_order_comparable_type),
+        _ => true,
     }
 }
 
@@ -1703,10 +1936,28 @@ fn is_array_like_type(ty: &PhpType) -> bool {
     matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
 }
 
+/// Returns whether an operand needs a runtime array-tag guard before PHP array union.
+fn is_gradual_array_union_operand(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Mixed | PhpType::Union(_))
+}
+
+/// Returns whether `+` can defer a boxed union operand to PHP's runtime numeric/array dispatch.
+fn is_runtime_add_operand_type(checker: &Checker, ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Union(_)) || is_numeric_operand_type(checker, ty)
+}
+
+/// Returns the conservative hash shape produced when one array-union operand is gradual.
+fn gradual_array_union_result_type() -> PhpType {
+    PhpType::AssocArray {
+        key: Box::new(PhpType::Mixed),
+        value: Box::new(PhpType::Mixed),
+    }
+}
+
 /// Returns `true` if `ty` is a valid operand type for numeric binary operators
 /// (addition, subtraction, multiplication, division, modulo, comparison, spaceship).
-/// Numeric operands include `Int`, `Float`, `Bool`, `Void`, `Mixed`, or a union
-/// with mixed integer dispatch behavior.
+/// Numeric operands include `Int`, `Float`, `Bool`, `Void`, `Mixed`, or a union whose members
+/// are all numeric-coercible. Gradual unions use boxed runtime dispatch.
 fn is_numeric_operand_type(checker: &Checker, ty: &PhpType) -> bool {
     matches!(
         ty,
@@ -1715,20 +1966,18 @@ fn is_numeric_operand_type(checker: &Checker, ty: &PhpType) -> bool {
             | PhpType::Bool
             | PhpType::False
             | PhpType::Void
+            | PhpType::Never
             | PhpType::Mixed
     ) || checker.is_union_with_mixed_numeric_dispatch(ty)
+        // A gradual union whose members are themselves numeric operands (a `Mixed` member, a
+        // nested union) never reaches the dispatch predicate above, which only admits the boxed
+        // int/float tags. Both answers are needed: the dispatch one keeps `int|string` numeric,
+        // this one keeps `int|mixed` numeric.
+        || matches!(ty, PhpType::Union(members) if members
+            .iter()
+            .all(|member| is_numeric_operand_type(checker, member)))
 }
 
-/// Returns `true` when an ordering comparison (`<`, `<=`, `>`, `>=`, `<=>`) of `lt` and `rt`
-/// takes the string leg: two strings, or a string beside a `mixed` value, whose run-time
-/// kind `__rt_php_compare` resolves as it does for `mixed` beside a number. A string beside a
-/// concrete number stays a type error.
-fn orders_as_strings(lt: &PhpType, rt: &PhpType) -> bool {
-    matches!(
-        (lt, rt),
-        (PhpType::Str, PhpType::Str) | (PhpType::Str, PhpType::Mixed) | (PhpType::Mixed, PhpType::Str)
-    )
-}
 
 /// Returns `true` if `ty` is a valid operand type for arithmetic operators (`+ - * / % **`).
 ///
@@ -1738,8 +1987,16 @@ fn orders_as_strings(lt: &PhpType, rt: &PhpType) -> bool {
 /// string-versus-number pairs such as `"a" < 1` remain type errors.
 /// A fully non-numeric string *literal* is still rejected in
 /// `Checker::check_arithmetic_string_operands`.
+///
+/// A union with a numeric or string member is a gradual operand, dispatched on the value as php
+/// does: Carbon's `CarbonInterval::roundUnit(DateInterval|string|int|float $precision)` divides by
+/// `$precision` on the branch where it is a number.
 fn is_arithmetic_operand_type(checker: &Checker, ty: &PhpType) -> bool {
-    is_numeric_operand_type(checker, ty) || matches!(ty, PhpType::Str)
+    is_numeric_operand_type(checker, ty)
+        || matches!(ty, PhpType::Str)
+        || matches!(ty, PhpType::Union(members) if members
+            .iter()
+            .any(|member| matches!(member, PhpType::Str) || is_numeric_operand_type(checker, member)))
 }
 
 /// Keeps boxed division/modulo dispatch for numeric scalars and internal operator objects.
@@ -1785,20 +2042,41 @@ fn classify_numeric_string_literal(value: &str) -> NumericStringClass {
     }
 }
 
-/// Returns `true` if `ty` is a concrete `DateTime`/`DateTimeImmutable` object, the family PHP orders
-/// and compares by its absolute instant. Used to allow relational and spaceship operators on these
-/// objects; EIR lowering then reduces each operand to its `timestamp`/`microsecond` instant key.
-fn is_datetime_family_object(ty: &PhpType) -> bool {
-    matches!(
-        ty,
-        PhpType::Object(name)
-            if matches!(name.trim_start_matches('\\'), "DateTime" | "DateTimeImmutable")
-    )
+
+/// Returns whether an operand can be coerced to an integer for bitwise and shift operators.
+/// PHP truncates floats for these operations; gradual numeric unions use the existing boxed cast.
+fn is_integer_operand_type(checker: &Checker, ty: &PhpType) -> bool {
+    is_numeric_operand_type(checker, ty) || is_strict_integer_operand_type(checker, ty)
+}
+
+/// Returns whether a type can participate in PHP's value-dependent bitwise operators.
+///
+/// A union with at least one bitwise-capable member is a gradual operand: php dispatches on the
+/// value and throws "Unsupported operand types" for the object/array members, which the boxed
+/// dispatch does too. `match (true)` arms do not narrow, so league/uri's
+/// `Option::add(Option|int|null $option)` reached `$this->value | $option` in its `default` arm
+/// with the whole union and was refused.
+fn is_bitwise_operand_type(checker: &Checker, ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Str)
+        || is_integer_operand_type(checker, ty)
+        || matches!(ty, PhpType::Union(members) if members
+            .iter()
+            .any(|member| matches!(member, PhpType::Str) || is_integer_operand_type(checker, member)))
+}
+
+/// Whether a bitwise operand can hold a string at runtime: `string`, `mixed`, or a union with
+/// either member.
+fn may_be_string_operand(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Str | PhpType::Mixed => true,
+        PhpType::Union(members) => members.iter().any(may_be_string_operand),
+        _ => false,
+    }
 }
 
 /// Returns `true` if `ty` is a valid operand type for bitwise binary operators.
 /// Accepts `Int`, `Bool`, `Void`, `Mixed`, or a union with mixed integer dispatch.
-fn is_integer_operand_type(checker: &Checker, ty: &PhpType) -> bool {
+fn is_strict_integer_operand_type(checker: &Checker, ty: &PhpType) -> bool {
     matches!(
         ty,
         PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Void | PhpType::Mixed
@@ -1812,7 +2090,7 @@ fn is_integer_operand_type(checker: &Checker, ty: &PhpType) -> bool {
         || checker.is_union_with_mixed_int_dispatch(ty)
         || crate::types::object_operators::supports_cast_with_classes(ty,
             elephc_builtin_contract::ObjectCast::Int, &checker.classes)
-        || matches!(ty, PhpType::Union(members) if members.iter().all(|member| is_integer_operand_type(checker, member)))
+        || matches!(ty, PhpType::Union(members) if members.iter().all(|member| is_strict_integer_operand_type(checker, member)))
 }
 
 /// Returns `true` if `ty` uses mixed numeric dispatch — i.e., the result type
@@ -1906,4 +2184,19 @@ fn is_one_int_literal(expr: &Expr) -> bool {
 /// Returns `true` if `expr` is an empty array literal (`[]`).
 fn is_empty_indexed_array_literal(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::ArrayLiteral(elems) if elems.is_empty())
+}
+
+/// The type of `a / b` for two integer literals: `int` when php's quotient is exact, `float`
+/// otherwise (and for `PHP_INT_MIN / -1`, whose quotient does not fit). `None` for a zero
+/// divisor or a non-literal operand.
+fn literal_int_division_type(left: &Expr, right: &Expr) -> Option<PhpType> {
+    let lhs = super::syntactic::int_literal_value(left)?;
+    let rhs = super::syntactic::int_literal_value(right)?;
+    if rhs == 0 {
+        return None;
+    }
+    Some(match lhs.checked_rem(rhs) {
+        Some(0) => PhpType::Int,
+        _ => PhpType::Float,
+    })
 }

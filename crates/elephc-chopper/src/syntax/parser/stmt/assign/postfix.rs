@@ -12,13 +12,16 @@ use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::parser::ast::{
-    BinOp, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind, NESTED_APPEND_TEMP_PREFIX,
+    ARRAY_PROPERTY_REF_TEMP_PREFIX, BinOp, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind,
+    NESTED_APPEND_TEMP_PREFIX,
 };
 use crate::syntax::parser::expr::{parse_assignment_value_expr, parse_expr};
 use crate::syntax::span::Span;
 
 use super::super::expect_semicolon;
-use super::compound::{assignment_operator, assignment_value, AssignmentOperator};
+use super::compound::{
+    assignment_operator, assignment_value, is_valid_reference_source, AssignmentOperator,
+};
 
 /// Parses a postfix assignment where the target involves property access, array access,
 /// or other complex expressions. Detects `+=` append style via `[]` in the target.
@@ -84,6 +87,24 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
     if lhs_pos != lhs_expr_tokens.len() {
         return Err(CompileError::new(span, "Invalid assignment target"));
     }
+    // `$a->d . $a->s ??= "x";` -- the text before the assignment token is an operator chain, not
+    // a target: php binds the assignment to the adjacent operand (`$a->d . ($a->s ??= "x")`),
+    // which the expression parser does and this statement form cannot express.
+    if !is_append
+        && matches!(
+            lhs_expr.kind,
+            ExprKind::BinaryOp { .. } | ExprKind::NullCoalesce { .. } | ExprKind::Ternary { .. }
+        )
+    {
+        return Ok(None);
+    }
+    // `f()[] = $v;` and `$obj->get()['k'] = $v;` write to the call's RESULT. The expression
+    // parser binds that result to a hidden local first (php's "evaluate once, write to the
+    // value"), so the statement is left to it instead of being refused here.
+    if dimension_write_roots_in_call(&lhs_expr, is_append) {
+        return Ok(None);
+    }
+
     let lhs_expr = if is_append {
         match lhs_expr.kind {
             ExprKind::DynamicPropertyAccess { object, property } => match property.kind {
@@ -100,7 +121,12 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
 
     // Runtime-name writes need the expression lowerer's captured RHS and lazy ??= plan.
     // A handcrafted assignment without its result target evaluated the value twice.
-    if !is_append && (matches!(lhs_expr.kind, ExprKind::DynamicPropertyAccess { .. })
+    // `$object->$name = &$value` is a reference binding, which the expression parser only takes
+    // into a plain variable: it stays on the statement path below (`dynamic_property_reference`,
+    // Symfony's DeepClone hydrator).
+    let binds_reference = op == AssignmentOperator::Assign
+        && matches!(tokens.get(assign_pos + 1).map(|(token, _)| token), Some(Token::Ampersand));
+    if !is_append && ((!binds_reference && matches!(lhs_expr.kind, ExprKind::DynamicPropertyAccess { .. }))
         || (op != AssignmentOperator::Assign && (computed_storage_property_target(&lhs_expr)
             || (computed_receiver_property_target(&lhs_expr) && !computed_indexed_update)))) {
         let value = if matches!(lhs_expr.kind, ExprKind::DynamicPropertyAccess { .. }) {
@@ -122,19 +148,7 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
     if op == AssignmentOperator::Assign
         && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
     {
-        *pos += 1;
-        let source = parse_assignment_value_expr(tokens, pos)?;
-        expect_semicolon(tokens, pos)?;
-        // An append needs a fresh element key before the source cell can be bound. The
-        // reference path only rewrites an existing element, so reject the form instead of
-        // silently rebinding the container itself to the source value.
-        if is_append {
-            return Err(CompileError::new(
-                span,
-                "Reference append (`$array[] = &$value`) is not supported",
-            ));
-        }
-        return lower_postfix_reference_assignment(lhs_expr, source, span).map(Some);
+        return parse_complex_ref_assignment(lhs_expr, is_append, tokens, pos, span).map(Some);
     }
     let rhs = parse_assignment_value_expr(tokens, pos)?;
     if computed_indexed_update && matches!(tokens.get(*pos).map(|(token, _)| token),
@@ -212,9 +226,29 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
                 )
                 .map(Some);
             }
+            ExprKind::DynamicPropertyAccess { object, property }
+                if matches!(object.kind, ExprKind::This | ExprKind::Variable(_)) =>
+            {
+                return dynamic_property_append(*object, *property, rhs, span)
+                    .map(Some)
+                    .ok_or_else(|| CompileError::new(span, "Invalid assignment target"));
+            }
+            // `$this[] = $v` inside an `ArrayAccess` class is php's `$this->offsetSet(null, $v)`
+            // (psysh's Hoa `ProtocolNode`).
+            ExprKind::This => {
+                return Ok(Some(this_offset_set(Expr::new(ExprKind::Null, lhs_span), rhs, span)));
+            }
             _ => return Err(CompileError::new(span, "Invalid assignment target")),
         };
         return Ok(Some(hoisted.finish_if_used(stmt, span)));
+    }
+    // `$this[$k] = $v`: `$this->offsetSet($k, $v)`.
+    if op == AssignmentOperator::Assign {
+        if let ExprKind::ArrayAccess { array, index } = &lhs_expr.kind {
+            if matches!(array.kind, ExprKind::This) {
+                return Ok(Some(this_offset_set((**index).clone(), rhs, span)));
+            }
+        }
     }
 
     let value = assignment_value(lhs_expr.clone(), op, rhs, span);
@@ -255,10 +289,49 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
             },
             span,
         )),
+        // `$GLOBALS['name']` tokens look postfix-shaped, but the expression parser rewrites the
+        // complete target to one alias variable, so this is an ordinary variable assignment.
+        ExprKind::Variable(name) => StmtKind::Assign { name, value },
         _ => return Err(CompileError::new(span, "Invalid assignment target")),
     };
 
     Ok(Some(hoisted.finish_if_used(stmt, span)))
+}
+
+/// `$this->offsetSet(<offset>, <value>);` -- a dimension write on `$this`, which only an
+/// `ArrayAccess` class can receive.
+fn this_offset_set(offset: Expr, value: Expr, span: Span) -> Stmt {
+    Stmt::new(
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::MethodCall {
+                object: Box::new(Expr::new(ExprKind::This, span)),
+                method: "offsetSet".to_string(),
+                args: vec![offset, value],
+            },
+            span,
+        )),
+        span,
+    )
+}
+
+/// Returns true when a dimension write's innermost base is a call result: `f()[k]`,
+/// `$o->m()[k][j]`, or — for the append form, whose target is the base itself — `f()`.
+fn dimension_write_roots_in_call(target: &Expr, is_append: bool) -> bool {
+    if !is_append && !matches!(target.kind, ExprKind::ArrayAccess { .. }) {
+        return false;
+    }
+    let mut base = target;
+    while let ExprKind::ArrayAccess { array, .. } = &base.kind {
+        base = array;
+    }
+    matches!(
+        base.kind,
+        ExprKind::FunctionCall { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::StaticMethodCall { .. }
+            | ExprKind::ClosureCall { .. }
+            | ExprKind::ExprCall { .. }
+    )
 }
 
 /// True when `target` writes an element at a plain-VARIABLE index and `rhs` can reassign
@@ -284,6 +357,362 @@ fn compound_rhs_can_disturb_index(target: &Expr, rhs: &Expr) -> bool {
     !can_replay_assignment_target(rhs)
 }
 
+/// Lowers a complex target reference bind into ordinary statements.
+///
+/// For `$obj->prop =& $source`, PHP first writes the source value into the property-owned cell and
+/// then aliases the source local to that cell. A local source therefore lowers to a synthetic
+/// property assignment plus the existing local reference assignment. A declared-property source
+/// retains its own cell identity in `PropertyRefAssign`, allowing both object slots to own the same
+/// cell instead of rebinding a temporary and losing the original alias.
+/// Array-element targets such as `$values[$key] =& $source` and nested appends such as
+/// `$loops[$key][] =& $source` wrap the source in the owning array-reference marker before
+/// reusing the ordinary set or nested append/write-back lowering.
+fn parse_complex_ref_assignment(
+    target: Expr,
+    is_append: bool,
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    span: Span,
+) -> Result<Stmt, CompileError> {
+    *pos += 1;
+    let source = parse_expr(tokens, pos)?;
+    if !is_valid_reference_source(&source.kind) {
+        return Err(CompileError::new(
+            span,
+            "Reference assignment source must be a variable, array/property element, or a by-reference call",
+        ));
+    }
+    // A local alias of a static (`$n = &static::$names`) borrows the static's own storage; an
+    // array element would have to own a share of it, and static storage is not a refcounted cell
+    // (bead elephc-a03.1). A declared property may hold it (`$this->cache = &self::$htmlCache`,
+    // Symfony's `CssSelectorConverter`): the static lives for the whole process, and the refcount
+    // traffic on its slot is a no-op outside the heap.
+    if matches!(&source.kind, ExprKind::StaticPropertyAccess { .. })
+        && !matches!(&target.kind, ExprKind::PropertyAccess { .. })
+    {
+        return Err(CompileError::new(
+            span,
+            "A property or array element bound by reference to a static property is not supported by the native backend",
+        ));
+    }
+    expect_semicolon(tokens, pos)?;
+    let element_target = is_append || matches!(&target.kind, ExprKind::ArrayAccess { .. });
+    if element_target && matches!(&source.kind, ExprKind::ArrayAccess { .. }) {
+        return element_to_element_reference(target, is_append, source, span);
+    }
+    complex_ref_store(target, is_append, source, span)
+}
+
+/// Lowers `$a[$k] = &$b[$j]` (or `$a[$k][] = &$b[$j]`) through a hidden local bound to the
+/// source element.
+///
+/// `$t = &$b[$j]` makes the source element a reference in place and gives `$t` a share of it;
+/// `$a[$k] = &$t` then stores a marker over that SAME reference, so the two elements are one
+/// reference, as in PHP. The trailing `unset` ends only the temp's binding: each element keeps
+/// its own share, and the next execution of the statement binds a fresh one.
+fn element_to_element_reference(
+    target: Expr,
+    is_append: bool,
+    source: Expr,
+    span: Span,
+) -> Result<Stmt, CompileError> {
+    let temp = crate::syntax::names::generated_local_name(&format!("__elephc_ref_elem_{}_{}", span.line, span.col));
+    bound_through_hidden_local(temp, source, span, |temp_expr| {
+        complex_ref_store(target, is_append, temp_expr, span)
+    })
+}
+
+/// Binds the hidden local `temp` to `source` by reference (`$temp = &<source>`), runs the store
+/// `store` builds from that local, then ends the local's binding: the places the store linked
+/// keep their own shares of the reference.
+fn bound_through_hidden_local(
+    temp: String,
+    source: Expr,
+    span: Span,
+    store: impl FnOnce(Expr) -> Result<Stmt, CompileError>,
+) -> Result<Stmt, CompileError> {
+    let temp_expr = Expr::new(ExprKind::Variable(temp.clone()), span);
+    let bind = Stmt::new(
+        StmtKind::RefAssign {
+            target: temp,
+            source,
+        },
+        span,
+    );
+    let store = store(temp_expr.clone())?;
+    let unbind = Stmt::new(
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::FunctionCall {
+                name: crate::syntax::names::Name::unqualified("unset"),
+                args: vec![temp_expr],
+            },
+            span,
+        )),
+        span,
+    );
+    Ok(Stmt::new(StmtKind::Synthetic(vec![bind, store, unbind]), span))
+}
+
+/// Lowers `$obj->{'p'}[] = $v` and `$obj->{$c ? 'a' : 'b'}[] = $v` to appends on NAMED
+/// properties, the second as an `if`.
+///
+/// Laravel's `Query\Builder::orderBy()` is `$this->{$this->unions ? 'unionOrders' : 'orders'}[] =
+/// [...]`; refusing it sent the whole query builder to the interpreter. A name the parser cannot
+/// see is still refused here: a read-append-write through a runtime name would store a boxed
+/// array into a property the checker refined, which the backend can only reject at run time.
+fn dynamic_property_append(object: Expr, property: Expr, value: Expr, span: Span) -> Option<Stmt> {
+    let push = |name: &str, value: Expr| {
+        Stmt::new(
+            StmtKind::PropertyArrayPush {
+                object: Box::new(object.clone()),
+                property: name.to_string(),
+                value,
+            },
+            span,
+        )
+    };
+    match property.kind {
+        ExprKind::StringLiteral(name) => Some(push(&name, value)),
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            let (ExprKind::StringLiteral(then_name), ExprKind::StringLiteral(else_name)) =
+                (&then_expr.kind, &else_expr.kind)
+            else {
+                return None;
+            };
+            // The value is evaluated once, after the condition, as php does.
+            let temp = crate::syntax::names::generated_local_name(&format!("__elephc_dynprop_value_{}_{}", span.line, span.col));
+            let temp_var = Expr::new(ExprKind::Variable(temp.clone()), span);
+            let cond_temp = crate::syntax::names::generated_local_name(&format!("__elephc_dynprop_cond_{}_{}", span.line, span.col));
+            let cond_var = Expr::new(ExprKind::Variable(cond_temp.clone()), span);
+            Some(Stmt::new(
+                StmtKind::Synthetic(vec![
+                    Stmt::new(StmtKind::Assign { name: cond_temp, value: *condition }, span),
+                    Stmt::new(StmtKind::Assign { name: temp, value }, span),
+                    Stmt::new(
+                        StmtKind::If {
+                            condition: cond_var,
+                            then_body: vec![push(then_name, temp_var.clone())],
+                            elseif_clauses: Vec::new(),
+                            else_body: Some(vec![push(else_name, temp_var)]),
+                        },
+                        span,
+                    ),
+                ]),
+                span,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Builds the store of an already-parsed complex reference assignment.
+fn complex_ref_store(
+    target: Expr,
+    is_append: bool,
+    source: Expr,
+    span: Span,
+) -> Result<Stmt, CompileError> {
+    // `$GLOBALS['k'] = &$value`: the expression parser rewrote the literal-key element to its
+    // global-storage alias; rebinding a global's own cell needs a storage primitive the backend
+    // lacks, and a plain local rebind would leave the global unset, so it is refused.
+    if let ExprKind::Variable(name) = &target.kind {
+        if crate::syntax::globals_array::is_alias(name) {
+            // A variable source rebinds the global's own cell (`RefAssign` onto the alias name,
+            // lowered to `Op::RebindGlobalRefCell`); any other source has no cell to share.
+            if let ExprKind::Variable(source_name) = &source.kind {
+                if !crate::syntax::globals_array::is_alias(source_name) || source_name != name {
+                    return Ok(Stmt::new(
+                        StmtKind::RefAssign { target: name.clone(), source },
+                        span,
+                    ));
+                }
+            }
+            return Err(CompileError::new(
+                span,
+                "Reference assignment to a $GLOBALS element is not supported",
+            ));
+        }
+    }
+    if !is_append {
+        if let (ExprKind::ArrayAccess { array, index }, ExprKind::Variable(_)) = (&target.kind, &source.kind) {
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") {
+                return Ok(globals_bind_call(index, source.clone(), span));
+            }
+        }
+    }
+    let element_target = is_append || matches!(&target.kind, ExprKind::ArrayAccess { .. });
+    let source_is_variable = matches!(&source.kind, ExprKind::Variable(_));
+    // `$this->data['forms'][$n] = &$this->build(...)` (Symfony's `FormDataCollector`),
+    // `$result[self::REF] = &$object->$name` (`PropertyAccessor`), `$list[] = &$o->p`: the element
+    // stores a marker over the reference a hidden local is bound to, which `$t = &<source>`
+    // lowers for every source kind.
+    if element_target
+        && !source_is_variable
+        && (is_append || !matches!(&source.kind, ExprKind::PropertyAccess { .. }))
+    {
+        let prefix = if matches!(&source.kind, ExprKind::PropertyAccess { .. }) {
+            ARRAY_PROPERTY_REF_TEMP_PREFIX
+        } else {
+            "__elephc_ref_elem_"
+        };
+        let temp = crate::syntax::names::generated_local_name(&format!("{}{}_{}", prefix, span.line, span.col));
+        return bound_through_hidden_local(temp, source, span, |temp_expr| {
+            complex_ref_store(target, is_append, temp_expr, span)
+        });
+    }
+    // `$this->in = &$pipes[0]` (Symfony's `ProcessStream`): the element and the property become one
+    // reference held in the property's cell. `$t = &$pipes[0]` makes the element a reference (a
+    // missing key becomes null without a warning, as php's address-of does), the property takes
+    // its value, and the element is re-bound to the property's cell.
+    if let (ExprKind::PropertyAccess { object, property }, ExprKind::ArrayAccess { .. }) =
+        (&target.kind, &source.kind)
+    {
+        if can_replay_assignment_target(&source) {
+            let temp = crate::syntax::names::generated_local_name(&format!("__elephc_ref_elem_{}_{}", span.line, span.col));
+            let (object, property) = (object.clone(), property.clone());
+            return bound_through_hidden_local(temp, source.clone(), span, |temp_expr| {
+                let copy = Stmt::new(
+                    StmtKind::PropertyAssign {
+                        object,
+                        property,
+                        value: temp_expr,
+                    },
+                    span,
+                );
+                let rebind = complex_ref_store(source, false, target, span)?;
+                Ok(Stmt::new(StmtKind::Synthetic(vec![copy, rebind]), span))
+            });
+        }
+    }
+    if is_append {
+        if !matches!(&source.kind, ExprKind::Variable(_)) {
+            return Err(CompileError::new(
+                span,
+                "Nested array reference appends currently require a variable source",
+            ));
+        }
+        let reference = Expr::new(ExprKind::ArrayReference(Box::new(source)), span);
+        return lower_nested_append_assignment(target, reference, span);
+    }
+    let source_name = match &source.kind {
+        ExprKind::Variable(source_name) => Some(source_name),
+        ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } => None,
+        _ => {
+            return Err(CompileError::new(
+                span,
+                "Complex reference targets currently require a variable or declared-property source",
+            ));
+        }
+    };
+    if matches!(&target.kind, ExprKind::ArrayAccess { .. }) {
+        if source_name.is_none() {
+            // `$values[$key] = &$this->cursor`: the element has to share the property's cell, and
+            // the array reference marker only wraps a variable. Bind a hidden local to the
+            // property's cell first (the `$tmp = &$obj->prop` form the backend already lowers),
+            // then store that local's reference into the element.
+            let temp = crate::syntax::names::generated_local_name(&format!(
+                "{}{}_{}",
+                ARRAY_PROPERTY_REF_TEMP_PREFIX, span.line, span.col
+            ));
+            let bind = Stmt::new(
+                StmtKind::RefAssign {
+                    target: temp.clone(),
+                    source,
+                },
+                span,
+            );
+            let reference = Expr::new(
+                ExprKind::ArrayReference(Box::new(Expr::new(ExprKind::Variable(temp), span))),
+                span,
+            );
+            let store = Stmt::new(assignment_target_store_stmt(target, reference, span)?, span);
+            return Ok(Stmt::new(StmtKind::Synthetic(vec![bind, store]), span));
+        }
+        let reference = Expr::new(ExprKind::ArrayReference(Box::new(source)), span);
+        let kind = assignment_target_store_stmt(target, reference, span)?;
+        return Ok(Stmt::new(kind, span));
+    }
+    if let ExprKind::DynamicPropertyAccess { object, property } = &target.kind {
+        return dynamic_property_reference(target.clone(), object, property, source, span);
+    }
+    let ExprKind::PropertyAccess { object, property } = &target.kind else {
+        return Err(CompileError::new(
+            span,
+            "Complex reference targets currently require a declared property",
+        ));
+    };
+    if source_name.is_none() {
+        return Ok(Stmt::new(
+            StmtKind::PropertyRefAssign {
+                object: object.clone(),
+                property: property.clone(),
+                source,
+            },
+            span,
+        ));
+    }
+    let assign = Stmt::new(
+        StmtKind::PropertyAssign {
+            object: object.clone(),
+            property: property.clone(),
+            // The copy carries the statement's own span: lowering reads it as the quiet probe of
+            // `$o->p = &$source` (an undefined source is created as null without a warning).
+            value: Expr::new(source.kind.clone(), span),
+        },
+        span,
+    );
+    let bind = Stmt::new(
+        StmtKind::RefAssign {
+            target: source_name.expect("variable reference source checked above").clone(),
+            source: target,
+        },
+        span,
+    );
+    Ok(Stmt::new(StmtKind::Synthetic(vec![assign, bind]), span))
+}
+
+/// Lowers `$object->$name = &$source`: the property becomes the reference `$source` is.
+///
+/// The name is only known at run time, and so, often, is the class (Symfony's DeepClone hydrates
+/// objects of any class through `$object->$name = &$value`). The write stores the marker over
+/// `$source`'s reference cell through the ordinary runtime-named property store, exactly as
+/// `$array[$key] = &$source` stores it in an element: a dynamic property or an untyped declared
+/// one holds the marker, and reads follow it. A typed declared property cannot hold one and keeps
+/// the value it is assigned.
+fn dynamic_property_reference(
+    target: Expr,
+    _object: &Expr,
+    _property: &Expr,
+    source: Expr,
+    span: Span,
+) -> Result<Stmt, CompileError> {
+    // A property or element source (`$data->{$key} = &$this->closure`, laravel/serializable-
+    // closure's `Native::mapPointers()`) takes the element-marker route array literals use
+    // (`assoc_array_literals::lower_element_reference_marker`).
+    if !matches!(
+        &source.kind,
+        ExprKind::Variable(_) | ExprKind::PropertyAccess { .. } | ExprKind::ArrayAccess { .. }
+    ) {
+        return Err(CompileError::new(
+            span,
+            "Runtime-named property reference targets currently require a variable source",
+        ));
+    }
+    Ok(Stmt::new(
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::Assignment {
+                target: Box::new(target),
+                value: Box::new(Expr::new(ExprKind::ArrayReference(Box::new(source)), span)),
+                result_target: None,
+                prelude: Vec::new(),
+                conditional_value_temp: None,
+            },
+            span,
+        )),
+        span,
+    ))
+}
+
 /// Lowers an append through a nested array target (`$a[0][] = $value`) into a
 /// synthetic read/append/write-back sequence. The temporary append triggers the
 /// existing copy-on-write split, and the final assignment stores the detached
@@ -302,8 +731,18 @@ pub fn lower_nested_append_assignment(
     // element would warn twice for a missing key where PHP warns once.
     lowerer.hoist_element_read_keys = true;
     let delayed_receiver = has_delayed_static_receiver(&target);
+    // A delayed static receiver is fetched only after the right-hand side runs, as php does: a
+    // hoisted `Holder::$object->{name()}` root is read after `name()` and the RHS, so an RHS
+    // that replaces `Holder::$object` appends to the new object (php -n 8.5.10).
+    let mut value = value;
+    let (target, dynamic_root, settled) =
+        lowerer.hoist_dynamic_property_root(target, delayed_receiver.then_some(&mut value));
+    // The fused-append recognizer (`ir_lower::stmt::nested_append::recognize`) matches the
+    // read/push/write-back triple at the END of its own `Synthetic` group, so a hoisted root's
+    // extra write-back must sit outside it.
+    let group_start = lowerer.stmts.len();
     let target = lowerer.stabilize_array_target(target);
-    let value = if delayed_receiver {
+    let value = if delayed_receiver && !settled {
         lowerer.stabilize_unconditionally(value)
     } else {
         value
@@ -325,7 +764,42 @@ pub fn lower_nested_append_assignment(
     ));
     let write_back =
         assignment_target_store_stmt(target, Expr::new(ExprKind::Variable(temp), span), span)?;
+    if let Some(root) = dynamic_root {
+        let mut group = lowerer.stmts.split_off(group_start);
+        group.push(Stmt::new(write_back, span));
+        lowerer.stmts.push(Stmt::new(StmtKind::Synthetic(group), span));
+        return Ok(lowerer.finish(root.write_back(span)));
+    }
     Ok(lowerer.finish(write_back))
+}
+
+/// A `$object->{$name}` chain root the nested-write desugar read into a temporary.
+struct HoistedDynamicPropertyRoot {
+    object: Expr,
+    name: Expr,
+    temp: String,
+}
+
+impl HoistedDynamicPropertyRoot {
+    /// Stores the (modified) temporary back through the same object and property name.
+    fn write_back(self, span: Span) -> StmtKind {
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::Assignment {
+                target: Box::new(Expr::new(
+                    ExprKind::DynamicPropertyAccess {
+                        object: Box::new(self.object),
+                        property: Box::new(self.name),
+                    },
+                    span,
+                )),
+                value: Box::new(Expr::new(ExprKind::Variable(self.temp), span)),
+                result_target: None,
+                prelude: Vec::new(),
+                conditional_value_temp: None,
+            },
+            span,
+        ))
+    }
 }
 
 /// Builds the statement that writes `value` back into an already-stabilized
@@ -377,6 +851,59 @@ pub fn assignment_target_store_stmt(
         },
         _ => Err(CompileError::new(span, "Invalid assignment target")),
     }
+}
+
+/// Builds the statement that appends `value` through an assignment-expression target.
+///
+/// Bare locals and property/static-property receivers map to their ordinary push statements;
+/// nested array targets reuse the established read/push/write-back desugaring so growth is
+/// republished all the way to the original container.
+pub(crate) fn assignment_target_append_stmt(
+    target: Expr,
+    value: Expr,
+    span: Span,
+) -> Result<Stmt, CompileError> {
+    let kind = match target.kind {
+        ExprKind::Variable(array) => StmtKind::ArrayPush { array, value },
+        ExprKind::PropertyAccess { object, property } => StmtKind::PropertyArrayPush {
+            object,
+            property,
+            value,
+        },
+        // `$o->{'p:q'}[] = $v` names the property with a quoted literal: the same push as
+        // `$o->p[] = $v`, as the statement form of the append already does.
+        ExprKind::DynamicPropertyAccess { object, property }
+            if matches!(property.kind, ExprKind::StringLiteral(_)) =>
+        {
+            let ExprKind::StringLiteral(property) = property.kind else { unreachable!() };
+            StmtKind::PropertyArrayPush { object, property, value }
+        }
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            StmtKind::StaticPropertyArrayPush {
+                receiver,
+                property,
+                value,
+            }
+        }
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            StmtKind::DynamicStaticPropertyWrite {
+                receiver,
+                property,
+                index: None,
+                append: true,
+                value,
+            }
+        }
+        ExprKind::ArrayAccess { array, index } => {
+            return lower_nested_append_assignment(
+                Expr::new(ExprKind::ArrayAccess { array, index }, span),
+                value,
+                span,
+            );
+        }
+        _ => return Err(CompileError::new(span, "Invalid assignment target")),
+    };
+    Ok(Stmt::new(kind, span))
 }
 
 /// Parses discarded post-increment/decrement on a scoped (static class member) l-value target.
@@ -600,6 +1127,34 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
             )));
         }
     }
+    if op == AssignmentOperator::Assign
+        && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+    {
+        *pos += 1;
+        let source = parse_expr(tokens, pos)?;
+        expect_semicolon(tokens, pos)?;
+        let ExprKind::ArrayAccess { array, index } = lhs_expr.kind else {
+            return Err(CompileError::new(
+                span,
+                "Reference assignment target must be a static-property array element",
+            ));
+        };
+        let ExprKind::StaticPropertyAccess { receiver, property } = array.kind else {
+            return Err(CompileError::new(
+                span,
+                "Reference assignment target must be a static-property array element",
+            ));
+        };
+        return Ok(Some(Stmt::new(
+            StmtKind::StaticPropertyElementRefAssign {
+                receiver,
+                property,
+                index: *index,
+                source,
+            },
+            span,
+        )));
+    }
     let rhs = parse_assignment_value_expr(tokens, pos)?;
     expect_semicolon(tokens, pos)?;
     if op != AssignmentOperator::Assign && !can_replay_assignment_target(&lhs_expr) {
@@ -644,12 +1199,30 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
                 value,
             }
         }
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } if is_append => {
+            StmtKind::DynamicStaticPropertyWrite {
+                receiver,
+                property,
+                index: None,
+                append: true,
+                value,
+            }
+        }
         ExprKind::ArrayAccess { array, index } => match array.kind {
             ExprKind::StaticPropertyAccess { receiver, property } => {
                 StmtKind::StaticPropertyArrayAssign {
                     receiver,
                     property,
                     index: *index,
+                    value,
+                }
+            }
+            ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+                StmtKind::DynamicStaticPropertyWrite {
+                    receiver,
+                    property,
+                    index: Some(*index),
+                    append: false,
                     value,
                 }
             }
@@ -663,6 +1236,15 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
             property,
             value,
         },
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            StmtKind::DynamicStaticPropertyWrite {
+                receiver,
+                property,
+                index: None,
+                append: false,
+                value,
+            }
+        }
         _ => return Err(CompileError::new(span, "Invalid assignment target")),
     };
 
@@ -743,8 +1325,9 @@ fn has_delayed_static_receiver(target: &Expr) -> bool {
 }
 
 /// Scans tokens starting from `start` (skipping nested parentheses, brackets, and braces)
-/// and returns the position and operator of the first top-level assignment at nesting depth 0.
-/// Returns `None` if no assignment operator is found before a semicolon at depth 0.
+/// and returns the first statement-level assignment before a top-level conditional begins.
+/// Assignments in ternary or null-coalescing branches remain expression assignments for Pratt.
+/// Returns `None` if no eligible operator is found before a semicolon at depth 0.
 pub(super) fn find_top_level_assignment(
     tokens: &[SpannedToken],
     start: usize,
@@ -752,6 +1335,7 @@ pub(super) fn find_top_level_assignment(
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
     let mut brace_depth = 0usize;
+    let mut saw_top_level_conditional = false;
     let mut pos = start;
 
     while pos < tokens.len() {
@@ -765,9 +1349,25 @@ pub(super) fn find_top_level_assignment(
             Token::Semicolon if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
                 return None;
             }
+            Token::Question if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+                // An assignment after a top-level ternary marker belongs to a branch, not to
+                // the whole expression as a postfix statement target (`cond ?: $obj->p = v`).
+                // Let the Pratt parser preserve PHP's assignment precedence in that branch.
+                saw_top_level_conditional = true;
+            }
+            Token::QuestionQuestion
+                if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 =>
+            {
+                // `??` is right-associative and its fallback may be an assignment:
+                // `$a ?? $b ?? $k = $name`. Stealing that `=` would treat the complete
+                // coalescing expression as an lvalue and reject valid PHP.
+                saw_top_level_conditional = true;
+            }
             _ if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
-                if let Some(op) = assignment_operator(&tokens[pos].0) {
-                    return Some((pos, op));
+                if !saw_top_level_conditional {
+                    if let Some(op) = assignment_operator(&tokens[pos].0) {
+                        return Some((pos, op));
+                    }
                 }
             }
             _ => {}
@@ -778,10 +1378,12 @@ pub(super) fn find_top_level_assignment(
     None
 }
 
-/// Finds a top-level `++` or `--` before the statement semicolon.
+/// Finds a top-level postfix `++` or `--` immediately before the statement semicolon.
 ///
 /// Nested occurrences inside indexes or call arguments are ignored so expressions
-/// such as `$items[$i++] = 1` remain assignment statements with an effectful index.
+/// such as `$items[$i++] = 1` remain assignment statements with an effectful index. A
+/// prefix operator inside an assignment RHS (`$id = 'x'.++$obj->counter`) is not a
+/// postfix statement target and must remain with the ordinary assignment parser.
 pub(super) fn find_top_level_postfix_incdec(tokens: &[SpannedToken], start: usize) -> Option<(usize, bool)> {
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
@@ -816,10 +1418,20 @@ pub(super) fn find_top_level_postfix_incdec(tokens: &[SpannedToken], start: usiz
             Token::Question if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
                 return None;
             }
-            Token::PlusPlus if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+            Token::PlusPlus
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && brace_depth == 0
+                    && matches!(tokens.get(pos + 1), Some((Token::Semicolon, _))) =>
+            {
                 return Some((pos, true));
             }
-            Token::MinusMinus if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 => {
+            Token::MinusMinus
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && brace_depth == 0
+                    && matches!(tokens.get(pos + 1), Some((Token::Semicolon, _))) =>
+            {
                 return Some((pos, false));
             }
             _ => {}
@@ -955,224 +1567,21 @@ fn can_replay_instanceof_target(target: &InstanceOfTarget) -> bool {
     }
 }
 
-/// Lowers `$place = &$source` for the one supported target: a plain local array element.
-///
-/// PHP makes the written slot itself the source variable's reference. The array writer
-/// rebinds the hash entry to the source local's managed cell, so an existing reference on
-/// the entry is detached without being written through and an existing source cell is
-/// reused. Every other target shape is rejected by
-/// [`unsupported_reference_assignment_target`] because it has no storage-replacement
-/// primitive yet, and a non-variable source cannot be rebound by the writer.
-fn lower_postfix_reference_assignment(
-    target: Expr,
-    source: Expr,
-    span: Span,
-) -> Result<Stmt, CompileError> {
-    // `Class::$property =& $local` joins the static storage; the checker refuses it when the
-    // property already has an alias because the two-step lowering cannot detach that alias.
-    if let ExprKind::StaticPropertyAccess { receiver, property } = &target.kind {
-        let ExprKind::Variable(_) = &source.kind else {
-            return Err(CompileError::new(
-                source.span,
-                "Reference assignment source must be a variable",
-            ));
-        };
-        return Ok(Stmt::new(
-            StmtKind::StaticPropertyAssign {
-                receiver: receiver.clone(),
-                property: property.clone(),
-                value: Expr::new(ExprKind::Reference(Box::new(source.clone())), span),
+/// `__elephc_globals_bind($key, $source)`: the statement `$GLOBALS[$key] = &$source` becomes.
+fn globals_bind_call(key: &Expr, source: Expr, span: Span) -> Stmt {
+    Stmt::new(
+        StmtKind::ExprStmt(Expr::new(
+            ExprKind::FunctionCall {
+                name: crate::syntax::names::Name::from_parts(
+                    crate::syntax::names::NameKind::FullyQualified,
+                    vec!["__elephc_globals_bind".to_string()],
+                ),
+                args: vec![key.clone(), source],
             },
             span,
-        ));
-    }
-    // `$object->property =& $local` rebinds the property slot to the local's reference cell.
-    // The `Reference` marker tells the checker to promote the property and the IR lowerer to
-    // emit a storage-replacing bind, so an existing alias on the property is detached instead
-    // of being written through.
-    if let ExprKind::PropertyAccess { object, property } = &target.kind {
-        if !reference_target_object_is_stable(object) {
-            // Freeze a side-effecting receiver once, then bind through the ordinary variable
-            // receiver. The generated local keeps the object alive for the frame, so the
-            // property reference cell cannot outlive its owner during this scope.
-            let temp = crate::syntax::names::generated_local_name(&format!(
-                "__elephc_ref_receiver_{}_{}",
-                span.line, span.col
-            ));
-            let bind = Stmt::new(
-                StmtKind::Assign {
-                    name: temp.clone(),
-                    value: object.as_ref().clone(),
-                },
-                object.span,
-            );
-            let receiver = Expr::new(ExprKind::Variable(temp), target.span);
-            let value = Expr::new(ExprKind::Reference(Box::new(source.clone())), span);
-            let property_assign = Stmt::new(
-                StmtKind::PropertyAssign {
-                    object: Box::new(receiver),
-                    property: property.clone(),
-                    value,
-                },
-                span,
-            );
-            return Ok(Stmt::new(
-                StmtKind::Synthetic(vec![bind, property_assign]),
-                span,
-            ));
-        }
-        let ExprKind::Variable(_) = &source.kind else {
-            return Err(CompileError::new(
-                source.span,
-                "Reference assignment source must be a variable",
-            ));
-        };
-        let value = Expr::new(ExprKind::Reference(Box::new(source.clone())), span);
-        return Ok(Stmt::new(
-            StmtKind::PropertyAssign {
-                object: object.clone(),
-                property: property.clone(),
-                value,
-            },
-            span,
-        ));
-    }
-    // `$GLOBALS['name'] =& $local` cannot replace the program-global binding safely yet.
-    if let ExprKind::ArrayAccess { array, .. } = &target.kind {
-        if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
-            return Err(CompileError::new(
-                target.span,
-                "Reference assignment to a $GLOBALS element is not supported; use `$value =& $GLOBALS['name']` to alias the global",
-            ));
-        }
-    }
-    if let Some(message) = unsupported_reference_assignment_target(&target) {
-        return Err(CompileError::new(span, message));
-    }
-    // `$local =& $GLOBALS['name']` aliases program-global storage. The source is not an
-    // ordinary local, so it keeps the ArrayAccess node for lowering to decide between the
-    // main frame and a function's global symbol.
-    if let ExprKind::Variable(target_name) = &target.kind {
-        if is_globals_literal_access(&source) {
-            return Ok(Stmt::new(
-                StmtKind::RefAssign {
-                    target: target_name.clone(),
-                    source,
-                },
-                span,
-            ));
-        }
-    }
-    if !matches!(source.kind, ExprKind::Variable(_)) {
-        return Err(CompileError::new(
-            source.span,
-            "Reference assignment source must be a variable",
-        ));
-    }
-    // `unsupported_reference_assignment_target` accepts exactly this shape; keep the
-    // fallback for a future target variant instead of panicking.
-    let ExprKind::ArrayAccess { array, index } = target.kind else {
-        return Err(CompileError::new(
-            span,
-            "Reference assignment is only supported for a variable's array element",
-        ));
-    };
-    let ExprKind::Variable(array_name) = array.kind else {
-        return Err(CompileError::new(
-            span,
-            "Reference assignment to an array element requires a variable array",
-        ));
-    };
-    // Keep the reference marker in the value position so the array writer can bind the hash
-    // entry to the source's managed cell instead of first storing a value through whatever
-    // reference the entry already holds.
-    let reference = Expr::new(ExprKind::Reference(Box::new(source)), span);
-    let store = StmtKind::ArrayAssign {
-        array: array_name,
-        index: *index,
-        value: reference,
-    };
-    Ok(Stmt::new(store, span))
-}
-
-/// Returns whether a property-reference target's receiver names storage that outlives the
-/// assignment.
-///
-/// A call or `new` result has no stable cell to alias: the parser desugaring would evaluate it
-/// twice and the local would point into an object the temporary releases. Locals, `$this`,
-/// static properties and element chains rooted in one of those are stable.
-fn reference_target_object_is_stable(object: &Expr) -> bool {
-    match &object.kind {
-        ExprKind::Variable(_) | ExprKind::This | ExprKind::StaticPropertyAccess { .. } => true,
-        ExprKind::PropertyAccess { object, .. } => reference_target_object_is_stable(object),
-        ExprKind::ArrayAccess { array, index } => {
-            reference_target_object_is_stable(array) && reference_target_index_is_stable(index)
-        }
-        _ => false,
-    }
-}
-
-/// Returns whether an array index in a reference-property receiver is free of side effects.
-///
-/// The receiver is lowered once per step of the reference bind; an index containing a call,
-/// assignment or property read would run its side effects multiple times. Literal and variable
-/// indices are safe, and a negated numeric literal keeps the common `$items[-1]->p` shape.
-fn reference_target_index_is_stable(index: &Expr) -> bool {
-    match &index.kind {
-        ExprKind::StringLiteral(_)
-        | ExprKind::IntLiteral(_)
-        | ExprKind::FloatLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Null
-        | ExprKind::Variable(_)
-        | ExprKind::ConstRef(_) => true,
-        ExprKind::Negate(inner) => {
-            matches!(inner.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_))
-        }
-        _ => false,
-    }
-}
-
-/// Returns whether `expr` is a literal `$GLOBALS['name']` access.
-fn is_globals_literal_access(expr: &Expr) -> bool {
-    let ExprKind::ArrayAccess { array, index } = &expr.kind else {
-        return false;
-    };
-    matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS")
-        && matches!(&index.kind, ExprKind::StringLiteral(_))
-}
-
-/// Returns the diagnostic for `$place = &$source` targets the reference writer cannot represent.
-///
-/// A plain local array element is written by replacing the entry's storage with the source
-/// variable's managed cell, so an existing reference on the entry is detached without being
-/// written through and an existing cell on the source is reused. A property, static property,
-/// property array element, or nested array element has no storage-replacement primitive yet:
-/// the two-step desugaring would write through an old reference and would rebind the source
-/// local instead of making the target join its reference set. Reject those shapes instead of
-/// silently producing different PHP semantics.
-fn unsupported_reference_assignment_target(target: &Expr) -> Option<&'static str> {
-    match &target.kind {
-        ExprKind::DynamicPropertyAccess { .. } => Some(
-            "Reference assignment to a dynamic property is not supported; use `$value =& $object->property` to alias the property",
-        ),
-        ExprKind::ArrayAccess { array, .. } => match &array.kind {
-            ExprKind::Variable(name) if name == "GLOBALS" => {
-                Some("Reference assignment to a $GLOBALS element is not supported")
-            }
-            ExprKind::Variable(_) => None,
-            ExprKind::ArrayAccess { .. } => {
-                Some("Reference assignment to a nested array element is not supported")
-            }
-            ExprKind::PropertyAccess { .. }
-            | ExprKind::DynamicPropertyAccess { .. }
-            | ExprKind::StaticPropertyAccess { .. } => {
-                Some("Reference assignment to a property array element is not supported")
-            }
-            _ => Some("Reference assignment to an array element requires a variable array"),
-        },
-        _ => Some("Reference assignment is only supported for a variable's array element"),
-    }
+        )),
+        span,
+    )
 }
 
 /// Lowers a compound postfix assignment (e.g., `+=`, `-=`) on a non-replayable l-value
@@ -1347,6 +1756,15 @@ pub fn lower_postfix_incdec_assignment(
         return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
     }
 
+    if matches!(lhs_expr.kind, ExprKind::DynamicPropertyAccess { .. }) {
+        // `$o->{$name}++;` reads the runtime-named property once and steps it like php.
+        if let Some(expression) = crate::syntax::parser::expr::desugar_scoped_lvalue_incdec(
+            lhs_expr.clone(), is_increment, false, span,
+        ) {
+            return Ok(Stmt::new(StmtKind::ExprStmt(expression), span));
+        }
+    }
+
     if !can_replay_assignment_target(&lhs_expr) {
         if matches!(&lhs_expr.kind, ExprKind::ArrayAccess { array, .. }
             if matches!(array.kind, ExprKind::StaticPropertyAccess { .. }))
@@ -1358,6 +1776,11 @@ pub fn lower_postfix_incdec_assignment(
 
     let mut lowerer = EffectfulTargetLowerer::new(span);
     let lhs_expr = lowerer.snapshot_update_dimension(lhs_expr);
+    // A property place is written as `p = p ± 1` with a marked step: EIR lowering reads it once
+    // and runs php's incdec kernel for a value that is not an int or a float.
+    let one = if matches!(lhs_expr.kind, ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }) {
+        crate::syntax::parser::ast::incdec_step_literal()
+    } else { one };
     let value = assignment_value(lhs_expr.clone(), op, one, span);
     let kind = match lhs_expr.kind {
         ExprKind::ArrayAccess { array, index } => match array.kind {
@@ -1372,6 +1795,7 @@ pub fn lower_postfix_incdec_assignment(
                 index: *index,
                 value,
             },
+            // `self::$rand[$i]++` writes the element in the static property's own storage.
             ExprKind::StaticPropertyAccess { receiver, property } => {
                 StmtKind::StaticPropertyArrayAssign {
                     receiver,
@@ -1566,6 +1990,74 @@ impl EffectfulTargetLowerer {
         ));
         self.next_temp += 1;
         name
+    }
+
+    /// Reads the `$object->{$name}` root of an array-access chain into a temporary and returns
+    /// the chain rooted at that temporary, plus what the caller must write back.
+    ///
+    /// Such a root has no store statement of its own for a nested write to target, so the
+    /// generic desugar stabilized it like any expression: the append landed in a copy that was
+    /// never written back. `$this->{lcfirst($symbol) . 'AttributeConfigurators'}[$name][] =
+    /// $callable` -- Symfony's attribute autoconfiguration -- registered nothing. The object and
+    /// the name are each evaluated once, before the read, as php does.
+    ///
+    /// `settle_before_read` is a right-hand side to run between the name capture and the root
+    /// read; it is replaced by its settled temporary and the returned flag says it was.
+    fn hoist_dynamic_property_root(
+        &mut self,
+        target: Expr,
+        settle_before_read: Option<&mut Expr>,
+    ) -> (Expr, Option<HoistedDynamicPropertyRoot>, bool) {
+        let span = target.span;
+        match target.kind {
+            ExprKind::ArrayAccess { array, index } => {
+                let (array, root, settled) =
+                    self.hoist_dynamic_property_root(*array, settle_before_read);
+                (
+                    Expr::new(
+                        ExprKind::ArrayAccess {
+                            array: Box::new(array),
+                            index,
+                        },
+                        span,
+                    ),
+                    root,
+                    settled,
+                )
+            }
+            ExprKind::DynamicPropertyAccess { object, property } => {
+                let object = self.stabilize(*object);
+                let name = self.stabilize(*property);
+                let settled = match settle_before_read {
+                    Some(value) => {
+                        let raw = std::mem::replace(value, Expr::new(ExprKind::Null, span));
+                        *value = self.stabilize_unconditionally(raw);
+                        true
+                    }
+                    None => false,
+                };
+                let temp = self.next_temp_name();
+                self.stmts.push(Stmt::new(
+                    StmtKind::Assign {
+                        name: temp.clone(),
+                        value: Expr::new(
+                            ExprKind::DynamicPropertyAccess {
+                                object: Box::new(object.clone()),
+                                property: Box::new(name.clone()),
+                            },
+                            span,
+                        ),
+                    },
+                    self.span,
+                ));
+                (
+                    Expr::new(ExprKind::Variable(temp.clone()), span),
+                    Some(HoistedDynamicPropertyRoot { object, name, temp }),
+                    settled,
+                )
+            }
+            kind => (Expr::new(kind, span), None, false),
+        }
     }
 
     /// Stabilizes a subscript key: as `stabilize` does, and also unconditionally when the lowerer

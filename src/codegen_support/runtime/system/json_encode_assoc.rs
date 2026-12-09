@@ -271,6 +271,10 @@ pub(crate) fn emit_json_encode_assoc(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_json_assoc_value_mixed");                    // encode boxed mixed payloads recursively
     emitter.instruction("cmp x12, #8");                                         // is this value null?
     emitter.instruction("b.eq __rt_json_assoc_value_null");                     // encode null via json_encode_null
+    emitter.instruction("cmp x12, #15");                                        // a boxed buffer handle encodes as null, like a typed buffer
+    emitter.instruction("b.eq __rt_json_assoc_value_null");                     // explicit, not an unsupported-tag fall
+    emitter.instruction("cmp x12, #16");                                        // so does a reference to a packed record
+    emitter.instruction("b.eq __rt_json_assoc_value_null");                     // explicit, not an unsupported-tag fall
     emitter.instruction(&format!("cmp x12, #{}", POINTER_ARRAY_VALUE_TYPE));    // is this value a raw ?ptr<T> word?
     emitter.instruction("b.ne __rt_json_assoc_value_null");                     // unsupported tags currently encode as null
     emitter.instruction("ldr x9, [sp, #64]");                                   // load the raw pointer word from value_lo
@@ -748,6 +752,10 @@ fn emit_json_encode_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_json_assoc_value_mixed");                      // encode boxed mixed payloads through the mixed JSON helper
     emitter.instruction("cmp r10, 8");                                          // is the associative-array value explicit null?
     emitter.instruction("je __rt_json_assoc_value_null");                       // encode explicit null payloads through the shared helper
+    emitter.instruction("cmp r10, 15");                                         // a boxed buffer handle encodes as null, like a typed buffer
+    emitter.instruction("je __rt_json_assoc_value_null");                       // explicit, not an unsupported-tag fall
+    emitter.instruction("cmp r10, 16");                                         // so does a reference to a packed record
+    emitter.instruction("je __rt_json_assoc_value_null");                       // explicit, not an unsupported-tag fall
     emitter.instruction(&format!("cmp r10, {}", POINTER_ARRAY_VALUE_TYPE));     // is the value a raw ?ptr<T> word?
     emitter.instruction("jne __rt_json_assoc_value_null");                      // unsupported payload families currently degrade to JSON null
     emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // is the raw pointer word null?
