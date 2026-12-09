@@ -125,12 +125,7 @@ pub(super) fn lower_stream_bucket_insert_aarch64(
     ctx.emitter.instruction(&format!("cbz x9, {}", init));                      // null array payload allocates a fresh array
     ctx.emitter.instruction("mov x0, x9");                                      // retain the existing indexed array independently
     // -- acquire an array lease before retiring the owned property getter --
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    abi::emit_push_reg(ctx.emitter, "x0");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, "x0");
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    elephc_memoir::values::mixed_transfer::emit_retain_result_and_retire_stacked_box(ctx.emitter);
     ctx.emitter.instruction(&format!("b {}", existing));                        // skip fresh-array allocation
 
     ctx.emitter.label(init);
@@ -217,12 +212,7 @@ pub(super) fn lower_stream_bucket_insert_x86_64(
     ctx.emitter.instruction(&format!("jz {}", init));                           // branch to fresh-array allocation
     ctx.emitter.instruction("mov rax, r10");                                    // retain the existing indexed array independently
     // -- acquire an array lease before retiring the owned property getter --
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    abi::emit_push_reg(ctx.emitter, "rax");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, "rax");
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    elephc_memoir::values::mixed_transfer::emit_retain_result_and_retire_stacked_box(ctx.emitter);
     ctx.emitter.instruction(&format!("jmp {}", existing));                      // skip fresh-array allocation
 
     ctx.emitter.label(init);
