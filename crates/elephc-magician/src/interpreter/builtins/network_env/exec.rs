@@ -183,8 +183,7 @@ fn eval_echo_process_output(
     if output.is_empty() {
         return Ok(());
     }
-    let output = values.string_bytes_value(output)?;
-    values.echo(output)
+    values.echo_bytes(output)
 }
 
 #[cfg(test)]

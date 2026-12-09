@@ -57,10 +57,7 @@ pub(super) fn eval_debug_print_backtrace(
     let frame_limit = backtrace_frame_limit(limit, frames.len());
     for (index, frame) in frames.into_iter().take(frame_limit).enumerate() {
         let rendered = render_backtrace_frame(index, &frame, options, context, values)?;
-        with_collection_cells(values, |values, owners| {
-            let rendered = owners.stage(values.string(&rendered)?);
-            values.echo(rendered)
-        })?;
+        values.echo_bytes(rendered.as_bytes())?;
     }
     let mut native_index = 0;
     while limit >= 0 && (limit == 0 || frame_limit + native_index < limit as usize) {
@@ -69,10 +66,7 @@ pub(super) fn eval_debug_print_backtrace(
             let frame = owners.stage(frame);
             render_native_frame(frame_limit + native_index, frame, options, context, values)
         })?;
-        with_collection_cells(values, |values, owners| {
-            let rendered = owners.stage(values.string(&rendered)?);
-            values.echo(rendered)
-        })?;
+        values.echo_bytes(rendered.as_bytes())?;
         native_index += 1;
     }
     values.null()

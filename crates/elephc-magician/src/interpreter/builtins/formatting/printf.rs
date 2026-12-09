@@ -43,7 +43,6 @@ pub(in crate::interpreter) fn eval_printf_result(
     let format = values.string_bytes(*format)?;
     let output = super::sprintf::eval_sprintf_bytes(&format, format_args, context, values)?;
     let len = i64::try_from(output.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let output = values.string_bytes_value(&output)?;
-    values.echo(output)?;
+    values.echo_bytes(&output)?;
     values.int(len)
 }

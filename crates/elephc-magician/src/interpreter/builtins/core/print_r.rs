@@ -158,13 +158,10 @@ fn eval_print_r_value_result(
         &mut objects_seen,
         &mut output,
     )?;
-    let output = values.string_bytes_value(&output)?;
     if return_output {
-        Ok(output)
+        values.string_bytes_value(&output)
     } else {
-        with_eval_value_lease(output, context, values, |output, _, values| {
-            values.echo(output)
-        })?;
+        values.echo_bytes(&output)?;
         values.bool_value(true)
     }
 }
