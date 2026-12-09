@@ -9077,7 +9077,6 @@ D::testFromD();
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_double_construct() {
     let out = run_case(r#"<?php
 
@@ -9123,7 +9122,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getdeclaringclass_variation1() {
     let out = run_case(r#"<?php
 
@@ -9607,7 +9605,6 @@ foreach (array_keys($array) as $key) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmodifiers_001() {
     let out = run_case(r#"<?php
 
@@ -9645,7 +9642,6 @@ reflectProperty("TestClass", "priv");
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmodifiers_basic() {
     let out = run_case(r#"<?php
 
@@ -9849,7 +9845,6 @@ var_dump($property->hasDefaultValue());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_isdefault_basic() {
     let out = run_case(r#"<?php
 
@@ -10497,7 +10492,6 @@ echo $propB;
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_asymmetric_visibility_flags() {
     let out = run_case(r#"<?php
 
@@ -10524,7 +10518,6 @@ test('baz');
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_asymmetric_visibility_write() {
     let out = run_case(r#"<?php
 
@@ -13513,7 +13506,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_default_value_leak() {
     let out = run_case(r#"<?php
 
