@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
 /// Lowers `stream_bucket_new(stream, data)` into a stdClass-backed bucket object.
@@ -64,11 +65,9 @@ pub(crate) fn lower_stream_bucket_make_writeable(
             ctx.emitter.instruction("mov x0, x9");                              // pass the array pointer to array_shift
             abi::emit_call_label(ctx.emitter, "__rt_array_shift");
             // -- preserve the transferred bucket while retiring the property getter --
-            abi::emit_push_reg(ctx.emitter, "x0");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            abi::emit_pop_reg(ctx.emitter, "x0");
-            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+                ctx.emitter, ResultShape::OwnedWord,
+            );
             ctx.emitter.instruction(&format!("b {}", done));                    // skip the null-result path
             ctx.emitter.label(&release_null);
             abi::emit_pop_reg(ctx.emitter, "x0");
@@ -107,11 +106,9 @@ pub(crate) fn lower_stream_bucket_make_writeable(
             ctx.emitter.instruction("mov rdi, r10");                            // pass the array pointer to array_shift
             abi::emit_call_label(ctx.emitter, "__rt_array_shift");
             // -- preserve the transferred bucket while retiring the property getter --
-            abi::emit_push_reg(ctx.emitter, "rax");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 16);
-            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-            abi::emit_pop_reg(ctx.emitter, "rax");
-            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+                ctx.emitter, ResultShape::OwnedWord,
+            );
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the null-result path
             ctx.emitter.label(&release_null);
             abi::emit_pop_reg(ctx.emitter, "rax");

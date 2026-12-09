@@ -9,6 +9,7 @@
 //! - JSON error state is runtime-global and must be reset after PHP arguments
 //!   have already been evaluated by preceding EIR instructions.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use crate::codegen::{abi, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
@@ -272,11 +273,9 @@ fn emit_decoded_count_result(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&countable);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_count");
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        ctx.emitter, ResultShape::Word,
+    );
     abi::emit_jump(ctx.emitter, &result_done);
     ctx.emitter.label(&int);
     release_decoded_count_cell(ctx);

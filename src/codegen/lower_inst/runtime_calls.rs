@@ -288,12 +288,7 @@ fn lower_array_unpack_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     abi::emit_call_label(ctx.emitter, "__rt_mixed_cell_promote_to_hash");
     // The promotion lends its payload. Acquire a result owner before retiring the clone,
     // including the invalid-value path where the returned null pointer needs no retain.
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    elephc_memoir::values::mixed_transfer::emit_retain_result_and_retire_stacked_box(ctx.emitter);
     let valid = ctx.next_label("array_unpack_hash_valid");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &valid);
     super::exceptions::emit_error(ctx, "Only arrays and Traversables can be unpacked");

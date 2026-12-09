@@ -7,6 +7,7 @@
 //! Key details:
 //! - Reference cells, magic getters, stdClass, and dynamic-property routes stay distinct.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
 /// Wording of the catchable `Error` a runtime-dispatched by-reference return raises when the
@@ -1384,22 +1385,15 @@ fn cast_owned_dynamic_property_result(ctx: &mut FunctionContext<'_>, ty: &PhpTyp
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result);
     cast_loaded_mixed_pointer_to_result(ctx, ty)?;
-    abi::emit_push_result_value(ctx.emitter, ty);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-    match ty {
-        PhpType::Float => abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter)),
-        PhpType::Str => {
-            let (pointer, length) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
-        }
-        PhpType::TaggedScalar => {
-            let tag = crate::codegen_support::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, result, tag);
-        }
-        _ => abi::emit_pop_reg(ctx.emitter, result),
-    }
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    let shape = match ty {
+        PhpType::Float => ResultShape::Float,
+        PhpType::Str => ResultShape::String,
+        PhpType::TaggedScalar => ResultShape::Pair(
+            result, crate::codegen_support::sentinels::tagged_scalar_tag_reg(ctx.emitter),
+        ),
+        _ => ResultShape::Word,
+    };
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(ctx.emitter, shape);
     Ok(())
 }
 
