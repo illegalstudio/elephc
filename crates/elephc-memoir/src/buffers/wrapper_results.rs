@@ -71,8 +71,12 @@ fn emit_consume_select_cast_result(
         emitter.emit_branch_if_equal_wide(label);
     }
     emitter.emit_jump(missing);
+    emitter.label(STRING);
+    mixed_transfer::emit_move_string_owner_to_result(emitter);
+    emitter.emit_call_label("__rt_heap_free_safe");
+    emitter.emit_jump(missing);
     for (label, release) in [
-        (STRING, "__rt_heap_free_safe"), (CALLABLE, "__rt_callable_descriptor_release"),
+        (CALLABLE, "__rt_callable_descriptor_release"),
         (CONTAINER, "__rt_decref_any"),
     ] {
         emitter.label(label);
