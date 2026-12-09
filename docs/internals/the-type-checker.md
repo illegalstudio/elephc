@@ -109,6 +109,18 @@ bodies, including flattened trait methods, because EIR lowers those retained cop
 The checker validates bounds and variance, and records resolved call, construction,
 and method sites in `CheckResult`. Site keys include the enclosing body scope and
 source span, so one template coordinate can select different instantiations.
+A `new` written in a parameter default has no checker site: the declaration validates the
+default syntactically and a call that omits the argument checks it in the caller's scope. The
+class-instantiating pass therefore resolves it itself, through the walker's
+`enter_param_default`/`transform_constructed_class` hooks, to the instantiation the parameter's
+rewritten type names, or else to the template's bare reading.
+
+Once the fixed point settles, `generics::php_names` gives every instantiation of a PHPDoc
+class or constructor template its template's written name as `ClassInfo::php_name`. The
+compiled name stays the class identity everywhere in the compiler; the runtime class-name table
+(`_class_name_entries`) and materialized `::class` strings use the PHP name, and the one
+instantiation marked `owns_php_name` (the bare reading, or else a sole instantiation) also
+answers `_classes_by_name` lookups and `class_exists()` for it.
 Typed arrays retain their declared element or key/value storage, and callable
 signatures carry inference information while keeping ordinary descriptor storage.
 

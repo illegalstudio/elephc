@@ -1156,8 +1156,11 @@ fn runtime_string_descriptor_cases_at_arity(
             .into_iter()
             .map(|case| case.case),
     );
-    cases.sort_by(|left, right| left.label.cmp(&right.label));
-    cases.dedup_by(|left, right| left.label == right.label);
+    // One entry may be spelled twice: the owner of a PHPDoc template's written name answers both
+    // `Box<mixed>::make` and `Box::make` (`push_static_method_case`), so a duplicate is the same
+    // entry under the same spelling.
+    cases.sort_by(|left, right| (&left.label, &left.php_name).cmp(&(&right.label, &right.php_name)));
+    cases.dedup_by(|left, right| left.label == right.label && left.php_name == right.php_name);
     // A declared `callable` never widens: its set is the program's functions, static methods and
     // literal builtin names, and a name outside it takes the runtime miss (the named Error).
     if cases.is_empty() && candidate_names.is_some() && ctx.declared_callable_candidates.is_none() {
@@ -2306,7 +2309,10 @@ fn runtime_static_method_descriptor_cases_with_scope(
             }
             let method_key = php_symbol_key(method_name);
             let php_name = format!("{}::{}", class_name, method_name);
-            if !runtime_callable_name_is_reachable(&php_name, candidate_names) {
+            let alias_reachable = owned_php_class_name(ctx, class_name).is_some_and(|visible| {
+                runtime_callable_name_is_reachable(&format!("{}::{}", visible, method_name), candidate_names)
+            });
+            if !runtime_callable_name_is_reachable(&php_name, candidate_names) && !alias_reachable {
                 continue;
             }
             let impl_class = method_info
@@ -2337,7 +2343,7 @@ fn runtime_static_method_descriptor_cases_with_scope(
             .shared
             .runtime_static_method_descriptor_case(&php_name)
         {
-            cases.push(case);
+            push_static_method_case(ctx, &mut cases, case);
             continue;
         }
         let Ok(entry_label) = emit_static_method_descriptor_entry_wrapper(
@@ -2386,10 +2392,37 @@ fn runtime_static_method_descriptor_cases_with_scope(
             case,
         };
         if !scoped { ctx.shared.cache_runtime_static_method_descriptor_case(&static_case); }
-        cases.push(static_case);
+        push_static_method_case(ctx, &mut cases, static_case);
     }
     if !scoped { ctx.shared.cache_runtime_static_method_descriptor_cases(candidate_names, &cases); }
     cases
+}
+
+/// Returns the PHP-visible name `class_name` answers by-name lookups for, when it owns one
+/// (`ClassInfo::owns_php_name`, an instantiation of a PHPDoc template).
+fn owned_php_class_name(ctx: &FunctionContext<'_>, class_name: &str) -> Option<String> {
+    ctx.module
+        .class_infos
+        .get(class_name)
+        .filter(|info| info.owns_php_name)
+        .and_then(|info| info.php_name.clone())
+}
+
+/// Adds a static-method case, followed by the same case under the class's written name when
+/// the class owns that name, so `['Box', 'make']` and `'Box::make'` select the owner's method.
+fn push_static_method_case(
+    ctx: &FunctionContext<'_>,
+    cases: &mut Vec<callable_dispatch::RuntimeStaticMethodCallableCase>,
+    case: callable_dispatch::RuntimeStaticMethodCallableCase,
+) {
+    let alias = owned_php_class_name(ctx, &case.class_name).map(|visible| {
+        let mut alias = case.clone();
+        alias.case.php_name = Some(format!("{}::{}", visible, case.method_name));
+        alias.class_name = visible;
+        alias
+    });
+    cases.push(case);
+    cases.extend(alias);
 }
 
 /// Collects public instance-method targets that can receive this positional shape.

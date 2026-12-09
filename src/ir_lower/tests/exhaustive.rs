@@ -205,6 +205,8 @@ fn class_info(_class_name: &str) -> ClassInfo {
         class_id: 1,
         declaration_span: crate::span::Span::dummy(),
         is_internal: false,
+        php_name: None,
+        owns_php_name: false,
         parent: None,
         is_abstract: false,
         is_final: false,

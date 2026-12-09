@@ -677,7 +677,7 @@ pub(super) fn resolve_static_string_callable(
         return None;
     }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
-        let class_name = lookup_folded_name(ctx.classes.keys(), class_name.trim_start_matches('\\'))?;
+        let class_name = lookup_class_name(ctx, class_name.trim_start_matches('\\'))?;
         return resolve_static_method_callable(
             ctx,
             StaticReceiver::Named(Name::from(class_name)),
@@ -1141,6 +1141,23 @@ pub(super) fn normalized_class_name(class_name: &str) -> Option<String> {
     } else {
         Some(class_name.to_string())
     }
+}
+
+/// Looks up a class name case-insensitively and returns the compiled class it names.
+///
+/// The written name of a PHPDoc template resolves to the instantiation that owns it
+/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
+pub(super) fn lookup_class_name(ctx: &LoweringContext<'_, '_>, requested: &str) -> Option<String> {
+    lookup_folded_name(ctx.classes.keys(), requested).or_else(|| {
+        let requested = php_symbol_key(requested);
+        ctx.classes
+            .iter()
+            .find(|(_, info)| {
+                info.owns_php_name
+                    && info.php_name.as_deref().is_some_and(|name| php_symbol_key(name) == requested)
+            })
+            .map(|(name, _)| name.clone())
+    })
 }
 
 /// Looks up a PHP function name case-insensitively and returns the canonical candidate.
