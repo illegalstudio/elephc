@@ -1554,9 +1554,10 @@ namespace FFI {
         }
 
         private function __destruct() {
-            if ($this->__elephc_handle !== 0) {
-                elephc_ffi_release_cdata($this->__elephc_handle);
+            if (isset($this->__elephc_handle) && $this->__elephc_handle !== 0) {
+                $handle = $this->__elephc_handle;
                 $this->__elephc_handle = 0;
+                elephc_ffi_release_cdata($handle);
             }
         }
 
