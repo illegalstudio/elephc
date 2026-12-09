@@ -16,6 +16,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_result;
 
 /// Evaluates a positional `stream_socket_accept()` call without writable peer output.
 pub(in crate::interpreter) fn eval_stream_socket_accept_declared_call(
@@ -64,15 +65,19 @@ pub(in crate::interpreter) fn eval_builtin_stream_socket_accept_call(
         let peer_name_target = optional_evaluated_ref_arg(&bound, 2)
             .map(|arg| arg.ref_target.clone().ok_or(EvalStatus::RuntimeFatal))
             .transpose()?;
-        let (result, peer_name) =
-            eval_stream_socket_accept_with_peer_result(socket.value, context, values)?;
-        super::fsockopen::eval_write_socket_output_ref_target(
-            peer_name_target.as_ref(),
-            peer_name,
-            context,
-            values,
-        )?;
-        Ok(result)
+        eval_stream_socket_accept_and_write_peer(socket.value, peer_name_target.as_ref(), context, values)
+    })
+}
+
+/// Keeps the accepted connection alive while the optional peer name is written back.
+pub(in crate::interpreter) fn eval_stream_socket_accept_and_write_peer(
+    socket: RuntimeCellHandle, target: Option<&EvalReferenceTarget>,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_collection_result(values, |values, result| {
+        let (connection, peer_name) = eval_stream_socket_accept_with_peer_result(socket, context, values)?;
+        result.replace(Some(connection));
+        super::fsockopen::eval_write_socket_output_ref_target(target, peer_name, context, values)
     })
 }
 
@@ -90,7 +95,7 @@ pub(in crate::interpreter) fn eval_stream_socket_accept_result(
 }
 
 /// Accepts one TCP connection and returns the accepted resource plus peer endpoint name.
-pub(in crate::interpreter) fn eval_stream_socket_accept_with_peer_result(
+fn eval_stream_socket_accept_with_peer_result(
     socket: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
