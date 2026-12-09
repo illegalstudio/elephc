@@ -905,6 +905,37 @@ for symbol in [
             with self.subTest(path=path):
                 self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
 
+    def test_cdata_debug_info_keeps_try_record_in_memoir(self):
+        """Reject direct try offsets even when the shared helpers are still called."""
+        path = "src/codegen_support/runtime/objects/debug_info.rs"
+        contract = MIGRATED_SOURCE_CONTRACTS[path]
+        source = """
+            activation_records::emit_save_frame_try_prefix(emitter, result, HANDLER);
+            TryRecord::Frame(FrameOffset::new(HANDLER)).emit_publish_and_address_buffer(emitter);
+            activation_records::emit_restore_frame_try_prefix(emitter, result, HANDLER);
+        """
+        self.assertEqual(audit_migrated_source_contract(path, source, contract), [])
+        raw = source + "abi::load_at_offset(emitter, result, HANDLER - TRY_HANDLER_DIAG_DEPTH_OFFSET);"
+        self.assertEqual([finding.code for finding in audit_migrated_source_contract(path, raw, contract)],
+                         ["consumer-policy"])
+
+    def test_sprintf_allows_assembly_assertions_but_rejects_local_overlap_emission(self):
+        """Only Memoir emits the relocation label, and compiler tests can inspect it."""
+        for path in (
+            "src/codegen_support/runtime/strings/sprintf.rs",
+            "src/codegen_support/runtime/strings/sprintf_x86_64.rs",
+        ):
+            contract = MIGRATED_SOURCE_CONTRACTS[path]
+            delegated = "\n".join(contract["required"])
+            name = '__rt_sprintf_overlap_backward'
+            assertion = f'#[cfg(test)] mod tests {{ fn inspect() {{ assert!(asm.contains("{name}:")); }} }}'
+            self.assertEqual(audit_migrated_source_contract(path, delegated + "\n" + assertion, contract), [])
+            raw = f'\nfn emit() {{ emitter.label("{name}"); }}'
+            self.assertEqual(
+                [finding.code for finding in audit_migrated_source_contract(path, delegated + raw, contract)],
+                ["consumer-policy"],
+            )
+
     def test_web_stream_state_reset_is_guarded(self):
         """Keep bounded stream-table geometry and clearing inside Memoir."""
         contract = MIGRATED_SOURCE_CONTRACTS["src/codegen/web.rs"]
