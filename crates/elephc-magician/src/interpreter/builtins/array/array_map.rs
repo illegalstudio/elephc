@@ -44,15 +44,13 @@ pub(in crate::interpreter) fn eval_builtin_array_map(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let Some((callback, arrays)) = args.split_first() else {
+    if args.is_empty() {
         return Err(EvalStatus::RuntimeFatal);
-    };
-    let callback = eval_expr(callback, context, scope, values)?;
-    let mut evaluated_arrays = Vec::with_capacity(arrays.len());
-    for array in arrays {
-        evaluated_arrays.push(eval_expr(array, context, scope, values)?);
     }
-    eval_array_map_result_from_scope(callback, &evaluated_arrays, Some(scope), context, values)
+    let args: Vec<_> = args.iter().collect();
+    with_eval_operands(&args, context, scope, values, |args, context, scope, values| {
+        eval_array_map_declared_values_result(args, Some(scope), context, values)
+    })
 }
 
 /// Maps one or more eval arrays with optional lexical scope for callback names.

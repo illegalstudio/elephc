@@ -17,8 +17,7 @@ use crate::codegen::callable_descriptor;
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
 use crate::ir::Module;
-use elephc_memoir::callables::storage::{self, CaptureSlot};
-use elephc_memoir::handler_owners::ERROR_FIELDS;
+use elephc_memoir::handler_owners::{ERROR_FIELDS, EvalHandlerKind};
 
 /// Emits eval-facing error-reporting, handler registration, restore, and dispatch wrappers.
 pub(super) fn emit_eval_error_handler_helpers(
@@ -93,30 +92,13 @@ fn emit_set_error_handler_aarch64(
     elephc_memoir::handler_owners::emit_allocate_node(emitter, &ERROR_FIELDS);
     emitter.instruction("str x0, [sp, #32]");                                   // preserve the node across symbol loads and calls
     elephc_memoir::handler_owners::emit_save_node(emitter, "x0", "x9", &ERROR_FIELDS, true);
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_php_error_handler_value", 0);
-    emitter.instruction(&format!("cbz x0, {no_previous}"));                     // an empty prior registration returns a null raw pointer
-    emitter.instruction("bl __rt_incref");                                      // give the PHP return value an independent owner
-    emitter.label(no_previous);
-    emitter.instruction("ldr x9, [sp, #24]");                                   // reload previous-callback output storage
-    emitter.instruction("str x0, [x9]");                                        // publish the retained prior callback or null
+    EvalHandlerKind::Error.emit_previous_to_out(emitter, no_previous);
 
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the nullable replacement callback
     emitter.instruction(&format!("cbz x0, {no_callback}"));                     // PHP null clears the active handler after stacking it
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the selected handler error-level mask
     abi::emit_store_reg_to_symbol(emitter, "x9", "_php_error_handler_mask", 0);
-    emitter.instruction("bl __rt_incref");                                      // retain the PHP-visible callback in the native global
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_php_error_handler_value", 0);
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the callback for descriptor capture ownership
-    emitter.instruction("bl __rt_incref");                                      // retain the callback owned by the runtime descriptor capture
-    emitter.instruction("str x0, [sp, #40]");                                   // keep the capture owner while allocating the descriptor
-    storage::emit_callback_adapter(
-        emitter,
-        descriptor_label,
-        "x9",
-        CaptureSlot::Stack(0),
-        CaptureSlot::Stack(40),
-    );
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_php_error_handler_callable", 0);
+    EvalHandlerKind::Error.emit_publish_callback(emitter, descriptor_label);
     emitter.instruction("ldr x0, [sp, #0]");                                    // retain the eval context for the persistent handler descriptor
     let retain_context = module.target.extern_symbol("__elephc_eval_context_retain");
     abi::emit_call_label(emitter, &retain_context);
@@ -133,7 +115,7 @@ fn emit_set_error_handler_aarch64(
     emitter.instruction(&format!("b {done}"));                                  // leave the installed handler active
 
     emitter.label(no_callback);
-    clear_error_handler_owner_globals(emitter);
+    EvalHandlerKind::Error.emit_clear(emitter);
     emitter.label(done);
     emitter.instruction("mov w0, #0");                                          // report EvalStatus::Ok to magician
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore the C caller frame
@@ -161,32 +143,14 @@ fn emit_set_error_handler_x86_64(
     elephc_memoir::handler_owners::emit_allocate_node(emitter, &ERROR_FIELDS);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the node across symbol loads and calls
     elephc_memoir::handler_owners::emit_save_node(emitter, "rax", "r10", &ERROR_FIELDS, true);
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_php_error_handler_value", 0);
-    emitter.instruction("test rax, rax");                                       // check for an existing callback value
-    emitter.instruction(&format!("jz {no_previous}"));                          // an empty prior registration returns a null raw pointer
-    emitter.instruction("call __rt_incref");                                    // give the PHP return value an independent owner
-    emitter.label(no_previous);
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload previous-callback output storage
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // publish the retained prior callback or null
+    EvalHandlerKind::Error.emit_previous_to_out(emitter, no_previous);
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the nullable replacement callback
     emitter.instruction("test rax, rax");                                       // distinguish callback installation from PHP null
     emitter.instruction(&format!("jz {no_callback}"));                          // PHP null clears the active handler after stacking it
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the selected handler error-level mask
     abi::emit_store_reg_to_symbol(emitter, "r10", "_php_error_handler_mask", 0);
-    emitter.instruction("call __rt_incref");                                    // retain the PHP-visible callback in the native global
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_php_error_handler_value", 0);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the callback for descriptor capture ownership
-    emitter.instruction("call __rt_incref");                                    // retain the callback owned by the runtime descriptor capture
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // keep the capture owner while allocating the descriptor
-    storage::emit_callback_adapter(
-        emitter,
-        descriptor_label,
-        "r10",
-        CaptureSlot::Frame(8),
-        CaptureSlot::Frame(48),
-    );
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_php_error_handler_callable", 0);
+    EvalHandlerKind::Error.emit_publish_callback(emitter, descriptor_label);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // retain the eval context for the persistent handler descriptor
     let retain_context = module.target.extern_symbol("__elephc_eval_context_retain");
     abi::emit_call_label(emitter, &retain_context);
@@ -203,7 +167,7 @@ fn emit_set_error_handler_x86_64(
     emitter.instruction(&format!("jmp {done}"));                                // leave the installed handler active
 
     emitter.label(no_callback);
-    clear_error_handler_owner_globals(emitter);
+    EvalHandlerKind::Error.emit_clear(emitter);
     emitter.label(done);
     emitter.instruction("xor eax, eax");                                        // report EvalStatus::Ok to magician
     emitter.instruction("mov rsp, rbp");                                        // release wrapper scratch storage
@@ -315,14 +279,6 @@ fn emit_dispatch_error_handler(module: &Module, emitter: &mut Emitter) {
     abi::emit_store_to_address(emitter, result, arg1, 0);
     abi::emit_frame_restore(emitter, 32);
     abi::emit_return(emitter);
-}
-
-/// Clears the globals owned only by an active user error handler.
-fn clear_error_handler_owner_globals(emitter: &mut Emitter) {
-    abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_value", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_callable", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_context", 0);
-    abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_context_release", 0);
 }
 
 /// Emits a platform-C global label for one generated eval wrapper.

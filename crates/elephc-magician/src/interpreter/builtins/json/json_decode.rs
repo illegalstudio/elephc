@@ -26,31 +26,13 @@ pub(in crate::interpreter) fn eval_builtin_json_decode(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [json] => {
-            let json = eval_expr(json, context, scope, values)?;
-            eval_json_decode_result(json, None, None, None, context, values)
-        }
-        [json, associative] => {
-            let json = eval_expr(json, context, scope, values)?;
-            let associative = eval_expr(associative, context, scope, values)?;
-            eval_json_decode_result(json, Some(associative), None, None, context, values)
-        }
-        [json, associative, depth] => {
-            let json = eval_expr(json, context, scope, values)?;
-            let associative = eval_expr(associative, context, scope, values)?;
-            let depth = eval_expr(depth, context, scope, values)?;
-            eval_json_decode_result(json, Some(associative), Some(depth), None, context, values)
-        }
-        [json, associative, depth, flags] => {
-            let json = eval_expr(json, context, scope, values)?;
-            let associative = eval_expr(associative, context, scope, values)?;
-            let depth = eval_expr(depth, context, scope, values)?;
-            let flags = eval_expr(flags, context, scope, values)?;
-            eval_json_decode_result(json, Some(associative), Some(depth), Some(flags), context, values)
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
+    if !(1..=4).contains(&args.len()) {
+        return Err(EvalStatus::RuntimeFatal);
     }
+    let args: Vec<_> = args.iter().collect();
+    with_eval_operands(&args, context, scope, values, |args, context, _, values| {
+        eval_json_decode_values_result(args, context, values)
+    })
 }
 
 /// Dispatches by-value `json_decode()` calls after argument binding.
@@ -109,23 +91,47 @@ fn eval_json_decode_result(
     let depth = depth
         .map(|depth| eval_int_value(depth, values))
         .transpose()?
-        .unwrap_or(512);
+        .unwrap_or(DEFAULT_JSON_DEPTH as i64);
     if depth <= 0 {
         return Err(EvalStatus::RuntimeFatal);
     }
 
     let bytes = values.string_bytes(json)?;
+    eval_json_decode_bytes(&bytes, depth as usize, flags, objects_as_assoc, context, values)
+}
+
+const DEFAULT_JSON_DEPTH: usize = 512;
+
+/// Decodes native JSON bytes using the associative form and default PHP parameters.
+#[cfg(feature = "curl")]
+pub(in crate::interpreter) fn eval_json_decode_assoc_bytes(
+    bytes: &[u8],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_json_decode_bytes(bytes, DEFAULT_JSON_DEPTH, 0, true, context, values)
+}
+
+/// Parses bytes and updates the PHP JSON error state before materializing the result.
+fn eval_json_decode_bytes(
+    bytes: &[u8],
+    depth: usize,
+    flags: i64,
+    objects_as_assoc: bool,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let decoded_result = if flags & EVAL_JSON_INVALID_UTF8_SUBSTITUTE != 0 {
-        json_validate::decode_result_substituting_invalid_utf8(&bytes, depth as usize)
+        json_validate::decode_result_substituting_invalid_utf8(bytes, depth)
     } else if flags & EVAL_JSON_INVALID_UTF8_IGNORE != 0 {
-        json_validate::decode_result_ignoring_invalid_utf8(&bytes, depth as usize)
+        json_validate::decode_result_ignoring_invalid_utf8(bytes, depth)
     } else {
-        json_validate::decode_result(&bytes, depth as usize)
+        json_validate::decode_result(bytes, depth)
     };
     let decoded = match decoded_result {
         Ok(decoded) => decoded,
         Err(error) => {
-            let (code, message) = eval_json_parse_error_details(error, &bytes);
+            let (code, message) = eval_json_parse_error_details(error, bytes);
             if flags & EVAL_JSON_THROW_ON_ERROR != 0 {
                 return eval_throw_json_exception(code, &message, context, values);
             }

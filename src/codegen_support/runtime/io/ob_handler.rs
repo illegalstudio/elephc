@@ -30,13 +30,7 @@
 //!   the handler's first run and sets `_ob_in_handler` around the call so
 //!   handler-produced output is discarded and nested `ob_start()` is fatal.
 
-use elephc_memoir::{
-    buffers::output::{self, ControlField, SlotField},
-    callables::{
-        argument_storage,
-        layout::{self as callable_layout, DescriptorField},
-    },
-};
+use elephc_memoir::buffers::output::{self, ControlField, SlotField};
 use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -247,166 +241,9 @@ fn emit_ob_result_to_bytes_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the replacement triple
 }
 
-/// Emits `__rt_ob_invoke_descriptor`: invoke an AOT callable descriptor as an
-/// output handler.
-///
-/// Inputs match the handler stub ABI: `x0`/`rdi` = descriptor pointer (env),
-/// `x1`/`rsi` = buffer pointer, `x2`/`rdx` = buffer length, `x3`/`rcx` = phase.
-/// Output: the replacement triple. The handler result is mapped through
-/// `__rt_ob_result_to_bytes` BEFORE the argument container is released because
-/// identity handlers may return one of the argument cells.
+/// Emits the descriptor invocation with the PHP output handler's result mapper.
 pub fn emit_ob_invoke_descriptor(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_ob_invoke_descriptor_x86_64(emitter);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: ob_invoke_descriptor ---");
-    emitter.label_global("__rt_ob_invoke_descriptor");
-    // frame: [0]=descriptor, [8]=phase/replaced, [16]=scratch/rep ptr, [24]=cell/rep len, [32]=container
-    emitter.instruction("sub sp, sp, #128");                                    // allocate the invoke-descriptor frame
-    emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
-    emitter.instruction("add x29, sp, #112");                                   // establish the invoke-descriptor frame pointer
-    emitter.instruction("str x0, [sp, #0]");                                    // save the callable descriptor pointer
-    emitter.instruction("str x3, [sp, #8]");                                    // save the phase argument
-    // -- persist the buffer bytes as an owned string and box it (tag 1) --
-    // (the buffer pointer/length already sit in x1/x2, str_persist's input pair)
-    emitter.instruction("bl __rt_str_persist");                                 // copy the buffer prefix into an owned heap string
-    emitter.instruction("str x1, [sp, #16]");                                   // save the persisted string pointer
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string payload
-    emitter.instruction("bl __rt_mixed_from_value");                            // box (and retain) the string into a Mixed cell
-    emitter.instruction("str x0, [sp, #24]");                                   // save the boxed buffer-string cell
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the persisted string pointer
-    emitter.instruction("bl __rt_decref_any");                                  // drop the extra string retain (the cell owns it)
-    // -- build the 2-element invoker argument array --
-    emitter.instruction("mov x0, #2");                                          // two visible handler arguments
-    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
-    emitter.instruction("bl __rt_array_new");                                   // allocate the invoker argument array
-    emitter.instruction("ldr x1, [sp, #24]");                                   // append value = the boxed buffer-string cell
-    argument_storage::emit_append_owned_cell(emitter, 16, 24);
-    emitter.instruction("ldr x1, [sp, #8]");                                    // phase value = the saved phase argument
-    emitter.instruction("mov x2, #0");                                          // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // runtime tag 0 = integer payload
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the phase into a Mixed cell
-    emitter.instruction("str x0, [sp, #24]");                                   // save the boxed phase cell
-    emitter.instruction("mov x1, x0");                                          // append value = the boxed phase cell
-    emitter.instruction("ldr x0, [sp, #16]");                                   // append target = the argument array
-    argument_storage::emit_append_owned_cell(emitter, 16, 24);
-    // -- box the argument array itself as a Mixed indexed array (tag 4) --
-    argument_storage::emit_box_arguments(emitter, 16, 32);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // retain the boxed argument container throughout PHP execution
-    crate::codegen_support::runtime::exceptions::guards::guard(emitter, 48, 80);
-    // -- call the descriptor's uniform invoker --
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the callable descriptor pointer
-    callable_layout::emit_load_descriptor_field(emitter, "x10", "x9", DescriptorField::Invoker);
-    emitter.instruction("cbz x10, __rt_ob_invoke_desc_missing");                // no invoker recorded — pass the raw bytes through
-    emitter.instruction("mov x0, x9");                                          // invoker arg0 = the callable descriptor
-    emitter.instruction("ldr x1, [sp, #32]");                                   // invoker arg1 = the boxed argument container
-    emitter.instruction("blr x10");                                             // run the handler → boxed Mixed result
-    // -- map the result BEFORE releasing the container (aliasing safety) --
-    emitter.instruction("bl __rt_ob_result_to_bytes");                          // map the result cell to the replacement triple
-    emitter.instruction("str x0, [sp, #8]");                                    // save the replaced flag
-    emitter.instruction("str x1, [sp, #16]");                                   // save the replacement string pointer
-    emitter.instruction("str x2, [sp, #24]");                                   // save the replacement string length
-    emitter.instruction("cmp x0, #0");                                          // only successful replacements own their returned pointer
-    emitter.instruction("csel x0, x1, xzr, ne");                                // guard no owner on pass-through results
-    crate::codegen_support::runtime::exceptions::guards::guard(emitter, 80, 112);
-    crate::codegen_support::runtime::exceptions::guards::unguard(emitter, 48, 80);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed argument container
-    emitter.instruction("bl __rt_decref_any");                                  // release the argument container (cascades to cells)
-    crate::codegen_support::runtime::exceptions::guards::unguard(emitter, 80, 112);
-    emitter.instruction("ldr x0, [sp, #8]");                                    // return the replaced flag
-    emitter.instruction("ldr x1, [sp, #16]");                                   // return the replacement string pointer
-    emitter.instruction("ldr x2, [sp, #24]");                                   // return the replacement string length
-    emitter.instruction("b __rt_ob_invoke_desc_done");                          // finish
-    emitter.label("__rt_ob_invoke_desc_missing");
-    crate::codegen_support::runtime::exceptions::guards::unguard(emitter, 48, 80);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the boxed argument container
-    emitter.instruction("bl __rt_decref_any");                                  // release the unused argument container
-    emitter.instruction("mov x0, #0");                                          // report pass-through (no invoker)
-    emitter.label("__rt_ob_invoke_desc_done");
-    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #128");                                    // release the invoke-descriptor frame
-    emitter.instruction("ret");                                                 // return the replacement triple
-}
-
-/// Emits the Linux x86_64 variant of `__rt_ob_invoke_descriptor`.
-fn emit_ob_invoke_descriptor_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: ob_invoke_descriptor ---");
-    emitter.label_global("__rt_ob_invoke_descriptor");
-    // frame: [rbp-8]=descriptor, [rbp-16]=phase/replaced, [rbp-24]=scratch/rep ptr,
-    //        [rbp-32]=cell/rep len, [rbp-40]=container
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the invoke-descriptor frame pointer
-    emitter.instruction("sub rsp, 112");                                        // reserve the invoke-descriptor local slots
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the callable descriptor pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save the phase argument
-    // -- persist the buffer bytes as an owned string and box it (tag 1) --
-    emitter.instruction("mov rax, rsi");                                        // str_persist source pointer = buffer pointer
-    emitter.instruction("call __rt_str_persist");                               // copy the buffer prefix into an owned heap string
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the persisted string pointer
-    emitter.instruction("mov rdi, rax");                                        // Mixed payload low word = the string pointer
-    emitter.instruction("mov rsi, rdx");                                        // Mixed payload high word = the string length
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string payload
-    emitter.instruction("call __rt_mixed_from_value");                          // box (and retain) the string into a Mixed cell
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed buffer-string cell
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the persisted string pointer
-    emitter.instruction("call __rt_decref_any");                                // drop the extra string retain (the cell owns it)
-    // -- build the 2-element invoker argument array --
-    emitter.instruction("mov edi, 2");                                          // two visible handler arguments
-    emitter.instruction("mov esi, 8");                                          // elem_size = 8 (Mixed cell pointers)
-    emitter.instruction("call __rt_array_new");                                 // allocate the invoker argument array
-    emitter.instruction("mov rdi, rax");                                        // append target = the argument array
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // append value = the boxed buffer-string cell
-    argument_storage::emit_append_owned_cell(emitter, 24, 32);
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // Mixed payload low word = the phase value
-    emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INT);
-    emitter.instruction("call __rt_mixed_from_value");                          // box the phase into a Mixed cell
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed phase cell
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // append target = the argument array
-    emitter.instruction("mov rsi, rax");                                        // append value = the boxed phase cell
-    argument_storage::emit_append_owned_cell(emitter, 24, 32);
-    // -- box the argument array itself as a Mixed indexed array (tag 4) --
-    argument_storage::emit_box_arguments(emitter, 24, 40);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // guard the caller-owned argument container across PHP exceptions
-    crate::codegen_support::runtime::exceptions::guards::guard(emitter, 48, 80);
-    // -- call the descriptor's uniform invoker --
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the callable descriptor pointer
-    callable_layout::emit_load_descriptor_field(emitter, "r11", "r10", DescriptorField::Invoker);
-    emitter.instruction("test r11, r11");                                       // does the descriptor carry an invoker?
-    emitter.instruction("jz __rt_ob_invoke_desc_missing_x86");                  // no invoker recorded — pass the raw bytes through
-    emitter.instruction("mov rdi, r10");                                        // invoker arg0 = the callable descriptor
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // invoker arg1 = the boxed argument container
-    emitter.instruction("call r11");                                            // run the handler → boxed Mixed result
-    // -- map the result BEFORE releasing the container (aliasing safety) --
-    emitter.instruction("call __rt_ob_result_to_bytes");                        // map the result cell to the replacement triple
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the replaced flag
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the replacement string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save the replacement string length
-    emitter.instruction("test rax, rax");                                       // distinguish owned replacement bytes from pass-through state
-    emitter.instruction("mov eax, 0");                                          // initialize an empty exceptional owner without changing flags
-    emitter.instruction("cmovnz rax, rdi");                                     // retain only the actual replacement owner
-    crate::codegen_support::runtime::exceptions::guards::guard(emitter, 80, 112);
-    crate::codegen_support::runtime::exceptions::guards::unguard(emitter, 48, 80);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed argument container
-    emitter.instruction("call __rt_decref_any");                                // release the argument container (cascades to cells)
-    crate::codegen_support::runtime::exceptions::guards::unguard(emitter, 80, 112);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the replaced flag
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // return the replacement string pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // return the replacement string length
-    emitter.instruction("jmp __rt_ob_invoke_desc_done_x86");                    // finish
-    emitter.label("__rt_ob_invoke_desc_missing_x86");
-    crate::codegen_support::runtime::exceptions::guards::unguard(emitter, 48, 80);
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the boxed argument container
-    emitter.instruction("call __rt_decref_any");                                // release the unused argument container
-    emitter.instruction("xor eax, eax");                                        // report pass-through (no invoker)
-    emitter.label("__rt_ob_invoke_desc_done_x86");
-    emitter.instruction("add rsp, 112");                                        // release the invoke-descriptor local slots
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the replacement triple
+    elephc_memoir::buffers::output_callback::emit_invoke_descriptor(emitter, "__rt_ob_result_to_bytes");
 }
 
 /// Emits `__rt_ob_eval_trampoline`: run an eval-registered output handler by
@@ -535,26 +372,23 @@ mod tests {
     /// and maps its result before the argument container is released.
     #[test]
     fn invoke_descriptor_maps_result_before_container_release() {
-        for (platform, arch) in [
-            (Platform::MacOS, Arch::AArch64),
-            (Platform::Linux, Arch::X86_64),
-        ] {
-            let asm = render(platform, arch);
-            let map = asm
-                .find("__rt_ob_result_to_bytes")
-                .expect("result mapping referenced");
-            let invoker_load = if arch == Arch::X86_64 {
-                asm.find("[r10 + 56]").expect("invoker slot load")
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_ob_invoke_descriptor(&mut emitter);
+            let asm = emitter.output();
+            let (success, _) = asm.split_once("\n__rt_ob_invoke_desc_missing")
+                .expect("missing-invoker fallback");
+            let (load, map, release) = if target.arch == Arch::X86_64 {
+                ("[r10 + 56]", "call __rt_ob_result_to_bytes", "call __rt_decref_any")
             } else {
-                asm.find("[x9, #56]").expect("invoker slot load")
+                ("[x9, #56]", "bl __rt_ob_result_to_bytes", "bl __rt_decref_any")
             };
-            assert!(
-                invoker_load < map || map < invoker_load,
-                "sanity ordering for {:?}/{:?}",
-                platform,
-                arch
-            );
-            assert!(asm.contains("__rt_array_push_refcounted"));
+            let invoker_load = success.find(load).expect("invoker slot load");
+            let mapper = success.find(map).expect("descriptor result mapper call");
+            assert!(invoker_load < mapper, "{name}");
+            assert!(success[mapper..].contains(release), "{name}: missing argument release");
+            assert!(success.contains("__rt_array_push_refcounted"));
         }
     }
 
