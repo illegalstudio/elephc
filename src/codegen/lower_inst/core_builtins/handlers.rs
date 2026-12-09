@@ -10,6 +10,7 @@
 //! - Previous registrations live in heap-backed linked nodes, without a fixed nesting limit.
 //! - A handler return value suppresses PHP's default diagnostic unless it is exactly `false`.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, callable_descriptor};
 use crate::ir::{Instruction, ValueId};
@@ -228,7 +229,7 @@ pub(super) fn lower_trigger_error(
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg1, 0);
     abi::emit_call_label(ctx.emitter, "__rt_error_handler_invoke");
     abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, 16);
-    super::super::callables::release_invoker_arg_preserving_result(ctx);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(ctx.emitter, ResultShape::OwnedWord);
     abi::emit_release_temporary_stack(ctx.emitter, 48);
     emit_release_handler_result_and_branch_on_false(ctx, &default_label);
     emit_bool_result(ctx, true);
@@ -499,13 +500,8 @@ fn emit_release_handler_result_and_branch_on_false(
             ctx.emitter.label(&staged);
         }
     }
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    let flag_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_pop_reg(ctx.emitter, flag_reg);
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    emit_branch_if_nonzero(ctx, flag_reg, default_label);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(ctx.emitter, ResultShape::Word);
+    emit_branch_if_nonzero(ctx, result_reg, default_label);
 }
 
 /// Emits PHP's default user-error path and terminates for an unhandled E_USER_ERROR.

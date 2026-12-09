@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 use crate::ir::RuntimeCallTarget;
 
@@ -1113,103 +1114,17 @@ pub(super) fn coerce_ref_cell_store_value(
         return Ok(());
     }
     if source_ty == PhpType::Mixed {
-        match target_ty {
-            PhpType::Int => {
-                // Save the Mixed pointer on the stack, narrow to int, then
-                // release the Mixed box to avoid leaking the checked-arithmetic temporary.
-                move_int_result_to_first_arg(ctx);
-                let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-                let result_reg = abi::int_result_reg(ctx.emitter);
-                // Stack layout after pushes: [result_placeholder | saved_mixed_ptr]
-                abi::emit_push_reg(ctx.emitter, result_reg); // placeholder for int result
-                abi::emit_push_reg(ctx.emitter, arg_reg);     // save the Mixed pointer
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
-                // Save int result to placeholder (at sp+16).
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("str x0, [sp, #16]");           // save the int result to the placeholder slot above the saved Mixed pointer
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction(                                // save the int result to the placeholder slot above the saved Mixed pointer
-                            "mov QWORD PTR [rsp + 16], rax"
-                        );
-                    }
-                }
-                // Pop the saved Mixed pointer into result_reg for decref_mixed.
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                // Restore the int result from the placeholder.
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                return Ok(());
-            }
-            PhpType::Bool => {
-                move_int_result_to_first_arg(ctx);
-                let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-                let result_reg = abi::int_result_reg(ctx.emitter);
-                abi::emit_push_reg(ctx.emitter, result_reg);
-                abi::emit_push_reg(ctx.emitter, arg_reg);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("str x0, [sp, #16]");           // save the bool result to the placeholder slot
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction(                                // save the bool result to the placeholder slot
-                            "mov QWORD PTR [rsp + 16], rax"
-                        );
-                    }
-                }
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                abi::emit_pop_reg(ctx.emitter, result_reg);
-                return Ok(());
-            }
-            PhpType::Float => {
-                move_int_result_to_first_arg(ctx);
-                let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-                let int_reg = abi::int_result_reg(ctx.emitter);
-                abi::emit_push_reg(ctx.emitter, int_reg); // placeholder for float result
-                abi::emit_push_reg(ctx.emitter, arg_reg); // save Mixed pointer
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("str d0, [sp, #16]");           // save the float result to the placeholder slot
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction(                                // save the float result to the placeholder slot
-                            "movsd QWORD PTR [rsp + 16], xmm0"
-                        );
-                    }
-                }
-                abi::emit_pop_reg(ctx.emitter, int_reg); // pop Mixed pointer into int_reg
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                match ctx.emitter.target.arch {
-                    Arch::AArch64 => {
-                        ctx.emitter.instruction("ldr d0, [sp], #16");           // restore the float result and release the placeholder slot
-                    }
-                    Arch::X86_64 => {
-                        ctx.emitter.instruction("movsd xmm0, QWORD PTR [rsp]"); // restore the float result from the placeholder
-                        ctx.emitter.instruction("add rsp, 16");                 // release the float result placeholder slot
-                    }
-                }
-                return Ok(());
-            }
-            PhpType::Str => {
-                let result = abi::int_result_reg(ctx.emitter);
-                abi::emit_push_reg(ctx.emitter, result);
-                move_int_result_to_first_arg(ctx);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-                // The cast owns its persisted string, while this store still owns the source box.
-                abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
-                abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-                abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-                let (pointer, length) = abi::string_result_regs(ctx.emitter);
-                abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
-                abi::emit_release_temporary_stack(ctx.emitter, 16);
-                return Ok(());
-            }
-            _ => {}
-        }
+        let (cast, shape) = match target_ty {
+            PhpType::Int => ("__rt_mixed_cast_int", ResultShape::Word),
+            PhpType::Bool => ("__rt_mixed_cast_bool", ResultShape::Word),
+            PhpType::Float => ("__rt_mixed_cast_float", ResultShape::Float),
+            PhpType::Str => ("__rt_mixed_cast_string", ResultShape::String),
+            _ => return Ok(()),
+        };
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        move_int_result_to_first_arg(ctx);
+        abi::emit_call_label(ctx.emitter, cast);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(ctx.emitter, shape);
     }
     Ok(())
 }

@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
 /// Rejects `call_user_func*` calls that escaped the dedicated EIR callback lowering path.
@@ -378,11 +379,9 @@ pub(crate) fn lower_array_reverse(ctx: &mut FunctionContext<'_>, inst: &Instruct
         abi::emit_load_int_immediate(ctx.emitter, arg1, i64::from(preserve_keys));
         abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, 0);
         abi::emit_call_label(ctx.emitter, "__rt_array_reverse_boxed");
-        abi::emit_push_reg(ctx.emitter, result_reg);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-        abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-        abi::emit_pop_reg(ctx.emitter, result_reg);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+            ctx.emitter, ResultShape::OwnedWord,
+        );
         return store_if_result(ctx, inst);
     }
     let preserve_keys = match inst.operands.get(1).copied() {

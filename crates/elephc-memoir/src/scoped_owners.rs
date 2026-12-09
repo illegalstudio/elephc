@@ -7,7 +7,7 @@
 //! Key details:
 //! - Each node owns its payload and stores next, payload and scope depth in three words.
 //! - Memoir owns the backing state symbols; legacy entry labels preserve the existing runtime ABI.
-//! - Detachment invokes no PHP cleanup; completion and exception propagation stay in the host.
+//! - Detachment invokes no PHP cleanup; completion retires the detached owners before propagating exceptions.
 
 use crate::{abi, data::StaticStorage, Arch, Emitter};
 
@@ -265,9 +265,40 @@ fn emit_promote_prefix(
     emitter.emit_jump(loop_label);
 }
 
-/// Drains the detached owner chain through the compiler's pending-exception boundary.
+/// Releases detached data after context restoration, returning the parsed owner or propagating cleanup.
+pub fn emit_finish_unserialize_data(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    emitter.blank();
+    emitter.label_global("__rt_unserialize_finish_data");
+    abi::emit_frame_prologue(emitter, 64);
+    emitter.store_at_offset(abi::int_arg_reg_name(emitter, 0), 8);
+    emitter.store_at_offset(abi::int_arg_reg_name(emitter, 1), 16);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, result);
+    emitter.store_at_offset(result, 24);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_clear(emitter);
+    emitter.emit_store_zero_to_local_slot(32);
+    emit_drain_detached_data(emitter);
+    emitter.label("__rt_unserialize_finish_data_done");
+    emitter.load_at_offset(result, 32);
+    emitter.emit_branch_if_int_result_zero("__rt_unserialize_finish_data_return");
+    emitter.load_at_offset(result, 8);
+    emitter.emit_store_zero_to_local_slot(8);
+    crate::cleanup::invoke::emit_guarded_cleanup_call(emitter, "__rt_decref_mixed", result, 24);
+    emitter.load_at_offset(result, 24);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    abi::emit_frame_restore(emitter, 64);
+    emitter.emit_jump("__rt_throw_current");
+    emitter.label("__rt_unserialize_finish_data_return");
+    emitter.load_at_offset(result, 24);
+    crate::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, result);
+    emitter.load_at_offset(result, 8);
+    abi::emit_frame_restore(emitter, 64);
+    abi::emit_return(emitter);
+}
+
+/// Drains the detached owner chain through the pending-exception boundary.
 /// The completion frame stages chain, pending owner and caught flag at offsets 16, 24 and 32.
-pub fn emit_drain_detached_data(emitter: &mut impl Emitter) {
+fn emit_drain_detached_data(emitter: &mut impl Emitter) {
     let result = emitter.int_result_reg();
     let scratch = emitter.secondary_scratch_reg();
     emitter.label("__rt_unserialize_finish_data_loop");

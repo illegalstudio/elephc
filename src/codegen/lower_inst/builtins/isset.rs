@@ -9,6 +9,7 @@
 //! - Offset probes must inspect the source `StrCharAt`, `ArrayGet`, or `HashGet`
 //!   producer because the ordinary read fallback erases missing-key information.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen::{abi, emit_box_current_value_as_mixed};
@@ -241,11 +242,9 @@ fn emit_isset_mixed_key_offset_missing_result(
             ctx.emitter.instruction("movzx rax, al");                           // widen the missing predicate into the integer result register
         }
     }
-    abi::emit_push_reg(ctx.emitter, result);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        ctx.emitter, ResultShape::Word,
+    );
     Ok(())
 }
 

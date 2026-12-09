@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
+use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
 /// Lowers `$object->property[$key] = $value` when the property itself is runtime-typed.
@@ -286,11 +287,9 @@ pub(super) fn cast_loaded_mixed_pointer_to_result(
     }
     abi::emit_call_label(ctx.emitter, label);
     if buffer_result {
-        abi::emit_push_reg(ctx.emitter, result_reg);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
-        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-        abi::emit_pop_reg(ctx.emitter, result_reg);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+            ctx.emitter, ResultShape::Word,
+        );
     }
     Ok(())
 }
