@@ -17,6 +17,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_result;
 use super::*;
 
 /// Evaluates a positional `fsockopen()` call without writable error outputs.
@@ -69,21 +70,23 @@ pub(in crate::interpreter) fn eval_builtin_fsockopen_call(
         let error_message_target = optional_evaluated_ref_arg(&bound, 3)
             .map(|arg| arg.ref_target.clone().ok_or(EvalStatus::RuntimeFatal))
             .transpose()?;
-        let (result, error_code, error_message) =
-            eval_fsockopen_with_error_result(host.value, port.value, context, values)?;
-        eval_write_socket_int_output_ref_target(
-            error_code_target.as_ref(),
-            error_code,
-            context,
-            values,
-        )?;
-        eval_write_socket_output_ref_target(
-            error_message_target.as_ref(),
-            Some(error_message),
-            context,
-            values,
-        )?;
-        Ok(result)
+        eval_fsockopen_and_write_outputs(
+            host.value, port.value, error_code_target.as_ref(), error_message_target.as_ref(), context, values,
+        )
+    })
+}
+
+/// Keeps the connection result alive until both optional outputs are written back.
+pub(in crate::interpreter) fn eval_fsockopen_and_write_outputs(
+    host: RuntimeCellHandle, port: RuntimeCellHandle,
+    error_code_target: Option<&EvalReferenceTarget>, error_message_target: Option<&EvalReferenceTarget>,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    with_collection_result(values, |values, result| {
+        let (connection, error_code, error_message) = eval_fsockopen_with_error_result(host, port, context, values)?;
+        result.replace(Some(connection));
+        eval_write_socket_int_output_ref_target(error_code_target, error_code, context, values)?;
+        eval_write_socket_output_ref_target(error_message_target, Some(error_message), context, values)
     })
 }
 
@@ -106,7 +109,7 @@ pub(in crate::interpreter) fn eval_fsockopen_result(
 }
 
 /// Opens a host/port TCP stream and returns PHP `fsockopen()` error outputs.
-pub(in crate::interpreter) fn eval_fsockopen_with_error_result(
+fn eval_fsockopen_with_error_result(
     host: RuntimeCellHandle,
     port: RuntimeCellHandle,
     context: &mut ElephcEvalContext,

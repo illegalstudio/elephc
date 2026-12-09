@@ -2240,6 +2240,18 @@ MIGRATED_SOURCE_CONTRACTS = {
     "crates/elephc-magician/src/interpreter/builtins/collection_builder.rs": {
         "required": ("self.cell.complete_receiver_update(", "RuntimeOwnerSlot", "with_collection_cells("),
     },
+    **{
+        f"crates/elephc-magician/src/interpreter/builtins/filesystem/{name}.rs": {
+            "required": ("with_collection_result(",),
+        }
+        for name in ("fsockopen", "stream_select", "stream_socket_accept", "stream_socket_recvfrom")
+    },
+    "crates/elephc-magician/src/interpreter/builtins/registry/dynamic_mutation.rs": {
+        "required": (
+            "eval_fsockopen_and_write_outputs(", "eval_stream_select_evaluated_call(",
+            "eval_stream_socket_accept_and_write_peer(", "eval_stream_socket_recvfrom_and_write_address(",
+        ),
+    },
     "crates/elephc-magician/src/interpreter/builtins/pcntl/signals.rs": {
         "required": ("pcntl_runtime::begin_handler_dispatch(", "dispatch_lease.finish("),
         "production_forbidden": ("struct EvalHandlerDispatchGuard",),
