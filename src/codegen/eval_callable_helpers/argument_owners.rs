@@ -1,93 +1,26 @@
 //! Purpose:
-//! Owns callable descriptors freshly adapted for native eval method and constructor arguments.
+//! Exposes Memoir's descriptor-owner list for eval argument adaptation.
 //!
 //! Called from:
-//! - Eval callable casts and the entry/exit paths of native eval call bridges.
+//! - Native eval method and constructor argument wrappers.
 //!
 //! Key details:
-//! - Original normalized argument cells do not own their newly created adapter descriptors.
-//! - A private head slot and native cleanup record survive partial staging and suspended calls.
-//! - Nodes detach before protected descriptor retirement; no PHP throw crosses the Rust caller.
+//! - The compiler tests compare native assembly in all target emission modes.
 
-use super::*;
-use crate::codegen_support::{platform::Arch, try_handlers::TRY_HANDLER_SLOT_SIZE};
-
-const KEEP: &str = "__elephc_eval_callable_argument_keep";
-const RELEASE: &str = "__elephc_eval_callable_arguments_release";
-const VISITOR: &str = "__elephc_eval_callable_argument_frame_owners";
-const ARM_HEAD: usize = 24;
-
-/// Emits shared C-ABI adoption and bounded drain entries independently of candidate tables.
-pub(super) fn emit(emitter: &mut Emitter) {
-    elephc_memoir::callables::argument_owners::emit_keep(emitter, KEEP, "__rt_gc_candidate_live");
-    elephc_memoir::callables::argument_owners::emit_release(emitter, RELEASE, "__rt_callable_descriptor_release");
-    elephc_memoir::callables::argument_owners::emit_visitor(emitter, VISITOR, "__rt_gc_frame_owner_slot");
-}
-
-/// Addresses the bridge's private head without touching its incoming argument registers.
-fn head_address(emitter: &mut Emitter, register: &str, x86_context_offset: usize) {
-    match emitter.target.arch {
-        Arch::AArch64 => abi::emit_load_int_immediate(emitter, register, ARM_HEAD as i64),
-        Arch::X86_64 => {
-            abi::emit_frame_slot_address(emitter, register, x86_context_offset + 8);
-            return;
-        }
-    }
-    emitter.instruction(&format!("add {register}, x29, {register}"));           // the head follows the borrowed eval context in every ARM bridge
-}
-
-/// Publishes one collection owner so native unwind and suspended-frame retirement can drain it.
-pub(in crate::codegen) fn begin(
-    emitter: &mut Emitter, x86_context_offset: usize, arm_footer: usize,
-) {
-    let head = abi::tertiary_scratch_reg(emitter);
-    head_address(emitter, head, x86_context_offset);
-    abi::emit_store_zero_to_address(emitter, head, 0);
-    let record = if emitter.target.arch == Arch::AArch64 { arm_footer + 32 }
-        else { TRY_HANDLER_SLOT_SIZE };
-    abi::emit_link_call_operand_custom_cleanup_at_stack(emitter, head, RELEASE, VISITOR, record);
-}
-
-/// Transfers a cast's fresh descriptor into the current bridge's owner collection.
-pub(in crate::codegen) fn keep(emitter: &mut Emitter, x86_context_offset: usize) {
-    abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 1), abi::int_result_reg(emitter));
-    head_address(emitter, abi::int_arg_reg_name(emitter.target, 0), x86_context_offset);
-    abi::emit_call_label(emitter, KEEP);
-}
-
-/// Completes normal, failed-preparation and caught-throw exits before returning through Rust.
-pub(in crate::codegen) fn finish(
-    emitter: &mut Emitter, x86_context_offset: usize, arm_footer: usize,
-    frame_bytes: usize, boxed_result: bool, label_prefix: &str,
-) {
-    let result = abi::int_result_reg(emitter);
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!("sub sp, x29, #{arm_footer}")), // discard any incomplete staging before bounded owner cleanup
-        Arch::X86_64 => emitter.instruction(&format!("lea rsp, [rbp - {frame_bytes}]")), // reclaim the complete bridge frame after preparation failure
-    }
-    abi::emit_push_reg(emitter, result);
-    let record = if emitter.target.arch == Arch::AArch64 { arm_footer + 32 }
-        else { TRY_HANDLER_SLOT_SIZE };
-    abi::emit_unlink_call_operand_owner_at_stack(emitter, record + 16);
-    head_address(emitter, abi::int_arg_reg_name(emitter.target, 0), x86_context_offset);
-    abi::emit_call_label(emitter, RELEASE);
-    let done = format!("{label_prefix}_callable_owners_done");
-    abi::emit_branch_if_int_result_zero(emitter, &done);
-    if boxed_result {
-        abi::emit_load_temporary_stack_slot(emitter, abi::int_arg_reg_name(emitter.target, 1), 0);
-        abi::emit_symbol_address(emitter, abi::int_arg_reg_name(emitter.target, 0), "__rt_decref_mixed");
-        abi::emit_call_label(emitter, "__rt_cleanup_preserve_exception");
-    }
-    abi::emit_load_int_immediate(emitter, result, 0);
-    abi::emit_store_to_sp(emitter, result, 0);
-    emitter.label(&done);
-    abi::emit_pop_reg(emitter, result);
-}
+pub(super) use elephc_memoir::callables::argument_owners::emit_eval_argument_owners as emit;
+pub(in crate::codegen) use elephc_memoir::callables::argument_owners::{
+    begin_eval_argument_owners as begin, finish_eval_argument_owners as finish,
+    keep_eval_argument_owner as keep,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen_support::platform::Target;
+    use crate::codegen_support::{emit::Emitter, platform::{Arch, Target}, try_handlers::TRY_HANDLER_SLOT_SIZE};
+
+    const KEEP: &str = "__elephc_eval_callable_argument_keep";
+    const RELEASE: &str = "__elephc_eval_callable_arguments_release";
+    const VISITOR: &str = "__elephc_eval_callable_argument_frame_owners";
 
     /// Preserves assembly and internal labels captured from the original compiler at efc6f031c5.
     #[test]

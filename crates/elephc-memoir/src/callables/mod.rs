@@ -11,6 +11,8 @@ pub mod descriptor_release;
 pub use descriptor_release::emit_callable_descriptor_release;
 
 pub mod argument_owners;
+pub mod invoke_owned_args;
+pub mod invoker_frame;
 
 pub mod storage;
 pub mod layout;
