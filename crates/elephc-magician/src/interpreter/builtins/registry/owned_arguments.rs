@@ -128,7 +128,7 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
     evaluate: impl FnOnce(&BuiltinContract, Option<&mut ElephcEvalScope>, &mut ElephcEvalContext, &mut V,
         &StagedRuntimeOwners, &mut Vec<EvaluatedCallArg>) -> Result<(), EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch};
+    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};
     let owners = StagedRuntimeOwners::default();
     with_runtime_owners(&owners, || {
         let mut evaluated = Vec::new();
@@ -195,11 +195,7 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
                 .and_then(|name| names.iter().position(|parameter| *parameter == name)).unwrap_or(*position));
             ordered.extend(partial.into_iter().map(|(_, argument)| argument.value));
         }
-        let mut releases = RuntimeOwnerBatch::empty();
-        for value in ordered {
-            if let Some(owner) = owners.take_first(value) { releases.push(owner); }
-        }
-        releases.append(owners.take_all());
+        let releases = owners.take_ordered_then_remaining(ordered);
         finish_eval_owner_batch(
             &releases,
             result,
