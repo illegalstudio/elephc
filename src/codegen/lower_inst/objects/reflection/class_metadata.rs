@@ -23,6 +23,7 @@ pub(super) fn reflection_owner_metadata(
         "ReflectionProperty" => reflection_property_metadata(ctx, inst),
         "ReflectionParameter" => reflection_parameter_metadata(ctx, inst),
         "ReflectionClassConstant" => reflection_class_constant_metadata(ctx, inst),
+        "ReflectionExtension" => reflection_extension_metadata(ctx, inst),
         "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase" => {
             reflection_enum_case_metadata(ctx, class_name, inst)
         }
@@ -166,6 +167,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_readonly: (info.is_readonly_class || internal_readonly) && !is_enum,
             is_anonymous: is_reflection_anonymous_class_name(class_name),
             is_closure: false,
+            extension: None,
             is_instantiable,
             is_cloneable,
             is_iterable,
@@ -242,6 +244,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_readonly: false,
             is_anonymous: false,
             is_closure: false,
+            extension: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,
@@ -324,6 +327,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_readonly: false,
             is_anonymous: false,
             is_closure: false,
+            extension: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,

@@ -59,6 +59,7 @@ mod constant_resolved;
 mod constant_arithmetic;
 mod constant_arrays;
 mod operand_extract;
+mod extension_metadata;
 mod string_attrs_emit;
 mod member_properties_emit;
 mod collection_emit;
@@ -90,6 +91,7 @@ use default_export::*;
 use names_constants::*;
 use constant_arrays::*;
 use operand_extract::*;
+use extension_metadata::*;
 use string_attrs_emit::*;
 use member_properties_emit::*;
 use collection_emit::*;
@@ -163,6 +165,18 @@ struct ReflectionOwnerMetadata {
     rendered_to_string: Option<String>,
     /// Raw `/** ... */` doc comment for this declaration, when the source carried one.
     doc_comment: Option<String>,
+    /// Compile-time extension metadata for `ReflectionExtension`.
+    extension: Option<ReflectionExtensionMetadata>,
+}
+
+/// Compile-time metadata behind one `ReflectionExtension` object.
+#[derive(Clone)]
+struct ReflectionExtensionMetadata {
+    version: String,
+    class_names: Vec<String>,
+    dependencies: Vec<(String, String)>,
+    is_persistent: bool,
+    is_temporary: bool,
 }
 
 /// Compile-time metadata for one class/interface/trait/enum constant reflector.

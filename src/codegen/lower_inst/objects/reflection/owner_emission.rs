@@ -285,6 +285,40 @@ pub(super) fn emit_reflection_owner_metadata(
                 )?;
             }
         }
+        if owner_class_name == "ReflectionExtension" {
+            if let Some(extension) = metadata.extension.as_ref() {
+                emit_reflection_owner_string_property_by_name(
+                    ctx,
+                    class_name,
+                    "__version",
+                    &extension.version,
+                )?;
+                emit_reflection_owner_string_array_property_by_name(
+                    ctx,
+                    class_name,
+                    "__class_names",
+                    &extension.class_names,
+                )?;
+                emit_reflection_string_assoc_property_by_name(
+                    ctx,
+                    class_name,
+                    "__dependencies",
+                    &extension.dependencies,
+                )?;
+                emit_reflection_owner_bool_property(
+                    ctx,
+                    class_name,
+                    "__is_persistent",
+                    extension.is_persistent,
+                )?;
+                emit_reflection_owner_bool_property(
+                    ctx,
+                    class_name,
+                    "__is_temporary",
+                    extension.is_temporary,
+                )?;
+            }
+        }
         if is_reflection_class_owner {
             emit_reflection_owner_string_array_property_by_name(
                 ctx,

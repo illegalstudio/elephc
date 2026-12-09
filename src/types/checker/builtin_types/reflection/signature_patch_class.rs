@@ -11,6 +11,22 @@ use super::*;
 
 /// Applies class, object, and enum reflector signature overrides.
 pub(super) fn patch_reflection_class_object(class_name: &str, class_info: &mut ClassInfo) {
+            if class_name == "ReflectionExtension" {
+                for (property_name, property_type) in &mut class_info.properties {
+                    if property_name == "__dependencies" {
+                        *property_type = PhpType::AssocArray {
+                            key: Box::new(PhpType::Str),
+                            value: Box::new(PhpType::Str),
+                        };
+                    }
+                }
+                if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("getDependencies")) {
+                    sig.return_type = PhpType::AssocArray {
+                        key: Box::new(PhpType::Str),
+                        value: Box::new(PhpType::Str),
+                    };
+                }
+            }
             if matches!(class_name, "ReflectionClass" | "ReflectionObject" | "ReflectionEnum") {
                 for (property_name, property_type) in &mut class_info.properties {
                     match property_name.as_str() {

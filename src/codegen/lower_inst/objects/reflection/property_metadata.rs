@@ -95,6 +95,7 @@ pub(super) fn reflection_property_metadata(
                 is_readonly: false,
                 is_anonymous: false,
                 is_closure: false,
+                extension: None,
                 is_instantiable: false,
                 is_cloneable: false,
                 is_iterable: false,
