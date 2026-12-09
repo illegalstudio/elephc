@@ -8,6 +8,7 @@
 //! - The caller supplies field order, native labels and final exception policy.
 
 use crate::{Arch, Emitter, RecordOffset, abi, frame_owners, gc_frame_slots, owner_records};
+use crate::callables::storage::{self, CaptureSlot};
 
 /// Active error-handler fields in native saved-node order.
 pub const ERROR_FIELDS: [&str; 6] = [
@@ -90,6 +91,97 @@ pub fn emit_save_node(
         }
     }
     emitter.emit_store_reg_to_symbol(node, fields[0], 0);
+}
+
+/// Identifies the active slots and frame layout of an eval handler registration.
+#[derive(Clone, Copy)]
+pub enum EvalHandlerKind {
+    /// Registration with a PHP error-level mask between its input fields.
+    Error,
+    /// Uncaught-exception registration with no error-level mask.
+    Exception,
+}
+
+impl EvalHandlerKind {
+    /// Returns the active callback, descriptor, eval context and context-release slots.
+    fn active_owners(self) -> [&'static str; 4] {
+        match self {
+            Self::Error => [ERROR_FIELDS[1], ERROR_FIELDS[2], ERROR_FIELDS[4], ERROR_FIELDS[5]],
+            Self::Exception => [EXCEPTION_FIELDS[1], EXCEPTION_FIELDS[2], EXCEPTION_FIELDS[3], EXCEPTION_FIELDS[4]],
+        }
+    }
+
+    /// Returns the architecture-relative previous-output and descriptor-capture offsets.
+    fn registration_slots(self, arch: Arch) -> (usize, usize) {
+        match (self, arch) {
+            (Self::Error, Arch::AArch64) => (24, 40),
+            (Self::Error, Arch::X86_64) => (32, 48),
+            (Self::Exception, Arch::AArch64) => (16, 32),
+            (Self::Exception, Arch::X86_64) => (24, 40),
+        }
+    }
+
+    /// Publishes an independent owner of the previous callback through the eval ABI output.
+    pub fn emit_previous_to_out(self, emitter: &mut impl Emitter, empty_label: &str) {
+        let [value, ..] = self.active_owners();
+        let (output, _) = self.registration_slots(emitter.arch());
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.emit_load_symbol_to_reg("x0", value, 0);
+                emitter.instruction(&format!("cbz x0, {empty_label}"));         // keep a null result for an empty registration
+                emitter.instruction("bl __rt_incref");                          // give the result an independent owner
+                emitter.label(empty_label);
+                emitter.instruction(&format!("ldr x9, [sp, #{output}]"));       // reload previous-callback output storage
+                emitter.instruction("str x0, [x9]");                            // publish the previous callback or null
+            }
+            Arch::X86_64 => {
+                emitter.emit_load_symbol_to_reg("rax", value, 0);
+                emitter.instruction("test rax, rax");                           // test for an existing callback
+                emitter.instruction(&format!("jz {empty_label}"));              // keep a null result for an empty registration
+                emitter.instruction("call __rt_incref");                        // give the result an independent owner
+                emitter.label(empty_label);
+                emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {output}]")); // reload previous-callback output storage
+                emitter.instruction("mov QWORD PTR [r10], rax");                // publish the previous callback or null
+            }
+        }
+    }
+
+    /// Acquires the active callback and its separate descriptor-capture owner.
+    pub fn emit_publish_callback(self, emitter: &mut impl Emitter, descriptor_label: &str) {
+        let [value, callable, ..] = self.active_owners();
+        let (_, capture) = self.registration_slots(emitter.arch());
+        match emitter.arch() {
+            Arch::AArch64 => {
+                emitter.instruction("bl __rt_incref");                          // retain the active callback
+                emitter.emit_store_reg_to_symbol("x0", value, 0);
+                emitter.instruction("ldr x0, [sp, #8]");                        // reload the callback for its second owner
+                emitter.instruction("bl __rt_incref");                          // retain the callback for the descriptor
+                emitter.instruction(&format!("str x0, [sp, #{capture}]"));      // preserve the capture owner across allocation
+                storage::emit_callback_adapter(
+                    emitter, descriptor_label, "x9", CaptureSlot::Stack(0), CaptureSlot::Stack(capture),
+                );
+                emitter.emit_store_reg_to_symbol("x0", callable, 0);
+            }
+            Arch::X86_64 => {
+                emitter.instruction("call __rt_incref");                        // retain the active callback
+                emitter.emit_store_reg_to_symbol("rax", value, 0);
+                emitter.instruction("mov rax, QWORD PTR [rbp - 16]");           // reload the callback for its second owner
+                emitter.instruction("call __rt_incref");                        // retain the callback for the descriptor
+                emitter.instruction(&format!("mov QWORD PTR [rbp - {capture}], rax")); // preserve the capture owner across allocation
+                storage::emit_callback_adapter(
+                    emitter, descriptor_label, "r10", CaptureSlot::Frame(8), CaptureSlot::Frame(capture),
+                );
+                emitter.emit_store_reg_to_symbol("rax", callable, 0);
+            }
+        }
+    }
+
+    /// Clears the active owner slots after the old registration moved to its saved node.
+    pub fn emit_clear(self, emitter: &mut impl Emitter) {
+        for field in self.active_owners() {
+            emitter.emit_store_zero_to_symbol(field, 0);
+        }
+    }
 }
 
 /// Releases a detached snapshot, keeping captured contexts alive until descriptors are gone.

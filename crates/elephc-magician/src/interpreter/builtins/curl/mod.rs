@@ -282,6 +282,19 @@ pub(in crate::interpreter) use callbacks::eval_curl_with_callback_frame;
 use handle::*;
 use multipart::*;
 
+/// Decodes a bridge response and transfers only array results to the cURL caller.
+fn eval_curl_json_array(
+    bytes: &[u8],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let decoded = super::json::eval_json_decode_assoc_bytes(bytes, context, values)?;
+    let array = with_eval_cell_replacement(decoded, context, values, |decoded, _, values| {
+        Ok(values.is_array_like(decoded)?.then_some(decoded))
+    })?;
+    array.map_or_else(|| values.bool_value(false), Ok)
+}
+
 /// Dispatches one curl builtin from unevaluated positional expressions. Every arm
 /// evaluates its arguments left to right and forwards to the same `*_result` helper the
 /// values-based dispatcher below also calls — the same shape `hash_init`/`hash_update` use.

@@ -106,6 +106,13 @@ to four entries. Published staging inventories keep every outstanding slot
 visible until its individual release, including during destructor reentry.
 Detached batches attach a collector frame when a later slot needs protection.
 Receiver mutation publishes the updated storage before releasing its operands.
+Replacement transactions can publish a successor cell or finish without one.
+They transfer the source lease for a borrowed alias and retire it when the
+successor owns a separate lease, even if both handles point to the same cell.
+The native output callback uses Memoir to guard its argument container until
+result mapping and to guard the replacement bytes during argument cleanup.
+The runtime also uses Memoir to publish the previous eval handler result and
+the current callback's independent global and descriptor owners.
 Memoir also provides insertion-order owner storage for cURL multi handles and
 one-shot address leases for PCNTL. Magician selects the PHP operations,
 registration order and exception handling.
