@@ -155,12 +155,12 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
     let Some(call) = function.instruction_mut(candidate) else {
         return false;
     };
-    call.operands = vec![lhs, rhs];
+    call.operands = vec![lhs, rhs].into();
     call.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
         RuntimeFnId::SqrtAddInt,
     )));
     call.result_type = IrType::I64;
-    call.result_php_type = PhpType::Int;
+    call.result_php_type = (PhpType::Int).into();
     call.result_ownership = Ownership::NonHeap;
     call.effects = RuntimeFnId::SqrtAddInt.intrinsic_effects();
     if let Some(value) = function.value_mut(result) {
@@ -170,7 +170,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
     }
     replace_all_uses(
         function,
-        &std::collections::HashMap::from([(cast_result, result)]),
+        &crate::fast_hash::FastMap::from_iter([(cast_result, result)]),
     );
     if let Some(inst) = function.instruction_mut(cast) {
         neutralize_to_nop(inst);

@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Reports PHP's exact `Warning: unserialize(): Error at offset N of M bytes` shape.
-//! - The call-site line comes from `_unser_call_line`, stored by the builtin lowering.
+//! - The ` in FILE on line N` location is not part of the message: warning dispatch appends it
+//!   from the published raise site, as for every other runtime warning.
 //! - Fragments go through the shared diagnostic dispatcher, so user error handlers and
 //!   `error_reporting` see one complete warning and the default output matches PHP CLI.
 

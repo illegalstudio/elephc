@@ -1,0 +1,69 @@
+[12]
+int(12)
+int(12)
+[-7]
+int(-7)
+int(-7)
+[ 5]
+int(5)
+int(5)
+[5 ]
+int(5)
+int(5)
+[1.0]
+int(1)
+int(1)
+[1.5]
+E8192: Implicit conversion from float-string "1.5" to int loses precision
+int(1)
+E8192: Implicit conversion from float-string "1.5" to int loses precision
+int(1)
+[1e3]
+int(1000)
+int(1000)
+[-2.5e1]
+int(-25)
+int(-25)
+[0.0]
+int(0)
+int(0)
+[.5]
+E8192: Implicit conversion from float-string ".5" to int loses precision
+int(0)
+E8192: Implicit conversion from float-string ".5" to int loses precision
+int(0)
+[12abc]
+TypeError: Cannot assign string to property NsT::$i of type int
+TypeError: Cannot assign string to property NsT::$n of type ?int
+[abc]
+TypeError: Cannot assign string to property NsT::$i of type int
+TypeError: Cannot assign string to property NsT::$n of type ?int
+[]
+TypeError: Cannot assign string to property NsT::$i of type int
+TypeError: Cannot assign string to property NsT::$n of type ?int
+[0x1A]
+TypeError: Cannot assign string to property NsT::$i of type int
+TypeError: Cannot assign string to property NsT::$n of type ?int
+[1e19]
+TypeError: Cannot assign string to property NsT::$i of type int
+TypeError: Cannot assign string to property NsT::$n of type ?int
+[9007199254740991]
+int(9007199254740991)
+int(9007199254740991)
+[9007199254740992]
+int(9007199254740992)
+int(9007199254740992)
+[9007199254740993]
+int(9007199254740993)
+int(9007199254740993)
+[-9007199254740991]
+int(-9007199254740991)
+int(-9007199254740991)
+[-9007199254740992]
+int(-9007199254740992)
+int(-9007199254740992)
+[-9007199254740993]
+int(-9007199254740993)
+int(-9007199254740993)
+string(1) "7"
+float(2.5)

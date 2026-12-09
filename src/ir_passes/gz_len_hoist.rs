@@ -14,7 +14,7 @@
 //! - The optional compression level must be a valid literal or defined outside the loop, so
 //!   moving the call cannot introduce a dominance violation or a PHP ValueError.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, DataPool, Function, Immediate, InstId, LocalKind, Op, PassOrigin,
@@ -51,6 +51,10 @@ impl IrPass for GzLenHoist {
             || function.flags.is_fiber_wrapper
             || super::local_scope::has_dynamic_eval(function)
         {
+            return false;
+        }
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
             return false;
         }
         let dominance = compute_dominance(function);

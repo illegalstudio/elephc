@@ -310,6 +310,21 @@ echo "\n";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// An array handed to a tokenizer function is `TypeError` at run time, with php's exact message
+/// (an internal function names no call site).
+#[test]
+fn test_tokenizer_function_array_arguments_throw_type_error() {
+    let out = compile_and_run(r#"<?php
+function t(callable $f) { try { $f(); echo "no error\n"; } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+t(function () { token_get_all([]); });
+t(function () { token_name([]); });
+"#);
+    assert_eq!(
+        out,
+        "TypeError: token_get_all(): Argument #1 ($code) must be of type string, array given\nTypeError: token_name(): Argument #1 ($id) must be of type int, array given\n"
+    );
+}
+
 /// TOKEN_PARSE reports PHP's E_DEPRECATED level for every non-canonical cast spelling.
 #[test]
 fn test_tokenizer_non_canonical_cast_deprecations() {
@@ -495,7 +510,9 @@ echo is_array(token_get_all('<?php echo 1;')) ? 'ok' : 'bad';
 /// Core INI quantity forms reach the memory guard as the numbers Zend parses.
 ///
 /// The guard used to read the previous `memory_limit` with `(int)` plus its last character,
-/// which turned `0x1000000` into zero and made every nonempty scan a fatal.
+/// which turned `0x1000000` into zero and made every nonempty scan a fatal. `1024K` is below the
+/// 2 MiB heap chunk, so `php -n` itself refuses it with the warning asserted below ("Failed to set
+/// memory limit to 1048576 bytes (Current memory usage is 2097152 bytes)") and keeps scanning.
 #[test]
 fn test_tokenizer_memory_limit_accepts_core_ini_quantity_forms() {
     // The in-process fixture harness has no opcache prelude, so `ini_set` only exists on the
@@ -506,7 +523,12 @@ foreach (['0x1000000', '16M ', '1024K'] as $limit) {
     echo is_array(token_get_all('<?php echo 1;')) ? 'ok' : 'bad';
 }
 "#, &[]);
-    assert_eq!(out, "okokok");
+    assert!(out.starts_with("okok"), "{out}");
+    assert!(
+        out.contains("Warning: Failed to set memory limit to 1048576 bytes (Current memory usage is 2097152 bytes) in "),
+        "{out}"
+    );
+    assert!(out.ends_with("ok"), "{out}");
 }
 
 /// The tokenizer allocation guard reports the caller's file and line, not a synthetic prelude.

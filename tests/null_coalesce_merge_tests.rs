@@ -42,8 +42,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "support/display_diagnostics.rs"]
-mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
@@ -132,22 +130,14 @@ fn run_binary(bin: &Path) -> String {
 }
 
 
-/// Removes the runtime diagnostic's leading framing and ` in FILE on line N` suffix.
+/// Drops the blank framing lines of the runtime diagnostics.
 ///
 /// The compiler now prints PHP's caller location for every displayed diagnostic. These
 /// fixtures pin the message body and warning count, not the temp-directory path.
 fn normalize_runtime_stderr(stderr: &str) -> String {
-    fn strip_location(line: &str) -> &str {
-        let Some(on_line) = line.rfind(" on line ") else { return line; };
-        let suffix = &line[on_line + " on line ".len()..];
-        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
-            return line;
-        }
-        line[..on_line].rfind(" in ").map_or(line, |in_pos| &line[..in_pos])
-    }
+    // The ` in FILE on line N` tail stays: the expectations name it with `{file}`.
     let mut normalized = String::new();
     for line in stderr.lines() {
-        let line = strip_location(line);
         if line.is_empty() {
             continue;
         }
@@ -171,16 +161,19 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
 /// undefined-key warning while a plain read must still raise it, and the difference is only
 /// visible on the combined streams. The two streams are captured separately, so `expected`
 /// carries the program's whole stdout first and its whole stderr after — not the interleaving
-/// a terminal would show.
+/// a terminal would show. `{file}` in `expected` stands for the canonical source path a warning
+/// names in php's ` in FILE on line N` tail.
 fn assert_program_output_with_warnings(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
+    let source_path = fs::canonicalize(dir.join(format!("{prefix}.php"))).expect("canonical source path");
+    let expected = expected.replace("{file}", &source_path.display().to_string());
     let output = Command::new(&bin)
         .output()
         .expect("failed to run compiled binary");
     let combined = format!(
         "{}{}",
-        display_diagnostics::normalize_stdout(String::from_utf8_lossy(&output.stdout).into_owned()),
+        String::from_utf8_lossy(&output.stdout),
         normalize_runtime_stderr(&String::from_utf8_lossy(&output.stderr))
     );
     assert_eq!(combined, expected);
@@ -339,7 +332,8 @@ fn warned_float_miss_keeps_its_zero_value_shape() {
 function raw(string $k) { $m = ["a" => 1.5]; return $m[$k]; }
 var_dump(raw("zz"));
 "#,
-        "\nWarning: Undefined array key \"zz\"\nfloat(0)\n",
+        // php -n 8.5.10 names the read's file and line 2 in the warning.
+        "\nWarning: Undefined array key \"zz\" in {file} on line 2\nfloat(0)\n",
     );
 }
 

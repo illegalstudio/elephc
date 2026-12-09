@@ -17,7 +17,7 @@
 //!   defined outside the header, so skipping the header cannot lose a header-local value.
 //! - The header remains the entry test for the first iteration; every latch skips it.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::ir::{
     BlockId, Function, InstId, Op, Terminator, ValueDef, ValueId,
@@ -37,7 +37,7 @@ pub(super) struct RotatedLoopBranch {
 
 /// Computes the rotated back-edge plans for every eligible latch.
 pub(super) fn compute(function: &Function) -> HashMap<BlockId, RotatedLoopBranch> {
-    let mut plans = HashMap::new();
+    let mut plans = HashMap::default();
     // Compiler-generated bodies are not user hot loops and dominate eval compile time.
     if function.flags.is_internal || function.flags.is_synthetic || !has_back_edge(function) {
         return plans;
@@ -120,7 +120,7 @@ pub(super) fn compute(function: &Function) -> HashMap<BlockId, RotatedLoopBranch
 
 /// Counts every instruction operand and terminator use of each value.
 fn value_uses(function: &Function) -> HashMap<ValueId, usize> {
-    let mut uses = HashMap::new();
+    let mut uses = HashMap::default();
     for inst in &function.instructions {
         for &operand in &inst.operands {
             *uses.entry(operand).or_insert(0) += 1;

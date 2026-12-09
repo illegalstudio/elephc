@@ -10,8 +10,11 @@
 
 use crate::errors::CompileError;
 use crate::names::{php_symbol_key, property_hook_get_method, property_hook_set_method};
-use crate::parser::ast::{is_compound_property_assignment_self_read, Expr};
+use crate::parser::ast::{
+    is_compound_property_assignment_self_read, CastType, Expr, ExprKind,
+};
 use crate::span::Span;
+use crate::types::param_binding::param_accepts_weak_string_coercion;
 use crate::types::{
     array_key_contiguity_is_unproven, merge_array_key_types, normalized_array_key_type,
     static_array_key_forces_hash_storage, PhpType, TypeEnv,
@@ -120,16 +123,17 @@ pub(super) fn check_property_assign(
     // Capture the checked receiver view before RHS inference can invalidate property guards.
     checker.record_member_receiver_type(span, &obj_ty);
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let storage_ty = property_assignment_storage_type(value, &val_ty);
     if let PhpType::Object(class_name) = &obj_ty {
         check_object_property_write(checker, object, class_name, property, value, &val_ty, span, compound_property_update)?;
-        refine_object_property_type(checker, class_name, property, &val_ty);
+        refine_object_property_type(checker, class_name, property, &storage_ty);
     } else if let Some(class_name) = checker.union_single_object_class(&obj_ty) {
         // A factory-style `Object|false` receiver still targets the one object
         // class when the runtime value is an object. Validate writes against that
         // class so readonly/visibility/type rules are not silently bypassed merely
         // because the success value has not yet been narrowed with instanceof.
         check_object_property_write(checker, object, &class_name, property, value, &val_ty, span, compound_property_update)?;
-        refine_object_property_type(checker, &class_name, property, &val_ty);
+        refine_object_property_type(checker, &class_name, property, &storage_ty);
     }
     // A boxed `Mixed` receiver names no class, so the reservation is recorded for every class
     // whose layout carries THIS name as a strict ancestor's private slot. Without it the Mixed
@@ -166,13 +170,150 @@ pub(super) fn check_property_assign(
     }
     if matches!(obj_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
         || untyped_parameter
+        // An interface-typed receiver names no layout either: the write is resolved on the
+        // run-time object, and a name no implementer declares creates a dynamic property.
+        || matches!(&obj_ty, PhpType::Object(name) if receiver_is_interface_only(checker, name))
     {
         scope_dynamic_storage::record_scope_dynamic_mixed_receiver_mutation(checker, property);
+    }
+    // A runtime-shaped value written through a receiver whose class the checker cannot name may
+    // land in ANY class's untyped slot of this name; a refined raw slot cannot take the box (the
+    // backend refuses it at run time), so those slots widen exactly as for an `unset()`.
+    if crate::types::checker::single_object_class_name(&obj_ty).is_none()
+        && matches!(obj_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_))
+        && matches!(storage_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    {
+        crate::types::checker::clone_override_storage::record_property_unset_destination(
+            checker,
+            &obj_ty,
+            Some(property),
+        );
+    } else if receiver_names_no_class(checker, &obj_ty) {
+        refine_untyped_slots_reachable_by_name(checker, property, &storage_ty);
     }
     if let PhpType::Pointer(Some(class_name)) | PhpType::Packed(class_name) = &obj_ty {
         check_pointer_property_write(checker, class_name, property, &val_ty, span)?;
     }
     Ok(())
+}
+
+/// Whether a property-write receiver names no class the checker can refine: `mixed`, `object`,
+/// or a union with no single object member.
+fn receiver_names_no_class(checker: &Checker, obj_ty: &PhpType) -> bool {
+    match obj_ty.codegen_repr() {
+        PhpType::Mixed => true,
+        PhpType::Object(class_name) => class_name.is_empty(),
+        PhpType::Union(_) => {
+            crate::types::checker::single_object_class_name(obj_ty).is_none()
+                && checker.union_single_object_class(obj_ty).is_none()
+        }
+        _ => false,
+    }
+}
+
+/// Refines every class's untyped slot named `property` as a write of `value_ty` through that
+/// class would, for a write whose receiver names no class (`$mixed->u = "nine"`).
+///
+/// Such a write may land in any class's slot of this name. A slot refined to another kind
+/// (`public $u = 1` is `int`) cannot hold the value, and the backend's mixed-receiver ladder
+/// raised `Unsupported dynamic property write` at run time where php stores it; refining each
+/// candidate widens exactly those slots to `Mixed` and leaves a same-kind slot raw.
+fn refine_untyped_slots_reachable_by_name(checker: &mut Checker, property: &str, value_ty: &PhpType) {
+    let candidates: Vec<String> = checker
+        .classes
+        .iter()
+        .filter(|(class_name, info)| {
+            !crate::types::checker::builtin_stdclass::is_stdclass(class_name)
+                && info.visible_property_index(property).is_some()
+        })
+        .map(|(class_name, _)| class_name.clone())
+        .collect();
+    for class_name in candidates {
+        refine_object_property_type(checker, &class_name, property, value_ty);
+    }
+}
+
+/// Type-checks a declared-property reference bind and promotes both property slots to cells.
+pub(super) fn check_property_ref_assign(
+    checker: &mut Checker,
+    object: &Expr,
+    property: &str,
+    source: &Expr,
+    span: Span,
+    env: &mut TypeEnv,
+) -> Result<(), CompileError> {
+    let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
+    let val_ty = checker.infer_type_with_assignment_effects(source, env)?;
+    let target_class = if let PhpType::Object(class_name) = &obj_ty {
+        check_object_property_write(checker, object, class_name, property, source, &val_ty, span, false)?;
+        refine_object_property_type(checker, class_name, property, &val_ty);
+        Some(class_name.clone())
+    } else if let Some(class_name) = checker.union_single_object_class(&obj_ty) {
+        check_object_property_write(checker, object, &class_name, property, source, &val_ty, span, false)?;
+        refine_object_property_type(checker, &class_name, property, &val_ty);
+        Some(class_name)
+    } else {
+        None
+    };
+    let target_class_for_binding = target_class.clone();
+    if let Some(class_name) = target_class {
+        checker
+            .reference_property_promotions
+            .insert((class_name, property.to_string()));
+    }
+    // A static source binds the property to the static's own storage (see the parser's
+    // `parse_complex_ref_assignment`); the property is promoted above, the static needs nothing.
+    if matches!(source.kind, ExprKind::StaticPropertyAccess { .. }) {
+        return Ok(());
+    }
+    let ExprKind::PropertyAccess {
+        object: source_object,
+        property: source_property,
+    } = &source.kind
+    else {
+        return Err(CompileError::new(
+            source.span,
+            "Property reference binding currently requires a declared-property source",
+        ));
+    };
+    let source_object_ty = checker.infer_type(source_object, env)?;
+    if let Some(class_name) = crate::types::checker::single_object_class_name(&source_object_ty) {
+        checker
+            .reference_property_promotions
+            .insert((class_name.clone(), source_property.clone()));
+        if let Some(target_class) = target_class_for_binding {
+            checker.reference_property_bindings.push((
+                target_class,
+                property.to_string(),
+                class_name,
+                source_property.clone(),
+                span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the backend storage contract of a whole-value property assignment.
+///
+/// Gradual `array_merge` and `(array)` expressions can produce indexed or associative storage
+/// with heterogeneous values. Their EIR result is therefore `array<mixed>` even when closed-world
+/// inference can describe the current inputs more narrowly; an untyped property must follow the
+/// materialized representation so later loads and cleanup use the correct slot layout.
+fn property_assignment_storage_type(value: &Expr, inferred: &PhpType) -> PhpType {
+    let uses_gradual_array_storage = match &value.kind {
+        ExprKind::Cast {
+            target: CastType::Array,
+            ..
+        } => true,
+        ExprKind::FunctionCall { name, .. } => php_symbol_key(name.as_str()) == "array_merge",
+        _ => false,
+    };
+    if uses_gradual_array_storage {
+        PhpType::Array(Box::new(PhpType::Mixed))
+    } else {
+        inferred.clone()
+    }
 }
 
 /// Type-checks an array-push property operation (`$obj->prop[] = value`).
@@ -190,10 +331,27 @@ pub(super) fn check_property_array_push(
 ) -> Result<(), CompileError> {
     let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    // A gradual receiver (`$batches[$i]->entities[] = $e`, the element of an untyped array) is
+    // resolved at run time, exactly as the keyed write `$x->prop[$k] = $v` already is.
+    if matches!(obj_ty, PhpType::Mixed) {
+        return Ok(());
+    }
     let obj_ty = checker.union_single_object_class(&obj_ty)
         .filter(|_| matches!(&obj_ty, PhpType::Union(members)
             if members.iter().all(|ty| matches!(ty, PhpType::Object(_) | PhpType::Void | PhpType::False))))
         .map(PhpType::Object).unwrap_or(obj_ty);
+    // So is a union of object types, which a property chain keeps after an `instanceof` test
+    // the checker does not narrow through (`$stmt->whereClause->conditionalExpression
+    // ->conditionalFactors[] = $primary` in Doctrine's pagination walkers).
+    if let PhpType::Union(members) = &obj_ty {
+        if members.iter().any(|member| matches!(member, PhpType::Object(_)))
+            && members
+                .iter()
+                .all(|member| matches!(member, PhpType::Object(_) | PhpType::Void))
+        {
+            return Ok(());
+        }
+    }
     if matches!(&obj_ty, PhpType::Object(name) if name.is_empty()
         || checker.interfaces.contains_key(name)
         || crate::types::checker::builtin_stdclass::is_stdclass(name)) {
@@ -202,10 +360,37 @@ pub(super) fn check_property_array_push(
     match &obj_ty {
         PhpType::Mixed => Ok(()),
         PhpType::Object(class_name) => {
+            if class_name.trim_start_matches('\\').is_empty()
+                || receiver_is_interface_only(checker, class_name)
+                || property_declared_only_by_descendants(checker, class_name, property)
+            {
+                if !class_name.trim_start_matches('\\').is_empty() && !receiver_is_interface_only(checker, class_name) {
+                    scope_dynamic_storage::claim_creation_beside_declaring_descendants(
+                        checker, class_name, property, span,
+                    )?;
+                }
+                check_generic_object_property_array_push(
+                    checker, property, &val_ty, span,
+                )?;
+                return Ok(());
+            }
+            if object_property_write_is_dynamic(checker, class_name, property)
+                || scope_dynamic_storage::claim_undeclared_property_creation(
+                    checker, class_name, property, span,
+                )?
+            {
+                return Ok(());
+            }
             refuse_scope_dynamic_element_write(checker, class_name, property, span)?;
             let (prop_ty, property_has_declared_type) =
                 resolve_object_array_property(checker, class_name, property, span)?;
-            if property_supports_object_dimensions(checker, &prop_ty) {
+            // `$this->lines[] = $line` on an `ArrayAccess` property is `offsetSet(null, $line)`
+            // (league/commonmark's block parsers hold an `ArrayCollection` there), as the keyed
+            // form already accepts.
+            if matches!(&prop_ty, PhpType::Object(name) if name.eq_ignore_ascii_case("WeakMap"))
+                || type_satisfies_array_access(checker, &prop_ty)
+                || property_supports_object_dimensions(checker, &prop_ty)
+            {
                 return Ok(());
             }
             let updated_prop_ty = updated_array_property_push_type(
@@ -245,17 +430,6 @@ pub(super) fn check_property_array_push(
             "Array push requires an object or typed pointer",
         )),
     }
-}
-
-/// Returns whether the class, or an ancestor, declares one magic accessor.
-///
-/// `ClassInfo::methods` is already flattened over the ancestry, so an inherited accessor counts,
-/// which is the same reading the rest of this check and `magic_set_receiver_has_method` use.
-fn class_declares_method(checker: &Checker, class_name: &str, method: &str) -> bool {
-    checker
-        .classes
-        .get(class_name.trim_start_matches('\\'))
-        .is_some_and(|class_info| class_info.methods.contains_key(method))
 }
 
 /// Refuses an element write through a name php does NOT resolve to a declared slot here.
@@ -320,18 +494,108 @@ pub(super) fn check_property_array_assign(
         }
         return Ok(());
     }
+    // A nullable object receiver (`protected ResultSetMapping|null $rsm`) writes through its
+    // object member; a null one is php's run-time "Attempt to assign property on null".
+    // doctrine/orm's `AbstractHydrator::gatherRowData()` writes `$this->rsm->newObject[$i]`, and
+    // the refusal interpreted AbstractHydrator and the six hydrators extending it.
+    let obj_ty = match &obj_ty {
+        PhpType::Union(members) => {
+            let objects: Vec<&PhpType> = members
+                .iter()
+                .filter(|member| !matches!(member, PhpType::Void))
+                .collect();
+            match objects.as_slice() {
+                [only @ PhpType::Object(_)] if objects.len() + 1 == members.len() => (*only).clone(),
+                _ => obj_ty.clone(),
+            }
+        }
+        _ => obj_ty.clone(),
+    };
     match &obj_ty {
         PhpType::Object(class_name) => {
+            // An interface declares no property: the object behind it does, which php finds when
+            // the write runs (`$metadata->table['indexes'] = []` through Doctrine's
+            // `Persistence\Mapping\ClassMetadata` in the ORM's `XmlDriver`). It was "Undefined
+            // class", and the driver went to the interpreter.
+            if class_name.trim_start_matches('\\').is_empty()
+                || receiver_is_interface_only(checker, class_name)
+                || property_declared_only_by_descendants(checker, class_name, property)
+            {
+                if !class_name.trim_start_matches('\\').is_empty() && !receiver_is_interface_only(checker, class_name) {
+                    scope_dynamic_storage::claim_creation_beside_declaring_descendants(
+                        checker, class_name, property, span,
+                    )?;
+                }
+                if !is_php_array_key_type(&normalized_idx_ty) {
+                    return Err(CompileError::new(span, "Array index must be integer"));
+                }
+                check_generic_object_property_array_assign(
+                    checker,
+                    property,
+                    index,
+                    &normalized_idx_ty,
+                    &val_ty,
+                    span,
+                )?;
+                return Ok(());
+            }
+            if object_property_write_is_dynamic(checker, class_name, property)
+                || scope_dynamic_storage::claim_undeclared_property_creation(
+                    checker, class_name, property, span,
+                )?
+            {
+                if !is_php_array_key_type(&normalized_idx_ty) {
+                    return Err(CompileError::new(span, "Array index must be integer"));
+                }
+                return Ok(());
+            }
             refuse_scope_dynamic_element_write(checker, class_name, property, span)?;
             let (prop_ty, property_has_declared_type) =
                 resolve_object_array_property(checker, class_name, property, span)?;
             if prop_ty == PhpType::Str {
-                return Err(CompileError::new(
-                    span,
-                    super::arrays::STRING_OFFSET_ON_PROPERTY_UNSUPPORTED,
-                ));
+                // php writes the byte in place (doctrine/dbal's mysqli `Statement::bindValue()`:
+                // `$this->types[$param - 1] = 's'`). Lowering replays a receiver that has no
+                // effects (`$this`, a variable) through a hidden local
+                // (`lower_string_property_offset_write`); any other receiver, and a compound
+                // `.=` / `++` the parser desugared with the statement's own span, stays refused.
+                let replayable_receiver = matches!(object.kind, ExprKind::This | ExprKind::Variable(_));
+                if !replayable_receiver || value.span == span {
+                    return Err(CompileError::new(
+                        span,
+                        super::arrays::STRING_OFFSET_ON_PROPERTY_UNSUPPORTED,
+                    ));
+                }
+                if !crate::types::checker::inference::is_valid_string_offset_index(index, &idx_ty) {
+                    return Err(CompileError::new(span, "String index must be integer"));
+                }
+                return Ok(());
             }
-            if property_supports_object_dimensions(checker, &prop_ty) {
+            if type_satisfies_array_access(checker, &prop_ty)
+                || property_supports_object_dimensions(checker, &prop_ty)
+            {
+                return Ok(());
+            }
+            // An untyped property holds `mixed`, and a `mixed` container may be an `ArrayAccess`
+            // object whose offsets are objects: Laravel's exception handler declares
+            // `protected $reportedExceptionMap;`, fills it with `new WeakMap` in the constructor,
+            // and writes `$this->reportedExceptionMap[$e] = true;`. Only an object index is
+            // admitted here; lowering dispatches an `ArrayAccess` receiver to `offsetSet()` and
+            // raises php's TypeError for anything else.
+            // A closure is an object key too (`$this->scope[$closure]`, typed `callable`).
+            let object_index = matches!(normalized_idx_ty, PhpType::Object(_) | PhpType::Callable);
+            if matches!(prop_ty, PhpType::Mixed) && object_index {
+                return Ok(());
+            }
+            // The same for an untyped property its writes refined to an `ArrayAccess` object or
+            // null: laravel/serializable-closure's `Native` assigns `$this->scope = new
+            // ClosureScope()` (an `SplObjectStorage`) or null, and writes
+            // `$this->scope[$closure] = $instance`.
+            if !property_has_declared_type
+                && object_index
+                && matches!(&prop_ty, PhpType::Union(members) if members.iter().any(|member| {
+                    !matches!(member, PhpType::Void) && type_satisfies_array_access(checker, member)
+                }))
+            {
                 return Ok(());
             }
             if let PhpType::Buffer(elem_ty) = &prop_ty {
@@ -393,6 +657,102 @@ pub(super) fn check_property_array_assign(
     }
 }
 
+/// Validates an append through PHP's bare `object` type against compatible AOT property owners.
+fn check_generic_object_property_array_push(
+    checker: &mut Checker,
+    property: &str,
+    val_ty: &PhpType,
+    span: Span,
+) -> Result<(), CompileError> {
+    let candidates = generic_object_array_property_candidates(checker, property);
+    for (class_name, prop_ty, property_has_declared_type) in candidates {
+        if matches!(prop_ty.codegen_repr(), PhpType::Object(_) | PhpType::Mixed) {
+            continue;
+        }
+        let updated = updated_array_property_push_type(
+            checker,
+            &prop_ty,
+            property_has_declared_type,
+            &class_name,
+            property,
+            val_ty,
+            span,
+        )?;
+        update_object_property_type(
+            checker,
+            &class_name,
+            property,
+            property_has_declared_type,
+            updated,
+        );
+    }
+    Ok(())
+}
+
+/// Validates a keyed write through PHP's bare `object` type against compatible AOT owners.
+fn check_generic_object_property_array_assign(
+    checker: &mut Checker,
+    property: &str,
+    index: &Expr,
+    normalized_idx_ty: &PhpType,
+    val_ty: &PhpType,
+    span: Span,
+) -> Result<(), CompileError> {
+    let candidates = generic_object_array_property_candidates(checker, property);
+    for (class_name, prop_ty, property_has_declared_type) in candidates {
+        if matches!(prop_ty.codegen_repr(), PhpType::Object(_) | PhpType::Mixed) {
+            continue;
+        }
+        let updated = updated_array_property_assign_type(
+            checker,
+            &prop_ty,
+            property_has_declared_type,
+            true,
+            &format!("Property {}::${}[]", class_name, property),
+            index,
+            normalized_idx_ty,
+            val_ty,
+            span,
+        )?;
+        update_object_property_type(
+            checker,
+            &class_name,
+            property,
+            property_has_declared_type,
+            updated,
+        );
+    }
+    Ok(())
+}
+
+/// Collects array-like property owners that may receive a write through bare `object`.
+fn generic_object_array_property_candidates(
+    checker: &Checker,
+    property: &str,
+) -> Vec<(String, PhpType, bool)> {
+    checker
+        .classes
+        .iter()
+        .filter_map(|(class_name, class_info)| {
+            let (_, (_, prop_ty)) = class_info.visible_property(property)?;
+            let compatible = matches!(
+                prop_ty.codegen_repr(),
+                PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed
+            ) || matches!(
+                prop_ty.codegen_repr(),
+                PhpType::Object(class_name) if class_name.trim_start_matches('\\').is_empty()
+            ) || type_satisfies_array_access(checker, prop_ty);
+            compatible.then(|| {
+                (
+                    class_name.clone(),
+                    prop_ty.clone(),
+                    class_info.visible_property_is_declared(property),
+                )
+            })
+        })
+        .collect()
+}
+
 /// Returns whether `name` is a parameter of the current free function with no declared type.
 ///
 /// A call site can specialize that parameter's flow type to one object while EIR still passes a
@@ -429,26 +789,30 @@ fn check_object_property_write(
     if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
         return Ok(());
     }
-    // An interface names no physical property layout. Writes through interfaces implemented
-    // by the native XML surface are supported by its runtime selection path; any other
-    // interface keeps the merge-base refusal instead of an internal "unknown class" codegen
-    // error.
+    // An interface names no physical property layout: php resolves the write on the run-time
+    // object, so it is the implementing class's slot (Symfony's `MessageCatalogue` writes
+    // `$catalogue->parent` through a `MessageCatalogueInterface`). The runtime selection path
+    // answers, as for the XML surface and for interface receivers of element writes.
     if checker.interfaces.contains_key(class_name.trim_start_matches('\\')) {
-        let xml_implements_interface = checker
+        // A class behind the interface that does not declare the name (and has no `__set`) gets
+        // php's deprecated dynamic property: reserve its hash exactly as a write typed with that
+        // class would.
+        let creators: Vec<String> = checker
             .classes
-            .get("SimpleXMLElement")
-            .is_some_and(|info| {
-                info.interfaces
-                    .iter()
-                    .any(|implemented| implemented.eq_ignore_ascii_case(class_name))
-            });
-        if xml_implements_interface {
-            return Ok(());
+            .iter()
+            .filter(|(name, info)| {
+                info.visible_property(property).is_none()
+                    && !info.methods.contains_key("__set")
+                    && checker.class_implements_interface(name, class_name)
+                    && !scope_dynamic_storage::class_forbids_dynamic_properties(checker, name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for creator in creators {
+            scope_dynamic_storage::record_undeclared_property_creation(checker, &creator, property);
+            scope_dynamic_storage::record_dynamic_property_creation(checker, &creator, property);
         }
-        return Err(CompileError::new(
-            span,
-            &format!("Undefined property: {}::${}", class_name, property),
-        ));
+        return Ok(());
     }
     if crate::types::builtin_classes::native_property_method(class_name, property,
         elephc_builtin_contract::ObjectProperty::Set, &checker.classes).is_some()
@@ -476,42 +840,49 @@ fn check_object_property_write(
         }
         return Ok(());
     }
-    // PHP 8.5 allows creating an undeclared property on an ordinary class and reports
-    // `Creation of dynamic property C::$p is deprecated`. A `readonly` class (including the
-    // php-src-internal URI classes) carries the engine's no-dynamic-properties flag: the write
-    // compiles too, but lowering raises `Cannot create dynamic property C::$p` at runtime.
-    if checker
-        .classes
-        .get(class_name)
-        .is_some_and(|info| info.visible_property(property).is_none())
-    {
-        if class_declares_method(checker, class_name, "__set") {
-            scope_dynamic_storage::record_magic_set_same_pair_reentry(
-                checker, object, class_name, property,
-            );
-            return Ok(());
-        }
-        if checker
-            .classes
-            .get(class_name)
-            .is_some_and(|info| info.allow_dynamic_properties)
-        {
-            // PHP 8.2 #[\AllowDynamicProperties]: writes to undeclared
-            // properties are routed at codegen time to a per-object
-            // hashtable side-table. The value is stored as `Mixed`.
-            return Ok(());
-        }
-        if !scope_dynamic_storage::class_forbids_dynamic_properties(checker, class_name) {
-            // Reserve the per-instance hash and remember the exact name so a later read of the
-            // property this write created type-checks against the same storage.
-            scope_dynamic_storage::record_dynamic_property_creation(
-                checker, class_name, property,
-            );
-            scope_dynamic_storage::record_scope_dynamic_runtime_name_mutation(checker, class_name);
-        }
-        return Ok(());
-    }
     if let Some(class_info) = checker.classes.get(class_name) {
+        if class_info.visible_property(property).is_none() {
+            if class_info.methods.contains_key("__set") {
+                scope_dynamic_storage::record_magic_set_same_pair_reentry(
+                    checker, object, class_name, property,
+                );
+                return Ok(());
+            }
+            if class_info.allow_dynamic_properties {
+                // PHP 8.2 #[\AllowDynamicProperties]: writes to undeclared
+                // properties are routed at codegen time to a per-object
+                // hashtable side-table. The value is stored as `Mixed`.
+                return Ok(());
+            }
+            // The write twin of the closure read rule in `infer_property_access`: a closure's
+            // `$this` can be rebound to an unrelated class, and Laravel's `Signals::setHandlers()`
+            // does `(fn () => $this->signalHandlers = $handlers)->call($this->registry)`. The
+            // write is the bound receiver's to resolve at run time.
+            if checker.closure_depth > 0 && matches!(object.kind, ExprKind::This) {
+                return Ok(());
+            }
+            // The write twin of the read rule for a base whose DESCENDANT declares the property: the
+            // receiver holds that descendant at run time. psysh's `IteratorRecursiveDirectory`
+            // writes `$out->_relativePath` on the `RecursiveDirectoryIterator` its
+            // `parent::getChildren()` is declared to return, which is a `new static`.
+            if !checker.descendant_declared_property_types(class_name, property).is_empty() {
+                return Ok(());
+            }
+            // php 8.2+ still CREATES the property on an ordinary class, after
+            // `Deprecated: Creation of dynamic property C::$p is deprecated`; only a readonly
+            // class refuses at run time (`Cannot create dynamic property`, raised by lowering).
+            // The site reserves the instance's dynamic-property hash on this class and its
+            // subclasses, which is where the backend stores the name and reports the deprecation.
+            if !scope_dynamic_storage::class_forbids_dynamic_properties(checker, class_name) {
+                scope_dynamic_storage::record_undeclared_property_creation(
+                    checker, class_name, property,
+                );
+                scope_dynamic_storage::record_dynamic_property_creation(
+                    checker, class_name, property,
+                );
+            }
+            return Ok(());
+        }
         let expected_ty = class_info
             .visible_property(property)
             .map(|(_, (_, ty))| ty.clone())
@@ -614,6 +985,11 @@ fn check_object_property_write(
                 method == php_symbol_key(&property_hook_get_method(property))
                     || method == php_symbol_key(&property_hook_set_method(property))
             });
+        // A hooked property is only unwritable when it is VIRTUAL — no hook names `$this-><prop>`,
+        // so there is no slot to write. A hook that does name it keeps ordinary storage, and PHP
+        // writes that store directly (subject to `set` visibility, checked below). Symfony's
+        // `ViewEvent::$controllerArgumentsEvent` declares a get hook that does
+        // `$this->controllerArgumentsEvent ??= …` and the constructor assigns it.
         let virtual_property = class_info.property_hooks.get(property)
             .is_some_and(|hooks| hooks.is_virtual());
         if virtual_property && has_get_hook && !has_set_hook && !in_own_accessor {
@@ -636,15 +1012,100 @@ fn check_object_property_write(
             || crate::types::object_boundary::runtime_object_boundary(&expected_ty, val_ty).is_some()
             || readonly_write_guard;
         if class_info.visible_property_is_declared(property) && !defers_to_runtime_property_typing {
-            checker.require_compatible_arg_type(
+            let accepts_stringable_object = !checker.strict_types
+                && param_accepts_weak_string_coercion(&expected_ty)
+                && matches!(val_ty.codegen_repr(), PhpType::Object(ref name) if checker.object_supports_weak_string_coercion(name));
+            let defers_nominal_object_check =
+                crate::types::param_binding::object_requires_runtime_nominal_guard(
+                    &expected_ty,
+                    val_ty,
+                ) || crate::types::param_binding::gradual_object_requires_runtime_nominal_guard(
+                    &expected_ty,
+                    val_ty,
+                );
+            // A gradual value reaching a declared array property is PHP's RUNTIME check, not a
+            // static one: `private array $options` accepts any array whatever its key shape, and
+            // throws otherwise. The property boundary already lowers this through `MixedToHash`,
+            // which tests the runtime tag and raises `TypeError` for a non-array, so refusing here
+            // rejected programs `php -n` runs. Gated on the lowering's own predicate so the two
+            // cannot disagree — accepting a target it does not convert would put an unconverted
+            // `Mixed` in a concrete slot.
+            let defers_gradual_array_check = matches!(
+                val_ty.codegen_repr(),
+                PhpType::Mixed | PhpType::Union(_)
+            ) && crate::ir_lower::gradual_coercions::boundary_coercion_narrows_gradual(
                 &expected_ty,
-                val_ty,
-                span,
-                &format!("Property {}::${}", class_name, property),
-            )?;
+            );
+            // A float stored into an `int` property is php's weak-mode coercion: an integral
+            // value converts, a fractional one is a deprecation, and an out-of-range one a
+            // `TypeError` -- decided on the value, so it cannot be refused on the type alone.
+            // `$this->charCount += ($strlen - $ignoredL) / $this->fixedWidth` (symfony/mime
+            // `CharacterStream`) divides two ints.
+            let defers_weak_float_to_int = !checker.strict_types
+                && expected_ty.codegen_repr() == PhpType::Int
+                && matches!(val_ty.codegen_repr(), PhpType::Float);
+            // Weak mode coerces a scalar store into a scalar slot on the VALUE: "7" into `int`
+            // converts, "abc" raises the catchable `TypeError`, an `int` into `string` converts,
+            // and a `null` carried by an `int|null` source raises php's "Cannot assign null"
+            // error. None of those is decidable on the static type, so the store is checked at
+            // run time by the property store's own cast and null guard.
+            // Strict mode coerces nothing, and php raises the same catchable TypeError for a kind
+            // the slot does not hold: the store is judged at run time (`strict_property_guard`
+            // under strict_types, the weak-mode guard otherwise), never refused here.
+            let defers_weak_scalar_coercion = is_weak_scalar_source(val_ty)
+                && (is_array_slot(&expected_ty)
+                    || is_weak_scalar_slot(&expected_ty));
+            if !accepts_stringable_object
+                && !defers_nominal_object_check
+                && !defers_gradual_array_check
+                && !defers_weak_float_to_int
+                && !defers_weak_scalar_coercion
+            {
+                checker.require_compatible_arg_type(
+                    &expected_ty,
+                    val_ty,
+                    span,
+                    &format!("Property {}::${}", class_name, property),
+                )?;
+            }
         }
     }
     Ok(())
+}
+
+/// Returns whether a declared property slot is a plain `int`, `float`, `string` or `bool`, the
+/// slots php's weak mode fills by coercing a scalar value.
+fn is_weak_scalar_slot(slot: &PhpType) -> bool {
+    match slot {
+        // `?int`, `string|null`: the nullable form of the same slots.
+        PhpType::Union(members) => {
+            members.iter().any(|member| matches!(member, PhpType::Void))
+                && members.iter().all(|member| {
+                    matches!(member, PhpType::Void) || is_weak_scalar_slot(member)
+                })
+        }
+        // `false` is not here: its slot accepts only the exact `false`, which only the compile-time
+        // type check can tell a `true` literal from.
+        PhpType::False => false,
+        _ => matches!(slot.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool),
+    }
+}
+
+/// Returns whether a declared property slot is an array, which php fills only from an array: a
+/// scalar stored there is php's run-time `TypeError`, never a compile-time refusal.
+fn is_array_slot(slot: &PhpType) -> bool {
+    slot.is_php_array() || matches!(slot.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+}
+
+/// Returns whether a stored value is a scalar, or a union made only of scalars and `null`
+/// (`int|null`, a nullable scalar): the sources weak mode coerces on the value at run time.
+fn is_weak_scalar_source(value: &PhpType) -> bool {
+    match value {
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False | PhpType::Void
+        | PhpType::TaggedScalar => true,
+        PhpType::Union(members) => members.iter().all(is_weak_scalar_source),
+        _ => false,
+    }
 }
 
 /// Returns whether a declared property is one of PHP Reflection's direct-write-only mirrors.
@@ -674,6 +1135,9 @@ fn validate_object_property_access(
     is_write: bool,
     span: Span,
 ) -> Result<(), CompileError> {
+    if crate::closed_world::is_enabled() && !checker.classes.contains_key(class_name) {
+        return Ok(());
+    }
     let class_info = checker.classes.get(class_name).ok_or_else(|| {
         CompileError::new(span, &format!("Undefined class: {}", class_name))
     })?;
@@ -777,7 +1241,29 @@ pub(super) fn refined_untyped_property_assignment_type(
                 Some(PhpType::Mixed)
             }
         }
-        PhpType::Int if current != val_ty => Some(val_ty.clone()),
+        // An untyped slot holds whatever is written to it; a scalar default (`= 9`, `= false`,
+        // `= ''`, `= 1.5`) is only its FIRST value, so a write of another kind widens it to
+        // `Mixed`, the top of this lattice. Keeping the default's type made every other write a
+        // silent coercion: Laravel-style `protected $withinTransaction = false;` assigned `'db'`
+        // by a method read back as `true`. Rebinding the slot to the written type instead made
+        // propinit store the `9` of `public $k = 9;` into a `string` slot, which failed the
+        // build. Only the same scalar kind stays in place.
+        PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Float | PhpType::Str
+            if !untyped_scalar_slot_holds(current, val_ty) =>
+        {
+            Some(PhpType::Mixed)
+        }
+        // A null-defaulted slot rebound to an object (or any other non-array pointer shape) by
+        // its first write holds whatever is written next: an `int` written by a method was kept
+        // as the object type, so the read of that slot was lowered as an object load with no way
+        // to answer "unset" or 17. A null write stays, since the pointer slot already encodes it.
+        _ if !current.is_php_array()
+            && !matches!(current, PhpType::Mixed)
+            && !matches!(val_ty, PhpType::Void | PhpType::Never)
+            && !checker.type_accepts(current, val_ty) =>
+        {
+            Some(PhpType::Mixed)
+        }
         _ => {
             if is_empty_array_placeholder(current)
                 && matches!(val_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
@@ -792,7 +1278,14 @@ pub(super) fn refined_untyped_property_assignment_type(
             // instead of narrowing back to the `array<never>` placeholder, whose next write
             // of `$n ?? null` would meet a tagged scalar the backend cannot store (#1944).
             if is_empty_array_placeholder(val_ty) && Checker::is_generic_array_hint(current) {
+                // The converse: an `[]` written into an `array<mixed>` slot carries no element
+                // evidence. Specializing toward it turned a `[1, 2]`-defaulted `static $cache`
+                // into `array<never>`, and its default could no longer be stored. (Any other
+                // element type still reaches the merge below, which widens it to mixed.)
                 return None;
+            }
+            if let Some(widened) = untyped_array_storage_after_gradual_assignment(current, val_ty) {
+                return Some(widened);
             }
             let refined_ty = Checker::specialize_generic_array_hint(current, val_ty);
             if refined_ty != *current {
@@ -804,9 +1297,123 @@ pub(super) fn refined_untyped_property_assignment_type(
             if definitely_initialized && *val_ty == PhpType::Int && !already_refined_in_pass {
                 return None;
             }
-            (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
+            merge_untyped_property_array_storage(current, val_ty)
         }
     }
+}
+
+/// Returns whether an untyped property slot of scalar storage `slot` represents every value of
+/// `value` without conversion: the same scalar kind, or `false` into a `bool` slot.
+fn untyped_scalar_slot_holds(slot: &PhpType, value: &PhpType) -> bool {
+    match (slot, value) {
+        (PhpType::Int, PhpType::Int) => true,
+        (PhpType::Bool, PhpType::Bool | PhpType::False) => true,
+        (PhpType::False, PhpType::False) => true,
+        (PhpType::Float, PhpType::Float) => true,
+        (PhpType::Str, PhpType::Str) => true,
+        _ => false,
+    }
+}
+
+/// Widens an UNTYPED array-shaped slot once a whole `Mixed`/union value is assigned to it.
+///
+/// An untyped property's storage shape is only ever a guess from the sites seen so far. An
+/// initializer like `['ASCII', 'UTF-8']` types the slot `array<string>`, and another method then
+/// assigns it the result of `array_map(...)`, which the checker knows only as `Mixed`. The
+/// declared-`array` path already normalizes exactly this case
+/// (`declared_array_storage_after_gradual_assignment`), but it may resolve to a hash because the
+/// declaration GUARANTEES array-ness. An untyped property carries no such guarantee -- `self::$list
+/// = 42;` is legal PHP -- so resolving to a hash would impose a `TypeError` PHP never raises. The
+/// honest widening is `Mixed`, which is what an untyped PHP property actually holds.
+///
+/// Leaving the slot at `array<string>` is not an option either: codegen's store path widens the
+/// assigned container's entries to boxed `Mixed` before the pointer enters the slot, so a slot
+/// still claiming `array<string>` would have those entries read back as raw string pointers. The
+/// refusal that fires today is therefore correct; this removes its cause rather than its message.
+///
+/// MONOTONE ON PURPOSE. `Mixed` is the top of this lattice and the first arm below never fires for
+/// it, so a slot that reaches `Mixed` stays there. A rule that could narrow back is what made the
+/// method-pass fixpoint run its whole budget once before, at 2.0s a pass.
+fn untyped_array_storage_after_gradual_assignment(
+    current: &PhpType,
+    assigned: &PhpType,
+) -> Option<PhpType> {
+    if !matches!(assigned.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        return None;
+    }
+    let element_is_already_mixed = match current.codegen_repr() {
+        // An array whose entries are already boxed `Mixed` needs nothing: codegen's existing
+        // unboxing store accepts it, and widening further would drop the array-ness fact for free.
+        PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,
+        PhpType::AssocArray { value, .. } => value.codegen_repr() == PhpType::Mixed,
+        _ => return None,
+    };
+    (!element_is_already_mixed).then_some(PhpType::Mixed)
+}
+
+/// Widens incompatible array shapes written to one untyped property without inventing a PHP type.
+///
+/// Untyped properties frequently start as a precise associative shape after keyed writes and are
+/// later replaced by a bare `array` parameter. Two associative shapes keep hash storage and widen
+/// only their key/value facts; two indexed shapes widen to `array<mixed>`.
+///
+/// A cross-shape assignment resolves to the HASH, for the reason
+/// `types::array_storage::join_array_storage_conversion` gives: a hash represents any PHP array,
+/// a packed vector cannot. `array<mixed>` is NOT a runtime-dispatched "either" -- consumers read
+/// the static type, so a hash parked in an `array<mixed>` slot is read as packed storage and
+/// misreported (`json_encode` prints raw slot words, `in_array` faults). A list parked in a hash
+/// costs nothing observable: measured against `php -n` 8.5.10, a hash holding sequential integer
+/// keys encodes as `["a","b"]` and serializes as `a:2:{i:0;s:1:"a";i:1;s:1:"b";}`.
+fn merge_untyped_property_array_storage(
+    current: &PhpType,
+    assigned: &PhpType,
+) -> Option<PhpType> {
+    match (current.codegen_repr(), assigned.codegen_repr()) {
+        (
+            PhpType::AssocArray {
+                key: current_key,
+                value: current_value,
+            },
+            PhpType::AssocArray {
+                key: assigned_key,
+                value: assigned_value,
+            },
+        ) => {
+            let key = if current_key.codegen_repr() == assigned_key.codegen_repr() {
+                current_key
+            } else {
+                Box::new(PhpType::Mixed)
+            };
+            let value = if current_value.codegen_repr() == assigned_value.codegen_repr() {
+                current_value
+            } else {
+                Box::new(PhpType::Mixed)
+            };
+            let merged = PhpType::AssocArray { key, value };
+            (merged != current.codegen_repr()).then_some(merged)
+        }
+        (PhpType::Array(current_element), PhpType::Array(assigned_element)) => {
+            if current_element.codegen_repr() == assigned_element.codegen_repr() {
+                None
+            } else {
+                Some(PhpType::Array(Box::new(PhpType::Mixed)))
+            }
+        }
+        (
+            PhpType::Array(_) | PhpType::AssocArray { .. },
+            PhpType::Array(_) | PhpType::AssocArray { .. },
+        ) => Some(PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        }),
+        _ => None,
+    }
+}
+
+/// Returns whether `property` is one of the untyped builtin Throwable fields with a fixed raw slot.
+fn is_builtin_throwable_payload_property(declaring_class: &str, property: &str) -> bool {
+    matches!(declaring_class.trim_start_matches('\\'), "Exception" | "Error")
+        && matches!(property, "message" | "code")
 }
 
 /// Refines the inferred type of an object property after a write, for properties without declared types.
@@ -814,7 +1421,7 @@ pub(super) fn refined_untyped_property_assignment_type(
 /// Delegates the type decision to `refined_untyped_property_assignment_type`; see its
 /// documentation for the nullable-union storage rules. Only updates when the refined
 /// type differs from the current type.
-fn refine_object_property_type(
+pub(super) fn refine_object_property_type(
     checker: &mut Checker,
     class_name: &str,
     property: &str,
@@ -856,9 +1463,26 @@ fn refine_object_property_type(
         ) else {
             return;
         };
+        let declaring_class = class_info
+            .property_declaring_classes
+            .get(property)
+            .cloned()
+            .unwrap_or_else(|| class_name.to_string());
+        // The builtin Throwable payload keeps `message` and `code` in a FIXED raw shape: the
+        // native constructor, `getMessage()` and the uncaught-exception printer read a string
+        // and an int there. Widening the slot made a subclass box its writes while the builtin
+        // half kept reading raw words, so `$this->message = $this->rawMessage` -- Twig's
+        // `Error::updateRepr()` -- left `getMessage()` answering "". The write is coerced to
+        // the slot's shape instead, as for any typed property.
+        if is_builtin_throwable_payload_property(&declaring_class, property) {
+            return;
+        }
         refined_ty
     };
-    update_inherited_property_slot_type(checker, class_name, property, refined_ty);
+    // Constructor writes can establish an array after the declaration pass (for example a null
+    // default). Keep their layout identical to array-defaulted slots before any return reads it.
+    let storage_ty = crate::types::ClassInfo::untyped_array_property_storage(refined_ty);
+    update_inherited_property_slot_type(checker, class_name, property, storage_ty);
 }
 
 /// Keeps copies of one inherited property slot in the same storage shape.
@@ -1077,18 +1701,67 @@ fn check_pointer_property_write(
     Ok(())
 }
 
+/// Returns whether `property` is a slot this class simply does not declare but still accepts.
+///
+/// `check_object_property_write` already lets a plain `$o->newProp = v` through for exactly these
+/// classes; an element write (`$o->newProp[] = v`, `$o->newProp[$k] = v`) is the same write with
+/// an index on it and has to agree. It did not: `(object) ['vars' => []]` gives a stdClass whose
+/// keys the compiler never sees, and Symfony's `CompiledUrlMatcherDumper` — which builds its whole
+/// working state that way and then does `$state->vars[] = $m[1]` — was rejected with
+/// "Undefined property: stdClass::vars".
+///
+/// Magic `__set` is deliberately NOT included: PHP answers an element write on an overloaded
+/// property with "Indirect modification of overloaded property has no effect", so accepting it
+/// here would promise something the language does not do.
+fn object_property_write_is_dynamic(checker: &Checker, class_name: &str, property: &str) -> bool {
+    if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
+        return true;
+    }
+    checker
+        .classes
+        .get(class_name)
+        .is_some_and(|class_info| {
+            class_info.allow_dynamic_properties && class_info.visible_property(property).is_none()
+        })
+}
+
 /// Resolves the type of a named property on a class object, for array property operations.
 ///
 /// Looks up the property in `checker.classes`, validates existence and access, and returns
 /// the property type along with a flag indicating whether the property has a declared type.
 /// Returns an error if the class or property is undefined.
+/// Whether `class_name` names an interface (and no class): a property write through it is
+/// resolved on the run-time object, as for an untyped object.
+/// Whether `property` is declared only by descendants of `class_name`, not by the class itself:
+/// the receiver holds one of them at run time (symfony/http-client's `NativeResponse::perform()`
+/// decrements `$multi->hosts[$host]` on a `ClientState` whose `NativeClientState` subclass
+/// declares `hosts`), so the element write is resolved on the run-time object as for an
+/// interface receiver.
+fn property_declared_only_by_descendants(checker: &Checker, class_name: &str, property: &str) -> bool {
+    let name = class_name.trim_start_matches('\\');
+    checker
+        .classes
+        .get(name)
+        .is_some_and(|info| info.visible_property(property).is_none())
+        && !checker.descendant_declared_property_types(name, property).is_empty()
+}
+
+fn receiver_is_interface_only(checker: &Checker, class_name: &str) -> bool {
+    let name = class_name.trim_start_matches('\\');
+    !checker.classes.contains_key(name) && checker.interfaces.contains_key(name)
+}
+
 fn resolve_object_array_property(
     checker: &Checker,
     class_name: &str,
     property: &str,
     span: Span,
 ) -> Result<(PhpType, bool), CompileError> {
-    if class_name.is_empty() || checker.interfaces.contains_key(class_name) {
+    // The bridge of an optional dependency: php never gets here once loading that class failed.
+    if class_name.is_empty()
+        || checker.interfaces.contains_key(class_name)
+        || (crate::closed_world::is_enabled() && !checker.classes.contains_key(class_name))
+    {
         return Ok((PhpType::Mixed, false));
     }
     let class_info = checker
@@ -1137,6 +1810,10 @@ fn resolve_object_array_property(
 ///
 /// For typed arrays: validates the pushed value against the element type via `require_compatible_arg_type`.
 /// For untyped arrays: merges the pushed value's type into the element type via `merge_array_element_type`.
+/// For `AssocArray` properties: gradual-merges the appended integer key and value because a PHP
+/// `array` declaration does not constrain either dimension.
+/// For nullable/false array unions: accepts PHP's null/false auto-vivification and preserves the
+/// declared union storage shape.
 /// For untyped `Int` or `Void` base types: converts the property to `array<value_type>`.
 /// Returns an error for buffer types or non-array property types.
 fn updated_array_property_push_type(
@@ -1197,6 +1874,42 @@ fn updated_array_property_push_type(
             span,
             "buffer<T> does not support push; allocate with buffer_new<T>(len)",
         )),
+        // The boxed storage type is preserved and the runtime writer performs the mutation and
+        // PHP's auto-vivification, exactly as `updated_array_property_assign_type` already does
+        // for the KEYED write. Only the push arm was missing, so `$this->brackets[] = $x` against
+        // an untyped `private $brackets;` was refused where `$this->brackets[$k] = $x` was not.
+        // Twig's `Lexer` writes it five times.
+        PhpType::Mixed => Ok(prop_ty.clone()),
+        PhpType::AssocArray { key, value } => {
+            let merged_value = checker
+                .merge_array_element_type(value, val_ty)
+                .unwrap_or(PhpType::Mixed);
+            let merged_key = checker
+                .merge_array_element_type(key, &PhpType::Int)
+                .unwrap_or(PhpType::Mixed);
+            Ok(PhpType::AssocArray {
+                key: Box::new(merged_key),
+                value: Box::new(merged_value),
+            })
+        }
+        PhpType::Union(members) if array_family_bool_void_union_accepts_write(members) => {
+            Ok(prop_ty.clone())
+        }
+        // `protected array|string $sqlStatements` (Doctrine's SQL executors) holds an array where
+        // it is pushed to; the boxed writer appends to it, and php's `[] operator not supported
+        // for strings` Error stays the run-time answer for a string.
+        PhpType::Union(members)
+            if members.iter().any(|member| matches!(member, PhpType::Str))
+                && array_family_bool_void_union_accepts_write(
+                    &members
+                        .iter()
+                        .filter(|member| !matches!(member, PhpType::Str))
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ) =>
+        {
+            Ok(prop_ty.clone())
+        }
         other => Err(CompileError::new(
             span,
             &format!("Array push requires an array property, got {}", other),
@@ -1236,7 +1949,9 @@ fn nullable_dimension_property_type(ty: &PhpType) -> Option<PhpType> {
 ///   types for untyped properties.
 /// - For `AssocArray`: merges the key type with the index type and merges the value type with
 ///   the assigned value, preserving declared-type constraints.
-/// - A `Mixed` slot keeps its representation and validates its runtime payload when writing.
+/// - For `Mixed` and nullable/false array unions: preserves the boxed storage type while the
+///   runtime writer performs the mutation and PHP-compatible auto-vivification. A `Mixed` slot
+///   keeps its representation and validates its runtime payload when writing.
 ///
 /// `element_label` names the written element in compatibility diagnostics (`Property C::$p[]`,
 /// `Static property C::$p[]`): static properties share this promotion so a string key on an
@@ -1358,6 +2073,27 @@ pub(super) fn updated_array_property_assign_type(
                 value: Box::new(merged_value),
             })
         }
+        PhpType::Mixed => Ok(prop_ty.clone()),
+        // `$this->types[$param - 1] = 'i'` on a `string` property (Doctrine DBAL's mysqli
+        // `Statement`) is php's byte-offset write; the lowering writes the string back.
+        PhpType::Str if matches!(normalized_idx_ty, PhpType::Int | PhpType::Mixed) => {
+            Ok(PhpType::Str)
+        }
+        PhpType::Union(members) if array_family_bool_void_union_accepts_write(members) => {
+            Ok(prop_ty.clone())
+        }
+        // A union holding an array among other shapes is a boxed cell, written through the same
+        // run-time dispatch as a `mixed` property: an array takes the element, an `ArrayAccess`
+        // object gets `offsetSet()`, anything else raises php's Error. symfony/http-kernel's
+        // `DataCollector::$data` is `array|Data`, and every collector writes `$this->data[...]`.
+        PhpType::Union(members)
+            if prop_ty.codegen_repr() == PhpType::Mixed
+                && members
+                    .iter()
+                    .any(|member| matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. })) =>
+        {
+            Ok(prop_ty.clone())
+        }
         other => Err(CompileError::new(
             span,
             &format!(
@@ -1365,6 +2101,66 @@ pub(super) fn updated_array_property_assign_type(
                 other
             ),
         )),
+    }
+}
+
+/// Returns true when `members` contains at least one array storage member and all remaining
+/// alternatives are PHP's null/false auto-vivification cases.
+pub(super) fn array_family_bool_void_union_accepts_write(members: &[PhpType]) -> bool {
+    let mut saw_array = false;
+    for member in members {
+        match member {
+            // An `iterable` member makes the union a boxed cell too (`string|iterable|null
+            // $body`, Symfony's `MockResponse`): the run-time writer appends to an array and
+            // raises php's Error for a `Traversable` that is not `ArrayAccess`.
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
+                saw_array = true
+            }
+            PhpType::Bool | PhpType::False | PhpType::Void => {}
+            _ => return false,
+        }
+    }
+    saw_array
+}
+
+/// Returns true if `ty` can be coerced to a PHP array key for a write operation.
+pub(super) fn is_php_array_key_type(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Int
+        | PhpType::Str
+        | PhpType::Mixed
+        | PhpType::Bool
+        | PhpType::False
+        | PhpType::Float
+        | PhpType::Void
+        | PhpType::Never => true,
+        PhpType::Union(members) => members.iter().all(is_php_array_key_type),
+        _ => false,
+    }
+}
+
+/// Returns whether every non-null member is an object implementing `ArrayAccess`.
+pub(super) fn type_satisfies_array_access(checker: &Checker, ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Object(class_name) => {
+            checker.object_type_implements_interface(class_name, "ArrayAccess")
+        }
+        PhpType::Union(members) => {
+            let mut saw_array_access = false;
+            for member in members {
+                match member {
+                    PhpType::Void | PhpType::Never => {}
+                    PhpType::Object(class_name)
+                        if checker.object_type_implements_interface(class_name, "ArrayAccess") =>
+                    {
+                        saw_array_access = true;
+                    }
+                    _ => return false,
+                }
+            }
+            saw_array_access
+        }
+        _ => false,
     }
 }
 
@@ -1394,6 +2190,11 @@ pub(super) fn property_write_key_type(key: PhpType) -> PhpType {
                         | PhpType::False
                         | PhpType::Float
                         | PhpType::Void
+                        // `object|string` (`ContainerBuilder::addObjectResource()` rewrites the
+                        // object arm to its class name before the write, a flow fact the declared
+                        // union hides): php raises "Cannot access offset of type X on array" only
+                        // if an object reaches the key, so the write compiles with a boxed key.
+                        | PhpType::Object(_)
                 )
             }) =>
         {
@@ -1417,15 +2218,6 @@ fn untyped_property_key_may_skip(index: &Expr) -> bool {
     static_array_key_forces_hash_storage(index) || array_key_contiguity_is_unproven(index)
 }
 
-/// Returns true if `ty` is a valid PHP array key type (Int, Str, or Mixed).
-pub(super) fn is_php_array_key_type(ty: &PhpType) -> bool {
-    // `int|float` stays out, unlike the plain-local subscript which accepts it: an element write
-    // through a PROPERTY lowers to `array_set` with a boxed index, and the backend has no arm
-    // for one — `array_set index PHP type Mixed`, the same answer a `mixed` index gets. Letting
-    // it past here would trade the checker's message for that one.
-    matches!(ty, PhpType::Int | PhpType::Str | PhpType::Mixed)
-}
-
 /// Computes the resulting `PhpType::AssocArray` type after writing to an array property with a
 /// non-integer or static-computed key.
 ///
@@ -1433,7 +2225,7 @@ pub(super) fn is_php_array_key_type(ty: &PhpType) -> bool {
 /// write operands). Otherwise merges the element type with the assigned value type via
 /// `merge_array_element_type`. If the property has a declared `Mixed` element type, returns
 /// a fully `Mixed` `AssocArray` to preserve type soundness.
-fn assoc_property_type_after_keyed_write(
+pub(super) fn assoc_property_type_after_keyed_write(
     checker: &Checker,
     elem_ty: &PhpType,
     property_has_declared_type: bool,
@@ -1482,11 +2274,23 @@ fn update_object_property_type(
     let Some(class_info) = checker.classes.get(class_name) else {
         return;
     };
-    let Some((_, (_, current_ty))) = class_info.visible_property(property) else {
+    let Some((_, (_, current_type))) = class_info.visible_property(property) else {
         return;
     };
+    let current_type = current_type.clone();
+    // An INFERRED property's stored type may only widen. Overwriting it let one pass narrow what
+    // an earlier pass had widened, and the method-pass fixpoint then alternated between the two
+    // forever instead of settling. The join is also the honest answer: the slot has to hold every
+    // value any site assigns to it.
+    let updated_prop_ty = if property_has_declared_type {
+        updated_prop_ty
+    } else {
+        checker
+            .merged_assignment_type(&current_type, &updated_prop_ty)
+            .unwrap_or(PhpType::Mixed)
+    };
     if !property_has_declared_type
-        || declared_generic_array_can_use_assoc_storage(current_ty, &updated_prop_ty)
+        || declared_generic_array_can_use_assoc_storage(&current_type, &updated_prop_ty)
     {
         update_inherited_property_slot_type(checker, class_name, property, updated_prop_ty);
     }
@@ -1497,7 +2301,10 @@ fn update_object_property_type(
 /// Currently returns true only when the property is declared as `array<PhpType::Mixed>` and the
 /// updated type is an `AssocArray` with `PhpType::Mixed` values. This guards against widening
 /// a typed array to an associative storage with a narrower element type.
-fn declared_generic_array_can_use_assoc_storage(current: &PhpType, updated: &PhpType) -> bool {
+pub(super) fn declared_generic_array_can_use_assoc_storage(
+    current: &PhpType,
+    updated: &PhpType,
+) -> bool {
     matches!(
         (current, updated),
         (

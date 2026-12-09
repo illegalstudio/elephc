@@ -349,6 +349,10 @@ fn expr_refs_zip(expr: &Expr) -> bool {
             expr_refs_zip(object) || expr_refs_zip(property)
         }
         ExprKind::StaticPropertyAccess { receiver, .. } => receiver_refs_zip(receiver),
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            receiver_refs_zip(receiver) || expr_refs_zip(property)
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => expr_refs_zip(receiver),
         ExprKind::MethodCall { object, args, .. }
         | ExprKind::NullsafeMethodCall { object, args, .. } => {
             expr_refs_zip(object) || args.iter().any(expr_refs_zip)
@@ -377,7 +381,7 @@ fn expr_refs_zip(expr: &Expr) -> bool {
         }
         ExprKind::Runtime(runtime) => runtime_expr_refs_zip(runtime),
         ExprKind::IncludeValue { path, .. } => expr_refs_zip(path),
-        ExprKind::Reference(inner) => expr_refs_zip(inner),
+        ExprKind::Reference(inner) | ExprKind::ArrayReference(inner) => expr_refs_zip(inner),
     }
 }
 
@@ -619,6 +623,19 @@ fn stmt_refs_zip(stmt: &Stmt) -> bool {
         }
         StmtKind::PropertyAssign { object, value, .. } => {
             expr_refs_zip(object) || expr_refs_zip(value)
+        }
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            expr_refs_zip(object) || expr_refs_zip(source)
+        }
+        StmtKind::ClassLikeActivate { .. } => false,
+        StmtKind::StaticPropertyElementRefAssign { receiver, index, source, .. } => {
+            receiver_refs_zip(receiver) || expr_refs_zip(index) || expr_refs_zip(source)
+        }
+        StmtKind::DynamicStaticPropertyWrite { receiver, property, index, value, .. } => {
+            receiver_refs_zip(receiver)
+                || expr_refs_zip(property)
+                || index.as_ref().is_some_and(expr_refs_zip)
+                || expr_refs_zip(value)
         }
         StmtKind::StaticPropertyAssign {
             receiver, value, ..

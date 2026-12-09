@@ -11,7 +11,7 @@
 //! - Calls, parameters with unknown tags, references and nonnumeric values fail closed.
 //! - Immutable slot access facts and definitive rejections are shared across queries.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use crate::ir::{BlockId, Function, Immediate, IrHeapKind, IrType, LocalKind, LocalSlotId, Op, ValueId};
 use crate::types::PhpType;
 use crate::ir::MixedNumericOp;
@@ -20,6 +20,15 @@ use crate::ir::MixedNumericOp;
 pub(crate) fn mixed(inst: &crate::ir::Instruction) -> bool {
     inst.op == Op::MixedNumericBinop && matches!(inst.immediate,
         Some(Immediate::MixedNumericOp(MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul)))
+}
+
+/// Recognizes php `/` over boxed operands: the helper only reads both tags and payloads and
+/// answers a fresh cell (or a zero-divisor throw), so it observes a numeric cell without
+/// retaining it. Unlike [`mixed`], its result is not an `int|float` producer the proof may
+/// follow (a zero divisor never yields a value), so it is an observation only.
+pub(crate) fn division(inst: &crate::ir::Instruction) -> bool {
+    inst.op == Op::MixedNumericBinop
+        && matches!(inst.immediate, Some(Immediate::MixedNumericOp(MixedNumericOp::Div)))
 }
 
 /// Recognizes a `min()`/`max()` selection, which copies one operand's tag and payload.
@@ -73,7 +82,7 @@ struct NumericLocals {
     working: HashSet<LocalSlotId>,
     accesses: Option<Vec<LocalAccess>>,
     escaping: Option<HashSet<LocalSlotId>>,
-    dominance: Option<crate::ir_passes::DominanceInfo>,
+    dominance: Option<std::rc::Rc<crate::ir_passes::DominanceInfo>>,
 }
 
 /// One slot's immutable writers, forbidden operations and live CFG access positions.
@@ -88,10 +97,12 @@ struct LocalAccess {
 impl<'a> NumericInputs<'a> {
     /// Binds all cached facts to an immutable function and its handler policy.
     pub(crate) fn new(function: &'a Function) -> Self {
+        #[cfg(test)]
+        PROOF_BUILDS.with(|builds| builds.set(builds.get() + 1));
         let enabled = !function.instructions.iter().any(|inst| matches!(inst.op,
             Op::TryPushHandler | Op::CatchBind | Op::FinallyEnter));
-        Self { function, enabled, proven: HashSet::new(), rejected: HashSet::new(),
-            working: HashMap::new(), locals: NumericLocals::default() }
+        Self { function, enabled, proven: HashSet::default(), rejected: HashSet::default(),
+            working: HashMap::default(), locals: NumericLocals::default() }
     }
 
     /// Publishes only complete successes and definitive failures, never provisional facts.
@@ -104,7 +115,7 @@ impl<'a> NumericInputs<'a> {
         self.working.clear();
         self.locals.working.clear();
         if !self.enabled { return false; }
-        let mut slots = HashSet::new();
+        let mut slots = HashSet::default();
         let safe = values.iter().all(|&value| numeric(
             self.function, value, &mut slots, &mut self.locals, &self.proven, &self.rejected, &mut self.working,
         ));
@@ -259,6 +270,14 @@ fn local_accesses(function: &Function) -> Vec<LocalAccess> {
 std::thread_local! {
     /// Counts expensive slot eligibility checks within this test thread's proof.
     static SLOT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Counts `NumericInputs` constructions: each one rescans the whole function.
+    static PROOF_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of numeric proofs this test thread has constructed so far.
+#[cfg(test)]
+pub(crate) fn proof_builds_for_tests() -> usize {
+    PROOF_BUILDS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -380,10 +399,10 @@ mod tests {
         let mut proof = NumericInputs::new(&function);
         assert!(proof.prove(&[one]));
         assert!(!proof.prove(&[loaded]));
-        assert_eq!(proof.proven, HashSet::from([one]));
+        assert_eq!(proof.proven, HashSet::from_iter([one]));
         assert!(proof.working.is_empty());
         assert!(!proof.prove(&[first_load]));
-        assert_eq!(proof.proven, HashSet::from([one]));
+        assert_eq!(proof.proven, HashSet::from_iter([one]));
 
         let (valid, loaded, nonnumeric, _) = shared_cycle();
         let mut proof = NumericInputs::new(&valid);

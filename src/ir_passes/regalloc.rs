@@ -25,7 +25,9 @@
 //! - Scalar constants use reconstruction recipes unless their register-only
 //!   uses repay materialization, save/restore, and live-range costs.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::fast_hash::FastMap as HashMap;
+use std::collections::BTreeMap;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::codegen::platform::{Arch, Target};
 use crate::ir::{BlockId, Function, IrType, Ownership, Terminator, ValueDef, ValueId};
@@ -35,6 +37,15 @@ use crate::ir_passes::dominance::compute_dominance;
 use crate::ir_passes::intervals::{build_intervals, LiveInterval};
 use crate::ir_passes::liveness::compute_liveness;
 use crate::ir_passes::rematerialize;
+
+/// Returns whether the linear live intervals describe `func` exactly enough to share stack slots.
+///
+/// Generators keep values alive across a suspension and functions with handlers have implicit
+/// exception edges, neither of which the intervals model; the register allocator refuses both for
+/// the same reason, and slot sharing must refuse them with it.
+pub fn live_intervals_are_sound(func: &Function) -> bool {
+    !func.flags.is_generator && !has_exception_handlers(func)
+}
 
 /// Computes a register allocation for `func` on `target`.
 ///
@@ -87,7 +98,7 @@ fn coalesce_loop_backedges(
         return Vec::new();
     }
     let dominance = compute_dominance(func);
-    let mut chosen = HashSet::new();
+    let mut chosen = HashSet::default();
     let mut pairs = Vec::new();
     for block in &func.blocks {
         let Some(term) = &block.terminator else {
@@ -131,8 +142,8 @@ fn coalesce_loop_backedges(
 
     let weights: HashMap<ValueId, u32> = intervals.iter().map(|iv| (iv.value, iv.weight)).collect();
     let types: HashMap<ValueId, IrType> = intervals.iter().map(|iv| (iv.value, iv.ir_type)).collect();
-    let mut parent: HashMap<ValueId, ValueId> = HashMap::new();
-    let mut members: HashSet<ValueId> = HashSet::new();
+    let mut parent: HashMap<ValueId, ValueId> = HashMap::default();
+    let mut members: HashSet<ValueId> = HashSet::default();
     for (param, arg) in pairs {
         if weights.get(&param).copied().unwrap_or(0) == 0
             || !is_coalescable(func, param, constants)
@@ -417,7 +428,7 @@ fn candidate_pools(iv: &LiveInterval) -> &'static [PoolKind] {
 fn scan(eligible: &[LiveInterval], target: Target) -> Allocation {
     let mut free = FreePools::new(target);
     let mut active: Vec<ActiveInterval> = Vec::new();
-    let mut assignments: HashMap<ValueId, &'static str> = HashMap::new();
+    let mut assignments: HashMap<ValueId, &'static str> = HashMap::default();
     let mut used: Vec<&'static str> = Vec::new();
 
     for iv in eligible {
@@ -527,7 +538,8 @@ fn spill_cost(weight: u32, end: u32) -> (u32, std::cmp::Reverse<u32>) {
 /// frame pointer, scratch registers, and registers the emitters use inline.
 fn callee_int_pool(target: Target) -> &'static [&'static str] {
     match target.arch {
-        Arch::AArch64 => &["x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28"],
+        // x28 is the frame-base register (`Emitter::frame_slot_base`), not an allocatable one.
+        Arch::AArch64 => &["x21", "x22", "x23", "x24", "x25", "x26", "x27"],
         // Only rbx is reliably preserved across the hand-written x86_64 runtime
         // routines and shared heap-marker codegen; r14/r15 are used there as
         // scratch without ABI-compliant save/restore, so they are not allocated.

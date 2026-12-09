@@ -27,9 +27,9 @@ use super::super::context::FunctionContext;
 use super::{
     class_implements_interface, exceptions, expect_data, expect_operand,
     instruction_strict_php_profile, load_value_to_first_int_arg,
-    lower_instance_runtime_intrinsic, lower_runtime_object_method_call,
-    object_name_satisfies_interface, predicates, runtime_backed_instance_intrinsic,
-    store_if_result,
+    lower_instance_runtime_intrinsic, lower_narrowed_interface_method_call_or_type_error,
+    lower_runtime_object_method_call, object_name_satisfies_interface, predicates,
+    runtime_backed_instance_intrinsic, store_if_result,
 };
 use crate::codegen::{CodegenIrError, Result};
 
@@ -38,11 +38,13 @@ pub(crate) mod arrays;
 pub(crate) mod bcmath;
 pub(crate) mod buffers;
 pub(crate) mod class_relations;
+pub(crate) mod get_class_methods;
 pub(crate) mod clone_with;
 pub(crate) mod ctype;
 pub(crate) mod curl;
+pub(crate) mod internal_warning;
 pub(crate) mod debug;
-pub(super) mod eval;
+pub(crate) mod eval;
 /// Installing the compiled OPcache configuration is a STARTUP concern rather than an eval
 /// one, so `crate::codegen::frame` reaches it from the prologue. Re-exported here because
 /// `frame` sits a level above this module's parent, which `pub(super)` does not reach.
@@ -53,10 +55,11 @@ pub(crate) mod io;
 mod isset;
 mod count_empty;
 mod function_queries;
+mod member_exists;
 mod member_queries;
 mod scalar_metadata;
 mod shared;
-mod type_predicates;
+pub(in crate::codegen::lower_inst) mod type_predicates;
 pub(crate) mod is_numeric;
 pub(crate) mod json;
 pub(crate) mod math;
@@ -65,6 +68,7 @@ pub(crate) mod object_props;
 pub(crate) mod opcache_runtime;
 pub(crate) mod reflection_class_build;
 pub(crate) mod openssl;
+pub(crate) mod by_ref_outputs;
 pub(crate) mod output_buffering;
 pub(crate) mod pcntl;
 pub(crate) mod pcntl_exec;
@@ -85,6 +89,7 @@ pub(crate) mod system;
 pub(crate) mod strings;
 pub(crate) mod tokenizer;
 pub(crate) mod types;
+pub(crate) mod unpack;
 
 pub(crate) use count_empty::*;
 pub(in crate::codegen::lower_inst) use eval_facade::*;

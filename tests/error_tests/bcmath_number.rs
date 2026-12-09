@@ -31,18 +31,16 @@ fn test_error_bcmath_number_operator_contract_is_internal() {
     expect_error("<?php class Other { public static function __elephc_add(mixed $a, mixed $b): int { return 1; } } $n = new Other(); echo $n + 1;", "numeric operands");
 }
 
-/// A scalar union has no definite Number result: `+ - * **` are refused, while `/` and `%`
-/// yield `mixed`, which the declared `BcMath\Number` return checks at run time as PHP does.
+/// A scalar union has no definite Number result: the checker accepts every operator, as php
+/// does, and the declared `BcMath\Number` return (or the operator itself) raises any `TypeError`
+/// only when the program runs.
 #[test]
 fn test_error_bcmath_number_union_arithmetic_has_no_definite_object_result() {
     for op in ["+", "-", "*", "/", "%", "**"] {
         for expression in [format!("$value {op} 1"), format!("1 {op} $value")] {
-            let source = format!("<?php function unionNumber(BcMath\\Number|int $value): BcMath\\Number {{ return {expression}; }} unionNumber(5);");
-            if matches!(op, "/" | "%") {
-                check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
-            } else {
-                expect_error(&source, "numeric operands");
-            }
+            let diagnostic = if matches!(op, "/" | "%") { "return type expects" } else { "numeric operands" };
+            // php accepts this program and raises any TypeError only when it runs; the checker no longer refuses it.
+            expect_php_accepts(&format!("<?php function unionNumber(BcMath\\Number|int $value): BcMath\\Number {{ return {expression}; }} unionNumber(5);"), diagnostic);
         }
     }
     expect_error("<?php function unionNumber(BcMath\\Number|int $value): BcMath\\Number { return -$value; } unionNumber(5);", "Cannot negate a non-numeric value");

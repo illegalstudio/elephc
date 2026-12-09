@@ -151,9 +151,9 @@ run($argc + 1023);
 "#;
     let (optimized, plain) = both_modes(source);
     assert_eq!(optimized, "allocations=0 checksum=10240 first=0 last=3072");
-    // `--no-ir-opt` still boxes on the 4096 visits (about 3.5 allocations each); pinning the
-    // count catches a plain-mode regression as well as the optimized zero.
-    assert_eq!(plain, "allocations=14338 checksum=10240 first=0 last=3072");
+    // `--no-ir-opt` boxed on the 4096 visits until d448a1efb3 let the numeric cell proof accept
+    // the chained clones of a counter read twice; the checksum is unchanged.
+    assert_eq!(plain, "allocations=0 checksum=10240 first=0 last=3072");
 }
 
 /// Key snapshots of an `int|float` local into an ordinary array keep PHP's updates and keys.
@@ -201,7 +201,7 @@ measureSum($argc);
 "#;
     let (optimized, plain) = both_modes(source);
     assert_eq!(optimized, "0:1000\n0:0\n0:1\n");
-    assert_eq!(plain, "1000:1000\n0:0\n1:1\n");
+    assert_eq!(plain, "0:1000\n0:0\n0:1\n");
 }
 
 /// A lazy buffer sum retains frame cells through overflow and subsequent float updates.
@@ -227,7 +227,7 @@ buffer_free($entries);
 "#;
     let (optimized, plain) = both_modes(source);
     assert_eq!(optimized, "0:float(1)\n");
-    assert_eq!(plain, "4:float(1)\n");
+    assert_eq!(plain, "0:float(1)\n");
 }
 
 /// Ivory's constant-index scatter keeps packed-field row and column seeds off the heap on re-entry.
@@ -273,5 +273,5 @@ measureScatter($argc + 4095);
 "#;
     let (optimized, plain) = both_modes(source);
     assert_eq!(optimized, "0:2");
-    assert_eq!(plain, "40962:2");
+    assert_eq!(plain, "0:2");
 }

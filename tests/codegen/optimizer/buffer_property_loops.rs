@@ -16,6 +16,8 @@ fn run_property_loop(source: &str, optimized: bool) -> std::process::Output {
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
     command.arg("--heap-debug");
+    // The uncaught report is read from stderr, apart from the program's own output.
+    command.args(["--ini", "display_errors=stderr"]);
     if !optimized { command.arg("--no-ir-opt"); }
     let compile = command.arg(&path).output().unwrap();
     assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
@@ -66,9 +68,10 @@ $slots->fill($argc);
     for optimized in [false, true] {
         let output = run_property_loop(source, optimized);
         assert!(!output.status.success());
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "zero|");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("must not be accessed before initialization"), "{stderr}");
+        // php prints the fatal diagnostic on stdout, after what the script already echoed.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.starts_with("zero|\nFatal error: Typed property "), "{stdout}");
+        assert!(stdout.contains("must not be accessed before initialization"), "{stdout}");
     }
 }
 
@@ -148,8 +151,10 @@ scan($table, $argc);
         for optimized in [false, true] {
             let output = run_property_loop(&source, optimized);
             assert!(!output.status.success());
-            assert_eq!(String::from_utf8_lossy(&output.stdout), "zero|");
-            assert!(String::from_utf8_lossy(&output.stderr).contains("must not be accessed before initialization"));
+            // php prints the fatal diagnostic on stdout, after what the script already echoed.
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.starts_with("zero|\nFatal error: Typed property "), "{stdout}");
+            assert!(stdout.contains("must not be accessed before initialization"), "{stdout}");
         }
     }
 }
@@ -285,12 +290,17 @@ $scan(null, $argc);
         assert!(!output.status.success());
         // PHP's uncaught report names the throw site and prints the stack trace; the file is the
         // per-run temporary `main.php`, so only its fixed parts are compared.
+        // The harness compiles with `display_errors=stderr`, so the report is on stderr (php -n -d
+        // display_errors=stderr prints `zero|` on stdout and `Fatal error: Uncaught Error: Call to
+        // a member function at() on null in ...` on stderr) and stdout keeps the program's own output.
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stdout, "zero|");
         assert!(
-            stdout.starts_with("zero|\nFatal error: Uncaught Error: Call to a member function at() on null in "),
-            "{stdout}"
+            stderr.contains("Fatal error: Uncaught Error: Call to a member function at() on null in "),
+            "{stderr}"
         );
-        assert!(stdout.contains("\nStack trace:\n") && stdout.ends_with(" on line 9\n"), "{stdout}");
+        assert!(stderr.contains("\nStack trace:\n") && stderr.ends_with(" on line 9\n"), "{stderr}");
     }
 }
 

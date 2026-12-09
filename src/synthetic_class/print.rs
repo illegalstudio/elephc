@@ -466,11 +466,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             "{indent}global ${};",
             vars.join(", $")
         ),
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "{indent}{} = {};",
-            expression(target),
-            expression(value)
-        ),
         StmtKind::StaticPropertyAssign {
             receiver,
             property,
@@ -499,6 +494,15 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             static_receiver(receiver),
             expression(index),
             expression(value)
+        ),
+        StmtKind::PropertyRefAssign {
+            object,
+            property,
+            source,
+        } => format!(
+            "{indent}{}->{property} = &{};",
+            expression(object),
+            expression(source)
         ),
         StmtKind::PropertyAssign {
             object,
@@ -592,10 +596,10 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             value_by_ref,
             body,
         } => {
-            assert!(!value_by_ref, "by-ref foreach is not modelled");
+            let by_ref = if *value_by_ref { "&" } else { "" };
             let binding = match key_var {
-                Some(key) => format!("${key} => ${value_var}"),
-                None => format!("${value_var}"),
+                Some(key) => format!("${key} => {by_ref}${value_var}"),
+                None => format!("{by_ref}${value_var}"),
             };
             format!(
                 "{indent}foreach ({} as {binding}) {}",
@@ -1016,6 +1020,8 @@ fn render(value: &Expr) -> (String, u8) {
             ATOM,
         ),
         ExprKind::Spread(value) => (format!("...{}", at(value, ATOM)), ATOM),
+        // `[&$var]` / `$a[] = &$var`: only meaningful as an array element or assignment source.
+        ExprKind::ArrayReference(value) => (format!("&{}", at(value, ATOM)), ATOM),
         ExprKind::Closure {
             params,
             return_type,
@@ -1059,6 +1065,22 @@ fn render(value: &Expr) -> (String, u8) {
             ),
             other => panic!("print: unmodelled instanceof target {:?}", other),
         },
+        // A magic constant prints as its own spelling, which is what reparsing yields again —
+        // `magic_constants::substitute_file_constants` is what turns it into a literal later.
+        ExprKind::MagicConstant(constant) => (
+            match constant {
+                crate::parser::ast::MagicConstant::Dir => "__DIR__",
+                crate::parser::ast::MagicConstant::File => "__FILE__",
+                crate::parser::ast::MagicConstant::Function => "__FUNCTION__",
+                crate::parser::ast::MagicConstant::Class => "__CLASS__",
+                crate::parser::ast::MagicConstant::Method => "__METHOD__",
+                crate::parser::ast::MagicConstant::Namespace => "__NAMESPACE__",
+                crate::parser::ast::MagicConstant::Line => "__LINE__",
+                crate::parser::ast::MagicConstant::Trait => "__TRAIT__",
+            }
+            .to_string(),
+            ATOM,
+        ),
         other => panic!("print: unmodelled expression {:?}", truncate(other)),
     }
 }
@@ -1251,14 +1273,17 @@ mod tests {
     /// Property and nested-entry references round-trip while auditing calls inside their sources.
     #[test]
     fn reference_assignments_round_trip_and_audit_source_calls() {
-        use crate::synthetic_class::{called_function_names, e_call, e_index, e_int, e_this_prop, e_var};
+        use crate::synthetic_class::{called_function_names, e_call, e_index, e_int, e_this_prop};
         let program = vec![
             Stmt::new(StmtKind::RefAssign {
                 target: "entries".into(), source: e_this_prop("values"),
             }, crate::span::Span::dummy()),
             Stmt::new(StmtKind::RefAssign {
                 target: "value".into(),
-                source: e_index(e_index(e_var("entries"), e_call("key", vec![])), e_int(1)),
+                // Rooted at a property: the parser vivifies a plain local's element reference
+                // (`$entries = $entries ?? []` before the alias), a form this one-statement
+                // build does not spell, so the reference is taken through the property.
+                source: e_index(e_index(e_this_prop("values"), e_call("key", vec![])), e_int(1)),
             }, crate::span::Span::dummy()),
         ];
         round_trip("managed property and entry references", &program);

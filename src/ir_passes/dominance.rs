@@ -25,9 +25,15 @@
 //!   terminate without special cases; the public `immediate_dominator` maps the
 //!   entry and unreachable blocks back to `None`.
 
-use crate::ir::{BlockId, Function};
+use crate::ir::{BlockId, Function, Terminator};
 
 use super::cfg::{predecessors, reverse_postorder};
+
+#[cfg(test)]
+thread_local! {
+    /// Dominator analyses built on this thread, for the pass complexity test.
+    pub(crate) static DOMINANCE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Dominator-tree result for one function: the immediate dominator of every
 /// block plus the children lists for top-down dominator-tree traversal.
@@ -132,7 +138,61 @@ impl DominanceInfo {
 ///
 /// Returns a [`DominanceInfo`] with the immediate dominator of every reachable
 /// block. Unreachable blocks are recorded as such and excluded from the tree.
-pub fn compute_dominance(func: &Function) -> DominanceInfo {
+pub fn compute_dominance(func: &Function) -> std::rc::Rc<DominanceInfo> {
+    let fingerprint = cfg_fingerprint(func);
+    if let Some(shared) = DOMINANCE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .filter(|(cached, _)| *cached == fingerprint)
+            .map(|(_, info)| std::rc::Rc::clone(info))
+    }) {
+        return shared;
+    }
+    let info = std::rc::Rc::new(build_dominance(func));
+    DOMINANCE_CACHE.with(|cache| *cache.borrow_mut() = Some((fingerprint, std::rc::Rc::clone(&info))));
+    info
+}
+
+thread_local! {
+    /// The dominator tree of the last CFG shape asked for, shared by the passes that ask for the
+    /// same graph one after another (a function's passes run in turn and most leave its branches
+    /// alone), keyed by [`cfg_fingerprint`]. A pass that rewires a branch changes the fingerprint,
+    /// so the next ask builds a fresh tree.
+    static DOMINANCE_CACHE: std::cell::RefCell<Option<(Vec<u32>, std::rc::Rc<DominanceInfo>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Encodes the terminator graph of `func`: the entry, the block count and every block's branch
+/// targets in order. Two functions with the same encoding have the same dominator tree, and the
+/// comparison is exact (a hash could hand one function another's tree).
+fn cfg_fingerprint(func: &Function) -> Vec<u32> {
+    let mut code: Vec<u32> = Vec::with_capacity(func.blocks.len() * 3 + 2);
+    code.push(func.blocks.len() as u32);
+    code.push(func.entry.as_raw());
+    for block in &func.blocks {
+        match &block.terminator {
+            None => code.push(0),
+            Some(Terminator::Br { target, .. }) => code.extend([1, target.as_raw()]),
+            Some(Terminator::CondBr { then_target, else_target, .. }) => {
+                code.extend([2, then_target.as_raw(), else_target.as_raw()]);
+            }
+            Some(Terminator::Switch { cases, default, .. }) => {
+                code.extend([3, cases.len() as u32]);
+                code.extend(cases.iter().map(|case| case.target.as_raw()));
+                code.push(default.as_raw());
+            }
+            Some(Terminator::GeneratorSuspend { resume, .. }) => code.extend([4, resume.as_raw()]),
+            Some(_) => code.push(5),
+        }
+    }
+    code
+}
+
+/// Builds the dominator tree of `func` from scratch (see [`compute_dominance`]).
+fn build_dominance(func: &Function) -> DominanceInfo {
+    #[cfg(test)]
+    DOMINANCE_RUNS.with(|runs| runs.set(runs.get() + 1));
     let block_count = func.blocks.len();
     let entry = func.entry;
 

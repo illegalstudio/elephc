@@ -82,14 +82,22 @@ if ($argc < 0) {
         call(&mut asm, "__rt_decref_mixed");
         instruction(&mut asm, "ldr x0, [sp, #8]", "mov rdi, QWORD PTR [rsp + 8]");
         call(&mut asm, &elephc::names::function_symbol("nativeCanonicalArrayMutation"));
-        address(&mut asm, "x9", "r10", "Lnative_headerless_string");
-        instruction(&mut asm, "str x9, [sp, #16]", "mov QWORD PTR [rsp + 16], r10");
-        instruction(&mut asm, "mov x9, #6", "mov r10, 6");
-        instruction(&mut asm, "str x9, [sp, #24]", "mov QWORD PTR [rsp + 24], r10");
+        // The body stores a `mixed` result through `string &$target`, so the checker widens the
+        // parameter and the cell it receives holds a boxed Mixed word, not a ptr+len string.
+        // The harness binds a boxed 'before' and releases whatever box the body left behind.
+        address(&mut asm, "x1", "rdi", "Lnative_headerless_string");
+        instruction(&mut asm, "mov x2, #6", "mov esi, 6");
+        instruction(&mut asm, "mov x0, #1", "mov eax, 1");
+        call(&mut asm, "__rt_mixed_from_value");
+        store(&mut asm, 16);
         instruction(&mut asm, "add x0, sp, #16", "lea rdi, [rsp + 16]");
         call(&mut asm, &elephc::names::function_symbol("nativeHeaderlessStringMutation"));
+        // The body assigns a `mixed` value through `string &$target`, which php does not coerce
+        // back to string, so the parameter is Mixed and the slot ends up holding a boxed Mixed
+        // (php: `gettype()` of the written value). Retire it as a box: a plain heap free left the
+        // box's string payload behind, the 48-byte residue `_gc_live` reported as status 0.
         load(&mut asm, 16);
-        call(&mut asm, "__rt_heap_free_safe");
+        call(&mut asm, "__rt_decref_mixed");
         load(&mut asm, 8);
         call(&mut asm, "__rt_reference_cell_release");
         expect_zero(&mut asm, "_rt_reference_validation_pins_top");
@@ -139,6 +147,27 @@ echo $items[0]['key'], ':', $items[0][0], ':', count($items[0]);
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"),
             "optimize={optimize}: {}", output.stderr);
     }
+}
+
+/// A by-reference `foreach` binds its value variable after an `eval()` left a null Mixed in it.
+///
+/// The eval writeback gives the not-yet-bound `$entry` slot an owned null cell; the loop's detach
+/// (`unset_local` + `zero_local_slot`) must retire that owner instead of zeroing it away.
+#[test]
+fn test_foreach_by_ref_value_slot_after_eval_writeback_is_heap_clean() {
+    let source = r#"<?php
+function f(array<mixed> &$items, string $code): void {
+    eval($code);
+    foreach ($items as &$entry) { }
+}
+array<mixed> $items = [0]; $code = $argc > 0 ? '$items[0] = 0;' : '';
+f($items, $code);
+echo count($items);
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "1");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
 /// A raw string reference keeps its two-word ABI through the same boxed logical value flow.
@@ -196,4 +225,25 @@ $number = 41; nativeDetachedInteger($number, $code); echo $number;
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"),
             "optimize={optimize}: {}", output.stderr);
     }
+}
+
+/// A top-level reference alias keeps its frame cell when another function runs `eval()`.
+///
+/// An `eval()` in a declared body makes every top-level name program-global storage, but a name
+/// bound by `$alias =& $text` lives in a reference cell that the global symbol never reflects: the
+/// alias read back "" after a by-reference call detached the callee's local.
+#[test]
+fn test_top_level_reference_alias_survives_eval_in_a_declared_function() {
+    let source = r#"<?php
+function runCode(string $code): void { eval($code); }
+function detach(string &$text): void { unset($text); }
+$text = 'before'; $alias =& $text;
+detach($text); echo $text, ':', $alias, '|';
+runCode($argc > 0 ? '$unrelated = 1;' : '');
+$alias = 'after'; echo $text, ':', $alias;
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "before:before|after:after");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

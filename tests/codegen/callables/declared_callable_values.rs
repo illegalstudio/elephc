@@ -844,3 +844,18 @@ echo $caught, "\n";
     assert_eq!(out.stdout, "6\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies builtin names written as the values of a keyed callable table reach a declared
+/// `callable` through a `mixed` read, like the names of a list literal do (`php -n` prints
+/// `null true` then `closure 'val'`).
+#[test]
+fn test_declared_callable_keyed_table_builtin_names_are_linked() {
+    let out = compile_and_run(
+        r#"<?php
+function run(string $label, callable $cb): void { echo $label, " ", var_export($cb(null), true), "\n"; }
+$table = ['null' => 'is_null', 'closure' => static fn ($v) => 'val'];
+foreach ($table as $label => $cb) { run($label, $cb); }
+"#,
+    );
+    assert_eq!(out, "null true\nclosure 'val'\n");
+}

@@ -31,6 +31,7 @@ pub(in crate::ir_lower) fn lower_user_wrapper_context_dispatch(module: &mut Modu
     classes.sort_by_key(|(_, class_id)| *class_id);
     for (class_name, class_id) in classes {
         let signature = FunctionSig {
+            decl_line: 0,
             params: vec![("wrapper".into(), PhpType::Object(class_name.clone()))],
             param_type_exprs: vec![Some(t_class(&format!("\\{class_name}")))],
             param_attributes: vec![Vec::new()],

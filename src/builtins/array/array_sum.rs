@@ -24,7 +24,7 @@ builtin! {
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     if ty.is_php_array() || matches!(ty.codegen_repr(),
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Iterable
     ) {
         Ok(PhpType::Mixed)
     } else {

@@ -66,6 +66,8 @@ pub(crate) fn inject_builtin_datetime(
                     date_interval_constructor(),
                     date_interval_format(),
                     date_interval_create_from_date_string(),
+                    date_interval_serialize(),
+                    date_interval_unserialize(),
                 ],
                 attributes: Vec::new(),
                 constants: Vec::new(),
@@ -133,6 +135,9 @@ pub(crate) fn inject_builtin_datetime(
         );
     }
 
+    // The twin class shares `DateTime`'s lookup tables only when `DateTime` is ours too: a program
+    // that declares its own `DateTime` keeps a complete, self-contained `DateTimeImmutable`.
+    let share_with_datetime = !class_map.contains_key("DateTime");
     if !class_map.contains_key("DateTimeImmutable") {
         class_map.insert(
             "DateTimeImmutable".to_string(),
@@ -146,7 +151,7 @@ pub(crate) fn inject_builtin_datetime(
                 is_readonly_class: false,
                 properties: datetime_backing_properties(),
                 methods: {
-                    let mut m = datetime_shared_methods("DateTimeImmutable");
+                    let mut m = datetime_shared_methods_sharing("DateTimeImmutable", share_with_datetime);
                     m.extend(datetime_setter_methods(false));
                     m.push(datetime_create_from_format("DateTimeImmutable"));
                     m.push(datetime_get_last_errors("DateTimeImmutable"));
@@ -154,6 +159,8 @@ pub(crate) fn inject_builtin_datetime(
                     m.push(datetime_create_from_object("createFromInterface", "DateTimeImmutable"));
                     m.push(datetime_create_from_object("createFromMutable", "DateTimeImmutable"));
                     m.push(datetime_set_isodate());
+                    m.push(datetime_date_create("DateTimeImmutable"));
+                    m.push(datetime_serialize());
                     m
                 },
                 attributes: Vec::new(),
@@ -173,10 +180,14 @@ pub(crate) fn inject_builtin_datetime(
         methods.push(datetime_create_from_object("createFromInterface", "DateTime"));
         methods.push(datetime_create_from_object("createFromImmutable", "DateTime"));
         methods.push(datetime_set_isodate());
+        methods.push(datetime_date_create("DateTime"));
+        methods.push(datetime_serialize());
         methods.push(datetime_date_parse_from_format());
         methods.push(datetime_date_parse());
         methods.push(datetime_gettimeofday());
         methods.push(datetime_strftime());
+        methods.push(datetime_split_zone());
+        methods.push(datetime_strtotime());
         methods.push(datetime_extract_micros());
         methods.push(datetime_strip_micros());
         methods.push(datetime_split_trailing_zone());
@@ -187,6 +198,7 @@ pub(crate) fn inject_builtin_datetime(
         methods.push(datetime_abbreviation_offsets());
         methods.push(datetime_timezone_ids());
         methods.push(datetime_construct_state());
+        methods.push(datetime_now_micros());
         methods.push(datetime_extract_modify_micros());
         methods.push(datetime_strip_modify_micros());
         methods.push(datetime_sun_rs());

@@ -59,13 +59,13 @@ pub(super) fn lower_boxed_array_merge(
             ctx.emitter.instruction(&format!("je {bad_second}"));               // select the second argument diagnostic
         }
     }
-    crate::codegen::lower_inst::exceptions::emit_type_error(
-        ctx, "array_merge(): Argument #1 must be of type array",
-    );
+    super::union_type_guard::emit_boxed_array_operand_type_error(
+        ctx, first, "array_merge(): Argument #1",
+    )?;
     ctx.emitter.label(&bad_second);
-    crate::codegen::lower_inst::exceptions::emit_type_error(
-        ctx, "array_merge(): Argument #2 must be of type array",
-    );
+    super::union_type_guard::emit_boxed_array_operand_type_error(
+        ctx, second, "array_merge(): Argument #2",
+    )?;
     ctx.emitter.label(&valid);
     if boxed_result {
         box_hash_result_for_mixed_builtin(ctx, inst, &PhpType::Mixed);

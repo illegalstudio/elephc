@@ -8,6 +8,7 @@
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
 
 use super::*;
+use crate::types::TypeEnv;
 
 /// Lowers a numeric unary operation.
 pub(super) fn lower_numeric_unary(
@@ -17,6 +18,16 @@ pub(super) fn lower_numeric_unary(
     float_op: Op,
     expr: &Expr,
 ) -> LoweredValue {
+    // `-$n` on a `BcMath\Number` the checker recorded (see `numeric_binary::lower_binary`).
+    if matches!(expr.kind, ExprKind::Negate(_))
+        && crate::bcmath_number_prelude::is_operator_site(expr.span)
+        && ctx.classes.contains_key(crate::bcmath_number_prelude::NUMBER_CLASS)
+    {
+        return lower_expr(
+            ctx,
+            &crate::bcmath_number_prelude::negated_number_expr(inner, expr.span),
+        );
+    }
     let value = lower_expr(ctx, inner);
     let operand_type = ctx.builder.value_php_type(value.value);
     let number_class = crate::types::object_operators::binary_plan_with_classes(
@@ -44,6 +55,13 @@ pub(super) fn lower_numeric_unary(
                 return lower_checked_int_negation(ctx, narrowed, expr);
             }
             ctx.emit_value(int_op, vec![narrowed.value], None, PhpType::Int, int_op.default_effects(), Some(expr.span))
+        }
+        IrType::Str if int_op == Op::INeg => {
+            // php evaluates `-$s` as `$s * -1`, which is also what the operand-types error names.
+            let factor = lower_int_literal(ctx, -1, expr);
+            let result = lower_mixed_numeric_binary(ctx, value, factor, MixedNumericOp::Mul, expr);
+            release_binary_operand_temporary(ctx, value, expr.span);
+            result
         }
         _ if int_op == Op::INeg => {
             let zero = lower_int_literal(ctx, 0, expr);
@@ -97,11 +115,19 @@ fn lower_checked_int_negation(
 /// An `i64` or tagged scalar is `int`. A float or any other operand is the mixed runtime
 /// call, not an int: `~` does not coerce the way `%` and the bitwise binaries do.
 pub(super) fn int_unary_result_type(ir_type: IrType) -> PhpType {
-    if ir_type == IrType::I64 || ir_type == IrType::TaggedScalar {
+    if ir_type == IrType::I64 || ir_type == IrType::TaggedScalar || is_boxed_unary_operand(ir_type) {
         PhpType::Int
     } else {
         PhpType::Mixed
     }
+}
+
+/// Whether a `~` operand is a boxed `mixed`/union value, which coerces through PHP's integer
+/// path (`~$value` of a `mixed` holding `2` is `-3`) instead of reaching a runtime call that no
+/// backend implements. Symfony's `ErrorHandler::setLoggers()` computes `~$type` over a
+/// `foreach` key typed `mixed`.
+fn is_boxed_unary_operand(ir_type: IrType) -> bool {
+    matches!(ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union))
 }
 
 /// Lowers an integer unary operation.
@@ -118,6 +144,18 @@ pub(super) fn lower_int_unary(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, o
     } else if value.ir_type == IrType::TaggedScalar {
         let narrowed = lower_tagged_scalar_to_int(ctx, value, Some(expr.span));
         ctx.emit_value(op, vec![narrowed.value], None, result_ty, op.default_effects(), Some(expr.span))
+    } else if is_boxed_unary_operand(value.ir_type) {
+        let narrowed = ctx.emit_value(
+            Op::Cast,
+            vec![value.value],
+            Some(Immediate::CastTarget(IrType::I64)),
+            PhpType::Int,
+            Op::Cast.default_effects(),
+            Some(expr.span),
+        );
+        let result = ctx.emit_value(op, vec![narrowed.value], None, result_ty, op.default_effects(), Some(expr.span));
+        release_binary_operand_temporary(ctx, value, expr.span);
+        result
     } else {
         ctx.emit_value(Op::RuntimeCall, vec![value.value], None, result_ty, Effects::all(), Some(expr.span))
     }
@@ -142,6 +180,9 @@ pub(super) fn lower_tagged_scalar_to_int(
 /// Lowers logical negation.
 pub(super) fn lower_not(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
+    if ctx.builder.insertion_block_is_terminated() {
+        return value;
+    }
     let value = ctx.truthy_consuming(value, Some(expr.span));
     let zero = lower_int_literal(ctx, 0, expr);
     ctx.emit_value(
@@ -180,7 +221,11 @@ pub(super) fn lower_throw_expr(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, 
 pub(super) fn lower_error_suppress(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr) -> LoweredValue {
     ctx.emit_void(Op::ErrorSuppressBegin, Vec::new(), None, Op::ErrorSuppressBegin.default_effects(), Some(expr.span));
     let value = lower_expr(ctx, inner);
-    ctx.emit_void(Op::ErrorSuppressEnd, Vec::new(), None, Op::ErrorSuppressEnd.default_effects(), Some(expr.span));
+    // An operand that always throws (a call on a receiver known to be null) ends the block, and
+    // the unwinder restores the suppression level on its own: there is nothing left to close.
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.emit_void(Op::ErrorSuppressEnd, Vec::new(), None, Op::ErrorSuppressEnd.default_effects(), Some(expr.span));
+    }
     value
 }
 
@@ -224,9 +269,24 @@ pub(super) fn lower_logical_binary(
 
     ctx.builder.position_at_end(rhs_block);
     join.enter_arm(ctx);
+    // The right operand only runs once the left has decided the value's class: `$r instanceof
+    // StreamedResponse && $r->getCallback()` reaches the call having PROVED the receiver. The
+    // checker narrows there; without the same narrowing here the lowering still saw the declared
+    // class and refused the call as unknown — Symfony's `HttpKernel::handle` is that line.
+    //
+    // Sound because nothing is reinterpreted: the slot holds the same object pointer either way,
+    // and `instanceof` proved which class it is. `Or` reaches its right operand on the FALSE
+    // side, so it takes the complementary narrowing.
+    let saved_types = ctx.local_types_snapshot();
+    crate::ir_lower::stmt::conditionals::apply_instanceof_branch_narrowing(
+        ctx,
+        left,
+        matches!(op, BinOp::And),
+    );
     let rhs = lower_expr(ctx, right);
     let rhs = ctx.truthy_consuming(rhs, Some(right.span));
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, rhs, expr.span);
+    join_short_circuit_operand_types(ctx, saved_types);
     join.leave_arm(ctx);
 
     ctx.builder.position_at_end(const_block);
@@ -239,6 +299,37 @@ pub(super) fn lower_logical_binary(
     take_owned_temp(ctx, &temp_name, expr.span)
 }
 
+/// Reconciles the local-type facts a short-circuit operand left with the ones that reach the merge.
+///
+/// The operand is a real branch: `$f & 2 && $v = $c->m()` may skip the store entirely, so neither
+/// edge's fact is the merge's. A name the operand only NARROWED (`$r instanceof R && $r->m()`)
+/// goes back to what it was, and a name it ASSIGNED takes its frame slot's storage type — the join
+/// every store already widened the slot to, and the same contract `join_arm_types` gives an `if`.
+///
+/// Blanket-restoring both was a silent miscompile: the store below a `foreach ($c->items() as $v)`
+/// widened the slot, the restore put the LOOP's element type back as the logical fact, and the
+/// `foreach ($v as …)` that follows was lowered as an iteration of that class
+/// (`Symfony\Component\VarDumper\Caster\ReflectionCaster::castFunctionAbstract`).
+pub(super) fn join_short_circuit_operand_types(ctx: &mut LoweringContext<'_, '_>, saved_types: std::rc::Rc<TypeEnv>) {
+    // Only the names the operand changed are collected: cloning the whole environment of a body
+    // with thousands of locals for every `&&` / `||` made a long container factory quadratic.
+    let mut changed: Vec<String> = ctx
+        .local_types
+        .iter()
+        .filter(|(name, operand_ty)| saved_types.get(name.as_str()) != Some(*operand_ty))
+        .map(|(name, _)| name.clone())
+        .collect();
+    changed.sort();
+    ctx.restore_local_types(saved_types);
+    for name in changed {
+        let Some(slot) = ctx.local_slots.get(&name).copied() else {
+            continue;
+        };
+        let storage = ctx.builder.local_php_type(slot);
+        ctx.set_local_type(&name, storage);
+    }
+}
+
 /// Lowers eager PHP logical `xor`, preserving native boolean handlers and operand owners.
 pub(super) fn lower_logical_xor(
     ctx: &mut LoweringContext<'_, '_>,
@@ -246,7 +337,7 @@ pub(super) fn lower_logical_xor(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    let native_boolean = ctx.classes.keys().any(|name|
+    let native_boolean = crate::ir_lower::class_scans::contract_classes(ctx).iter().any(|name|
         elephc_builtin_contract::lookup_class(name)
             .and_then(|class| class.operators).and_then(|operators| operators.boolean).is_some());
     let (lhs, rhs) = if native_boolean {
@@ -334,4 +425,3 @@ pub(crate) fn lower_truthy_bool(
     }
     result
 }
-

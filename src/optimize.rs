@@ -17,7 +17,7 @@ use crate::span::Span;
 use crate::codegen_support::platform::Target;
 use crate::termination::{block_terminal_effect, stmt_terminal_effect, TerminalEffect};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use std::rc::Rc;
 
 mod binding_decisions;
@@ -48,9 +48,33 @@ use propagate::*;
 
 pub use reachability::prune_unreachable_declarations;
 pub(crate) use exception_flow::{CheckerExceptionAnalysis, CheckerThrownTypes};
+#[cfg(test)]
+pub(crate) use exception_flow::CHECKER_EXCEPTION_ANALYSIS_BUILDS;
 pub use binding_decisions::install_scalar_guard_arg_sites;
+pub(crate) use binding_decisions::{
+    begin_body_probes, end_body_probes, note_analysis_query, reset_body_probes, start_guard_query_log,
+    take_guard_query_log, without_guard_query_log, BodyProbes,
+};
+#[cfg(test)]
+pub(crate) use binding_decisions::call_has_scalar_guard_arg;
 pub(crate) use return_boundaries::{ReturnBoundaryFacts, with_return_boundary_facts, active_return_boundary_checks_source, active_scalar_return_needs_guard, active_return_boundary_releases_refused_value};
 pub use output::with_hosted_output;
+pub(crate) use control::expr_has_side_effects;
+
+/// Returns true when evaluating `expr` can raise a catchable error or has an observable effect,
+/// so a caller holding a half-built owner across it must keep that owner reachable from unwinding.
+pub(crate) fn expr_may_throw(expr: &crate::parser::ast::Expr) -> bool {
+    let effect = effects::expr_effect(expr);
+    effect.may_throw || effect.has_side_effects
+}
+
+/// Returns true when running `user` (the statements of `program` that are not prelude declarations)
+/// can raise a catchable error, judged with the callable summaries of the whole `program`, the same
+/// facts the dead-code passes use to drop a `catch` that nothing can reach.
+pub(crate) fn block_may_raise(program: &[crate::parser::ast::Stmt], user: &[crate::parser::ast::Stmt]) -> bool {
+    let analysis = CallableEffectAnalysis::from_program(program);
+    with_callable_effect_analysis(&analysis, || effects::block_may_throw(user))
+}
 
 #[cfg(test)]
 mod tests;
@@ -113,7 +137,9 @@ pub(in crate::optimize) fn with_active_instance_dispatch_metadata<R>(
 pub fn fold_constants(program: Program) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         let program = crate::superglobals::seed_cli_populated_superglobals(program);
-        fold_block(program)
+        with_known_class_constants(program, |program| {
+            fold_block(program)
+        })
     })
 }
 
@@ -138,7 +164,7 @@ pub fn fold_constants_for_target(program: Program, target: Target) -> Program {
                 let user_functions = collect_top_level_user_functions(&program);
                 let previous_functions =
                     ACTIVE_FOLD_USER_FUNCTIONS.with(|functions| functions.replace(Some(user_functions)));
-                let folded = fold_constants(program);
+                let folded = flatten_file_scope_synthetic_blocks(fold_constants(program));
                 // A target guard can turn a conditional polyfill declaration into an unconditional
                 // declaration. Refresh the inventory so later probes see the retained function.
                 // Avoid `fold_constants` here, which would seed CLI superglobals twice.
@@ -152,6 +178,71 @@ pub fn fold_constants_for_target(program: Program, target: Target) -> Program {
             }))
         })
     })
+}
+
+/// Splices file-scope `Synthetic` blocks into their parent statement list.
+///
+/// Folding replaces an `if` whose condition the target decides with a `Synthetic` block of the
+/// taken branch. At file scope that block is unconditional code, so a declaration in it IS a
+/// file-scope declaration, but the declaration passes and the checker only collect direct
+/// file-scope (and namespace-block) statements, and `conditional_classes` lifts only out of
+/// conditional branches. Polyfills are written exactly this way:
+/// `if (\PHP_VERSION_ID < 80600) { enum SortDirection { ... } }` vanished, so Laravel's
+/// `orderBy($column, $direction = SortDirection::Ascending)` reached through Eloquent's dynamic
+/// forwarding had no enum to materialize and killed `/api/posts`. A block has no scope of its
+/// own, so splicing it changes nothing else; function and class bodies are left alone.
+///
+/// Only a block that DECLARES something is spliced. The parser builds `Synthetic` groups of its
+/// own, and lowering recognizes them by shape: `C::$items[0][] = 3` is a read/push/write-back
+/// group that `try_lower_array_root` fuses into one for-write fetch (false-to-array conversion,
+/// autovivification, a shared bucket detached). Spliced, the three statements lowered one by one,
+/// the push went to a detached copy, and file-scope code silently dropped the write.
+fn flatten_file_scope_synthetic_blocks(program: Program) -> Program {
+    let mut out = Vec::with_capacity(program.len());
+    for mut stmt in program {
+        match stmt.kind {
+            StmtKind::Synthetic(body) if body.iter().any(declares_at_file_scope) => {
+                out.extend(flatten_file_scope_synthetic_blocks(body))
+            }
+            StmtKind::NamespaceBlock { name, body } => {
+                stmt.kind = StmtKind::NamespaceBlock {
+                    name,
+                    body: flatten_file_scope_synthetic_blocks(body),
+                };
+                out.push(stmt);
+            }
+            kind => {
+                stmt.kind = kind;
+                out.push(stmt);
+            }
+        }
+    }
+    out
+}
+
+/// Returns whether a statement, or a `Synthetic` block it opens, declares a file-scope symbol
+/// that the declaration passes collect only from direct file-scope statements.
+fn declares_at_file_scope(stmt: &Stmt) -> bool {
+    match &stmt.kind {
+        StmtKind::Synthetic(body) => body.iter().any(declares_at_file_scope),
+        StmtKind::FunctionDecl { .. }
+        | StmtKind::FunctionVariantGroup { .. }
+        | StmtKind::FunctionVariantMark { .. }
+        | StmtKind::ConstDecl { .. }
+        | StmtKind::ClassDecl { .. }
+        | StmtKind::EnumDecl { .. }
+        | StmtKind::PackedClassDecl { .. }
+        | StmtKind::InterfaceDecl { .. }
+        | StmtKind::TraitDecl { .. }
+        | StmtKind::ClassLikeActivate { .. }
+        | StmtKind::NamespaceDecl { .. }
+        | StmtKind::NamespaceBlock { .. }
+        | StmtKind::UseDecl { .. }
+        | StmtKind::ExternFunctionDecl { .. }
+        | StmtKind::ExternClassDecl { .. }
+        | StmtKind::ExternGlobalDecl { .. } => true,
+        _ => false,
+    }
 }
 
 /// Borrows the target selected for the current constant-folding pass.
@@ -189,7 +280,7 @@ pub(in crate::optimize) fn fold_condition_expr(expr: Expr) -> Expr {
 
 /// Collects unconditional user functions that can shadow a builtin during `function_exists()`.
 fn collect_top_level_user_functions(program: &[Stmt]) -> HashSet<String> {
-    let mut functions = HashSet::new();
+    let mut functions = HashSet::default();
     collect_top_level_user_functions_from_block(program, &mut functions);
     functions
 }
@@ -352,15 +443,38 @@ impl PostTypecheckOptimizer {
         Self::new_with_optional_type_metadata(program, None, None)
     }
 
+    /// Builds the reusable analysis from a checked program, with every call-site fact the checker
+    /// recorded about calls that can raise a `TypeError` (`CheckResult::scalar_guard_arg_sites`
+    /// and `CheckResult::binding_type_error_sites`).
+    pub fn new_with_check_result(
+        program: &Program,
+        check: &crate::types::CheckResult,
+    ) -> Self {
+        let sites: HashSet<Span> = check
+            .scalar_guard_arg_sites
+            .union(&check.binding_type_error_sites)
+            .copied()
+            .collect();
+        Self::new_with_type_metadata(
+            program,
+            &check.functions,
+            &check.classes,
+            &check.interfaces,
+            &sites,
+        )
+    }
+
     /// Builds reusable analyses with checker function signatures and canonical type hierarchy.
     ///
-    /// `scalar_guard_arg_sites` is `CheckResult::scalar_guard_arg_sites`. It is REQUIRED, like the
-    /// phases' span sets: a caller that left it out would let a pure callee's guarded call (and a
-    /// `catch (TypeError)` around it) be removed.
+    /// `scalar_guard_arg_sites` is `CheckResult::scalar_guard_arg_sites` (callers that hold the
+    /// whole check result pass its `binding_type_error_sites` unioned in, as
+    /// [`Self::new_with_check_result`] does). It is REQUIRED, like the phases' span sets: a
+    /// caller that left it out would let a pure callee's guarded call (and a `catch (TypeError)`
+    /// around it) be removed.
     pub fn new_with_type_metadata(
         program: &Program,
         functions: &HashMap<String, crate::types::FunctionSig>,
-        classes: &HashMap<String, crate::types::ClassInfo>,
+        classes: &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
         interfaces: &HashMap<String, crate::types::InterfaceInfo>,
         scalar_guard_arg_sites: &HashSet<Span>,
     ) -> Self {
@@ -381,7 +495,7 @@ impl PostTypecheckOptimizer {
         program: &Program,
         type_metadata: Option<(
             &HashMap<String, crate::types::FunctionSig>,
-            &HashMap<String, crate::types::ClassInfo>,
+            &crate::fast_hash::FastMap<String, crate::types::ClassInfo>,
             &HashMap<String, crate::types::InterfaceInfo>,
         )>,
         scalar_guard_arg_sites: Option<HashSet<Span>>,
@@ -390,7 +504,14 @@ impl PostTypecheckOptimizer {
             binding_decisions::with_scalar_guard_arg_sites(scalar_guard_arg_sites.as_ref(), || {
                 let callable_effects = CallableEffectAnalysis::from_program(program);
                 let exception_flow = with_callable_effect_analysis(&callable_effects, || {
-                    Rc::new(ExceptionFlowAnalysis::from_program(program, type_metadata))
+                    // The sites double as the exception-flow analysis's per-call-site record of
+                    // bindings php can reject with a `TypeError`, so a `catch (TypeError)` around
+                    // such a call survives even where the callee itself is pure.
+                    Rc::new(ExceptionFlowAnalysis::from_program_with_binding_sites(
+                        program,
+                        type_metadata,
+                        scalar_guard_arg_sites.iter().flatten().copied().collect(),
+                    ))
                 });
                 Self {
                     callable_effects,
@@ -446,6 +567,12 @@ impl PostTypecheckOptimizer {
         for name in crate::superglobals::SUPERGLOBALS {
             mark_reference_volatile(name);
         }
+        // `$GLOBALS['x']` and `$x` can name one slot, so neither spelling may retain a propagated
+        // scalar fact across a write through the other spelling.
+        for key in crate::ast_usage::collect(&program).globals_keys {
+            mark_reference_volatile(&crate::globals_array::alias_name(&key));
+            mark_reference_volatile(&key);
+        }
         // Install the callable effect summaries and by-ref signatures so calls to
         // known-pure user callables stop clearing the environment. Substitution
         // into by-ref argument positions is masked by `propagate_args`, which
@@ -454,7 +581,7 @@ impl PostTypecheckOptimizer {
             with_callable_effect_analysis(&self.callable_effects, || {
                 with_by_ref_signatures(self.by_ref_signatures.clone(), || {
                     binding_decisions::with_buffer_read_sites(buffer_read_sites, || {
-                        propagate_block(program, HashMap::new()).0
+                        propagate_block(program, HashMap::default()).0
                     })
                 })
             })
@@ -682,18 +809,19 @@ struct InstanceDispatchMetadata {
     has_dynamic_class_barrier: bool,
 }
 
-/// Holds the body and never-return metadata for a function during effect analysis.
+/// Holds the body and call-boundary metadata for a function during effect analysis.
 #[derive(Clone, Debug)]
 struct FunctionEffectBody<'a> {
     body: &'a [Stmt],
     declared_never: bool,
     implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
+    has_typed_parameters: bool,
     reference_parameters: HashSet<String>,
     return_boundary: Rc<ReturnBoundaryFacts>,
 }
 
-/// Holds the body, class context, and never-return metadata for a static method during effect analysis.
+/// Holds the body, class context, and call-boundary metadata for a method during effect analysis.
 #[derive(Clone, Debug)]
 struct StaticMethodBody<'a> {
     context: ClassEffectContext,
@@ -701,6 +829,7 @@ struct StaticMethodBody<'a> {
     declared_never: bool,
     implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
+    has_typed_parameters: bool,
     reference_parameters: HashSet<String>,
     return_boundary: Rc<ReturnBoundaryFacts>,
 }
@@ -716,7 +845,20 @@ struct CallableEffectAnalysis {
     instance_dispatch_metadata: Rc<InstanceDispatchMetadata>,
 }
 
+/// Counts the keys whose value differs between two summary maps, including keys present in one.
+fn differing_entries<V: PartialEq>(left: &HashMap<String, V>, right: &HashMap<String, V>) -> usize {
+    let changed = left.iter().filter(|(key, value)| right.get(*key) != Some(*value)).count();
+    changed + right.keys().filter(|key| !left.contains_key(*key)).count()
+}
+
 impl CallableEffectAnalysis {
+    /// Counts the function, static-method and instance-method summaries that differ from `other`.
+    fn differing_summaries(&self, other: &Self) -> usize {
+        self.function_effects.differing_entries(&other.function_effects)
+            + differing_entries(&self.static_method_effects, &other.static_method_effects)
+            + differing_entries(&self.instance_method_effects, &other.instance_method_effects)
+    }
+
     /// Computes the conservative callable summaries once for a post-typecheck program.
     fn from_program(program: &[Stmt]) -> Self {
         let (function_effects, static_method_effects, instance_method_effects) =
@@ -776,8 +918,8 @@ fn with_callable_effects<R>(
     f: impl FnOnce() -> R,
 ) -> R {
     let analysis = CallableEffectAnalysis {
-        deprecation_reading_constants: Rc::new(HashSet::new()),
-        function_effects: FunctionEffectLookup::new(Rc::new(function_effects), Rc::new(HashMap::new())),
+        deprecation_reading_constants: Rc::new(HashSet::default()),
+        function_effects: FunctionEffectLookup::new(Rc::new(function_effects), Rc::new(HashMap::default())),
         static_method_effects: Rc::new(static_method_effects),
         instance_method_effects: Rc::new(instance_method_effects),
         instance_dispatch_metadata: Rc::new(instance_dispatch_metadata),

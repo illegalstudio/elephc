@@ -16,6 +16,25 @@ pub(crate) fn emit_fileinfo_streams(emitter: &mut Emitter) {
     emit_wrapper_query(emitter);
     super::fileinfo_stat::emit_fileinfo_stat(emitter);
     super::fileinfo_cast::emit_fileinfo_cast(emitter);
+    // -- silence (1) or restore (0) the "Failed to open stream" warning of nested openers --
+    let name = emitter.target.extern_symbol("elephc_runtime_stream_open_quiet");
+    emitter.label_global(&name);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x9, #5");                                  // the quiet opener code
+            emitter.instruction("cmp x0, #0");                                  // quiet requested?
+            emitter.instruction("csel x9, x9, xzr, ne");                        // quiet -> 5, loud -> 0 (the fopen() wording)
+            abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r10d, 5");                                 // the quiet opener code
+            emitter.instruction("xor r9d, r9d");                                // the loud code (the fopen() wording)
+            emitter.instruction("test rdi, rdi");                               // quiet requested?
+            emitter.instruction("cmovne r9, r10");                              // quiet -> 5, loud -> 0
+            abi::emit_store_reg_to_symbol(emitter, "r9", "_wrapper_open_fn", 0);
+        }
+    }
+    emitter.instruction("ret");                                                 // back to the prelude
     // -- reset native and optional TLS diagnostics before the next URL operation --
     let name = emitter.target.extern_symbol("elephc_runtime_stream_reset_error");
     emitter.label_global(&name);

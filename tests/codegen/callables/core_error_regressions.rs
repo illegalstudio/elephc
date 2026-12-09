@@ -250,3 +250,43 @@ echo error_reporting(nullableNumber()), ':', error_reporting();
     assert_eq!(compile_and_run(source), "123:123:123:123:123:456");
     assert_eq!(compile_and_run_tagged(source), "123:123:123:123:123:456");
 }
+
+/// `call_user_func()` never passes a reference: a by-reference parameter of a callback known at
+/// compile time takes a copy after php's warning, whether it is named by string or by first-class
+/// callable, and an array element or a variable alike is left untouched.
+#[test]
+fn test_core_error_regression_call_user_func_by_reference_parameter_takes_a_copy() {
+    let out = compile_and_run_capture(r#"<?php
+function bump(&$value): void { $value++; }
+$a = ["k" => 1];
+$x = 5;
+call_user_func('bump', $a["k"]);
+call_user_func('bump', $x);
+call_user_func(bump(...), $x);
+call_user_func(bump(...), $a["k"]);
+echo $a["k"], $x;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "15");
+    assert_eq!(
+        normalize_diagnostic_text(&out.stderr),
+        "Warning: bump(): Argument #1 ($value) must be passed by reference, value given\n".repeat(4)
+    );
+}
+
+/// `call_user_func_array` with an explicit `&$x` element does bind by reference
+/// in php, so the by-value rule of `call_user_func` must not reach it.
+#[test]
+fn test_core_error_regression_call_user_func_array_reference_element_writes_through() {
+    let out = compile_and_run_capture(r#"<?php
+function bump(&$value): void { $value++; }
+$x = 5;
+$y = 5;
+call_user_func_array('bump', [&$x]);
+call_user_func_array(bump(...), [&$y]);
+echo $x, $y;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "66");
+    assert_eq!(out.stderr, "");
+}

@@ -17,9 +17,22 @@ pub(in crate::interpreter) struct CallArgumentModes {
     references: Vec<bool>,
     variadic: Option<usize>,
     native_boxed_references: Vec<bool>,
+    /// A builtin finishes its write before the call returns, so a by-reference variable that is
+    /// itself a reference stays a LOCAL target (see `eval_direct_ref_arg_value`).
+    direct_builtin: bool,
 }
 
 impl CallArgumentModes {
+    /// A builtin view that knows no signature: its by-reference writes still end inside the call.
+    pub(in crate::interpreter) fn direct_builtin() -> Self {
+        Self { direct_builtin: true, ..Self::default() }
+    }
+
+    /// Whether this view describes a builtin whose by-reference writes end inside the call.
+    pub(super) fn is_direct_builtin(&self) -> bool {
+        self.direct_builtin
+    }
+
     /// Captures an eval-declared function's public signature.
     pub(in crate::interpreter) fn for_function(function: &EvalFunction) -> Self {
         Self { names: function.params().to_vec(), references: function.parameter_is_by_ref().to_vec(),
@@ -34,7 +47,7 @@ impl CallArgumentModes {
             native_boxed_references: (0..function.param_count()).map(|index| function.param_by_ref(index) && function.param_boxed_ref(index)
                 && super::function_staging::native_reference_uses_boxed_staging(
                     function.param_type(index), function.param_tagged_scalar_ref(index))).collect(),
-            variadic: function.source_variadic_index() }
+            variadic: function.source_variadic_index(), direct_builtin: false }
     }
 
     /// Captures a generated method's visible physical slots and source variadic.
@@ -44,7 +57,7 @@ impl CallArgumentModes {
             references: indexes.iter().map(|index| signature.param_by_ref(*index)).collect(),
             native_boxed_references: indexes.iter().map(|index| signature.param_by_ref(*index)
                 && super::function_staging::native_reference_uses_boxed_staging(signature.param_type(*index), false)).collect(),
-            variadic: signature.source_variadic_index().and_then(|physical| indexes.iter().position(|index| *index == physical)) }
+            variadic: signature.source_variadic_index().and_then(|physical| indexes.iter().position(|index| *index == physical)), direct_builtin: false }
     }
 
     /// Captures shared builtin reference flags, including named parameters.
@@ -52,7 +65,7 @@ impl CallArgumentModes {
         let Some(contract) = elephc_builtin_contract::lookup(name) else { return Self::default(); };
         Self { names: contract.params.iter().map(|parameter| parameter.name.to_string()).collect(),
             references: contract.params.iter().map(|parameter| parameter.by_ref).collect(), variadic: None,
-            ..Self::default() }
+            direct_builtin: true, ..Self::default() }
     }
 
     /// Chooses the declared parameter or the source variadic without rebinding values.
@@ -124,7 +137,7 @@ impl CallArgumentModes {
                         references: signature.parameters.iter().map(|parameter| parameter.by_ref).collect(),
                         native_boxed_references: signature.parameters.iter().map(|parameter|
                             parameter.by_ref && parameter.type_tag == 7).collect(),
-                        variadic: signature.variadic_index },
+                        variadic: signature.variadic_index, direct_builtin: false },
                     None => Self::default(),
                 }
             }
@@ -134,6 +147,8 @@ impl CallArgumentModes {
                 else if let Some(function) = context.native_function(name) { Self::for_native_function(&function) }
                 else { Self::for_builtin(name) }
             }
+            // A decoded compiled descriptor binds its arguments through its own signature.
+            EvaluatedCallable::DecodedDescriptor { .. } => Self::default(),
             EvaluatedCallable::InvokableObject { object } => Self::for_method(*object, "__invoke", context, values)?,
             EvaluatedCallable::ObjectMethod { object, method, bridge_scope, .. } => {
                 if let Some(class) = bridge_scope { Self::for_class_method(class, method, false, context) }

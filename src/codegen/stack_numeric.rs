@@ -30,7 +30,7 @@ use crate::ir::{
 };
 use crate::types::PhpType;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 #[cfg(test)]
 mod tests;
@@ -118,10 +118,10 @@ pub(super) fn plan(function: &Function) -> NumericFrame {
     {
         return NumericFrame::default();
     }
-    let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::new();
-    let mut terminator_uses = HashSet::new();
-    let mut locations = HashMap::new();
-    let mut accesses: HashMap<LocalSlotId, Vec<InstId>> = HashMap::new();
+    let mut uses: HashMap<ValueId, Vec<InstId>> = HashMap::default();
+    let mut terminator_uses = HashSet::default();
+    let mut locations = HashMap::default();
+    let mut accesses: HashMap<LocalSlotId, Vec<InstId>> = HashMap::default();
     for block in &function.blocks {
         for (index, &id) in block.instructions.iter().enumerate() {
             let inst = &function.instructions[id.as_raw() as usize];
@@ -154,8 +154,8 @@ pub(super) fn plan(function: &Function) -> NumericFrame {
         terminator_uses,
         locations,
         accesses,
-        slots: HashMap::new(),
-        invalidations: RefCell::new(HashMap::new()),
+        slots: HashMap::default(),
+        invalidations: RefCell::new(HashMap::default()),
     };
     // Collected first: `cell_box` borrows `proof` shared, while `producer` below needs it `&mut`.
     let candidates: Vec<_> = function
@@ -279,7 +279,7 @@ impl Proof<'_> {
     fn guarded_selection(&self, value: ValueId) -> bool {
         definition(self.function, value)
             .is_some_and(|(producer, _)| self.locations.contains_key(&producer))
-            && self.guarded_uses(value, &mut HashSet::new())
+            && self.guarded_uses(value, &mut HashSet::default())
     }
 
     /// Checks every user of a guarded selection result, following its transparent owners.
@@ -305,7 +305,7 @@ impl Proof<'_> {
                 match user.op {
                     Op::Release | Op::MixedClone => user.operands.len() == 1,
                     Op::EchoValue | Op::PrintValue => output_observation(user),
-                    Op::Cast => scalar_observation(user),
+                    Op::Cast | Op::RuntimeCall => scalar_observation(user),
                     Op::Acquire | Op::Borrow if transparent_owner(user) => user
                         .result
                         .is_some_and(|result| self.guarded_uses(result, seen)),
@@ -363,14 +363,16 @@ impl Proof<'_> {
         {
             return false;
         }
-        let mut stores = HashSet::new();
-        if !self.value_uses(value, id, &mut HashSet::new(), &mut stores)
+        let mut stores = HashSet::default();
+        if !self.value_uses(value, id, &mut HashSet::default(), &mut stores)
             || stores.iter().filter(|&&slot| !self.scoped_temp(slot)).count() > 1
         {
             return false;
         }
         // A box is selected only as a local seed (a guarded counter's exit publication).
-        if boxed && stores.len() != 1 {
+        // A copy of a proven numeric cell may also be only an intermediate: its sole readers
+        // are the next copy (`$starts[$cell]--` clones the local twice) and the release.
+        if boxed && stores.len() != 1 && !(stores.is_empty() && self.clone_box(definition)) {
             return false;
         }
         stores.into_iter().all(|slot| self.slot(slot))
@@ -409,11 +411,13 @@ impl Proof<'_> {
                     Op::Acquire | Op::Borrow if transparent_owner(user) => user
                         .result
                         .is_some_and(|result| self.value_uses(result, producer, seen, stores)),
-                    Op::Cast | Op::ReturnBoundaryMixedToInt | Op::ScalarParamGuard => scalar_observation(user),
+                    Op::Cast | Op::ReturnBoundaryMixedToInt | Op::ScalarParamGuard | Op::RuntimeCall => scalar_observation(user),
                     Op::EchoValue | Op::PrintValue => output_observation(user),
                     // The assignment copy of a selection (`$m = max($a, $b)`) only reads the
                     // cell's tag and payload into its own cell or box.
-                    Op::MixedClone => self.selection_copy(producer, user),
+                    // A copy of an all-numeric cell (`$starts[$cell]--` clones the local it reads
+                    // twice, the second time from the first clone) copies the same two words.
+                    Op::MixedClone => self.selection_copy(producer, user) || self.clone_box(user),
                     _ if key_observation(user, value) => true,
                     _ if (domain::comparison(user) || domain::identity(user))
                         && self.numeric_inputs(&user.operands) => true,
@@ -561,9 +565,9 @@ impl Proof<'_> {
                     })
                 }
                 _ if producer_op(inst) => {
-                    let mut stores = HashSet::new();
+                    let mut stores = HashSet::default();
                     return (!tagged_producer(inst) || self.numeric_inputs(&inst.operands))
-                        && self.value_uses(value, id, &mut HashSet::new(), &mut stores)
+                        && self.value_uses(value, id, &mut HashSet::default(), &mut stores)
                         && stores.contains(&slot)
                         && stores.iter().all(|&other| other == slot || self.scoped_temp(other));
                 }
@@ -597,11 +601,14 @@ impl Proof<'_> {
                 }
                 let arithmetic = tagged_producer(inst) && self.numeric_inputs(&inst.operands);
                 let comparison = domain::comparison(inst) && self.numeric_inputs(&inst.operands);
+                // `/` reads both tags and payloads and answers a fresh cell, like `+`.
+                let division = domain::division(inst) && self.numeric_inputs(&inst.operands);
                 if !scalar_observation(inst)
                     && !output_observation(inst)
                     && !tag_or_payload_copy(inst)
                     && !arithmetic
                     && !comparison
+                    && !division
                     && !key_observation(inst, value)
                 {
                     return false;
@@ -630,7 +637,7 @@ impl Proof<'_> {
 
     /// Indexes slot retirement/stores and every producer that can back the slot on any path.
     fn slot_invalidations(&self, slot: LocalSlotId) -> HashMap<crate::ir::BlockId, Vec<usize>> {
-        let mut invalidating = HashSet::new();
+        let mut invalidating = HashSet::default();
         for &id in self.accesses.get(&slot).into_iter().flatten() {
             let inst = &self.function.instructions[id.as_raw() as usize];
             if !matches!(inst.op, Op::StoreLocal | Op::ReleaseLocalSlot) { continue; }
@@ -646,7 +653,7 @@ impl Proof<'_> {
                 source = input;
             }
         }
-        let mut writes: HashMap<_, Vec<_>> = HashMap::new();
+        let mut writes: HashMap<_, Vec<_>> = HashMap::default();
         for id in invalidating {
             if let Some(&(block, position)) = self.locations.get(&id) {
                 writes.entry(block).or_default().push(position);
@@ -690,10 +697,13 @@ fn tagged_producer(inst: &crate::ir::Instruction) -> bool {
 }
 
 /// Shares the closed numeric proof with comparison lowering; no pointer lifetime is extended.
-pub(super) fn numeric_comparison(function: &Function, proven: &HashSet<ValueId>, inst: &crate::ir::Instruction) -> bool {
+pub(super) fn numeric_comparison(
+    proven: &HashSet<ValueId>,
+    inst: &crate::ir::Instruction,
+    prove: impl FnOnce(&[ValueId]) -> bool,
+) -> bool {
     domain::comparison(inst) && inst.operands.len() == 2
-        && (inst.operands.iter().all(|value| proven.contains(value))
-            || domain::inputs(function, &inst.operands))
+        && (inst.operands.iter().all(|value| proven.contains(value)) || prove(&inst.operands))
 }
 
 /// Admits strict identity only when both operands can hold just integer or float tags.
@@ -704,8 +714,12 @@ pub(super) fn numeric_identity(function: &Function, proven: &HashSet<ValueId>, i
 }
 
 /// Shares the complete scalar-origin proof with retirement, without admitting any pointer escape.
-pub(super) fn numeric_value(function: &Function, proven: &HashSet<ValueId>, value: ValueId) -> bool {
-    proven.contains(&value) || domain::inputs(function, &[value])
+pub(super) fn numeric_value(
+    proven: &HashSet<ValueId>,
+    value: ValueId,
+    prove: impl FnOnce(&[ValueId]) -> bool,
+) -> bool {
+    proven.contains(&value) || prove(&[value])
 }
 
 /// Reads a numeric tag or copies an integer payload, as a guarded counter entry does.
@@ -736,9 +750,14 @@ fn scalar_observation(inst: &crate::ir::Instruction) -> bool {
         // A scalar parameter/return guard reads the tag and payload (converting an int or
         // float, naming the type when refusing) and never retains or frees the cell.
         || (inst.op == Op::ScalarParamGuard && inst.operands.len() == 1)
+        // The `%` / shift operand check only reads the cell's tag (an int or float never warns
+        // or throws) through a pair the lowering builds, and keeps no pointer past the call.
+        || (inst.op == Op::RuntimeCall
+            && matches!(&inst.immediate, Some(Immediate::RuntimeCall(
+                crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::MixedArithOperands)))))
         || (inst.op == Op::Cast
         && matches!(
-            (&inst.immediate, &inst.result_php_type),
+            (&inst.immediate, &*inst.result_php_type),
             (Some(Immediate::CastTarget(IrType::I64)), PhpType::Int)
                 | (Some(Immediate::CastTarget(IrType::F64)), PhpType::Float)
                 | (Some(Immediate::CastTarget(IrType::Str)), PhpType::Str)

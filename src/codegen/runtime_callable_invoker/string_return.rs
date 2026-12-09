@@ -18,16 +18,22 @@ pub(in crate::codegen) fn method_returns_owned_string(
     method_key: &str,
     is_static: bool,
 ) -> bool {
-    module.class_methods.iter().find(|function| {
-        function.flags.is_static == is_static
-            && function.name.rsplit_once("::").is_some_and(|(class, method)| {
-                class == impl_class && crate::names::php_symbol_key(method) == method_key
-            })
-    }).is_some_and(function_returns_owned_string)
+    module
+        .class_method(impl_class, method_key, is_static)
+        .is_some_and(function_returns_owned_string)
 }
 
 /// Recognizes functions whose returning paths all explicitly persist or acquire their string.
 pub(crate) fn function_returns_owned_string(function: &Function) -> bool {
+    // Answered up front once the callee's body may be gone (see `crate::ir::CalleeFacts`).
+    match function.callee_facts.returns_owned_string {
+        Some(answer) => answer,
+        None => scan_function_returns_owned_string(function),
+    }
+}
+
+/// Scans the live body of `function` for [`function_returns_owned_string`].
+pub(crate) fn scan_function_returns_owned_string(function: &Function) -> bool {
     if function.return_php_type.codegen_repr() != PhpType::Str || function.flags.by_ref_return {
         return false;
     }

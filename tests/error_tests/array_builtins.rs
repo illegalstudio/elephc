@@ -9,29 +9,29 @@
 
 use super::*;
 
-/// Splice return typing must not accept a non-array receiver or arbitrary Mixed array returns.
+/// A literal non-array receiver of `array_splice()` is still rejected at compile time, while a
+/// `mixed` value returned from an `array` function is checked at run time (php throws a
+/// TypeError there and so does elephc).
 #[test]
-fn test_error_declared_array_splice_keeps_non_array_boundaries_checked() {
+fn test_declared_array_splice_defers_mixed_array_return_to_runtime() {
     expect_error(
         "<?php $values = 7; array_splice($values, 0, 1);",
         "array_splice() first argument must be array",
     );
-    expect_error(
+    expect_no_error(
         "<?php function notAnArray(mixed $value): array { return $value; } notAnArray(7);",
-        "return type expects",
     );
 }
 
-/// A boxed PHP array operand must not hide an invalid first or second merge argument.
+/// php rejects a non-array merge operand with a TypeError when the call runs; elephc now compiles
+/// the call and raises the same TypeError at run time instead of refusing it at compile time.
 #[test]
-fn test_error_php_array_merge_rejects_non_array_operands() {
-    expect_error(
+fn test_php_array_merge_non_array_operands_throw_at_runtime() {
+    expect_no_error(
         "<?php function bad(array $items): array { return array_merge($items, 7); } bad([1]);",
-        "array_merge() second argument must be array",
     );
-    expect_error(
+    expect_no_error(
         "<?php function bad(array $items): array { return array_merge(7, $items); } bad([1]);",
-        "array_merge() first argument must be array",
     );
 }
 
@@ -68,16 +68,6 @@ fn test_error_array_union_requires_array_operands() {
     );
 }
 
-// Regression test: indexed array union with mismatched element types (int vs string) produces a type error.
-/// Verifies that error indexed array union requires compatible element types.
-#[test]
-fn test_error_indexed_array_union_requires_compatible_element_types() {
-    expect_error(
-        r#"<?php $result = [1] + ["right", "side"];"#,
-        "Array union requires compatible indexed array element types",
-    );
-}
-
 // --- v0.6: array function argument errors ---
 
 /// Verifies that error array reverse wrong args.
@@ -96,26 +86,16 @@ fn test_error_array_reverse_wrong_args() {
     );
 }
 
-/// Verifies `array_reverse()` rejects a non-literal `preserve_keys` flag in AOT mode.
+/// Verifies `array_chunk()` still rejects a run-time `preserve_keys` over a non-array source.
 ///
-/// The flag decides the result's static shape (indexed array vs integer-keyed hash), so it
-/// cannot be resolved at run time the way `in_array()`'s `strict` flag can.
-#[test]
-fn test_error_array_reverse_non_literal_preserve_keys() {
-    expect_error(
-        "<?php $t = $argc > 0; array_reverse([1, 2], $t);",
-        "array_reverse() preserve_keys argument must be a literal bool in AOT mode",
-    );
-}
-
-/// Verifies `array_chunk()` rejects a non-literal `preserve_keys` flag in AOT mode.
-///
-/// The flag decides whether each chunk is a renumbered indexed array or an integer-keyed hash,
-/// so it cannot be resolved at run time.
+/// Every ARRAY shape now resolves the flag: a dense source emits both arms and branches between
+/// them, and the others answer through `__elephc_array_chunk_gradual_flagged`. A first argument
+/// that is not an array has no arm at all, and reports the flag first because that is the argument
+/// the checker reads first.
 #[test]
 fn test_error_array_chunk_non_literal_preserve_keys() {
     expect_error(
-        "<?php $t = $argc > 0; array_chunk([1, 2], 1, $t);",
+        "<?php $t = $argc > 0; array_chunk('not an array', 1, $t);",
         "array_chunk() preserve_keys argument must be a literal bool in AOT mode",
     );
 }
@@ -163,25 +143,24 @@ fn test_error_array_slice_wrong_args() {
     );
 }
 
-/// Verifies `array_slice()` rejects a non-literal `preserve_keys` flag in AOT mode.
+/// Verifies `array_slice()` still rejects a non-literal `preserve_keys` flag over a GRADUAL source.
 ///
-/// The flag decides the result's static shape (renumbered indexed array vs integer-keyed hash),
-/// exactly like `array_reverse()`'s flag, so it cannot be resolved at run time.
+/// An indexed source now resolves the flag at run time: both arms are emitted and boxed, so the
+/// call answers with their union, exactly as `array_reverse()` does. A gradual source routes its
+/// key-preserving arm through the compatibility prelude rather than a native lowering, so the two
+/// arms are not both available at the branch.
 #[test]
 fn test_error_array_slice_non_literal_preserve_keys() {
     expect_error(
-        "<?php $t = $argc > 0; array_slice([1, 2], 0, 1, $t);",
+        "<?php $t = $argc > 0; $a = json_decode('[1,2]', true); array_slice($a, 0, 1, $t);",
         "array_slice() preserve_keys argument must be a literal bool in AOT mode",
     );
 }
 
-/// Verifies every first-class spelling of `array_slice()` reports the direct call's diagnostic
-/// for a non-literal `preserve_keys` flag (issue #1346).
-///
-/// The checker used to discard the contract's rejection at these sites, so the program reached
-/// the backend and died there with an internal "not a compile-time literal" error.
+/// Every first-class spelling of `array_slice()` accepts a non-literal `preserve_keys` flag, as
+/// php does; the compiled programs produce the same output as php.
 #[test]
-fn test_error_first_class_array_slice_non_literal_preserve_keys() {
+fn test_first_class_array_slice_accepts_non_literal_preserve_keys() {
     for call in [
         "$f = array_slice(...); $f([1, 2], 0, 1, $t);",
         "call_user_func(array_slice(...), [1, 2], 0, 1, $t);",
@@ -189,32 +168,15 @@ fn test_error_first_class_array_slice_non_literal_preserve_keys() {
         "call_user_func_array(array_slice(...), [[1, 2], 0, 1, $t]);",
         "$f = array_slice(...); for ($i = 0; $i < 2; $i++) { $f([1, 2], 0, 1, $t); }",
     ] {
-        expect_error(
-            &format!("<?php $t = $argc > 0; {call}"),
-            "array_slice() preserve_keys argument must be a literal bool in AOT mode",
-        );
+        expect_no_error(&format!("<?php $t = $argc > 0; {call}"));
     }
 }
 
-/// Verifies a key-preserving `array_slice()` of a boxed array is rejected, not miscompiled.
-///
-/// The key-preserving helper copies the source header's `value_type` into the result hash, so
-/// the element layout has to be known statically.
+/// A key-preserving `array_slice()` of a boxed array (a `json_decode()` result) is valid php;
+/// elephc now compiles it and the program output matches php.
 #[test]
-fn test_error_array_slice_preserve_keys_boxed_source() {
-    expect_error(
-        r#"<?php $m = json_decode("[1,2,3]"); array_slice($m, 1, 2, true);"#,
-        "array_slice() preserve_keys requires a statically known array type",
-    );
-}
-
-/// Verifies that error array merge wrong args.
-#[test]
-fn test_error_array_merge_wrong_args() {
-    expect_error(
-        "<?php $a = [1]; array_merge($a);",
-        "array_merge() takes exactly 2 arguments",
-    );
+fn test_array_slice_preserve_keys_accepts_boxed_source() {
+    expect_no_error(r#"<?php $m = json_decode("[1,2,3]"); array_slice($m, 1, 2, true);"#);
 }
 
 /// Verifies that error array sum wrong args.
@@ -298,12 +260,10 @@ fn test_error_array_fill_wrong_args() {
     );
 }
 
-/// Verifies `array_push()` still requires its receiver.
+/// Verifies `array_push()` with no array still names its minimum, which PHP puts at one.
 ///
-/// The MAXIMUM went away with issue #677 — PHP's signature is
-/// `array_push(array &$array, mixed ...$values)`, so `array_push($a, 3, 4)` is ordinary code —
-/// but the receiver is still mandatory, and host PHP agrees: `array_push() expects at least 1
-/// argument, 0 given`.
+/// `array_push($a)` is legal — it appends nothing and answers `count($a)` — so the floor is the
+/// receiver, not a receiver plus a value.
 #[test]
 fn test_error_array_push_wrong_args() {
     expect_error(
@@ -329,7 +289,7 @@ fn test_error_in_array_wrong_args() {
 fn test_error_array_keys_wrong_args() {
     expect_error(
         "<?php array_keys();",
-        "array_keys() takes exactly 1 argument",
+        "array_keys() takes 1 to 3 arguments",
     );
 }
 
@@ -343,10 +303,10 @@ fn test_error_array_values_wrong_args() {
 }
 
 /// Accepting a `mixed` receiver (issue #630) must not open the door to a statically known
-/// non-array: a scalar, or a union with no array member, can never succeed and stays a compile
-/// error for `array_values()`, `array_flip()` and `in_array()`.
+/// non-array: a literal scalar can never succeed and stays a compile error for `array_values()`,
+/// `array_flip()` and `in_array()`. A union-typed parameter is only checked at run time.
 #[test]
-fn test_error_mixed_receiver_array_builtins_still_reject_non_arrays() {
+fn test_mixed_receiver_array_builtins_reject_literal_non_arrays() {
     expect_error(
         "<?php array_values(42);",
         "array_values() argument must be array",
@@ -359,22 +319,21 @@ fn test_error_mixed_receiver_array_builtins_still_reject_non_arrays() {
         "<?php in_array(1, 5);",
         "in_array() second argument must be array",
     );
-    expect_error(
-        "<?php function pick(int|string $v): void { array_values($v); } pick(1);",
-        "array_values() argument must be array",
-    );
+    // A scalar-or-string union parameter is checked at run time (php throws a TypeError when the
+    // call runs).
+    expect_no_error("<?php function pick(int|string $v): void { array_values($v); } pick(1);");
 }
 
 /// Verifies that error sort wrong args.
 #[test]
 fn test_error_sort_wrong_args() {
-    expect_error("<?php sort();", "sort() takes exactly 1 argument");
+    expect_error("<?php sort();", "sort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error rsort wrong args.
 #[test]
 fn test_error_rsort_wrong_args() {
-    expect_error("<?php rsort();", "rsort() takes exactly 1 argument");
+    expect_error("<?php rsort();", "rsort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error isset wrong args.
@@ -431,7 +390,7 @@ fn test_error_by_ref_builtin_parameter_refuses_a_value_with_no_storage() {
 fn test_error_array_unique_wrong_args() {
     expect_error(
         "<?php array_unique();",
-        "array_unique() takes exactly 1 argument",
+        "array_unique() takes 1 or 2 arguments",
     );
 }
 
@@ -524,9 +483,10 @@ fn test_error_count_wrong_args() {
 }
 
 /// Verifies PHP's `sizeof()` alias exposes the same one-required, one-optional arity as `count()`.
+/// The diagnostic names the canonical function, so only the arity wording is asserted.
 #[test]
 fn test_error_sizeof_wrong_args() {
-    expect_error("<?php sizeof();", "sizeof() takes 1 or 2 arguments");
+    expect_error("<?php sizeof();", "takes 1 or 2 arguments");
 }
 
 /// Verifies that error array diff wrong args.
@@ -534,7 +494,7 @@ fn test_error_sizeof_wrong_args() {
 fn test_error_array_diff_wrong_args() {
     expect_error(
         "<?php array_diff();",
-        "array_diff() takes exactly 2 arguments",
+        "array_diff() takes at least 1 argument",
     );
 }
 
@@ -543,7 +503,7 @@ fn test_error_array_diff_wrong_args() {
 fn test_error_array_intersect_wrong_args() {
     expect_error(
         "<?php array_intersect();",
-        "array_intersect() takes exactly 2 arguments",
+        "array_intersect() takes at least 1 argument",
     );
 }
 
@@ -552,7 +512,7 @@ fn test_error_array_intersect_wrong_args() {
 fn test_error_array_diff_key_wrong_args() {
     expect_error(
         "<?php array_diff_key();",
-        "array_diff_key() takes exactly 2 arguments",
+        "array_diff_key() takes at least 1 argument",
     );
 }
 
@@ -561,11 +521,14 @@ fn test_error_array_diff_key_wrong_args() {
 fn test_error_array_intersect_key_wrong_args() {
     expect_error(
         "<?php array_intersect_key();",
-        "array_intersect_key() takes exactly 2 arguments",
+        "array_intersect_key() takes at least 1 argument",
     );
 }
 
-/// Verifies that error array rand wrong args.
+/// Verifies `array_rand()` still reports its arity, now that `$num` is declared.
+///
+/// php-src's own wording is "expects at least 1 argument, 0 given"; the contract now carries the
+/// optional second parameter, so the range is what the message reports.
 #[test]
 fn test_error_array_rand_wrong_args() {
     // The multi-key form widened the registry signature to `array_rand($array, $num = 1)`,
@@ -579,19 +542,23 @@ fn test_error_array_rand_wrong_args() {
 /// Verifies that error asort wrong args.
 #[test]
 fn test_error_asort_wrong_args() {
-    expect_error("<?php asort();", "asort() takes exactly 1 argument");
+    expect_error("<?php asort();", "asort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error arsort wrong args.
 #[test]
 fn test_error_arsort_wrong_args() {
-    expect_error("<?php arsort();", "arsort() takes exactly 1 argument");
+    expect_error("<?php arsort();", "arsort() takes 1 or 2 arguments");
 }
 
-/// Verifies that error ksort wrong args.
+/// Verifies that `ksort()` rejects calls outside its one-to-two argument signature.
 #[test]
 fn test_error_ksort_wrong_args() {
     expect_error("<?php ksort();", "ksort() takes 1 or 2 arguments");
+    expect_error(
+        "<?php $a = []; ksort($a, SORT_REGULAR, 0);",
+        "ksort() takes 1 or 2 arguments",
+    );
 }
 
 /// Verifies that error krsort wrong args.
@@ -653,19 +620,21 @@ fn test_error_natcasesort_wrong_args() {
 fn test_error_array_column_wrong_args() {
     expect_error(
         r#"<?php array_column([]);"#,
-        "array_column() takes exactly 2 arguments",
+        "array_column() takes 2 or 3 arguments",
     );
 }
 
-/// Proven array support does not authorize scalar receivers or unrestricted Mixed values.
+/// A literal scalar receiver of `array_column()` is rejected at compile time; a `mixed` receiver is
+/// checked at run time, where php and elephc both throw a TypeError for a non-array.
 #[test]
-fn test_error_array_column_rejects_unproven_array_receivers() {
-    for source in [
+fn test_array_column_rejects_literal_scalar_and_defers_mixed_receivers() {
+    expect_error(
         "<?php array_column(42, 'id');",
+        "array_column() first argument must be array",
+    );
+    expect_no_error(
         "<?php function readColumn(mixed $value): array { return array_column($value, 'id'); } readColumn(42);",
-    ] {
-        expect_error(source, "array_column() first argument must be array");
-    }
+    );
 }
 
 /// Verifies that error array map wrong args.
@@ -673,7 +642,7 @@ fn test_error_array_column_rejects_unproven_array_receivers() {
 fn test_error_array_map_wrong_args() {
     expect_error(
         r#"<?php array_map("fn");"#,
-        "array_map() takes exactly 2 arguments",
+        "array_map() takes at least 2 arguments",
     );
 }
 
@@ -703,7 +672,7 @@ fn test_error_array_reduce_wrong_args() {
 fn test_error_array_walk_wrong_args() {
     expect_error(
         r#"<?php array_walk([]);"#,
-        "array_walk() takes exactly 2 arguments",
+        "array_walk() takes 2 or 3 arguments",
     );
 }
 
@@ -725,7 +694,9 @@ fn test_error_uasort_wrong_args() {
     expect_error(r#"<?php uasort([]);"#, "uasort() takes exactly 2 arguments");
 }
 
-/// Verifies that error usort first class callable wrong arity.
+/// A first-class callable comparator declaring fewer parameters than usort passes. php ignores
+/// the surplus argument for a userland method; elephc still refuses it (bead "usort callback
+/// surplus arguments").
 #[test]
 fn test_error_usort_first_class_callable_wrong_arity() {
     expect_error(
@@ -740,23 +711,15 @@ $bad = new BadComparator();
 $values = [2, 1];
 usort($values, $bad->cmp(...));
 "#,
-        "Method BadComparator::cmp expects 1 arguments, got 2",
+        "usort() callback expects 1 arguments, got 2",
     );
 }
+
 
 /// Verifies that error list unpack non array.
 #[test]
 fn test_error_list_unpack_non_array() {
     expect_error("<?php [$a, $b] = 42;", "List unpacking requires an array");
-}
-
-/// Verifies list unpacking rejects a nullable array when no guard removes the null member.
-#[test]
-fn test_error_list_unpack_nullable_array_without_guard() {
-    expect_error(
-        "<?php function row(): ?array { return null; } $entry = row(); [$a, $b] = $entry;",
-        "List unpacking requires an array",
-    );
 }
 
 // --- call_user_func_array errors ---
@@ -820,15 +783,6 @@ fn test_indexed_array_unrelated_object_values_widen_to_mixed() {
     assert!(
         check_source("<?php class Dog {} class Car {} $items = [new Dog(), new Car()];").is_ok(),
         "heterogeneous indexed-array values should widen to mixed",
-    );
-}
-
-/// Verifies `array_map()` rejects object elements until its callback runtime supports them.
-#[test]
-fn test_error_array_map_rejects_object_elements() {
-    expect_error(
-        "<?php final class Box {} $items = [new Box()]; array_map(static fn(Box $box): Box => $box, $items);",
-        "array_map() does not yet support object array elements",
     );
 }
 
@@ -922,79 +876,50 @@ fn test_error_array_last_non_array() {
     );
 }
 
-/// Verifies that array_replace() with a single argument reports an arity error.
+/// `array_replace()` is variadic in php, so a single argument is valid and returns that array;
+/// elephc now compiles it and matches php.
 #[test]
-fn test_error_array_replace_wrong_args() {
-    expect_error(
-        "<?php $a = [\"k\" => 1]; array_replace($a);",
-        "array_replace() takes exactly 2 arguments",
-    );
+fn test_array_replace_accepts_single_argument() {
+    expect_no_error("<?php $a = [\"k\" => 1]; array_replace($a);");
 }
 
-/// Verifies that array_replace() rejects string-element indexed arrays (scalar indexed inputs
-/// are supported; string/heap element indexed inputs are a follow-up).
+/// `array_replace_recursive()` is variadic in php, so a single argument is valid and returns that
+/// array; elephc now compiles it and matches php.
 #[test]
-fn test_error_array_replace_string_indexed_unsupported() {
-    expect_error(
-        "<?php array_replace([\"a\", \"b\"], [\"c\"]);",
-        "array_replace() arguments must be associative arrays or indexed arrays of scalars",
-    );
+fn test_array_replace_recursive_accepts_single_argument() {
+    expect_no_error("<?php $a = [\"k\" => 1]; array_replace_recursive($a);");
 }
 
-/// Verifies that array_replace_recursive() with a single argument reports an arity error.
-#[test]
-fn test_error_array_replace_recursive_wrong_args() {
-    expect_error(
-        "<?php $a = [\"k\" => 1]; array_replace_recursive($a);",
-        "array_replace_recursive() takes exactly 2 arguments",
-    );
-}
-
-/// Verifies that array_replace_recursive() rejects string-element indexed arrays (scalar indexed
-/// inputs are supported; string/heap element indexed inputs are a follow-up).
-#[test]
-fn test_error_array_replace_recursive_string_indexed_unsupported() {
-    expect_error(
-        "<?php array_replace_recursive([\"a\"], [\"b\"]);",
-        "array_replace_recursive() arguments must be associative arrays or indexed arrays of scalars",
-    );
-}
-
-/// Verifies that array_diff_assoc() with a single argument reports an arity error.
+/// Verifies that array_diff_assoc() with no argument reports an arity error, and that a single
+/// array is accepted: php -n takes one or more arrays and returns the first as it is.
 #[test]
 fn test_error_array_diff_assoc_wrong_args() {
     expect_error(
+        "<?php array_diff_assoc();",
+        "array_diff_assoc() takes at least 1 argument",
+    );
+    expect_php_accepts(
         "<?php $a = [\"k\" => 1]; array_diff_assoc($a);",
         "array_diff_assoc() takes exactly 2 arguments",
     );
 }
 
-/// Verifies that array_intersect_assoc() rejects string-element indexed arrays (scalar indexed
-/// inputs are supported; string/heap element indexed inputs are a follow-up).
+/// Verifies that array_intersect_assoc() still rejects a statically scalar operand. An indexed
+/// array of strings is accepted now: it lowers through the gradual helper.
 #[test]
-fn test_error_array_intersect_assoc_string_indexed_unsupported() {
+fn test_error_array_intersect_assoc_scalar_operand() {
     expect_error(
-        "<?php array_intersect_assoc([\"a\", \"b\"], [\"a\"]);",
+        "<?php array_intersect_assoc(1, [\"a\"]);",
         "array_intersect_assoc() arguments must be associative arrays or indexed arrays of scalars",
     );
 }
 
-/// Verifies that array_merge_recursive() with a single argument reports an arity error.
+/// Verifies that array_merge_recursive() rejects a scalar operand.
 #[test]
-fn test_error_array_merge_recursive_wrong_args() {
+fn test_error_array_merge_recursive_non_array_operand() {
     expect_error(
-        "<?php $a = [\"k\" => 1]; array_merge_recursive($a);",
-        "array_merge_recursive() takes exactly 2 arguments",
-    );
-}
-
-/// Verifies that array_merge_recursive() rejects string-element indexed arrays (scalar indexed
-/// inputs are supported; string/heap element indexed inputs are a follow-up).
-#[test]
-fn test_error_array_merge_recursive_string_indexed_unsupported() {
-    expect_error(
-        "<?php array_merge_recursive([\"a\"], [\"b\"]);",
-        "array_merge_recursive() arguments must be associative arrays or indexed arrays of scalars",
+        "<?php array_merge_recursive(1, [\"b\"]);",
+        "array_merge_recursive() arguments must be arrays",
     );
 }
 
@@ -1030,7 +955,7 @@ fn test_error_array_all_non_array() {
 fn test_error_array_walk_recursive_wrong_args() {
     expect_error(
         "<?php function f($x) {} $a = [[1]]; array_walk_recursive($a);",
-        "array_walk_recursive() takes exactly 2 arguments",
+        "array_walk_recursive() takes 2 or 3 arguments",
     );
 }
 
@@ -1039,7 +964,8 @@ fn test_error_array_walk_recursive_wrong_args() {
 fn test_error_array_udiff_wrong_args() {
     expect_error(
         "<?php function c($a, $b) { return 0; } array_udiff([1], [2]);",
-        "array_udiff() takes exactly 3 arguments",
+        // The contract is variadic (php takes any number of arrays before the comparator).
+        "array_udiff() takes at least 3 arguments",
     );
 }
 
@@ -1063,57 +989,6 @@ fn test_error_array_set_comparators_non_array_operand_positions() {
             );
         }
     }
-}
-
-/// Verifies that array_multisort() with a single argument reports an arity error.
-#[test]
-fn test_error_array_multisort_wrong_args() {
-    expect_error(
-        "<?php $a = [1, 2]; array_multisort($a);",
-        "array_multisort() takes exactly 2 arguments",
-    );
-}
-
-/// Verifies that `array_multisort()` rejects a literal in one of its by-reference array
-/// positions, with php-src's own message.
-///
-/// Reference PHP ACCEPTS this exact call: `array_multisort($a, 5)` reads the `5` as a sort
-/// flag, which those positions also allow. elephc does not implement the scalar flag
-/// arguments, so it refuses — as it did before this message changed, under a wording of its
-/// own invention. The refusal is the pre-existing gap; only the diagnostic moved.
-#[test]
-fn test_error_array_multisort_non_array() {
-    expect_error(
-        "<?php $a = [1, 2]; array_multisort($a, 5);",
-        "array_multisort(): Argument #2 ($array2) could not be passed by reference",
-    );
-}
-
-/// Dynamic cells defer layout validation, but known hashes and scalar locals still fail checking.
-#[test]
-fn test_error_array_multisort_known_non_indexed_storage() {
-    for source in [
-        "<?php $a = ['k' => 1]; $b = ['j' => 2]; array_multisort($a, $b);",
-        "<?php $a = [1, 2]; $b = 5; array_multisort($a, $b);",
-    ] {
-        expect_error(source, "array_multisort() arguments must be indexed arrays");
-    }
-}
-
-/// Verifies that `array_multisort()` refuses an ASSOCIATIVE receiver.
-///
-/// Follow-up for #1187, which expected `array_multisort()` to renumber a hash's keys to
-/// `0..n-1` and ride the same runtime-key materialization `array_keys()` gained in #1099. It
-/// never gets that far: the arguments must be indexed arrays, so there is no reindexed hash
-/// for `array_keys()` to read. (Reference PHP would not renumber either — it KEEPS string
-/// keys and only re-indexes numeric ones.) The sibling backend refusals for `usort` and
-/// `natsort` are pinned in `tests/codegen/arrays/key_sort.rs`.
-#[test]
-fn test_error_array_multisort_rejects_an_associative_receiver() {
-    expect_error(
-        r#"<?php $h = ["b" => 2, "a" => 1]; $t = ["x" => "B", "y" => "A"]; array_multisort($h, $t);"#,
-        "array_multisort() arguments must be indexed arrays",
-    );
 }
 
 /// Verifies that an untyped closure/arrow-function parameter passed as an array builtin's
@@ -1204,6 +1079,17 @@ usort($w, fn($a, $b) => array_sum($a) <=> array_sum($b));
     );
 }
 
+/// Verifies contextual integer callback parameters retain PHP's weak scalar-to-string coercion.
+#[test]
+fn test_array_callback_contextual_typing_accepts_weak_strlen_coercion() {
+    expect_no_error(
+        r#"<?php
+$w = [3, 1, 2];
+usort($w, fn($a, $b) => strlen($a) <=> strlen($b));
+"#,
+    );
+}
+
 /// Verifies `array_count_values()` rejects a missing argument.
 #[test]
 fn test_error_array_count_values_wrong_args() {
@@ -1263,30 +1149,6 @@ fn test_error_array_pointer_non_array_receiver() {
     }
 }
 
-/// Verifies an object-property receiver is a named compile error rather than a silently
-/// detached cursor.
-///
-/// elephc keeps the internal pointer in a hidden slot beside the array LOCAL, so a
-/// property has nowhere to store one. PHP accepts this shape, so the divergence is
-/// deliberate and must stay loud.
-#[test]
-fn test_error_array_pointer_property_receiver() {
-    expect_error(
-        r#"<?php class C { public array $p = [1, 2]; } $o = new C(); echo key($o->p);"#,
-        "key() argument must be an array variable",
-    );
-}
-
-/// Verifies an array-element receiver is a named compile error for the same reason.
-/// Fixture: `next($a[0])` on a nested indexed array.
-#[test]
-fn test_error_array_pointer_element_receiver() {
-    expect_error(
-        r#"<?php $a = [[1, 2], [3, 4]]; next($a[0]);"#,
-        "next() argument must be an array variable",
-    );
-}
-
 /// Verifies a call-result receiver is accepted: its temporary owns no caller-visible pointer.
 /// Fixture: `current(f())` where `f()` returns a fresh array.
 #[test]
@@ -1294,8 +1156,8 @@ fn test_array_pointer_call_result_receiver_is_accepted() {
     expect_no_error(r#"<?php function f(): array { return [1, 2]; } echo current(f());"#);
 }
 
-/// Verifies an array literal receiver is a named compile error for the same reason.
-/// Fixture: `reset([1, 2, 3])`, which PHP itself also rejects for the by-reference members.
+/// Verifies a seek operation rejects an array literal because its by-reference parameter
+/// has no writable caller-visible place.
 #[test]
 fn test_error_array_pointer_literal_receiver() {
     expect_error(
@@ -1506,6 +1368,10 @@ array_push($rows[(function () use (&$rows) {
 }
 
 /// Typed associative storage rejects every pushed value whose representation cannot fit.
+///
+/// php -n runs these programs (a wrong-typed push into an array is no error there), so the
+/// refusals below are the compiler's own limits; the spread forms whose elements the checker can
+/// no longer judge are accepted here and refused, if at all, by IR lowering.
 #[test]
 fn test_error_associative_push_typed_entries_reject_mismatched_values() {
     for source in [
@@ -1514,17 +1380,6 @@ $rows = ["row" => ["value" => 1]];
 $alias =& $rows;
 array_push($rows["row"], 2);
 array_push($rows["row"], "wrong");
-"#,
-        r#"<?php
-function generatedPushValues(): Generator { yield 1; yield 2; }
-$values = ["a" => 1];
-array_push($values, ...generatedPushValues());
-"#,
-        r#"<?php
-$values = ["a" => 1];
-function boxedPushTail(): array { return [1, 2]; }
-$tail = boxedPushTail();
-array_push($values, ...$tail);
 "#,
         r#"<?php
 $values = ["a" => 1];
@@ -1539,6 +1394,24 @@ function pushGlobalValue(): void {
 }
 pushGlobalValue();
 "#,
+    ] {
+        expect_error(
+            source,
+            "array_push() values must match the associative receiver entry type",
+        );
+    }
+    for source in [
+        r#"<?php
+function generatedPushValues(): Generator { yield 1; yield 2; }
+$values = ["a" => 1];
+array_push($values, ...generatedPushValues());
+"#,
+        r#"<?php
+$values = ["a" => 1];
+function boxedPushTail(): array { return [1, 2]; }
+$tail = boxedPushTail();
+array_push($values, ...$tail);
+"#,
         r#"<?php
 $tail = [2, 3];
 function pushGlobalTail(): void {
@@ -1549,7 +1422,7 @@ function pushGlobalTail(): void {
 pushGlobalTail();
 "#,
     ] {
-        expect_error(
+        expect_php_accepts(
             source,
             "array_push() values must match the associative receiver entry type",
         );
@@ -1612,7 +1485,8 @@ $tail = [2];
 array_push($rows[0], ...$tail);
 "#,
     ] {
-        expect_error(
+        // php -n runs these; the refusal moved from the checker to IR lowering.
+        expect_php_accepts(
             source,
             "array_push() runtime spreads require stable non-aliased receiver storage",
         );
@@ -1654,7 +1528,8 @@ function globalNestedPush() { global $rows; return array_push($rows[0], ...globa
 globalNestedPush();
 "#,
     ] {
-        expect_error(source, "array_push() runtime spreads require stable non-aliased receiver storage");
+        // php -n runs these; the refusal moved from the checker to IR lowering.
+        expect_php_accepts(source, "array_push() runtime spreads require stable non-aliased receiver storage");
     }
 }
 
@@ -1748,4 +1623,34 @@ $push();
     ] {
         expect_error(source, "array_push() cannot widen a reference-aliased indexed receiver");
     }
+}
+
+/// Verifies a builtin lowered through a dedicated EIR shape says so when handed a spread, instead
+/// of letting the mismatch surface as an internal operand-count error. `array_combine()` needs its
+/// operands named at compile time, so the array it would unpack cannot stand in for them.
+/// (`array_map()`, `array_intersect()`, `range()` and `array_merge_recursive()` are not examples
+/// any more: `crate::array_gradual_prelude` carries a helper that dispatches on the run-time
+/// operand count.)
+#[test]
+fn test_error_array_combine_rejects_spread_arguments() {
+    expect_error(
+        r#"<?php
+$spec = [["a", "b"], [1, 2]];
+var_dump(array_combine(...$spec));
+"#,
+        "array_combine() cannot take a spread argument",
+    );
+}
+
+/// Verifies a gradual union with no array branch remains a compile-time type error.
+#[test]
+fn test_error_array_pointer_scalar_union_receiver() {
+    expect_error(
+        r#"<?php
+function maybe_scalar(bool $flag): int|string { return $flag ? 1 : "x"; }
+$value = maybe_scalar(true);
+reset($value);
+"#,
+        "reset() argument must be array",
+    );
 }

@@ -8,8 +8,8 @@
 //! Key details:
 //! - Closure bodies and parameter defaults must preserve their own spans and PHP evaluation context.
 
+use crate::fast_hash::FastSet as HashSet;
 use crate::syntax::parser::validation_only;
-use std::collections::HashSet;
 
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
@@ -20,13 +20,14 @@ use crate::syntax::parser::ast::{
 use crate::syntax::parser::stmt::parse_type_arguments_only;
 use crate::syntax::parser::stmt::params::parameter_variable_name;
 use crate::syntax::parser::stmt::{
-    looks_like_typed_param, parameter_error_span, parse_anonymous_class, parse_block, parse_name,
+    looks_like_typed_param, parameter_error_span, parse_anonymous_class, parse_name,
     parse_type_expr,
 };
 use crate::syntax::parser::stmt::expect_token;
 use crate::syntax::span::Span;
 
 use super::calls::parse_first_class_callable_parens;
+use super::pratt::{parse_object_member, ObjectMember};
 use super::{list_keyword, parse_args, parse_args_in, parse_expr, ArgumentSyntax};
 
 /// Consumes a variable class-name chain for `new` (`$class[0]`, `$factory->make()`, `$c::$n`).
@@ -171,6 +172,13 @@ pub(super) fn parse_match_expr(
     let mut arms = Vec::new();
     let mut default = None;
     while *pos < tokens.len() && tokens[*pos].0 != Token::RBrace {
+        // A docblock is whitespace here. The lexer keeps one that follows `{` because a
+        // declaration could start there, so the first arm of `match (...) { /** ... */ 1 => ...`
+        // arrives with it in front.
+        if matches!(tokens[*pos].0, Token::DocComment(_)) {
+            *pos += 1;
+            continue;
+        }
         if tokens[*pos].0 == Token::Default {
             *pos += 1;
             // PHP allows the same trailing comma after `default` as after a condition list.
@@ -235,11 +243,14 @@ pub(super) fn parse_attributed_closure(
 ) -> Result<Expr, CompileError> {
     // PHP 8.0 allows `#[Foo] function() {…}`, `#[Foo] fn() => …`, and the
     // static variants. Attributes parse for shape only and are discarded.
-    crate::syntax::parser::consume_attribute_lists(tokens, pos)?;
+    let groups = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
     let span = tokens
         .get(*pos)
         .map(|(_, metadata)| metadata.span)
         .unwrap_or(span);
+    if crate::syntax::parser::runtime_fragment() {
+        crate::syntax::parser::record_closure_attributes(span, groups);
+    }
     match tokens.get(*pos).map(|(t, _)| t) {
         Some(Token::Function) => parse_closure(tokens, pos, span, false),
         Some(Token::Fn) => parse_arrow_closure(tokens, pos, span, false),
@@ -342,12 +353,8 @@ pub(super) fn parse_closure(
         *pos += 1;
     }
     let return_type = parse_optional_closure_return_type(tokens, pos, span)?;
-    let body = parse_block(tokens, pos)?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let body = crate::syntax::parser::stmt::parse_executable_block(tokens, pos)?;
+    let span = closure_extent_span(tokens, *pos, span);
     Ok(Expr::new(
         ExprKind::Closure {
             params,
@@ -365,6 +372,21 @@ pub(super) fn parse_closure(
         },
         span,
     ))
+}
+
+/// Widens a closure literal's span to end at the last token its body consumed.
+///
+/// php names a closure `{closure:SCOPE:LINE}` and answers `ReflectionFunction::getEndLine()`
+/// with the line of its closing `}` (or, for an arrow function, of its body's last token); the
+/// point span the literal kept answered the start line for both.
+fn closure_extent_span(tokens: &[SpannedToken], pos: usize, span: Span) -> Span {
+    let Some(last) = pos.checked_sub(1).and_then(|index| tokens.get(index)) else {
+        return span;
+    };
+    if last.1.span.end_line < span.line {
+        return span;
+    }
+    Span::with_end_from(span, last.1.span)
 }
 
 /// Parses a PHP arrow function: `fn(...) => expr`.
@@ -396,6 +418,7 @@ pub(super) fn parse_arrow_closure(
     let body_expr = parse_expr(tokens, pos)?;
     let captures = infer_arrow_captures(&body_expr, &params, variadic.as_ref());
     let body = vec![Stmt::new(StmtKind::Return(Some(body_expr)), span)];
+    let span = closure_extent_span(tokens, *pos, span);
     Ok(Expr::new(
         ExprKind::Closure {
             params,
@@ -415,13 +438,52 @@ pub(super) fn parse_arrow_closure(
     ))
 }
 
+/// Builds the Closure `$receiver->$name(...)` / `$receiver::$name(...)` stands for.
+///
+/// PHP's first-class callable syntax on a RUNTIME method name has no static target to bind, so it
+/// becomes what it means: a closure forwarding every argument to that method,
+/// `fn(...$args) => call_user_func_array([$receiver, $name], $args)`, capturing the receiver and
+/// the name by value as an arrow function does. Symfony's DeepClone polyfill rebuilds named
+/// closures exactly this way (`$obj->$name(...)`, `$obj::$name(...)`).
+pub(super) fn dynamic_member_closure(receiver: Expr, member: Expr, span: Span) -> Expr {
+    let args = "__elephc_fcc_args".to_string();
+    let body_expr = Expr::new(
+        ExprKind::FunctionCall {
+            name: crate::syntax::names::Name::unqualified("call_user_func_array"),
+            args: vec![
+                Expr::new(ExprKind::ArrayLiteral(vec![receiver, member]), span),
+                Expr::new(ExprKind::Variable(args.clone()), span),
+            ],
+        },
+        span,
+    );
+    let captures = infer_arrow_captures(&body_expr, &[], Some(&args));
+    Expr::new(
+        ExprKind::Closure {
+            params: Vec::new(),
+            param_attributes: vec![Vec::new()],
+            variadic: Some(args),
+            variadic_by_ref: false,
+            variadic_type: None,
+            return_type: None,
+            body: vec![Stmt::new(StmtKind::Return(Some(body_expr)), span)],
+            is_arrow: true,
+            is_static: false,
+            by_ref_return: false,
+            captures,
+            capture_refs: vec![],
+        },
+        span,
+    )
+}
+
 /// Infers PHP arrow-function implicit captures from free variable reads in the body expression.
 fn infer_arrow_captures(
     body_expr: &Expr,
     params: &[(String, Option<crate::syntax::parser::ast::TypeExpr>, Option<Expr>, bool)],
     variadic: Option<&String>,
 ) -> Vec<String> {
-    let mut bound = HashSet::new();
+    let mut bound = HashSet::default();
     for (name, _, _, _) in params {
         bound.insert(name.clone());
     }
@@ -430,8 +492,17 @@ fn infer_arrow_captures(
     }
 
     let mut captures = Vec::new();
-    let mut seen = HashSet::new();
-    collect_arrow_expr_captures(body_expr, &bound, &mut seen, &mut captures);
+    let mut seen = HashSet::default();
+    collect_arrow_expr_captures(body_expr, &mut bound, &mut seen, &mut captures);
+    // Superglobals (and `$GLOBALS`) are visible in every scope, so an arrow function reads them
+    // directly instead of capturing a by-value copy of the enclosing scope's binding. Capturing
+    // `$_SERVER` made the closure re-store the global from its copy on entry, and the
+    // immediately invoked form returned a garbage string.
+    captures.retain(|name| {
+        !crate::syntax::globals_array::is_alias(name)
+            && !crate::syntax::superglobals::is_superglobal(name)
+            && name != "GLOBALS"
+    });
     captures
 }
 
@@ -458,7 +529,7 @@ pub(super) fn push_arrow_capture(
 /// Recursively collects variables that an arrow function body reads from its enclosing scope.
 pub(super) fn collect_arrow_expr_captures(
     expr: &Expr,
-    bound: &HashSet<String>,
+    bound: &mut HashSet<String>,
     seen: &mut HashSet<String>,
     captures: &mut Vec<String>,
 ) {
@@ -475,9 +546,16 @@ pub(super) fn collect_arrow_expr_captures(
         ExprKind::IncludeValue { path, .. } => {
             collect_arrow_expr_captures(path, bound, seen, captures);
         }
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BinaryOp { left, op, right } => {
             collect_arrow_expr_captures(left, bound, seen, captures);
-            collect_arrow_expr_captures(right, bound, seen, captures);
+            if matches!(op, crate::syntax::parser::ast::BinOp::And | crate::syntax::parser::ast::BinOp::Or) {
+                // The right operand of a short-circuit operator may not run, so an assignment
+                // there binds nothing for what follows.
+                let mut right_bound = bound.clone();
+                collect_arrow_expr_captures(right, &mut right_bound, seen, captures);
+            } else {
+                collect_arrow_expr_captures(right, bound, seen, captures);
+            }
         }
         ExprKind::InstanceOf { value, target } => {
             collect_arrow_expr_captures(value, bound, seen, captures);
@@ -486,6 +564,7 @@ pub(super) fn collect_arrow_expr_captures(
             }
         }
         ExprKind::Negate(inner)
+        | ExprKind::ArrayReference(inner)
         | ExprKind::Not(inner)
         | ExprKind::BitNot(inner)
         | ExprKind::Throw(inner)
@@ -499,7 +578,8 @@ pub(super) fn collect_arrow_expr_captures(
         | ExprKind::YieldFrom(inner) => collect_arrow_expr_captures(inner, bound, seen, captures),
         ExprKind::NullCoalesce { value, default } | ExprKind::ShortTernary { value, default } => {
             collect_arrow_expr_captures(value, bound, seen, captures);
-            collect_arrow_expr_captures(default, bound, seen, captures);
+            let mut default_bound = bound.clone();
+            collect_arrow_expr_captures(default, &mut default_bound, seen, captures);
         }
         ExprKind::Pipe { value, callable } => {
             collect_arrow_expr_captures(value, bound, seen, captures);
@@ -509,10 +589,13 @@ pub(super) fn collect_arrow_expr_captures(
             for statement in prelude {
                 super::arrow_preludes::collect(statement, bound, seen, captures);
             }
-            if !matches!(target.kind, ExprKind::Variable(_)) {
+            if let ExprKind::Variable(name) = &target.kind {
+                collect_arrow_expr_captures(value, bound, seen, captures);
+                bound.insert(name.clone());
+            } else {
                 collect_arrow_expr_captures(target, bound, seen, captures);
+                collect_arrow_expr_captures(value, bound, seen, captures);
             }
-            collect_arrow_expr_captures(value, bound, seen, captures);
             if let Some(result) = result_target {
                 collect_arrow_expr_captures(result, bound, seen, captures);
             }
@@ -576,14 +659,23 @@ pub(super) fn collect_arrow_expr_captures(
             default,
         } => {
             collect_arrow_expr_captures(subject, bound, seen, captures);
+            let branch_entry = bound.clone();
+            let mut branch_exit: Option<HashSet<String>> = None;
             for (patterns, result) in arms {
+                let mut arm_bound = branch_entry.clone();
                 for pattern in patterns {
-                    collect_arrow_expr_captures(pattern, bound, seen, captures);
+                    collect_arrow_expr_captures(pattern, &mut arm_bound, seen, captures);
                 }
-                collect_arrow_expr_captures(result, bound, seen, captures);
+                collect_arrow_expr_captures(result, &mut arm_bound, seen, captures);
+                intersect_arrow_bound(&mut branch_exit, arm_bound);
             }
             if let Some(default) = default {
-                collect_arrow_expr_captures(default, bound, seen, captures);
+                let mut default_bound = branch_entry.clone();
+                collect_arrow_expr_captures(default, &mut default_bound, seen, captures);
+                intersect_arrow_bound(&mut branch_exit, default_bound);
+            }
+            if let Some(branch_exit) = branch_exit {
+                *bound = branch_exit;
             }
         }
         ExprKind::ArrayAccess { array, index } => {
@@ -596,8 +688,12 @@ pub(super) fn collect_arrow_expr_captures(
             else_expr,
         } => {
             collect_arrow_expr_captures(condition, bound, seen, captures);
-            collect_arrow_expr_captures(then_expr, bound, seen, captures);
-            collect_arrow_expr_captures(else_expr, bound, seen, captures);
+            let mut then_bound = bound.clone();
+            let mut else_bound = bound.clone();
+            collect_arrow_expr_captures(then_expr, &mut then_bound, seen, captures);
+            collect_arrow_expr_captures(else_expr, &mut else_bound, seen, captures);
+            then_bound.retain(|name| else_bound.contains(name));
+            *bound = then_bound;
         }
         ExprKind::Closure { captures: nested, .. } => {
             for name in nested {
@@ -660,6 +756,24 @@ pub(super) fn collect_arrow_expr_captures(
         | ExprKind::FirstClassCallable(_)
         | ExprKind::This
         | ExprKind::MagicConstant(_) => {}
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+            collect_arrow_expr_captures(property, bound, seen, captures);
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+            collect_arrow_expr_captures(receiver, bound, seen, captures);
+        }
+    }
+}
+
+/// Intersects one arrow-function branch exit with the exits collected so far.
+fn intersect_arrow_bound(
+    branch_exit: &mut Option<HashSet<String>>,
+    current: HashSet<String>,
+) {
+    if let Some(existing) = branch_exit {
+        existing.retain(|name| current.contains(name));
+    } else {
+        *branch_exit = Some(current);
     }
 }
 
@@ -987,6 +1101,23 @@ pub(super) fn parse_named_expr(
     {
         return super::prefix::parse_legacy_array_literal(tokens, pos, span);
     }
+    // `exit` and `die` are language constructs whose parentheses are optional: a bare `exit;`
+    // is `exit()`. Read as a name it became a reference to the undefined constant `exit`, which
+    // throws instead of ending the script -- and, since no branch ending in it was terminal,
+    // `if ($u === false) { exit; }` stopped narrowing `$u` for the statements after it.
+    if !validation_only()
+        && name.parts.len() == 1
+        && (name.parts[0].eq_ignore_ascii_case("exit") || name.parts[0].eq_ignore_ascii_case("die"))
+        && !(*pos < tokens.len() && tokens[*pos].0 == Token::LParen)
+    {
+        return Ok(Expr::new(
+            ExprKind::FunctionCall {
+                name,
+                args: Vec::new(),
+            },
+            span,
+        ));
+    }
     if validation_only()
         && name.kind == crate::syntax::names::NameKind::Unqualified
         && name.parts.len() == 1
@@ -1001,7 +1132,8 @@ pub(super) fn parse_named_expr(
         ));
     }
     // `buffer_new<T>` is elephc-only syntax: PHP reads the angle brackets as comparisons, so
-    // TOKEN_PARSE leaves the expression to its own rules.
+    // TOKEN_PARSE leaves the expression to its own rules. `buffer_new<>` lexes as the single
+    // `<>` token (PHP's `!=` alias).
     if !validation_only() && name.parts.len() == 1
         && name.parts[0] == "buffer_new"
         && *pos < tokens.len()
@@ -1106,6 +1238,19 @@ pub(super) fn parse_named_expr(
         if crate::syntax::parser::runtime_fragment() && super::runtime_members::has_computed_name(tokens, *pos) {
             return super::runtime_members::parse_static_member(tokens, pos, span, RuntimeClassReceiver::Named(receiver));
         }
+        if matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Dollar)) {
+            let property = super::calls::parse_dynamic_static_property_name(tokens, pos, span)?;
+            return Ok(Expr::new(
+                ExprKind::DynamicStaticPropertyAccess {
+                    receiver: receiver.clone(),
+                    property: Box::new(property),
+                },
+                span,
+            ));
+        }
+        if let Some(expr) = super::calls::parse_braced_static_member(tokens, pos, span, &receiver)? {
+            return Ok(expr);
+        }
         let member = match tokens.get(*pos).map(|(token, _)| token) {
             Some(Token::Variable(property)) => {
                 let property = property.clone();
@@ -1117,10 +1262,6 @@ pub(super) fn parse_named_expr(
                     *pos += 1; // consume '('
                     let dynamic_args = parse_args(tokens, pos, span)?;
                     let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
-                    crate::syntax::parser::expr::pratt::reject_named_args_in_dynamic_call(
-                        &dynamic_args,
-                        span,
-                    )?;
                     let receiver = Expr::new(
                         ExprKind::ClassConstant {
                             receiver: receiver.clone(),
@@ -1128,6 +1269,15 @@ pub(super) fn parse_named_expr(
                         span,
                     );
                     let method_expr = Expr::new(ExprKind::Variable(property), span);
+                    if crate::syntax::parser::expr::pratt::has_named_args(&dynamic_args) {
+                        let target =
+                            Expr::new(ExprKind::ArrayLiteral(vec![receiver, method_expr]), span);
+                        return Ok(crate::syntax::parser::expr::pratt::named_args_dynamic_call(
+                            target,
+                            &dynamic_args,
+                            span,
+                        ));
+                    }
                     let mut call_args =
                         vec![Expr::new(ExprKind::ArrayLiteral(vec![receiver, method_expr]), span)];
                     call_args.extend(dynamic_args);
@@ -1318,6 +1468,9 @@ pub(super) fn parse_new_object(
             ));
         }
         *pos += 1;
+        if let Some(name_expr) = parse_new_static_property_reference(tokens, pos, &receiver)? {
+            return finish_new_dynamic(tokens, pos, name_expr, span);
+        }
         if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
             reject_parenthesis_free_new_postfix(tokens, *pos)?;
             return Ok(Expr::new(
@@ -1354,31 +1507,40 @@ pub(super) fn parse_new_object(
 
     // `new $variable(args)` — the class name is held in a variable; we'll
     // resolve it through the runtime class table at codegen time.
-    if let Some((Token::Variable(name), _)) = tokens.get(*pos) {
-        let var_name = name.clone();
-        if validation_only() && (matches!(
+    if validation_only()
+        && matches!(tokens.get(*pos), Some((Token::Variable(_), _)))
+        && (matches!(
             tokens.get(*pos + 1).map(|(t, _)| t),
             Some(Token::Arrow | Token::QuestionArrow | Token::LBracket)
         ) || (matches!(tokens.get(*pos + 1).map(|(t, _)| t), Some(Token::DoubleColon))
             && matches!(tokens.get(*pos + 2).map(|(t, _)| t), Some(Token::Variable(_)))))
-        {
-            // `new $this->factory`, `new $classes[0]`, `new $class::$name` and their
-            // constructor calls: consume only the class-name chain, never a following `=`.
-            let args = parse_new_dynamic_chain(tokens, pos, span)?;
-            return Ok(Expr::new(
-                ExprKind::NewDynamic {
-                    name_expr: Box::new(Expr::new(ExprKind::Null, span)),
-                    args,
-                },
-                span,
-            ));
-        }
+    {
+        // `new $this->factory`, `new $classes[0]`, `new $class::$name` and their
+        // constructor calls: consume only the class-name chain, never a following `=`.
+        let args = parse_new_dynamic_chain(tokens, pos, span)?;
+        return Ok(Expr::new(
+            ExprKind::NewDynamic {
+                name_expr: Box::new(Expr::new(ExprKind::Null, span)),
+                args,
+            },
+            span,
+        ));
+    }
+
+    // A dynamic class name may dereference a variable through array offsets or properties.
+    // PHP's `new_variable` production starts from any `simple_variable`, and `$this` is one of
+    // them: `new $this->options['matcher_class'](...)` is how Symfony's routing component picks
+    // its matcher class. `$this` lexes as its own token rather than `Token::Variable`, so a base
+    // matched only against `Token::Variable` sends every `new $this->…` down the class-name path
+    // and rejects the whole file.
+    if let Some(base) = new_variable_base(tokens, *pos) {
         *pos += 1;
+        let name_expr = parse_new_variable_chain(tokens, pos, base)?;
         if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
             reject_dynamic_new_class_reference(tokens, *pos)?;
             return Ok(Expr::new(
                 ExprKind::NewDynamic {
-                    name_expr: Box::new(Expr::new(ExprKind::Variable(var_name), span)),
+                    name_expr: Box::new(name_expr),
                     args: Vec::new(),
                 },
                 span,
@@ -1389,7 +1551,40 @@ pub(super) fn parse_new_object(
         let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
         return Ok(Expr::new(
             ExprKind::NewDynamic {
-                name_expr: Box::new(Expr::new(ExprKind::Variable(var_name), span)),
+                name_expr: Box::new(name_expr),
+                args,
+            },
+            span,
+        ));
+    }
+
+    // `new (expression)(args)` — PHP 8.0's parenthesized class-name reference. The parentheses
+    // are unambiguous here: no other `new` form starts with one, and what they hold is an ordinary
+    // expression evaluated to a class name or object. Twig's
+    // `BinaryOperatorExpressionParser::parse` is `new ($this->nodeClass)($left, $right, …)`.
+    if matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::LParen)) {
+        *pos += 1;
+        let name_expr = parse_expr(tokens, pos)?;
+        if *pos >= tokens.len() || tokens[*pos].0 != Token::RParen {
+            return Err(CompileError::new(span, "Expected ')' after new class expression"));
+        }
+        *pos += 1;
+        if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
+            reject_dynamic_new_class_reference(tokens, *pos)?;
+            return Ok(Expr::new(
+                ExprKind::NewDynamic {
+                    name_expr: Box::new(name_expr),
+                    args: Vec::new(),
+                },
+                span,
+            ));
+        }
+        *pos += 1;
+        let args = parse_args(tokens, pos, span)?;
+        let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
+        return Ok(Expr::new(
+            ExprKind::NewDynamic {
+                name_expr: Box::new(name_expr),
                 args,
             },
             span,
@@ -1455,6 +1650,14 @@ pub(super) fn parse_new_object(
             span,
         ));
     }
+    if type_args.is_empty() {
+        let named_receiver = StaticReceiver::Named(class_name.clone());
+        if let Some(name_expr) =
+            parse_new_static_property_reference(tokens, pos, &named_receiver)?
+        {
+            return finish_new_dynamic(tokens, pos, name_expr, span);
+        }
+    }
     if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
         reject_parenthesis_free_new_postfix(tokens, *pos)?;
         return Ok(Expr::new(
@@ -1497,6 +1700,150 @@ fn new_object_kind(class_name: Name, type_args: Vec<TypeExpr>, args: Vec<Expr>) 
         },
         args,
     }
+}
+
+/// Parses a static property used as a `new` class name: `new static::$builder(...)`.
+///
+/// PHP's `new_variable` production includes `class_name '::' simple_variable`, so the class a
+/// `new` instantiates may be the VALUE of a static property, optionally dereferenced further
+/// (`new self::$map['key'](...)`). Laravel's `Application::configure()` is
+/// `new static::$applicationBuilder(new static($basePath))`. Without this form the parser saw
+/// `new static` followed by `::` and refused the whole file. Returns `None`, consuming nothing,
+/// when the tokens at `pos` are not `:: $name`, so `new static` / `new Foo(...)` are unchanged.
+fn parse_new_static_property_reference(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    receiver: &StaticReceiver,
+) -> Result<Option<Expr>, CompileError> {
+    if !matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::DoubleColon)) {
+        return Ok(None);
+    }
+    let Some((Token::Variable(property), metadata)) = tokens.get(*pos + 1) else {
+        return Ok(None);
+    };
+    let property_span = metadata.span;
+    let base = Expr::new(
+        ExprKind::StaticPropertyAccess {
+            receiver: receiver.clone(),
+            property: property.clone(),
+        },
+        property_span,
+    );
+    *pos += 2;
+    parse_new_variable_chain(tokens, pos, base).map(Some)
+}
+
+/// Finishes a `new` whose class is named by an expression: optional constructor arguments, then
+/// a `NewDynamic` node. Rejects a parenthesis-free form followed by a member access, as PHP does.
+fn finish_new_dynamic(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    name_expr: Expr,
+    span: Span,
+) -> Result<Expr, CompileError> {
+    if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
+        reject_dynamic_new_class_reference(tokens, *pos)?;
+        return Ok(Expr::new(
+            ExprKind::NewDynamic {
+                name_expr: Box::new(name_expr),
+                args: Vec::new(),
+            },
+            span,
+        ));
+    }
+    *pos += 1;
+    let args = parse_args(tokens, pos, span)?;
+    let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
+    Ok(Expr::new(
+        ExprKind::NewDynamic {
+            name_expr: Box::new(name_expr),
+            args,
+        },
+        span,
+    ))
+}
+
+/// Returns the `simple_variable` a dynamic `new` class name dereferences from, if the token at
+/// `pos` starts one.
+///
+/// PHP's `new_variable` production bottoms out in `simple_variable`, which covers both a plain
+/// `$name` and `$this`; the two differ only in how they lex.
+fn new_variable_base(tokens: &[SpannedToken], pos: usize) -> Option<Expr> {
+    match tokens.get(pos) {
+        Some((Token::Variable(name), metadata)) => {
+            Some(Expr::new(ExprKind::Variable(name.clone()), metadata.span))
+        }
+        Some((Token::This, metadata)) => Some(Expr::new(ExprKind::This, metadata.span)),
+        _ => None,
+    }
+}
+
+/// Parses array-offset and property dereferences used as a dynamic `new` class name.
+fn parse_new_variable_chain(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    base: Expr,
+) -> Result<Expr, CompileError> {
+    let mut expression = base;
+    loop {
+        match tokens.get(*pos).map(|(token, _)| token) {
+            Some(Token::LBracket) => {
+                let bracket_span = tokens[*pos].1.span;
+                *pos += 1;
+                let index = parse_expr(tokens, pos)?;
+                if *pos >= tokens.len() || tokens[*pos].0 != Token::RBracket {
+                    return Err(CompileError::new(bracket_span, "Expected ']'"));
+                }
+                *pos += 1;
+                expression = Expr::new(
+                    ExprKind::ArrayAccess {
+                        array: Box::new(expression),
+                        index: Box::new(index),
+                    },
+                    bracket_span,
+                );
+            }
+            Some(Token::Arrow) => {
+                let arrow_span = tokens[*pos].1.span;
+                *pos += 1;
+                expression = match parse_object_member(tokens, pos, arrow_span, false)? {
+                    ObjectMember::Named(property) => Expr::new(
+                        ExprKind::PropertyAccess {
+                            object: Box::new(expression),
+                            property,
+                        },
+                        arrow_span,
+                    ),
+                    ObjectMember::Dynamic(property) => Expr::new(
+                        ExprKind::DynamicPropertyAccess {
+                            object: Box::new(expression),
+                            property: Box::new(property),
+                        },
+                        arrow_span,
+                    ),
+                };
+            }
+            // `new $object::$class`: the static property of the object's class names the class.
+            Some(Token::DoubleColon)
+                if crate::syntax::parser::runtime_fragment()
+                    && matches!(tokens.get(*pos + 1), Some((Token::Variable(_), _))) =>
+            {
+                let colon_span = tokens[*pos].1.span;
+                let Some((Token::Variable(property), _)) = tokens.get(*pos + 1) else { unreachable!() };
+                let property = property.clone();
+                *pos += 2;
+                expression = Expr::new(
+                    ExprKind::Runtime(Box::new(crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                        class: crate::syntax::parser::ast::RuntimeClassReceiver::Computed(expression),
+                        member: crate::syntax::parser::ast::RuntimeClassMember::Property(property),
+                    })),
+                    colon_span,
+                );
+            }
+            _ => break,
+        }
+    }
+    Ok(expression)
 }
 
 /// Rejects postfix access that would otherwise bind to `new Foo` without constructor parentheses.

@@ -9,10 +9,30 @@
 
 use super::*;
 
+/// Returns class constant names in PHP declaration order, with a deterministic fallback for
+/// compiler-generated metadata that predates an explicit order vector.
+fn ordered_class_constant_names(info: &crate::types::ClassInfo) -> Vec<&String> {
+    let mut names = Vec::with_capacity(info.constants.len());
+    let mut seen = crate::fast_hash::FastSet::default();
+    for name in &info.constant_order {
+        if info.constants.contains_key(name) && seen.insert(name.as_str()) {
+            names.push(name);
+        }
+    }
+    let mut remaining = info
+        .constants
+        .keys()
+        .filter(|name| !seen.contains(name.as_str()))
+        .collect::<Vec<_>>();
+    remaining.sort();
+    names.extend(remaining);
+    names
+}
+
 /// Returns PHP case-insensitive method names visible to `ReflectionClass::hasMethod()`.
 pub(super) fn reflection_class_method_names(ctx: &FunctionContext<'_>, class_name: &str) -> Vec<String> {
     let mut names = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     let visible = |info: &crate::types::ClassInfo, resolved_name: &str, method: &str, is_static: bool| {
         // Compiler-owned helpers are not part of the PHP surface, and php-src's internal URI
         // classes do not expose their native destructor to reflection either.
@@ -81,12 +101,22 @@ pub(super) fn reflection_class_method_names(ctx: &FunctionContext<'_>, class_nam
         // Anything the declarations did not cover keeps its table order after them,
         // level by level up the parent chain.
         for (level_name, level) in &chain {
+            // A method no declaration carries (an enum's `cases`, `from`, `tryFrom`) keeps the
+            // order php registers it in, which the schema records in `reflection_methods`.
+            let registered = level.reflection_methods.iter().filter(|method| {
+                let key = crate::names::php_symbol_key(method);
+                let is_static = !level.methods.contains_key(&key);
+                (level.methods.contains_key(&key) || level.static_methods.contains_key(&key))
+                    && visible(level, level_name, &key, is_static)
+            });
+            push_unique_method_names(registered, &mut names, &mut seen);
             for (map, is_static) in [(&level.methods, false), (&level.static_methods, true)] {
-                push_unique_method_names(
-                    map.keys().filter(|method| visible(level, level_name, method, is_static)),
-                    &mut names,
-                    &mut seen,
-                );
+                let mut rest: Vec<&String> = map
+                    .keys()
+                    .filter(|method| visible(level, level_name, method, is_static))
+                    .collect();
+                rest.sort();
+                push_unique_method_names(rest.into_iter(), &mut names, &mut seen);
             }
         }
     }
@@ -107,18 +137,19 @@ pub(super) fn reflection_class_method_names(ctx: &FunctionContext<'_>, class_nam
     names
 }
 
-/// Returns PHP case-sensitive property names visible to `ReflectionClass::hasProperty()`.
+/// Returns the PHP case-sensitive property names `ReflectionClass::hasProperty()` accepts and
+/// `getProperties()` lists, in php's order (`ClassInfo::reflection_properties`).
 pub(super) fn reflection_class_property_names(
     ctx: &FunctionContext<'_>,
     class_name: &str,
     info: &crate::types::ClassInfo,
 ) -> Vec<String> {
     let mut names = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     if is_reflection_enum(ctx, class_name) {
         push_unique_property_name("name", &mut names, &mut seen);
     }
-    for (name, _) in &info.properties {
+    for name in &info.reflection_properties {
         if (name.starts_with("__elephc_")
             && crate::uri_prelude::is_internal_uri_class(class_name))
             || elephc_builtin_contract::lookup_class(class_name)
@@ -126,21 +157,7 @@ pub(super) fn reflection_class_property_names(
         {
             continue;
         }
-        if reflection_property_visible_from_class(info, class_name, name, false) {
-            push_unique_property_name(name, &mut names, &mut seen);
-        }
-    }
-    for (name, _) in &info.static_properties {
-        if (name.starts_with("__elephc_")
-            && crate::uri_prelude::is_internal_uri_class(class_name))
-            || elephc_builtin_contract::lookup_class(class_name)
-                .is_some_and(|class| class.property_is_hidden(name))
-        {
-            continue;
-        }
-        if reflection_property_visible_from_class(info, class_name, name, true) {
-            push_unique_property_name(name, &mut names, &mut seen);
-        }
+        push_unique_property_name(name, &mut names, &mut seen);
     }
     names
 }
@@ -150,7 +167,7 @@ pub(super) fn reflection_class_property_names(
 /// The positions are indexed once, so ordering stays linear in the number of constants rather
 /// than scanning the whole name list for every member.
 fn sort_by_name_order<T>(members: &mut [T], order: &[String], name: impl Fn(&T) -> &String) {
-    let positions: std::collections::HashMap<&str, usize> = order
+    let positions: crate::fast_hash::FastMap<&str, usize> = order
         .iter()
         .enumerate()
         .map(|(position, name)| (name.as_str(), position))
@@ -165,7 +182,7 @@ pub(super) fn reflection_class_constant_names(
     _info: &crate::types::ClassInfo,
 ) -> Vec<String> {
     let mut names = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     if let Some(enum_info) = ctx.module.enum_infos.get(class_name) {
         // A user enum records its cases in `constant_order`, interleaved with its constants in
         // declaration order; only an enum without that record lists its cases first.
@@ -192,7 +209,7 @@ fn push_class_constant_names_in_php_order(
     ctx: &FunctionContext<'_>,
     class_name: &str,
     names: &mut Vec<String>,
-    seen: &mut std::collections::HashSet<String>,
+    seen: &mut crate::fast_hash::FastSet<String>,
     depth: usize,
 ) {
     if depth > ctx.module.class_infos.len() {
@@ -202,6 +219,12 @@ fn push_class_constant_names_in_php_order(
         return;
     };
     for constant in declared_then_remaining(&info.constant_order, info.constants.keys()) {
+        // An ancestor's private constant is not the descendant's.
+        if depth > 0
+            && matches!(info.constant_visibilities.get(constant), Some(Visibility::Private))
+        {
+            continue;
+        }
         push_unique_constant_name(constant, names, seen);
     }
     if let Some(parent) = info.parent.as_deref() {
@@ -234,7 +257,7 @@ pub(super) fn reflection_class_constant_members(
     _info: &crate::types::ClassInfo,
 ) -> Result<Vec<ReflectionConstantMember>> {
     let mut members = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     if let Some(enum_info) = ctx.module.enum_infos.get(class_name) {
         for case in &enum_info.cases {
             push_unique_constant_member(
@@ -254,12 +277,34 @@ pub(super) fn reflection_class_constant_members(
         else {
             break;
         };
-        for (constant_name, value_expr) in &current_info.constants {
+        for constant_name in ordered_class_constant_names(current_info) {
             if seen.contains(constant_name) {
                 continue;
             }
-            let value =
-                reflection_constant_value(ctx, resolved_name, Some(current_info), value_expr, 0)?;
+            // An ancestor's private constant is not the descendant's.
+            if resolved_name != class_name
+                && matches!(
+                    current_info.constant_visibilities.get(constant_name),
+                    Some(Visibility::Private)
+                )
+            {
+                continue;
+            }
+            let value_expr = &current_info.constants[constant_name];
+            // php evaluates a constant when it is read, so a class naming an extension's constant
+            // (`RedisCaster` and `\Redis::FAILOVER_NONE`) loads without that extension. The world
+            // of a closed build holds every such class: its value simply has no static form.
+            let value = match super::names_constants::class_constant_value(
+                ctx,
+                resolved_name,
+                Some(current_info),
+                constant_name,
+                value_expr,
+            ) {
+                Ok(value) => value,
+                Err(_) if ctx.module.closed_world => continue,
+                Err(error) => return Err(error),
+            };
             push_unique_constant_member(constant_name, value, &mut members, &mut seen);
         }
         for interface_name in &current_info.interfaces {
@@ -285,8 +330,16 @@ pub(super) fn reflection_class_default_property_members(
     info: &crate::types::ClassInfo,
     property_names: &[String],
 ) -> Vec<ReflectionDefaultPropertyMember> {
+    // php lists the static defaults first, then the instance ones, each in reflection order.
+    let is_static = |name: &String| {
+        info.static_properties
+            .iter()
+            .any(|(static_name, _)| static_name == name)
+    };
     property_names
         .iter()
+        .filter(|name| is_static(name))
+        .chain(property_names.iter().filter(|name| !is_static(name)))
         .filter_map(|property_name| {
             reflection_property_default_value(ctx, info, property_name).map(|value| {
                 ReflectionDefaultPropertyMember {
@@ -304,7 +357,7 @@ pub(super) fn reflection_interface_constant_members(
     interface_name: &str,
 ) -> Result<Vec<ReflectionConstantMember>> {
     let mut members = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     collect_interface_constant_members(ctx, interface_name, &mut members, &mut seen)?;
     Ok(members)
 }
@@ -314,7 +367,7 @@ pub(super) fn collect_interface_constant_members(
     ctx: &FunctionContext<'_>,
     interface_name: &str,
     members: &mut Vec<ReflectionConstantMember>,
-    seen: &mut std::collections::HashSet<String>,
+    seen: &mut crate::fast_hash::FastSet<String>,
 ) -> Result<()> {
     let Some(interface_info) = ctx.module.interface_infos.get(interface_name) else {
         return Ok(());
@@ -338,7 +391,7 @@ pub(super) fn reflection_trait_constant_members(
     trait_name: &str,
 ) -> Result<Vec<ReflectionConstantMember>> {
     let mut members = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     if let Some(constants) = ctx.module.declared_trait_constants.get(trait_name) {
         for (constant_name, value_expr) in constants {
             if seen.contains(constant_name) {
@@ -361,7 +414,7 @@ pub(super) fn reflection_class_constant_reflection_members(
     _info: &crate::types::ClassInfo,
 ) -> Result<Vec<ReflectionListedMember>> {
     let mut members = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     if let Some(enum_info) = ctx.module.enum_infos.get(class_name) {
         for case in &enum_info.cases {
             push_unique_constant_reflection_member(
@@ -388,12 +441,32 @@ pub(super) fn reflection_class_constant_reflection_members(
         else {
             break;
         };
-        for (constant_name, value_expr) in &current_info.constants {
+        for constant_name in ordered_class_constant_names(current_info) {
             if seen.contains(constant_name) {
                 continue;
             }
-            let value =
-                reflection_constant_value(ctx, resolved_name, Some(current_info), value_expr, 0)?;
+            // An ancestor's private constant is not the descendant's.
+            if resolved_name != class_name
+                && matches!(
+                    current_info.constant_visibilities.get(constant_name),
+                    Some(Visibility::Private)
+                )
+            {
+                continue;
+            }
+            let value_expr = &current_info.constants[constant_name];
+            // As in `reflection_class_constant_members`: no static form in a closed world.
+            let value = match super::names_constants::class_constant_value(
+                ctx,
+                resolved_name,
+                Some(current_info),
+                constant_name,
+                value_expr,
+            ) {
+                Ok(value) => value,
+                Err(_) if ctx.module.closed_world => continue,
+                Err(error) => return Err(error),
+            };
             push_unique_constant_reflection_member(
                 constant_name,
                 resolved_name,
@@ -489,7 +562,7 @@ pub(super) fn reflection_interface_constant_reflection_members(
     interface_name: &str,
 ) -> Result<Vec<ReflectionListedMember>> {
     let mut members = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     collect_interface_constant_reflection_members(ctx, interface_name, &mut members, &mut seen)?;
     Ok(members)
 }
@@ -499,7 +572,7 @@ pub(super) fn collect_interface_constant_reflection_members(
     ctx: &FunctionContext<'_>,
     interface_name: &str,
     members: &mut Vec<ReflectionListedMember>,
-    seen: &mut std::collections::HashSet<String>,
+    seen: &mut crate::fast_hash::FastSet<String>,
 ) -> Result<()> {
     let Some(interface_info) = ctx.module.interface_infos.get(interface_name) else {
         return Ok(());
@@ -540,7 +613,7 @@ pub(super) fn reflection_trait_constant_reflection_members(
     trait_name: &str,
 ) -> Result<Vec<ReflectionListedMember>> {
     let mut members = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::fast_hash::FastSet::default();
     let Some(constants) = ctx.module.declared_trait_constants.get(trait_name) else {
         return Ok(members);
     };
@@ -588,7 +661,7 @@ pub(super) fn push_unique_constant_reflection_member(
     is_final: bool,
     is_enum_case: bool,
     members: &mut Vec<ReflectionListedMember>,
-    seen: &mut std::collections::HashSet<String>,
+    seen: &mut crate::fast_hash::FastSet<String>,
 ) {
     if !seen.insert(name.to_string()) {
         return;
@@ -619,7 +692,7 @@ pub(super) fn push_unique_constant_reflection_member(
 pub(super) fn push_unique_listed_constant_member(
     member: ReflectionListedMember,
     members: &mut Vec<ReflectionListedMember>,
-    seen: &mut std::collections::HashSet<String>,
+    seen: &mut crate::fast_hash::FastSet<String>,
 ) {
     if seen.insert(member.name.clone()) {
         members.push(member);

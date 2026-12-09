@@ -96,7 +96,14 @@ fn stage_native_descriptor_args(
                 None
             }
         };
-        let parameter_type = descriptor_parameter_type(parameter.type_tag);
+        // A boxed `mixed` slot (also what a widened `int &$x` registers as) takes the caller's
+        // reference cell untouched: coercing it here would hand staging a detached copy that
+        // can no longer publish back, and the callee's entry guard converts in place.
+        let parameter_type = if parameter.type_tag == EVAL_TAG_MIXED {
+            None
+        } else {
+            descriptor_parameter_type(parameter.type_tag)
+        };
         let coerced = match parameter_type.as_ref() {
             Some(parameter_type) => {
                 let parameter_name = (!parameter.name.is_empty()).then_some(parameter.name.as_str());

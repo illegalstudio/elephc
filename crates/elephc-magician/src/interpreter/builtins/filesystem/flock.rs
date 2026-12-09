@@ -64,7 +64,7 @@ pub(in crate::interpreter) fn eval_builtin_flock(
         eval_flock_direct_args(args, context, scope, values)?;
     let (success, would_block) = eval_flock_result(stream, operation, context, values)?;
     if let Some(target) = would_block_target {
-        let value = values.bool_value(would_block)?;
+        let value = eval_flock_would_block_value(&target, would_block, values)?;
         eval_write_direct_ref_target(
             &target,
             value,
@@ -74,6 +74,27 @@ pub(in crate::interpreter) fn eval_builtin_flock(
         )?;
     }
     values.bool_value(success)
+}
+
+/// Builds the `$would_block` output php stores through the reference.
+///
+/// php writes an integer (`int(0)`/`int(1)`): `$w = true; flock($h, LOCK_EX, $w); var_dump($w);`
+/// prints `int(0)`. A property target keeps the bool the bridge has always written, because the
+/// property's declared type (a `bool` one coerces the integer back to `bool(false)`) is not known
+/// here.
+pub(in crate::interpreter) fn eval_flock_would_block_value(
+    target: &EvalReferenceTarget,
+    would_block: bool,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if matches!(
+        target,
+        EvalReferenceTarget::ObjectProperty { .. } | EvalReferenceTarget::StaticProperty { .. }
+    ) {
+        values.bool_value(would_block)
+    } else {
+        values.int(i64::from(would_block))
+    }
 }
 
 /// Applies a materialized PHP `flock()` operation to a local eval stream resource.
@@ -152,7 +173,7 @@ fn eval_flock_direct_args(
                 if would_block.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                let (_, target) = eval_call_arg_value(arg.value(), context, scope, values)?;
+                let (_, target) = eval_direct_ref_arg_value(arg.value(), context, scope, values)?;
                 would_block = Some(target.ok_or(EvalStatus::RuntimeFatal)?);
             }
             _ => return Err(EvalStatus::RuntimeFatal),

@@ -61,7 +61,7 @@ pub(crate) fn prove_integer_slots(
         .filter(|slot| incrementing.contains(slot)).take(16).collect();
     if group.len() > 1 {
         if let Some(proof) = CounterProof::for_slots(
-            function, &group, &BoundedMixedCounter::default(), data, Some(readonly_calls),
+            function, &group, &BoundedMixedCounter::lowering_trial(), data, Some(readonly_calls),
         ) {
             if trial_safe(function, &group, &proof, data) {
                 result.record(&group, &proof, &incrementing);
@@ -72,11 +72,11 @@ pub(crate) fn prove_integer_slots(
     let mut trials = 0;
     for &slot in &candidates {
         let Some(proof) = CounterProof::with_readonly_calls(
-            function, slot, &BoundedMixedCounter::default(), data, Some(readonly_calls),
+            function, slot, &BoundedMixedCounter::lowering_trial(), data, Some(readonly_calls),
         ) else { continue; };
         if trials == 16 { break; }
         trials += 1;
-        let slots = HashSet::from([slot]);
+        let slots = HashSet::from_iter([slot]);
         if trial_safe(function, &slots, &proof, data) {
             result.record(&slots, &proof, &incrementing);
         }
@@ -93,7 +93,7 @@ pub(crate) fn prove_integer_slots(
         if slots.is_empty() { continue; }
         slots.insert(slot);
         let Some(proof) = CounterProof::for_slots(
-            function, &slots, &BoundedMixedCounter::default(), data, Some(readonly_calls),
+            function, &slots, &BoundedMixedCounter::lowering_trial(), data, Some(readonly_calls),
         ) else { continue; };
         joint_trials += 1;
         if trial_safe(function, &slots, &proof, data) {
@@ -123,7 +123,7 @@ fn seed_dependencies(
     slot: LocalSlotId,
     candidates: &[LocalSlotId],
 ) -> HashSet<LocalSlotId> {
-    let mut dependencies = HashSet::new();
+    let mut dependencies = HashSet::default();
     for inst in &function.instructions {
         if inst.op != Op::StoreLocal || inst.immediate != Some(Immediate::LocalSlot(slot)) {
             continue;
@@ -206,7 +206,7 @@ fn trial_safe(function: &Function, slots: &HashSet<LocalSlotId>, proof: &Counter
 fn fold_trivial_parameters(function: &mut Function) -> bool {
     use crate::ir::BlockId;
     let dominance = super::super::compute_dominance(function);
-    let mut incoming: HashMap<BlockId, Vec<Vec<ValueId>>> = HashMap::new();
+    let mut incoming: HashMap<BlockId, Vec<Vec<ValueId>>> = HashMap::default();
     for block in &function.blocks {
         if let Some(mut term) = block.terminator.clone() {
             for (target, args) in super::super::cfg::successor_edges(&mut term) {
@@ -214,7 +214,7 @@ fn fold_trivial_parameters(function: &mut Function) -> bool {
             }
         }
     }
-    let mut replacements = HashMap::new();
+    let mut replacements = HashMap::default();
     let mut removed = Vec::new();
     for block in &function.blocks {
         if block.id == function.entry || !dominance.is_reachable(block.id) { continue; }
@@ -298,7 +298,7 @@ mod tests {
             if metadata.php_type == PhpType::Int { metadata.php_type = PhpType::Bool; }
         }
         for inst in &mut function.instructions {
-            if inst.result_php_type == PhpType::Int { inst.result_php_type = PhpType::Bool; }
+            if inst.result_php_type == PhpType::Int { inst.result_php_type = PhpType::Bool.into(); }
             if inst.op == Op::ConstI64 {
                 inst.op = Op::ConstBool; inst.immediate = Some(Immediate::Bool(true));
             }

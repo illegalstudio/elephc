@@ -12,7 +12,6 @@
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
-use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 builtin! {
@@ -28,7 +27,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     crate::types::checker::builtins::io::common::ensure_stream_resource(cx.checker, cx.name, &cx.args[0], cx.env)?;
     if cx.args.len() == 4 {
         let addr = &cx.args[3];
-        if !matches!(addr.kind, ExprKind::Variable(_)) {
+        if !super::fsockopen::is_writable_place(addr) {
             return Err(CompileError::new(
                 addr.span,
                 "stream_socket_recvfrom() parameter $address must be passed a variable",

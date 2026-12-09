@@ -562,7 +562,7 @@ fn serve_inner<const APPLICATION: bool>(source: ListenSource, handler: extern "C
                         probe_route::note_transaction(None, status, start);
                     }
                     probe_route::clear();
-                    let mut resp_headers = request_state::take_headers();
+                    let mut resp_headers = request_state::take_headers_for_send();
                     // Propagate the session id through same-origin URLs / forms when
                     // `session.use_trans_sid` is active (no-op otherwise). Runs on the
                     // plaintext body, before the gzip decision below.
@@ -736,10 +736,12 @@ fn run_handler(handler: extern "C" fn()) -> Vec<u8> {
     if secs > 0 {
         unsafe { libc::alarm(secs); }
     }
+    crate::request_env::capture_baseline();
     handler();
     if secs > 0 {
         unsafe { libc::alarm(0); }
     }
+    crate::request_env::restore_baseline();
     request_state::take_body()
 }
 

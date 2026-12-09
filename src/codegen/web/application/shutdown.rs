@@ -43,7 +43,10 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     }
     for name in &module.data.global_names {
         if !superglobals::is_superglobal(name) && !module.extern_globals.contains_key(name) {
-            release(emitter, scope, &ir_global_symbol(name), &PhpType::Mixed, false);
+            // An IR global holding a boxed Mixed is an eight byte `.comm` symbol: it has no
+            // second word to clear, and clearing one wipes the symbol the linker placed next
+            // (an extern callback slot, whose descriptor must survive until its own release).
+            release_single_word(emitter, scope, &ir_global_symbol(name), &PhpType::Mixed);
         }
     }
     if crate::codegen::context::module_uses_pcntl_signal_handlers(module) {
@@ -82,6 +85,14 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     emitter.label("__rt_web_app_shutdown_clean");
     abi::emit_frame_restore(emitter, 64);
     abi::emit_return(emitter);
+}
+
+/// Clears a one-word symbol (an eight byte `.comm`) before releasing its payload.
+fn release_single_word(emitter: &mut Emitter, scope: Scope, symbol: &str, ty: &PhpType) {
+    let Some(helper) = abi::refcount_release_helper(ty) else { return };
+    abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
+    abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    scope.call(emitter, helper, false);
 }
 
 /// Clears one symbol before releasing its single owned payload under the shutdown scope.

@@ -9,7 +9,7 @@
 //! Key details:
 //! - Fields are consumed by optimizer, codegen, and linker setup; keep additions explicit and phase-owned.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::codegen::platform::Target;
 use crate::errors::{CompileError, CompileWarning};
@@ -90,9 +90,17 @@ pub enum ThrowAccessKind {
         /// Class declaring the constructor (e.g. `C`).
         class_name: String,
     },
+    /// A constructor call naming a parameter the constructor does not declare.
+    ///
+    /// php raises `Error: Unknown named parameter $x` when the call RUNS, so the program loads
+    /// and the error is catchable; lowering throws it in place of the construction.
+    UnknownNamedParameter {
+        /// The complete `Error` message, in php's wording.
+        message: String,
+    },
     /// A call to a method PHP does not expose to user code even though the class declares
     /// a compiler-owned implementation of it (the internal URI classes' destructor).
-    UndefinedMethod {
+    UndefinedHiddenMethod {
         /// Class holding the method (e.g. `Uri\\Rfc3986\\Uri`).
         class_name: String,
         /// Method name without the trailing parentheses (e.g. `__destruct`).
@@ -111,6 +119,74 @@ pub enum ThrowAccessKind {
     ReflectionReadOnlyProperty {
         /// Property name without the leading `$`.
         property: String,
+    },
+    /// An argument whose type the checker proved incompatible with the parameter it binds.
+    ///
+    /// php performs this check when the call RUNS, so a program that never reaches the call is
+    /// perfectly loadable — and real code relies on that. php also exempts constructors from
+    /// inheritance signature rules, so an overriding `__construct` may declare a completely
+    /// different parameter list and still forward positionally to `parent::__construct`, landing
+    /// arguments in differently typed slots. `twig/twig`'s `ExtensionSet` does exactly that in a
+    /// deprecated conversion path, and refusing it at compile time stopped the whole build.
+    ArgumentType {
+        /// The complete `TypeError` message, already in php's wording.
+        message: String,
+    },
+    /// An argument the checker proved can never bind to its declared parameter (a strict_types
+    /// scalar mismatch, or a class/array/null no coercion accepts). Keyed by the ARGUMENT's span.
+    ///
+    /// php never refuses this at compile time: the call evaluates its arguments, then throws
+    /// `TypeError`. Lowering finds the site from the call's arguments, evaluates all of them, and
+    /// appends php's `, called in FILE on line N` clause to `message` -- unless the callee is one
+    /// php implements internally, whose binding errors carry no call site.
+    CallArgumentType {
+        /// The message without the `called in` clause.
+        message: String,
+        /// Where a user function is declared: php raises the error inside the callee, so the
+        /// exception is located there. `None` for methods and internal callees.
+        callee_decl: Option<Span>,
+        /// Whether the callee stands for a php internal function or method
+        /// (`Checker::callee_is_php_internal`).
+        internal_callee: bool,
+        /// Set when the method may be implemented or overridden with other parameter types: the
+        /// message each implementing class raises for this argument (`None` where its own
+        /// parameter accepts it), keyed by the lower-cased DECLARING class. Binding happens in
+        /// the implementation that runs, so the whole call is not a definite mismatch and the
+        /// class-id ladder lowers each implementation against its own parameters.
+        implementations: Vec<(String, Option<String>)>,
+    },
+    /// A weak-mode argument php coerces to an `int` parameter at run time: a string or float
+    /// whose value only the call knows. Keyed by the ARGUMENT's span.
+    ///
+    /// A numeric string or an integral float binds, a fractional one binds after php's
+    /// `Deprecated:` precision notice, and anything else throws `TypeError`. Lowering converts
+    /// the argument with the return-boundary int coercion, whose message is `prefix` followed by
+    /// the runtime type word and php's `given, called in FILE on line N` clause (just ` given`
+    /// for a php internal callee).
+    CallArgumentIntCoercion {
+        /// `f(): Argument #N ($p) must be of type int, `
+        prefix: String,
+        /// Where a user function is declared (see `CallArgumentType::callee_decl`).
+        callee_decl: Option<Span>,
+        /// Whether the callee stands for a php internal function or method
+        /// (`Checker::callee_is_php_internal`).
+        internal_callee: bool,
+    },
+    /// Where the callee an argument binds against is declared. Keyed by the ARGUMENT's span; php
+    /// raises a binding diagnostic (the float-string precision deprecation, for one) inside the
+    /// callee, so it names this line, not the call's.
+    CallArgumentDeclaration {
+        /// The callee's declaration.
+        decl: Span,
+    },
+    /// A `self::`/`parent::` call naming a method the class does not have.
+    ///
+    /// php resolves the method when the call RUNS. A trait shared by several classes may call a
+    /// method only one of them declares (Carbon's `Mixin` calls `self::copyStep()`, which only
+    /// `CarbonInterval` has): the other users load fine and fail only if that branch executes.
+    UndefinedMethod {
+        /// The complete `Error` message, already in php's wording.
+        message: String,
     },
     /// A property argument whose declared storage cannot satisfy a typed by-reference
     /// parameter. PHP raises the call-site `TypeError` before the callee body runs; lowering
@@ -149,6 +225,10 @@ pub struct ArrayPushPropertyPlan {
 /// class metadata, warnings, FFI data, and required libraries forward to optimizer,
 /// codegen, and linker setup.
 pub struct CheckResult {
+    /// The run-time faults `CheckOptions::tolerate_runtime_faults` let through, each typed as its
+    /// demotion (`autoload::runtime_faults`). The pipeline must demote every one of them before
+    /// this result describes the program; it checks again when one cannot be.
+    pub tolerated_runtime_faults: Vec<crate::errors::CompileError>,
     /// Default expressions php-src evaluates when execution reaches a class or trait statement
     /// whose properties compatibly redeclare a used trait's, keyed by class or trait name. A
     /// trait has no `ClassInfo`, so lowering reads its entry here.
@@ -169,12 +249,18 @@ pub struct CheckResult {
     /// Keyed by `Span` exactly like `builtin_call_types`, and consumed by lowering the same
     /// way. See `Checker::generic_call_sites` for why lowering cannot re-derive it.
     pub generic_call_sites: HashMap<(String, Span), String>,
+    /// Call site -> the result type the PHPDoc reading of the called method gives (a method whose
+    /// type parameters all come from PHPDoc stays as written; the checker binds them at each
+    /// call). Lowering narrows the call's native result to it, guarded at run time.
+    pub doc_return_sites: HashMap<(String, Span), PhpType>,
+    /// Call site -> the type of a PHPDoc method template call that is provably its own argument.
+    pub doc_inline_sites: HashMap<(String, Span), PhpType>,
     /// Every generic CLASS instantiation a `new` asked for, as (template key, type arguments).
     pub requested_class_instantiations: Vec<(String, crate::generics::Bindings)>,
     /// The generic METHOD instantiations this round asked for.
     pub requested_method_instantiations: Vec<((String, String), crate::generics::Bindings)>,
     /// (enclosing body scope, call site) -> the instantiated method name that site selected.
-    pub generic_method_sites: std::collections::HashMap<
+    pub generic_method_sites: crate::fast_hash::FastMap<
         (String, crate::span::Span),
         std::collections::BTreeSet<String>,
     >,
@@ -205,7 +291,7 @@ pub struct CheckResult {
     #[allow(dead_code)]
     pub callable_array_return_sigs: HashMap<String, FunctionSig>,
     pub interfaces: HashMap<String, InterfaceInfo>,
-    pub classes: HashMap<String, ClassInfo>,
+    pub classes: crate::fast_hash::FastMap<String, ClassInfo>,
     pub enums: HashMap<String, EnumInfo>,
     pub packed_classes: HashMap<String, PackedClassInfo>,
     pub extern_functions: HashMap<String, ExternFunctionSig>,
@@ -225,14 +311,12 @@ pub struct CheckResult {
     /// their bridge runtimes, linked.
     pub callable_builtin_libraries: Vec<String>,
     pub warnings: Vec<CompileWarning>,
-    /// Statically-decided access violations lowered to runtime exception throws,
-    /// keyed by the owning body scope and the source span of the offending
-    /// call/assignment. The scope half is `current_loop_storage_scope`; a trait body is
-    /// checked once per using class, so its spans alone cannot identify which class's
-    /// property/method the site resolved against.
+    /// Statically-decided access violations lowered to runtime `Error` throws,
+    /// keyed by function-like scope and the source span of the offending call/assignment.
     pub throw_access_sites: HashMap<(String, Span), ThrowAccessInfo>,
-    /// Authoritative checker result types for builtin calls, keyed by call span.
-    pub builtin_call_types: HashMap<Span, PhpType>,
+    /// Authoritative checker result types for builtin calls, keyed by function-like scope and
+    /// call span so equal coordinates in different loaded files cannot overwrite one another.
+    pub builtin_call_types: HashMap<(String, Span), PhpType>,
     /// Closure literals whose checked source bodies contain yield, keyed by source identity.
     pub closure_generator_spans: HashSet<Span>,
     /// Contextual PHP parameter types inferred for closure literals passed to array callbacks,
@@ -243,6 +327,8 @@ pub struct CheckResult {
     pub array_push_property_plans: HashMap<(String, Span), ArrayPushPropertyPlan>,
     /// Checked member receiver types by body scope and source node; conflicting visits are None.
     pub member_receiver_types: HashMap<(String, Span), Option<PhpType>>,
+    /// Authoritative checker result types for property reads through flow-narrowed receivers.
+    pub flow_typed_property_accesses: HashMap<(String, Span), PhpType>,
     /// Source-point element proofs for declared-array appends; conflicts disable projection.
     pub array_append_element_types: HashMap<(String, Span), Option<PhpType>>,
     /// Checked scalar views of element-forming values; conflicting visits disable projection.
@@ -254,6 +340,8 @@ pub struct CheckResult {
     /// Reads proven to use native buffers on every checker visit to the source span.
     /// Buffer bounds checks cannot invoke PHP warning handlers.
     pub buffer_read_sites: HashSet<Span>,
+    /// Call/`new` sites with an argument whose scalar-parameter binding can raise `TypeError`.
+    pub binding_type_error_sites: HashSet<Span>,
     /// See `Checker::scalar_guard_arg_sites`: arguments whose parameter binding, and returned
     /// expressions whose declared scalar return, can throw `TypeError` at run time, kept
     /// observable by the post-typecheck optimizer.
@@ -276,6 +364,35 @@ pub struct CheckResult {
     /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks
     /// exactly these stores (`Checker::record_declared_scalar_store`).
     pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
+    /// `(scope, local)` pairs for locals that hold a pointer or packed record address, or are
+    /// bound to a `?ptr<T>` by-reference parameter. A `null` store into one keeps the pointer
+    /// word (address 0) instead of widening the slot to boxed `Mixed`.
+    pub pointer_word_locals: HashSet<(String, String)>,
+    /// Boxed caller-local storage contracts selected for source-declared by-reference calls.
+    pub by_ref_local_storage_types: HashMap<(String, String), PhpType>,
+    /// Lowercase bare names of callees whose by-reference parameter cell may outlive the call.
+    pub ref_param_escaping_callees: HashSet<String>,
+    /// Call-site locals passed to a property-bound by-reference parameter; see
+    /// `Checker::property_bound_promotion_sites`.
+    pub property_bound_promotion_sites: HashSet<(String, crate::span::Span)>,
+    /// Call results passed to a by-reference parameter; see `Checker::by_ref_call_result_sites`.
+    pub by_ref_call_result_sites: HashSet<crate::span::Span>,
+    /// See `Checker::bcmath_operator_sites`.
+    pub bcmath_operator_sites: HashSet<crate::span::Span>,
+    /// See `Checker::stdclass_by_ref_walk_sites`.
+    pub stdclass_by_ref_walk_sites: HashSet<crate::span::Span>,
+    /// See `Checker::iterator_by_ref_foreach_sites`.
+    pub iterator_by_ref_foreach_sites: HashMap<crate::span::Span, (u8, Vec<String>)>,
+    /// Names some `define()` call creates; see `Checker::runtime_define_names`.
+    pub runtime_define_names: HashSet<String>,
+    /// Checked value type per runtime-defined name; see `Checker::runtime_define_types`.
+    pub runtime_define_types: HashMap<String, PhpType>,
+    /// First `define()` value expression per runtime-defined name; see `Checker::runtime_define_values`.
+    pub runtime_define_values: std::collections::BTreeMap<String, crate::parser::ast::ExprKind>,
+    /// Constant names read but never defined; see `Checker::undefined_constant_reads`.
+    pub undefined_constant_reads: HashSet<String>,
+    /// Checker-proven types for dynamic property reference locals, keyed by scope and local.
+    pub dynamic_ref_local_types: HashMap<(String, String), PhpType>,
     /// The `unset()` arguments whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed at that position, so EIR lowering abandons the old frame slot (after releasing
     /// its value) instead of null-storing into it.
@@ -331,6 +448,10 @@ pub struct CheckResult {
     /// compiler panicked (`strlen cannot lower checked operand type Int`) on valid PHP. Same-NAME
     /// collisions remain genuinely ambiguous and are still rejected by the ambiguity pass.
     pub mixed_storage_store_sites: HashMap<Span, HashSet<String>>,
+    /// See `Checker::user_filters_reachable`: EIR metadata keeps the raw filter ABI only then.
+    pub user_filters_reachable: bool,
+    /// See `Checker::user_filter_registered`.
+    pub user_filter_registered: Option<crate::fast_hash::FastSet<String>>,
     /// Local array writes promoted to hash storage because their integer key may skip a slot of
     /// a non-empty packed array, as span -> the SET of local NAMES written there. Keyed like
     /// `local_bind_kill_sites`; the decision is idempotent, so post-typecheck clones need no veto.
@@ -480,6 +601,7 @@ pub fn check_with_target_and_options(
     options: checker::CheckOptions,
     generics: &crate::generics::GenericContext,
 ) -> Result<CheckResult, CompileError> {
+    checker::set_program_evaluates_code(crate::ast_usage::collect(program).references("eval"));
     checker::check_types_with_options(program, target, options, generics)
 }
 
@@ -510,6 +632,26 @@ mod tests {
         let mac = check_with_target(&program, Target::new(Platform::MacOS, Arch::AArch64))
             .expect("mac type check failed");
         assert_eq!(mac.required_libraries, vec!["elephc_crypto"]);
+    }
+
+    /// Verifies class declaration doc comments survive parsing and resolved schema construction.
+    #[test]
+    fn test_class_info_retains_declared_doc_comment() {
+        let program = parse_program(
+            "<?php /**\n * Schema metadata.\n */ class TypeCheckedDocumentedClass {}",
+        );
+        let checked = check_with_target(
+            &program,
+            Target::new(Platform::MacOS, Arch::AArch64),
+        )
+        .expect("type check failed");
+        assert_eq!(
+            checked
+                .classes
+                .get("TypeCheckedDocumentedClass")
+                .and_then(|class| class.doc_comment.as_deref()),
+            Some("/**\n * Schema metadata.\n */"),
+        );
     }
 
     /// Verifies enum class metadata preserves flattened trait relation data for runtime reflection.

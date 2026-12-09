@@ -122,6 +122,11 @@ return true;"#
 }
 
 /// Verifies eval `flock()` applies advisory locks to local file stream resources.
+///
+/// php -n evidence for the asserted `$would_block` types: `$w = true; flock($h, LOCK_EX, $w);
+/// var_dump($w);` prints `int(0)` (the output is an integer), while a typed `public bool` property
+/// passed the same way holds `bool(false)` (the write coerces). So the variables are compared with
+/// `=== 0` and the typed properties with `=== false`.
 #[test]
 fn execute_program_dispatches_file_stream_flock_builtin() {
     let pid = std::process::id();
@@ -131,9 +136,9 @@ fn execute_program_dispatches_file_stream_flock_builtin() {
 $h = fopen("{file}", "r+");
 $would = true;
 echo flock($h, LOCK_EX, $would) ? "lock" : "bad"; echo ":";
-echo $would === false ? "would0" : "bad"; echo ":";
+echo $would === 0 ? "would0" : "bad"; echo ":";
 echo flock(stream: $h, operation: LOCK_UN, would_block: $would) ? "unlock" : "bad"; echo ":";
-echo $would === false ? "would1" : "bad"; echo ":";
+echo $would === 0 ? "would1" : "bad"; echo ":";
 class EvalFlockWouldBlockBox {{
     public bool $value = true;
     public static bool $staticValue = true;
@@ -157,12 +162,12 @@ flock($h, LOCK_UN);
 $lock = "flock";
 $dynamicWould = true;
 echo $lock($h, LOCK_SH, $dynamicWould) ? "dynfnlock" : "bad"; echo ":";
-echo $dynamicWould === false ? "dynfn0" : "bad"; echo ":";
+echo $dynamicWould === 0 ? "dynfn0" : "bad"; echo ":";
 flock($h, LOCK_UN);
 $firstClassLock = flock(...);
 $firstClassWould = true;
 echo $firstClassLock($h, LOCK_EX, $firstClassWould) ? "fcclock" : "bad"; echo ":";
-echo $firstClassWould === false ? "fcc0" : "bad"; echo ":";
+echo $firstClassWould === 0 ? "fcc0" : "bad"; echo ":";
 flock($h, LOCK_UN);
 echo call_user_func("flock", $h, LOCK_SH) ? "calllock" : "bad"; echo ":";
 flock($h, LOCK_UN);
@@ -495,4 +500,48 @@ return true;"#;
         ["Deprecated: str_getcsv(): the $escape parameter must be provided as its default value will change in  on line 0\n"]
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Verifies concurrent `php://memory` opens keep giving each caller its own ids.
+///
+/// This is the eval stream-id flake, reproduced rather than tagged. The two tests above assert
+/// absolute ids, and both were seen failing intermittently. The id allocator was never the cause:
+/// `EvalStreamResources` lives on the context and `execute_program()` makes a fresh one per call.
+/// The shared state was the temporary-file NAMESPACE. A `php://memory` stream is backed by an
+/// unlinked temp file named process id plus a nanosecond clock reading, opened with
+/// `create_new(true)`; threads of one process share the pid, and two `SystemTime::now()` readings
+/// taken at once are not guaranteed to differ. The loser's open failed with `AlreadyExists`, so
+/// `fopen()` returned false and the ids the program printed were not the ones it opened.
+///
+/// Measured before the per-process sequence counter: 23 failures out of 1600. After: 0, four runs
+/// in a row. This test keeps eight threads and fifty rounds -- enough that the old code fails it
+/// most runs, small enough not to slow the suite.
+#[test]
+fn concurrent_php_memory_streams_do_not_collide_on_a_temporary_file_name() {
+    let failures = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let failures = std::sync::Arc::clone(&failures);
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..50 {
+                let program = parse_fragment(
+                    br#"$a = fopen("php://memory", "r");
+$b = fopen("php://memory", "r");
+$c = fopen("php://memory", "r");
+echo get_resource_id($a) . "," . get_resource_id($b) . "," . get_resource_id($c);"#,
+                )
+                .expect("parse eval fragment");
+                let mut scope = ElephcEvalScope::new();
+                let mut values = FakeOps::default();
+                let outcome = execute_program(&program, &mut scope, &mut values);
+                if outcome.is_err() || values.output != "5,6,7" {
+                    failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("join stream id thread");
+    }
+    assert_eq!(failures.load(std::sync::atomic::Ordering::Relaxed), 0);
 }

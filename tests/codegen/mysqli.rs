@@ -362,6 +362,24 @@ echo '|', $e->getSqlState();
     assert_eq!(out, "rt|123|012|2048|00000");
 }
 
+/// A keyed helper a parallel codegen worker emitted (the `mysqli_stmt::bind_param` entry that
+/// `mysqli_stmt_bind_param(...$vars)` reaches) is reused by the module tail. The callable-argument
+/// normalizer is emitted after the last de-duplication and reached the same entry through its
+/// builtin-wrapper chain: the link failed with a duplicate `_eir_shared_callable_instance_method_*`.
+#[test]
+fn test_mysqli_tail_helpers_reuse_worker_emitted_entries() {
+    let out = compile_and_run(
+        r#"<?php
+if ($argc < 99) { echo "ok\n"; exit(0); }
+$db = new mysqli("h", "u", "p", "d");
+$r = $db->query("SELECT 1");
+$f = $r->fetch_field_direct(0);
+echo $f->decimals;
+"#,
+    );
+    assert_eq!(out, "ok\n");
+}
+
 /// Every procedural function php 8.5's mysqli declares exists (106 of them),
 /// every class exists with php's method set, and the methods elephc used to add
 /// on top of php (`get_host_info`, `field_tell`, …) are gone, so `method_exists`
@@ -772,4 +790,50 @@ echo MYSQLI_NO_DATA, ",", MYSQLI_IS_MARIADB ? "t" : "f", ",", MYSQLI_REFRESH_GRA
         out,
         "[8192] Constant MYSQLI_NO_DATA is deprecated since 8.1, as it was unused @6\n100,[8192] Constant MYSQLI_IS_MARIADB is deprecated since 8.2, as it is always false @6\nf,[8192] Constant MYSQLI_REFRESH_GRANT is deprecated since 8.4, as mysqli_refresh() is deprecated @6\n1\n"
     );
+}
+
+/// `mysqli_get_client_stats()` returns a hash of numeric strings, and a caller that maps over it
+/// reads every value as a string. The result type its body promises and the storage it builds
+/// must agree: the elements are written through a `??` over a nullable string, which the lowering
+/// boxes, so the value is cast to the string the contract names. Before, `array_map(strlen)` over
+/// it faulted, and Doctrine's build refused the function outright.
+#[test]
+fn test_mysqli_get_client_stats_values_are_strings() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$stats = mysqli_get_client_stats();
+echo gettype($stats['bytes_sent']), ":", $stats['bytes_sent'], "\n";
+$lengths = array_map(fn($v) => strlen($v), $stats);
+echo count($lengths) > 10 ? "many" : "few", ":", $lengths['bytes_sent'], "\n";
+foreach ($stats as $key => $value) { if (!is_string($value)) { echo "non-string $key\n"; } }
+echo "done\n";
+"#,
+    );
+    assert!(output.success, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "string:0\nmany:1\ndone\n", "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// A program that reaches `eval()` types every local as a Mixed cell, so the string hash
+/// `mysqli_get_client_stats()` builds is held as boxed mixed storage while its bare `array`
+/// contract named `string` values over it: the backend had no boxed-to-raw conversion for that
+/// pair and refused the function ("runtime_call from Array(Mixed) to AssocArray { key: Mixed,
+/// value: Str }"), which failed Symfony Demo's strict build. The hash must read back as the same
+/// numeric strings in such a program.
+#[test]
+fn test_mysqli_get_client_stats_in_a_program_with_eval() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+$stats = mysqli_get_client_stats();
+echo gettype($stats['bytes_sent']), ":", $stats['bytes_sent'], "\n";
+$lengths = array_map(fn($v) => strlen($v), $stats);
+echo count($lengths) > 10 ? "many" : "few", ":", $lengths['bytes_sent'], "\n";
+foreach ($stats as $key => $value) { if (!is_string($value)) { echo "non-string $key\n"; } }
+if ($argc > 5) { eval($argv[1]); }
+echo "done\n";
+"#,
+    );
+    assert!(output.success, "{}\n{}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "string:0\nmany:1\ndone\n", "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

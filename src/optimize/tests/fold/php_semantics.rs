@@ -320,15 +320,31 @@ fn test_fold_nan_comparisons_match_php() {
     );
 }
 
-/// Verifies a float against a non-numeric string is left for the runtime.
+/// Verifies a float against a non-numeric string folds only when php's string form is certain.
 ///
 /// PHP stringifies the float through `zend_double_to_str` and compares bytes, so `INF ==
-/// "INF"` is `true`; the fold refuses to guess that formatting and keeps the operation.
+/// "INF"` is `true`; the fold refuses to guess that formatting and keeps the operation. A plain
+/// short decimal is written the same at any sane precision, which decides version guards such as
+/// `PHP_VERSION < 8.2`.
 #[test]
-fn test_float_versus_non_numeric_string_declines_fold() {
-    let expr = Expr::binop(Expr::float_lit(1.5), BinOp::Eq, Expr::string_lit("abc"));
+fn test_float_versus_non_numeric_string_folds_only_plain_decimals() {
+    let expr = Expr::binop(Expr::float_lit(f64::INFINITY), BinOp::Eq, Expr::string_lit("INF"));
     let folded = fold_constants(vec![Stmt::echo(expr.clone())]);
     assert_eq!(folded, vec![Stmt::echo(expr)]);
+
+    // php -n -r 'var_dump(1.5 == "abc", 8.2 < "8.5.6", "8.5.0" < 8.2);'
+    assert_eq!(
+        fold_binop(Expr::float_lit(1.5), BinOp::Eq, Expr::string_lit("abc")),
+        ExprKind::BoolLiteral(false)
+    );
+    assert_eq!(
+        fold_binop(Expr::float_lit(8.2), BinOp::Lt, Expr::string_lit("8.5.6")),
+        ExprKind::BoolLiteral(true)
+    );
+    assert_eq!(
+        fold_binop(Expr::string_lit("8.5.0"), BinOp::Lt, Expr::float_lit(8.2)),
+        ExprKind::BoolLiteral(false)
+    );
 }
 
 /// Verifies integer arithmetic folds match PHP, including every overflow boundary.
@@ -836,6 +852,22 @@ fn test_fold_assoc_array_access_without_spread_still_folds() {
         panic!("expected echo statement");
     };
     assert_eq!(expr.kind, ExprKind::IntLiteral(1));
+}
+
+/// Verifies a float at or above 1e14 folds against a non-numeric string by php's exponential form.
+///
+/// php writes `1e14` as `1.0E+14` at its default precision, so `1e14 < "1.1x"` is `true`; the
+/// plain decimal spelling would compare `'0'` against `'.'` and fold to `false`. The fold builds
+/// the exponential spelling (4c2b2cd726), so the result is the literal `true`.
+#[test]
+fn test_float_at_exponent_threshold_declines_string_fold() {
+    // php -n -r 'var_dump(1e14 < "1.1x");' => bool(true)
+    let expr = Expr::binop(Expr::float_lit(1e14), BinOp::Lt, Expr::string_lit("1.1x"));
+    let folded = fold_constants(vec![Stmt::echo(expr)]);
+    let StmtKind::Echo(expr) = &folded[0].kind else {
+        panic!("expected echo statement");
+    };
+    assert_eq!(expr.kind, ExprKind::BoolLiteral(true));
 }
 
 /// Literal `intval`/`floatval`/`strval` calls fold through the same PHP coercion helpers as an

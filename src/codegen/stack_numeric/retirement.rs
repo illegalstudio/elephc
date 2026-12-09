@@ -10,7 +10,7 @@
 //! - Unknown writers retain runtime retirement; transparent aliases reuse the existing proof.
 //! - Process-entry heap initializers invalidate this EIR-only proof before publishing storage.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{Function, Immediate, LocalSlotId, Op, ValueId};
 
@@ -22,7 +22,7 @@ pub(in crate::codegen) fn frame_only_locals(
     seeds: &HashMap<LocalSlotId, usize>,
 ) -> HashSet<LocalSlotId> {
     let mut candidates = numeric_locals.clone();
-    let mut written = HashSet::new();
+    let mut written = HashSet::default();
     for block in &function.blocks {
         for id in &block.instructions {
             let Some(inst) = function.instruction(*id) else { continue; };

@@ -41,6 +41,11 @@ pub(super) fn lower_ternary_with_destination(
     expr: &Expr,
     destination: Option<&PhpType>,
 ) -> LoweredValue {
+    if let Some(result) = statically_known_instanceof_result(ctx, condition) {
+        let condition_value = lower_expr(ctx, condition);
+        let _ = ctx.truthy_consuming(condition_value, Some(condition.span));
+        return lower_expr(ctx, if result { then_expr } else { else_expr });
+    }
     let then_block = ctx.builder.create_named_block("ternary.then", Vec::new());
     let else_block = ctx.builder.create_named_block("ternary.else", Vec::new());
     lower_condition(ctx, condition, then_block, else_block);
@@ -59,7 +64,16 @@ pub(super) fn lower_ternary_with_destination(
     ctx.builder.position_at_end(then_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     join.enter_arm(ctx);
-    store_branch_into_temp(ctx, &temp_name, result_type.clone(), then_expr, expr.span, destination);
+    store_ternary_branch(
+        ctx,
+        condition,
+        true,
+        &temp_name,
+        result_type.clone(),
+        then_expr,
+        expr.span,
+        destination,
+    );
     let then_reachable = !ctx.builder.insertion_block_is_terminated();
     let then_initialized = ctx.initialized_slots_snapshot();
     join.leave_arm(ctx);
@@ -67,7 +81,16 @@ pub(super) fn lower_ternary_with_destination(
     ctx.builder.position_at_end(else_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     join.enter_arm(ctx);
-    store_branch_into_temp(ctx, &temp_name, result_type, else_expr, expr.span, destination);
+    store_ternary_branch(
+        ctx,
+        condition,
+        false,
+        &temp_name,
+        result_type,
+        else_expr,
+        expr.span,
+        destination,
+    );
     let else_reachable = !ctx.builder.insertion_block_is_terminated();
     let else_initialized = ctx.initialized_slots_snapshot();
     join.leave_arm(ctx);
@@ -101,7 +124,36 @@ fn store_branch_into_temp(
             let value = lower_expr_for_destination(ctx, branch, destination);
             store_value_into_temp(ctx, temp_name, temp_type, value, span);
         }
-        _ => store_expr_into_temp(ctx, temp_name, temp_type, branch, span),
+        _ => super::lazy_branches::store_branch_expr_into_temp(ctx, temp_name, temp_type, branch, span),
+    }
+}
+
+/// Stores one ternary arm while keeping its condition-derived nominal fact branch-local.
+#[allow(clippy::too_many_arguments)]
+fn store_ternary_branch(
+    ctx: &mut LoweringContext<'_, '_>,
+    condition: &Expr,
+    branch_matches: bool,
+    temp_name: &str,
+    result_type: PhpType,
+    branch_expr: &Expr,
+    span: Span,
+    destination: Option<&PhpType>,
+) {
+    let narrowing = crate::ir_lower::expr::instanceof_branch_local_type(
+        ctx,
+        condition,
+        branch_matches,
+    );
+    let previous = narrowing
+        .as_ref()
+        .map(|(name, _)| (name.clone(), ctx.local_type(name)));
+    if let Some((name, ty)) = narrowing {
+        ctx.set_local_logical_type(&name, ty);
+    }
+    store_branch_into_temp(ctx, temp_name, result_type, branch_expr, span, destination);
+    if let Some((name, ty)) = previous {
+        ctx.set_local_logical_type(&name, ty);
     }
 }
 
@@ -424,9 +476,20 @@ fn lower_object_cast(
     let local_type = normalize_value_php_type(source_type);
     let temp = ctx.declare_synthetic_php_local(local_type.clone());
     ctx.store_local(&temp, value, local_type, Some(inner.span));
-    let argument = Expr::new(ExprKind::Variable(temp), inner.span);
+    let argument = Expr::new(ExprKind::Variable(temp.clone()), inner.span);
     let name = Name::from(helper.to_string());
-    lower_function_call(ctx, &name, std::slice::from_ref(&argument), expr)
+    let object = lower_function_call(ctx, &name, std::slice::from_ref(&argument), expr);
+    // The staged source belongs to the cast alone. Left in its slot until the frame ends, it kept
+    // every element it held alive: `(object)['a' => new V]` destructed `V` a statement late.
+    let slot = ctx.local_slots[&temp];
+    ctx.emit_void(
+        Op::ReleaseLocalSlot,
+        Vec::new(),
+        Some(Immediate::LocalSlot(slot)),
+        Op::ReleaseLocalSlot.default_effects(),
+        Some(inner.span),
+    );
+    object
 }
 
 /// Releases independent scalar-coercion sources, including boxes materialized by local loads.

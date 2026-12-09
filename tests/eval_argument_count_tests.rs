@@ -506,7 +506,10 @@ const OPCACHE_USER_DECLARATION_OUTPUT: &str =
 fn assert_native_opcache_user_declarations(ini: &[&str]) {
     let source =
         format!("<?php\n{OPCACHE_USER_DECLARATIONS}\n$code = getenv('REVIEW_CODE'); eval($code);");
-    let binary = compile("eval_opcache_native_user", &source, ini);
+    // php displays the by-reference-argument warning of the callback route on stdout; the pinned
+    // output is the program's own, so the diagnostic is routed to stderr.
+    let ini: Vec<&str> = ini.iter().copied().chain(["--ini", "display_errors=stderr"]).collect();
+    let binary = compile("eval_opcache_native_user", &source, &ini);
     assert_stdout(&binary, OPCACHE_USER_DECLARATION_CALLS, OPCACHE_USER_DECLARATION_OUTPUT);
     fs::remove_dir_all(binary.parent().unwrap()).unwrap();
 }
@@ -530,7 +533,8 @@ fn opcache_user_declarations_keep_their_callable_semantics_with_the_cache_enable
 /// The same declarations made inside the eval'd fragment keep their semantics too.
 #[test]
 fn opcache_user_declarations_made_in_eval_keep_their_callable_semantics() {
-    let binary = compile("eval_opcache_eval_user", EVAL_ONLY, &[]);
+    // The callback route's by-reference warning is php's; routed to stderr, stdout is the pinned output.
+    let binary = compile("eval_opcache_eval_user", EVAL_ONLY, &["--ini", "display_errors=stderr"]);
     assert_stdout(
         &binary,
         &format!("{OPCACHE_USER_DECLARATIONS}\n{OPCACHE_USER_DECLARATION_CALLS}"),

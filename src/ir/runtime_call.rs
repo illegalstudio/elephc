@@ -151,6 +151,22 @@ pub enum RuntimeCallTarget {
     WriteDiagnostic,
     /// Tests whether a pinned Mixed cell still has an owner besides the pending write.
     MixedCellHasOtherOwner,
+    /// Executes a runtime include/require through the Magician bridge while
+    /// sharing the caller's materialized PHP scope.
+    DynamicInclude {
+        /// Whether a previously included canonical path should be skipped.
+        once: bool,
+        /// Whether a missing path is a fatal require rather than a warning-only include.
+        required: bool,
+        /// Whether strict PHP is active at the physical include call site.
+        strict_php: bool,
+        /// Whether the include was written as a STATEMENT, so nothing reads what it evaluates to.
+        ///
+        /// Only then may the runtime skip a source the compiler already included: php hands back
+        /// the file's `return` value, and `if (true === (require_once __DIR__.'/autoload.php'))`
+        /// and `$routes = require $dump;` are both real code that reads it.
+        value_discarded: bool,
+    },
     /// Tests whether an object cell still has an owner besides the pending write.
     ObjectCellHasOtherOwner,
     /// Borrows a boxed PHP array and returns an independently owned hash for literal unpacking.
@@ -165,6 +181,21 @@ pub enum RuntimeCallTarget {
     /// Creates an independently mutable boxed Mixed cell from one stored
     /// Mixed cell while retaining its tag-4/tag-5 payload ownership.
     MixedCellClone,
+    /// Enters or leaves PHP's QUIET property fetch for the operand of `isset`, `empty` or `??`.
+    ///
+    /// Compiled code reaching an EVAL-OWNED object's property goes through the bridge, and the
+    /// bridge raises for an uninitialized typed property unless the mode is on. The interpreter
+    /// sets it around its own operands; this is the same door for the compiled side, and the
+    /// depth behind it is thread-local so one chain crossing between the two sees one mode.
+    ///
+    /// PHP fixes the quiet fetch at COMPILE time -- it propagates down property and dim fetch
+    /// nodes and never into a call -- so this is emitted only around operands whose whole chain
+    /// is a property/dim walk. That keeps "does not cross a call" without a barrier at every
+    /// compiled call site.
+    EvalQuietPropertyFetch {
+        /// Whether this enters the scope (true) or leaves it (false).
+        enter: bool,
+    },
     /// Complements a borrowed PHP value, preserving string bytes and implicit float diagnostics.
     MixedBitNot,
     /// Registers an owner after the supplied guard (zero means chain head), returning its guard token.
@@ -218,9 +249,12 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
-            RuntimeCallTarget::CallableParameterIsByRef => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed), IrType::Str, IrType::I64],
-                result: IrType::I64,
+            // The callable is either a boxed Mixed (resolved to its descriptor by the query) or a
+            // value typed `callable`, which is its own descriptor and is queried unboxed; the
+            // name (Str) and position (I64) follow in both shapes, so the operands are counted.
+            RuntimeCallTarget::CallableParameterIsByRef => Some(RuntimeCallSignature::Polymorphic {
+                min_operands: 3,
+                max_operands: Some(3),
             }),
             RuntimeCallTarget::SplStorageHasAttachedWriteFetch => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object)], result: IrType::I64,
@@ -248,7 +282,7 @@ impl RuntimeCallTarget {
                 result: IrType::Str,
             }),
             RuntimeCallTarget::ThrowableInitialize => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
+                parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed), IrType::I64],
                 result: IrType::Void,
             }),
             RuntimeCallTarget::ExceptionChain | RuntimeCallTarget::ExceptionFinallyChain => Some(RuntimeCallSignature::Fixed {
@@ -301,6 +335,12 @@ impl RuntimeCallTarget {
             | RuntimeCallTarget::MixedCellHasOtherOwner => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Mixed)], result: IrType::I64,
             }),
+            RuntimeCallTarget::DynamicInclude { .. } => {
+                Some(RuntimeCallSignature::Polymorphic {
+                    min_operands: 1,
+                    max_operands: Some(1),
+                })
+            }
             RuntimeCallTarget::ObjectCellHasOtherOwner => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object)], result: IrType::I64,
             }),
@@ -319,6 +359,12 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
+            RuntimeCallTarget::EvalQuietPropertyFetch { .. } => {
+                Some(RuntimeCallSignature::Polymorphic {
+                    min_operands: 0,
+                    max_operands: Some(0),
+                })
+            }
             RuntimeCallTarget::ExceptionGuardOwned => Some(RuntimeCallSignature::Polymorphic {
                 min_operands: 2,
                 max_operands: Some(2),
@@ -412,6 +458,26 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::MixedArrayCellHasLiveOwner => "array.mixed_cell_has_live_owner",
             RuntimeCallTarget::WriteDiagnostic => "diagnostic.write",
             RuntimeCallTarget::MixedCellHasOtherOwner => "mixed.has_other_owner",
+            RuntimeCallTarget::DynamicInclude {
+                once: false,
+                required: false,
+                ..
+            } => "include.dynamic",
+            RuntimeCallTarget::DynamicInclude {
+                once: true,
+                required: false,
+                ..
+            } => "include.dynamic_once",
+            RuntimeCallTarget::DynamicInclude {
+                once: false,
+                required: true,
+                ..
+            } => "require.dynamic",
+            RuntimeCallTarget::DynamicInclude {
+                once: true,
+                required: true,
+                ..
+            } => "require.dynamic_once",
             RuntimeCallTarget::ObjectCellHasOtherOwner => "object.has_other_owner",
             RuntimeCallTarget::ArrayUnpackToHash => "array.unpack_to_hash",
             RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::Ascending) => {
@@ -427,6 +493,8 @@ impl RuntimeCallTarget {
                 "array.mixed_cell_promote_attached_to_hash"
             }
             RuntimeCallTarget::MixedCellClone => "array.mixed_cell_clone",
+            RuntimeCallTarget::EvalQuietPropertyFetch { enter: true } => "eval.quiet_fetch_enter",
+            RuntimeCallTarget::EvalQuietPropertyFetch { enter: false } => "eval.quiet_fetch_leave",
             RuntimeCallTarget::MixedBitNot => "mixed.bit_not",
             RuntimeCallTarget::ExceptionGuardOwned => "exception.guard_owned",
             RuntimeCallTarget::ExceptionUnguardOwned => "exception.unguard_owned",

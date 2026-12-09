@@ -6,7 +6,7 @@ description: "Gets or sets the HTTP response code."
 ## http_response_code()
 
 ```php
-function http_response_code(int $response_code = 0): int
+function http_response_code(int $response_code = 0): int|bool
 ```
 
 Gets or sets the HTTP response code.
@@ -14,7 +14,7 @@ Gets or sets the HTTP response code.
 **Parameters**:
 - `$response_code` (`int`), default `0`, optional
 
-**Returns**: `int`
+**Returns**: `int|bool`
 
 ## Availability
 

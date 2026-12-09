@@ -5,8 +5,8 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `check` accepts arrays, dynamic values, and objects and returns `Int`. The runtime
-//!   validates Countable membership, including object members of a union.
+//! - `check` accepts arrays, `iterable`, dynamic values, and objects and returns `Int`. The
+//!   runtime validates Countable membership, including object members of a union.
 //! - `$mode` accepts `COUNT_NORMAL` (`0`) and `COUNT_RECURSIVE` (`1`); anything else raises
 //!   PHP's catchable `ValueError`. The guard lives in the backend
 //!   (`codegen::lower_inst::builtins::lower_count`) because `$mode` may be a runtime value.
@@ -54,8 +54,9 @@ fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
 
 /// Validates the argument type and returns `Int`.
 ///
-/// Accepts Array, AssocArray, Mixed (heterogeneous arrays), a Union with at least one
-/// array or object member, or an Object. Arity
+/// Accepts Array, AssocArray, Iterable (runtime-checked for arrays/Countable objects), Mixed
+/// (heterogeneous arrays), a Union with at least one array, object or iterable member, or an
+/// Object. Arity
 /// enforcement (1 or 2 arguments) is handled by the registry's `check_arity`; `$mode`'s
 /// value range is a runtime `ValueError`, not a compile-time error, exactly like PHP.
 /// Object countability is checked at runtime so unreachable calls remain compilable.
@@ -71,9 +72,18 @@ fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
 pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     match &ty {
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed => Ok(PhpType::Int),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Mixed => {
+            Ok(PhpType::Int)
+        }
+        // An object member counts too: `?SplStack` and `Countable|null` are ordinary PHP, and the
+        // null arm raises the run-time `TypeError` like any other non-countable value. So does an
+        // `iterable` one (`string|iterable|null`), which a bare `iterable` already is. The same
+        // holds for `$document->body->childNodes`: a property read through a nullable receiver is
+        // `NodeList|null`, and the lowering checks the value at run time and raises PHP's own
+        // TypeError, as it does for a bare object.
         PhpType::Union(members) if members.iter().any(|member|
-            union_member_is_countable_array(member) || matches!(member, PhpType::Object(_))) => {
+            union_member_is_countable_array(member)
+                || matches!(member, PhpType::Object(_) | PhpType::Iterable)) => {
             Ok(PhpType::Int)
         }
         // A non-Countable object is accepted here and REFUSED AT RUN TIME, the way PHP does it.

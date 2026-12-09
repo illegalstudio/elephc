@@ -64,9 +64,10 @@ pub(crate) fn widened_method_param(class: &str, method: &str, index: usize) -> O
     }
     let widened: &[usize] = match php_symbol_key(method).as_str() {
         "__construct" => &[0, 1],
-        // `$flags` accepts PHP's weak scalar coercions before the body forwards it, and
-        // `$context` is untyped and accepts a stream context or null.
-        "buffer" | "file" => &[1, 2],
+        // The `string` argument takes PHP's weak coercion in the body (`false` is "", null is
+        // deprecated); `$flags` accepts PHP's weak scalar coercions before the body forwards
+        // it, and `$context` is untyped and accepts a stream context or null.
+        "buffer" | "file" => &[0, 1, 2],
         // The public method coerces before forwarding to `__elephc_set_flags`.
         "set_flags" => &[0],
         _ => return None,

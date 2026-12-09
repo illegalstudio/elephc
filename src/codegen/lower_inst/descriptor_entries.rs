@@ -64,18 +64,53 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper(
     sig: &FunctionSig,
 ) -> Result<String> {
     let visible_arg_types = descriptor_visible_arg_types(sig);
-    let wrapper_label = ctx.next_label("callable_instance_method");
-    let done_label = ctx.next_label("callable_instance_method_done");
-    abi::emit_jump(ctx.emitter, &done_label);
-    ctx.emitter.label(&wrapper_label);
-    emit_instance_method_descriptor_entry_wrapper_body(
-        ctx,
-        class_name,
-        method_key,
-        &visible_arg_types,
+    // Named from what the body depends on, so any codegen worker can emit it: every copy spells
+    // the same symbol and the parallel merge keeps one. A body-scoped label made the template
+    // cache below it worker-unreachable, which sent ~300 Symfony demo bodies (9 s) to the serial
+    // pass.
+    let key = format!(
+        "instance_method_entry:{}:{}:{:?}",
+        class_name, method_key, visible_arg_types
     );
-    ctx.emitter.label(&done_label);
+    let wrapper_label = ctx.keyed_global_label(&key, "callable_instance_method");
+    // The body is queued and written after the function that asked, at its boundary, never
+    // inside it: an inline copy cost the asking body a jump over it per wrapper, so a body that
+    // builds one wrapper per class (the dynamic-new descriptors) grew with the class count, and
+    // which shared body held the copy depended on emission order.
+    if ctx.shared.first_keyed_helper_emission(&key) {
+        ctx.shared.request_instance_method_entry(
+            &key,
+            &wrapper_label,
+            class_name,
+            method_key,
+            &visible_arg_types,
+        );
+    }
     Ok(wrapper_label)
+}
+
+/// Writes the entry wrappers the function just emitted asked for, each between the keyed-helper
+/// markers the merge reads: a worker that reaches one first emits its own copy and the merge
+/// keeps one, because the entry symbol comes from the key alone.
+pub(in crate::codegen) fn emit_pending_instance_method_entries(
+    emitter: &mut crate::codegen_support::emit::Emitter,
+    shared: &mut crate::codegen::shared_state::SharedCodegenState,
+) {
+    for pending in shared.take_pending_instance_method_entries() {
+        emitter.comment(&format!(
+            "{}{:012x}",
+            crate::codegen::context::HELPER_MARKER_OPEN,
+            crate::codegen::context::helper_marker_scope(&pending.key)
+        ));
+        emitter.label_global(&pending.label);
+        emit_instance_method_descriptor_entry_wrapper_body(
+            emitter,
+            &pending.class_name,
+            &pending.method_key,
+            &pending.visible_arg_types,
+        );
+        emitter.comment(crate::codegen::context::HELPER_MARKER_CLOSE);
+    }
 }
 
 /// Returns codegen-representation parameter types for a descriptor entry wrapper.
@@ -85,7 +120,7 @@ pub(super) fn descriptor_visible_arg_types(sig: &FunctionSig) -> Vec<PhpType> {
 
 /// Emits a descriptor entry wrapper body by reordering visible args after the receiver.
 pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
-    ctx: &mut FunctionContext<'_>,
+    emitter: &mut crate::codegen_support::emit::Emitter,
     class_name: &str,
     method_key: &str,
     visible_arg_types: &[PhpType],
@@ -94,22 +129,23 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
     let incoming_types = descriptor_entry_incoming_types(visible_arg_types, &receiver_ty);
     let actual_types = descriptor_entry_actual_types(visible_arg_types, &receiver_ty);
     let incoming_assignments =
-        abi::build_outgoing_arg_assignments_for_target(ctx.emitter.target, &incoming_types, 0);
+        abi::build_outgoing_arg_assignments_for_target(emitter.target, &incoming_types, 0);
     let actual_assignments =
-        abi::build_outgoing_arg_assignments_for_target(ctx.emitter.target, &actual_types, 0);
+        abi::build_outgoing_arg_assignments_for_target(emitter.target, &actual_types, 0);
     let (incoming_stack_offsets, _) = descriptor_entry_stack_offsets(&incoming_assignments);
     let (actual_stack_offsets, actual_overflow_bytes) =
         descriptor_entry_stack_offsets(&actual_assignments);
+    let actual_stack_pad_bytes = abi::outgoing_call_stack_pad_bytes(emitter.target, actual_overflow_bytes);
     let frame_size = descriptor_entry_frame_size(incoming_types.len());
 
-    abi::emit_frame_prologue(ctx.emitter, frame_size);
+    abi::emit_frame_prologue(emitter, frame_size);
     for (idx, (ty, assignment)) in incoming_types
         .iter()
         .zip(incoming_assignments.iter())
         .enumerate()
     {
         store_descriptor_entry_incoming_arg(
-            ctx.emitter,
+            emitter,
             ty,
             assignment,
             descriptor_entry_slot_offset(idx),
@@ -117,7 +153,7 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
         );
     }
     if actual_overflow_bytes > 0 {
-        abi::emit_reserve_temporary_stack(ctx.emitter, actual_overflow_bytes);
+        abi::emit_reserve_temporary_stack(emitter, actual_overflow_bytes);
     }
     for (idx, (ty, assignment)) in actual_types
         .iter()
@@ -130,22 +166,25 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
             idx - 1
         };
         load_descriptor_entry_actual_arg(
-            ctx.emitter,
+            emitter,
             ty,
             assignment,
             descriptor_entry_slot_offset(source_idx),
             actual_stack_offsets[idx],
         );
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(ctx.emitter, padding);
-    abi::emit_call_label(ctx.emitter, &method_symbol(class_name, method_key));
-    abi::emit_release_temporary_stack(ctx.emitter, padding);
-    if actual_overflow_bytes > 0 {
-        abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
+    if actual_stack_pad_bytes > 0 {
+        abi::emit_reserve_temporary_stack(emitter, actual_stack_pad_bytes);
     }
-    abi::emit_frame_restore(ctx.emitter, frame_size);
-    abi::emit_return(ctx.emitter);
+    abi::emit_call_label(emitter, &method_symbol(class_name, method_key));
+    if actual_stack_pad_bytes > 0 {
+        abi::emit_release_temporary_stack(emitter, actual_stack_pad_bytes);
+    }
+    if actual_overflow_bytes > 0 {
+        abi::emit_release_temporary_stack(emitter, actual_overflow_bytes);
+    }
+    abi::emit_frame_restore(emitter, frame_size);
+    abi::emit_return(emitter);
 }
 
 /// Emits a static descriptor entry wrapper body by prepending a constant class id.
@@ -169,6 +208,7 @@ pub(super) fn emit_static_method_descriptor_entry_wrapper_body(
     let (incoming_stack_offsets, _) = descriptor_entry_stack_offsets(&incoming_assignments);
     let (actual_stack_offsets, actual_overflow_bytes) =
         descriptor_entry_stack_offsets(&actual_assignments);
+    let actual_stack_pad_bytes = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
     let frame_size = descriptor_entry_frame_size(visible_arg_types.len());
 
     abi::emit_frame_prologue(ctx.emitter, frame_size);
@@ -210,10 +250,13 @@ pub(super) fn emit_static_method_descriptor_entry_wrapper_body(
             );
         }
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(ctx.emitter, padding);
+    if actual_stack_pad_bytes > 0 {
+        abi::emit_reserve_temporary_stack(ctx.emitter, actual_stack_pad_bytes);
+    }
     abi::emit_call_label(ctx.emitter, &static_method_symbol(impl_class, method_key));
-    abi::emit_release_temporary_stack(ctx.emitter, padding);
+    if actual_stack_pad_bytes > 0 {
+        abi::emit_release_temporary_stack(ctx.emitter, actual_stack_pad_bytes);
+    }
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
     }
@@ -246,6 +289,7 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
     let (incoming_stack_offsets, _) = descriptor_entry_stack_offsets(&incoming_assignments);
     let (actual_stack_offsets, actual_overflow_bytes) =
         descriptor_entry_stack_offsets(&actual_assignments);
+    let actual_stack_pad_bytes = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
     let frame_size = descriptor_entry_frame_size(incoming_types.len());
 
     abi::emit_frame_prologue(ctx.emitter, frame_size);
@@ -283,8 +327,9 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
             actual_stack_offsets[idx],
         );
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(ctx.emitter, padding);
+    if actual_stack_pad_bytes > 0 {
+        abi::emit_reserve_temporary_stack(ctx.emitter, actual_stack_pad_bytes);
+    }
     if let Some(slot) = dynamic_slot {
         emit_dynamic_static_method_call_with_abi(
             ctx, slot, false, &reference_entries, &sig.return_type,
@@ -292,7 +337,9 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
     } else {
         abi::emit_call_label(ctx.emitter, &static_method_symbol(impl_class, method_key));
     }
-    abi::emit_release_temporary_stack(ctx.emitter, padding);
+    if actual_stack_pad_bytes > 0 {
+        abi::emit_release_temporary_stack(ctx.emitter, actual_stack_pad_bytes);
+    }
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
     }

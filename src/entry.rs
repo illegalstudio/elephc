@@ -31,6 +31,7 @@ use crate::{
 ///   (`emit_ini_override_warnings`) for compile commands.
 /// - May create temporary files during assembly and linking.
 pub fn run() {
+    crate::teardown::mark("start");
     let args: Vec<String> = std::env::args().collect();
     crate::terminal_style::init_from_args(&args);
     if cli::wants_mascotte(&args) {
@@ -44,7 +45,9 @@ pub fn run() {
             apply_project_ini(&mut config);
             apply_project_monitoring(&mut config);
             emit_ini_override_warnings(&config);
+            crate::teardown::process_exits_after_compile();
             pipeline::compile(config);
+            crate::teardown::mark("compile returned");
         }
         cli::Command::Run(mut command) => {
             apply_project_ini(&mut command.config);
@@ -66,6 +69,7 @@ pub fn run() {
             std::process::exit(crate::init::run(&command.path, command.force))
         }
     }
+    crate::teardown::mark("compiler thread joined");
 }
 
 /// Runs a built executable with the forwarded program arguments and exits with its status.

@@ -14,7 +14,7 @@
 //! - Libraries a builtin callable reference requires are never dropped: the usage scan sees
 //!   only direct calls, so it cannot prove such a reference died with its declaration.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::names::php_symbol_key;
 use crate::types::{CheckResult, ClassInfo};
@@ -54,16 +54,31 @@ pub(super) fn check_result(
         .filter(|(name, _)| declarations.externs.contains(&php_symbol_key(name)))
         .filter_map(|(_, signature)| signature.library.clone())
         .collect();
+    // `ELEPHC_DECL_REACH_TIMES=1` splits this step: it was 10 s of the Symfony demo's prune
+    // phase although that build prunes nothing.
+    let trace = std::env::var_os("ELEPHC_DECL_REACH_TIMES").is_some();
+    let mut mark = std::time::Instant::now();
+    let mut lap = |label: &str| {
+        if trace {
+            eprintln!("[elephc-reconcile] {label}={:.2}s", mark.elapsed().as_secs_f64());
+            mark = std::time::Instant::now();
+        }
+    };
     retain_free_function_metadata(check, reachability, declarations);
+    lap("functions");
     retain_class_metadata(check, reachability, declarations);
+    lap("classes");
     retain_extern_metadata(check, reachability, declarations);
+    lap("externs");
     retain_callable_parameter_metadata(check, reachability, declarations);
+    lap("callable_parameters");
     recompute_required_libraries(
         check,
         &declared_extern_libraries,
         original_builtin_libraries,
         remaining_builtin_libraries,
     );
+    lap("libraries");
 }
 
 /// Removes signatures and attributes for pruned source functions while preserving builtins.
@@ -101,11 +116,21 @@ fn retain_free_function_metadata(
 }
 
 /// Filters a function-keyed checker map only when its key belongs to a source declaration.
-fn retain_function_keyed_map<T>(
+/// Generic over the two sets' HASHERS, not just their contents.
+///
+/// The map being trimmed belongs to `CheckResult` and is std-hashed; the keep-set and the
+/// declaration index come from `reachability::graph`, which keys with the fast hasher
+/// (`crate::fast_hash`). Naming the hasher parameters is what lets one helper serve both without
+/// rebuilding either side into the other's hasher just to satisfy the signature.
+fn retain_function_keyed_map<T, S1, S2>(
     map: &mut HashMap<String, T>,
-    reachable: &HashSet<String>,
-    declared: &HashMap<String, super::usage::Usage>,
-) {
+    reachable: &std::collections::HashSet<String, S1>,
+    declared: &std::collections::HashMap<String, super::usage::Usage, S2>,
+)
+where
+    S1: std::hash::BuildHasher,
+    S2: std::hash::BuildHasher,
+{
     map.retain(|name, _| {
         let key = php_symbol_key(name);
         !declared.contains_key(&key) || reachable.contains(&key)
@@ -122,10 +147,24 @@ fn retain_class_metadata(
         let key = php_symbol_key(name);
         !declarations.classes.contains_key(&key) || reachability.classes.contains(&key)
     });
+    // Grouped ONCE: `prune_class_methods` used to scan every reachable method for each class,
+    // 4 528 classes times hundreds of thousands of pairs, twice -- 10 s of the Symfony demo's
+    // prune phase, which prunes nothing there.
+    let mut slots_by_class: HashMap<&str, ReachableSlots<'_>> = HashMap::default();
+    for (class, method, is_static) in &reachability.methods {
+        let slots = slots_by_class.entry(class.as_str()).or_default();
+        if *is_static {
+            slots.statics.insert(method.as_str());
+        } else {
+            slots.instance.insert(method.as_str());
+        }
+    }
+    let no_slots = ReachableSlots::default();
     for (name, class_info) in &mut check.classes {
         let key = php_symbol_key(name);
         if declarations.classes.contains_key(&key) {
-            prune_class_methods(&key, class_info, reachability);
+            let slots = slots_by_class.get(key.as_str()).unwrap_or(&no_slots);
+            prune_class_methods(&key, class_info, reachability, slots);
         }
     }
     #[cfg(debug_assertions)]
@@ -166,10 +205,10 @@ fn retain_class_metadata(
 /// every method NAME on an instantiated class for exactly this reason; this is the guard that
 /// says so out loud if that ever stops being true.
 #[cfg(debug_assertions)]
-fn assert_instantiation_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
+fn assert_instantiation_vtable_slots_aligned(classes: &crate::fast_hash::FastMap<String, ClassInfo>) {
     // `Box<int>` and `Box<string>` share the template `box`; an ordinary class has no `<` and
     // is never grouped with anything.
-    let mut by_template: HashMap<&str, Vec<(&String, &ClassInfo)>> = HashMap::new();
+    let mut by_template: HashMap<&str, Vec<(&String, &ClassInfo)>> = HashMap::default();
     for (name, info) in classes {
         let Some(template) = name.split_once('<').map(|(head, _)| head) else {
             continue;
@@ -206,7 +245,7 @@ fn assert_instantiation_vtable_slots_aligned(classes: &HashMap<String, ClassInfo
 
 /// Asserts shared virtual methods retain one slot number across each live inheritance edge.
 #[cfg(debug_assertions)]
-fn assert_inherited_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
+fn assert_inherited_vtable_slots_aligned(classes: &crate::fast_hash::FastMap<String, ClassInfo>) {
     let by_key: HashMap<_, _> = classes
         .iter()
         .map(|(name, info)| (php_symbol_key(name), info))
@@ -242,11 +281,19 @@ fn assert_inherited_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
     }
 }
 
+/// One class's reachable method names, instance and static.
+#[derive(Default)]
+struct ReachableSlots<'a> {
+    instance: HashSet<&'a str>,
+    statics: HashSet<&'a str>,
+}
+
 /// Filters every instance/static method map and rebuilds stable compact vtable slots.
 fn prune_class_methods(
     class_key: &str,
     info: &mut ClassInfo,
     reachability: &Reachability,
+    slots: &ReachableSlots<'_>,
 ) {
     let instance_impl = info.method_impl_classes.clone();
     let instance_declaring = info.method_declaring_classes.clone();
@@ -285,20 +332,8 @@ fn prune_class_methods(
     // A private override can remain as an inherited vtable slot marker even though
     // descendants do not inherit its method metadata. Preserve graph-selected
     // markers independently so compacting a descendant cannot shift later slots.
-    let reachable_instance_slots: HashSet<&str> = reachability
-        .methods
-        .iter()
-        .filter_map(|(class, method, is_static)| {
-            (class == class_key && !*is_static).then_some(method.as_str())
-        })
-        .collect();
-    let reachable_static_slots: HashSet<&str> = reachability
-        .methods
-        .iter()
-        .filter_map(|(class, method, is_static)| {
-            (class == class_key && *is_static).then_some(method.as_str())
-        })
-        .collect();
+    let reachable_instance_slots = &slots.instance;
+    let reachable_static_slots = &slots.statics;
     let keep_any: HashSet<String> = keep_instance.union(&keep_static).cloned().collect();
 
     info.method_decls.retain(|method| {
@@ -366,12 +401,12 @@ fn prune_class_methods(
 }
 
 /// Returns whether a method is reachable through its visible, implementing, or declaring class.
-fn method_is_live(
+fn method_is_live<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
     class_key: &str,
     method: &str,
     is_static: bool,
-    implementations: &HashMap<String, String>,
-    declaring: &HashMap<String, String>,
+    implementations: &std::collections::HashMap<String, String, S1>,
+    declaring: &std::collections::HashMap<String, String, S2>,
     reachability: &Reachability,
 ) -> bool {
     let visible = (
@@ -396,7 +431,10 @@ fn method_is_live(
 }
 
 /// Retains string-keyed map entries selected by one canonical method keep-set.
-fn retain_keys<T>(map: &mut HashMap<String, T>, keep: &HashSet<String>) {
+fn retain_keys<T, S: std::hash::BuildHasher>(
+    map: &mut std::collections::HashMap<String, T, S>,
+    keep: &HashSet<String>,
+) {
     map.retain(|key, _| keep.contains(key));
 }
 

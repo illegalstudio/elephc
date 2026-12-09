@@ -229,6 +229,32 @@ fn test_ref_assign_marks_source_lvalue_root_volatile() {
     assert!(is_reference_volatile("t"), "the ref-assign target stays volatile");
 }
 
+/// `$a[0] = &$x` keeps `$x` volatile after the binding because later writes through the
+/// array element can change it without a direct local assignment.
+#[test]
+fn test_array_element_reference_marks_source_local_volatile() {
+    let program = vec![
+        Stmt::new(
+            StmtKind::ArrayAssign {
+                array: "a".to_string(),
+                index: Expr::int_lit(0),
+                value: Expr::new(
+                    ExprKind::ArrayReference(Box::new(Expr::var("x"))),
+                    Span::dummy(),
+                ),
+            },
+            Span::dummy(),
+        ),
+        Stmt::assign("x", Expr::int_lit(7)),
+        Stmt::echo(Expr::var("x")),
+    ];
+
+    let propagated = propagate_constants(program);
+
+    assert!(is_reference_volatile("x"));
+    assert_eq!(propagated[2], Stmt::echo(Expr::var("x")));
+}
+
 /// Request superglobals are writable from any scope under `--web`, so their
 /// names are volatile from the start of every propagation run.
 #[test]
@@ -256,7 +282,7 @@ fn test_mixed_storage_local_blocks_propagation() {
     ];
 
     let folded = crate::optimize::PostTypecheckOptimizer::new(&program)
-        .propagate(program.clone(), std::collections::HashSet::new(), Default::default());
+        .propagate(program.clone(), crate::fast_hash::FastSet::default(), Default::default());
     assert_eq!(
         folded[1],
         Stmt::echo(Expr::int_lit(6)),
@@ -265,7 +291,7 @@ fn test_mixed_storage_local_blocks_propagation() {
 
     let boxed = crate::optimize::PostTypecheckOptimizer::new(&program).propagate(
         program.clone(),
-        std::collections::HashSet::from(["x".to_string()]),
+        crate::fast_hash::FastSet::from_iter(["x".to_string()]),
         Default::default(),
     );
     assert_eq!(
@@ -286,11 +312,11 @@ fn test_mixed_storage_set_does_not_outlive_its_run() {
 
     let _ = crate::optimize::PostTypecheckOptimizer::new(&program).propagate(
         program.clone(),
-        std::collections::HashSet::from(["x".to_string()]),
+        crate::fast_hash::FastSet::from_iter(["x".to_string()]),
         Default::default(),
     );
     let after = crate::optimize::PostTypecheckOptimizer::new(&program)
-        .propagate(program.clone(), std::collections::HashSet::new(), Default::default());
+        .propagate(program.clone(), crate::fast_hash::FastSet::default(), Default::default());
 
     assert_eq!(
         after[1],

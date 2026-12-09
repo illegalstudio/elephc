@@ -15,7 +15,7 @@
 //! - Any unexpected use, reference alias, intervening write or foreign temporary slot use
 //!   keeps the original scaffold.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     DataPool, Function, Immediate, InstId, LocalKind, LocalSlotId, Op, Ownership,
@@ -96,7 +96,7 @@ fn defining_instruction_with_id(function: &Function, value: ValueId) -> Option<(
 
 /// Returns the block index and instruction position of every instruction.
 fn instruction_positions(function: &Function) -> HashMap<InstId, (usize, usize)> {
-    let mut positions = HashMap::new();
+    let mut positions = HashMap::default();
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (position, &id) in block.instructions.iter().enumerate() {
             positions.insert(id, (block_index, position));

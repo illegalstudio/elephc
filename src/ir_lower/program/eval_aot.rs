@@ -13,8 +13,8 @@ use super::*;
 pub(super) fn lower_literal_eval_aot_functions(
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
 ) {
     let candidates = collect_literal_eval_aot_function_candidates(module);
     let mut lowered_names = all_lowered_functions(module)
@@ -78,7 +78,7 @@ pub(super) fn collect_literal_eval_aot_function_candidates(
     module: &Module,
 ) -> Vec<(String, EvalAotFunctionCandidate)> {
     let mut candidates = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for function in all_lowered_functions(module) {
         for inst in &function.instructions {
             let Some(fragment) = eval_literal_fragment_from_inst(module, inst) else {
@@ -208,8 +208,10 @@ pub(super) fn language_construct_call_requires_eval(
     module: &Module,
     inst: &crate::ir::Instruction,
 ) -> bool {
-    let Some(Immediate::Data(data)) = inst.immediate else {
-        return false;
+    // `eval` carries its strict-PHP profile (`ProfiledData`); every other construct a plain id.
+    let data = match inst.immediate {
+        Some(Immediate::Data(data)) | Some(Immediate::ProfiledData { data, .. }) => data,
+        _ => return false,
     };
     module
         .data

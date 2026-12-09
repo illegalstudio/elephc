@@ -40,7 +40,7 @@
 //! - Only handles read from a property are rewritten. Local buffer handles in straight-line code
 //!   keep their per-access form.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     BlockId, Effects, Function, Immediate, InstId, Instruction, IrType, LocalKind, LocalSlotId,
@@ -66,7 +66,7 @@ type Point = (BlockId, usize);
 /// Read-only facts about one function that the region checks share.
 struct Facts {
     /// Dominator tree of the function.
-    dominance: DominanceInfo,
+    dominance: std::rc::Rc<DominanceInfo>,
     /// Predecessor blocks, indexed by raw block id.
     predecessors: Vec<Vec<BlockId>>,
     /// Position of every instruction placed in a reachable block.
@@ -83,7 +83,7 @@ impl Facts {
     /// Computes the dominance, predecessor, position and slot facts of one function.
     fn of(function: &Function) -> Self {
         let dominance = compute_dominance(function);
-        let mut positions = HashMap::new();
+        let mut positions = HashMap::default();
         for block in &function.blocks {
             if !dominance.is_reachable(block.id) {
                 continue;
@@ -134,8 +134,11 @@ impl Facts {
 /// declares one and no eval bridge can declare a class later.
 pub(super) fn module_allows_property_reuse(module: &Module) -> bool {
     !module.required_runtime_features.eval_bridge
+        // Only a class the program declares counts: a built-in with a `__get` of its own
+        // (`DatePeriod`) is always registered, and its objects hold no buffer property.
         && !module.class_infos.values().any(|class| {
-            class.methods.keys().any(|method| method.eq_ignore_ascii_case("__get"))
+            !class.is_internal
+                && class.methods.keys().any(|method| method.eq_ignore_ascii_case("__get"))
         })
 }
 
@@ -178,7 +181,7 @@ fn merge_property_reads(function: &mut Function, facts: &Facts) -> bool {
         is_buffer_property_read(function, inst) || is_inlined_scalar_property_read(function, inst)
     });
     let mut kept: Vec<InstId> = Vec::new();
-    let mut replacements = HashMap::new();
+    let mut replacements = HashMap::default();
     let mut redundant = Vec::new();
     for later in reads {
         let earlier = kept
@@ -254,7 +257,7 @@ fn share_record_addresses(
             && property_root(function, inst.operands[0]).is_some()
     });
     let mut kept: Vec<InstId> = Vec::new();
-    let mut replacements = HashMap::new();
+    let mut replacements = HashMap::default();
     let mut redundant = Vec::new();
     for later in records {
         let earlier = kept
@@ -396,7 +399,7 @@ fn share_descriptors(
 /// read, together with those releases.
 fn drop_release_only_acquires(function: &mut Function, handles: &[ValueId]) {
     let uses = function.value_use_counts();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for &handle in handles {
         if !seen.insert(handle) {
             continue;
@@ -604,7 +607,7 @@ fn blocks_reached_avoiding(
     seeds: Vec<BlockId>,
     next: impl Fn(BlockId) -> Vec<BlockId>,
 ) -> HashSet<BlockId> {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut work = seeds;
     while let Some(block) = work.pop() {
         if block == avoid || !seen.insert(block) {
@@ -686,7 +689,7 @@ pub(super) fn is_inlined_scalar_property_read(function: &Function, inst: &Instru
     inst.op == Op::PropGet && is_plain_property_read(inst)
         && !function.is_packed_field_access(inst)
         && inst.result_ownership == crate::ir::Ownership::NonHeap
-        && matches!(inst.result_php_type, PhpType::Int | PhpType::Float | PhpType::Bool)
+        && matches!(*inst.result_php_type, PhpType::Int | PhpType::Float | PhpType::Bool)
         && inst.result.and_then(|value| function.value(value))
             .is_some_and(|value| matches!(value.def,
                 ValueDef::Instruction { inst, .. } if function.inlined_scopes.contains_key(&inst)))

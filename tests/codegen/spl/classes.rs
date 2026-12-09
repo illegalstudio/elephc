@@ -779,6 +779,30 @@ echo $q["1"], "\n";
     );
 }
 
+/// A boxed offset the list helper consumes is the caller's own box too, so the call site hands the
+/// helper a reference of its own: `unset($l[1])` after an `offsetSet` freed the key box twice and
+/// heap debug reported a bad refcount at the next release.
+#[test]
+fn test_spl_list_offset_unset_after_offset_set_releases_the_key_once() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$l = new SplDoublyLinkedList();
+$l[] = "a"; $l[] = "b";
+$l[1] = "c";
+unset($l[1]);
+unset($l[0]);
+$f = new SplFixedArray(2);
+$f[0] = "x";
+$f[1] = "y";
+unset($f[0]);
+echo count($l), var_export($f[0], true), $f[1], "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "0NULLy\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Converting and rejecting SPL offsets releases every boxed offset and every thrown TypeError's
 /// message, over a loop under `--heap-debug`. Regression for #1623.
 #[test]
@@ -908,5 +932,40 @@ try { $f[$r] = 1; } catch (TypeError $e) { echo "set: ", $e->getMessage(), "\n";
     assert_eq!(
         out,
         "set: Cannot access offset of type resource on SplFixedArray\n"
+    );
+}
+
+/// The TypeError `SplFixedArray` raises for an illegal offset is built with the declared Throwable
+/// layout, so file, trace and previous are initialized and the heap neighbour stays untouched
+/// (the old 56-byte payload let the line store land in the next block). Heap-debug clean.
+#[test]
+fn test_spl_fixed_array_offset_type_error_uses_declared_throwable_layout() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+$f = new SplFixedArray(2);
+$keep = [];
+for ($i = 0; $i < 200; $i++) {
+    $keep[] = str_repeat("n", 8 + ($i % 5));
+    try { $f[[]] = 1; } catch (TypeError $e) {
+        if ($e->getPrevious() !== null) { echo "previous\n"; }
+        if ($e->getFile() === "") { echo "nofile\n"; }
+        if ($e->getTraceAsString() !== "#0 {main}") { echo "trace\n"; }
+        if ($e->getLine() < 0) { echo "line\n"; }
+    }
+}
+$ok = 0;
+foreach ($keep as $i => $s) { if ($s === str_repeat("n", 8 + ($i % 5))) { $ok++; } }
+echo $e->getMessage(), "|", $ok, "\n";
+"##,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "Cannot access offset of type array on SplFixedArray|200\n"
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected a clean heap, got: {}",
+        out.stderr
     );
 }

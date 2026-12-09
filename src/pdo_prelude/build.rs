@@ -142,6 +142,16 @@ fn deprecated_alias(
     }
 }
 
+/// `#[\Deprecated]` with no message from the 8.5 profile on (PDO::PGSQL_TRANSACTION_*, which
+/// php deprecates without naming a replacement).
+fn deprecated_since_85(php_version: PhpVersion) -> Vec<crate::parser::ast::AttributeGroup> {
+    if php_version >= PhpVersion::Php85 {
+        vec![attr("\\Deprecated", vec![])]
+    } else {
+        vec![]
+    }
+}
+
 /// `__construct` — lifted out of `decl_class_pdoexception` so it builds in its own stack frame.
 fn pdoexception_construct() -> MethodBuilder {
     method("__construct")
@@ -149,8 +159,10 @@ fn pdoexception_construct() -> MethodBuilder {
         .param_default("code", TypeExpr::Int, e_int(0))
         .param_default("previous", t_nullable(t_class("Throwable")), e_null())
         .body(vec![
-            s_prop_assign(e_this(), "message", e_var("message")),
-            s_prop_assign(e_this(), "code", e_var("code")),
+            s_expr(e_parent_call(
+                "__construct",
+                vec![e_var("message"), e_var("code"), e_var("previous")],
+            )),
             s_prop_assign(e_this(), "previous", e_var("previous")),
         ])
 }
@@ -10286,6 +10298,12 @@ fn decl_class_pdo(php_version: PhpVersion, drivers: OptionalDrivers) -> Stmt {
         .constant("SQLITE_OPEN_READONLY", e_int(1))
         .constant("SQLITE_OPEN_READWRITE", e_int(2))
         .constant("SQLITE_OPEN_CREATE", e_int(4))
+        .constant_attributed("PGSQL_ATTR_DISABLE_PREPARES", e_int(1000), deprecated_alias(php_version, "Pgsql", "ATTR_DISABLE_PREPARES"))
+        .constant_attributed("PGSQL_TRANSACTION_IDLE", e_int(0), deprecated_since_85(php_version))
+        .constant_attributed("PGSQL_TRANSACTION_ACTIVE", e_int(1), deprecated_since_85(php_version))
+        .constant_attributed("PGSQL_TRANSACTION_INTRANS", e_int(2), deprecated_since_85(php_version))
+        .constant_attributed("PGSQL_TRANSACTION_INERROR", e_int(3), deprecated_since_85(php_version))
+        .constant_attributed("PGSQL_TRANSACTION_UNKNOWN", e_int(4), deprecated_since_85(php_version))
             .when(drivers.dblib, |class| {
                 class.constant_attributed("DBLIB_ATTR_CONNECTION_TIMEOUT", e_int(1000), deprecated_alias(php_version, "Dblib", "ATTR_CONNECTION_TIMEOUT"))
             .constant_attributed("DBLIB_ATTR_QUERY_TIMEOUT", e_int(1001), deprecated_alias(php_version, "Dblib", "ATTR_QUERY_TIMEOUT"))
@@ -10906,7 +10924,7 @@ fn decl_class_pdo(php_version: PhpVersion, drivers: OptionalDrivers) -> Stmt {
                     s_if(
                         e_binop(e_var("_mySslCa"), BinOp::StrictNotEq, e_str("")),
                         vec![
-                            s_assign("_mySslConfig", e_binop(e_binop(e_binop(e_var("_mySslConfig"), BinOp::Concat, e_str("ca=")), BinOp::Concat, e_var("_mySslCa")), BinOp::Concat, e_str(";"))),
+                            s_assign("_mySslConfig", e_binop(e_binop(e_binop(e_var("_mySslConfig"), BinOp::Concat, e_str("ca=")), BinOp::Concat, e_call("str_replace", vec![e_str("="), e_str("%3D"), e_call("str_replace", vec![e_str(";"), e_str("%3B"), e_call("str_replace", vec![e_str("%"), e_str("%25"), e_var("_mySslCa")])])])), BinOp::Concat, e_str(";"))),
                         ],
                         vec![],
                         None,
@@ -10914,7 +10932,7 @@ fn decl_class_pdo(php_version: PhpVersion, drivers: OptionalDrivers) -> Stmt {
                     s_if(
                         e_binop(e_var("_mySslCert"), BinOp::StrictNotEq, e_str("")),
                         vec![
-                            s_assign("_mySslConfig", e_binop(e_binop(e_binop(e_var("_mySslConfig"), BinOp::Concat, e_str("cert=")), BinOp::Concat, e_var("_mySslCert")), BinOp::Concat, e_str(";"))),
+                            s_assign("_mySslConfig", e_binop(e_binop(e_binop(e_var("_mySslConfig"), BinOp::Concat, e_str("cert=")), BinOp::Concat, e_call("str_replace", vec![e_str("="), e_str("%3D"), e_call("str_replace", vec![e_str(";"), e_str("%3B"), e_call("str_replace", vec![e_str("%"), e_str("%25"), e_var("_mySslCert")])])])), BinOp::Concat, e_str(";"))),
                         ],
                         vec![],
                         None,
@@ -10922,7 +10940,7 @@ fn decl_class_pdo(php_version: PhpVersion, drivers: OptionalDrivers) -> Stmt {
                     s_if(
                         e_binop(e_var("_mySslKey"), BinOp::StrictNotEq, e_str("")),
                         vec![
-                            s_assign("_mySslConfig", e_binop(e_binop(e_binop(e_var("_mySslConfig"), BinOp::Concat, e_str("key=")), BinOp::Concat, e_var("_mySslKey")), BinOp::Concat, e_str(";"))),
+                            s_assign("_mySslConfig", e_binop(e_binop(e_binop(e_var("_mySslConfig"), BinOp::Concat, e_str("key=")), BinOp::Concat, e_call("str_replace", vec![e_str("="), e_str("%3D"), e_call("str_replace", vec![e_str(";"), e_str("%3B"), e_call("str_replace", vec![e_str("%"), e_str("%25"), e_var("_mySslKey")])])])), BinOp::Concat, e_str(";"))),
                         ],
                         vec![],
                         None,

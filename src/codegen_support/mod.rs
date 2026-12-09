@@ -10,18 +10,21 @@
 pub(crate) mod abi;
 pub(crate) mod apm_init;
 pub(crate) mod arrays;
+pub(crate) mod attribute_string;
 pub(crate) mod bcmath;
 pub(crate) mod callable_descriptor;
 pub(crate) mod callable_dispatch;
 pub(crate) mod callable_invoker_args;
+pub(crate) mod callable_lookup;
 pub(crate) mod cdylib;
-mod compilation_context;
+pub(crate) mod compilation_context;
 pub(crate) mod data_section;
-mod declaration_order;
+pub(crate) mod declaration_order;
 mod driver_support;
 pub(crate) mod dynamic_new;
 mod emitted_classes;
 pub(crate) mod curl;
+pub(crate) mod backtrace_tail;
 pub(crate) mod emit;
 pub(crate) mod fd_tables;
 pub(crate) mod hash_crypto;
@@ -34,6 +37,7 @@ pub(crate) mod random;
 pub mod platform;
 mod prescan;
 mod program_usage;
+pub(crate) mod ref_markers;
 pub(crate) mod reflection;
 pub(crate) mod runtime;
 mod runtime_features;
@@ -43,21 +47,22 @@ pub(crate) mod stream_filters;
 pub(crate) mod tls;
 pub(crate) mod throwable_layout;
 pub(crate) mod try_handlers;
+pub(crate) mod object_template;
 mod value_boxing;
 pub(crate) mod visibility;
 mod wrappers;
 
-pub(crate) use arrays::emit_array_value_type_stamp;
+pub(crate) use arrays::{array_entry_runtime_tag, emit_array_value_type_stamp};
 pub(crate) use compilation_context::{
-    compile_is_web_sapi, compile_php_version, compile_target, html_errors_enabled,
+    compile_is_web_sapi, compile_php_version, compile_target, fatal_error_backtraces_enabled, html_errors_enabled,
     linked_extensions, loaded_extension_names, memory_limit_bytes, open_basedir_roots,
-    opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
+    opcache_api_restricted, opcache_manifest_len, throwable_message_boxed,
 };
 pub use compilation_context::{
-    display_errors_mode,
-    autoload_rule_count, ini_bool, ini_overrides, parse_startup_memory_limit_bytes,
-    set_autoload_rule_count, set_compile_profile, set_compile_target, set_ini_overrides,
-    set_linked_extensions, set_opcache_api_restricted, set_opcache_manifest_len,
+    autoload_rule_count, display_errors_mode, ini_bool, ini_overrides,
+    parse_startup_memory_limit_bytes, set_autoload_rule_count, set_compile_profile,
+    set_compile_target, set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
+    set_opcache_manifest_len, set_throwable_message_boxed, startup_display_errors,
 };
 pub(crate) use compilation_context::startup_memory_limit_value;
 pub(crate) use declaration_order::{
@@ -84,7 +89,8 @@ pub(crate) use value_boxing::{
     emit_box_current_php_return_as_mixed,
     emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
     emit_box_runtime_payload_as_mixed, emit_release_pushed_refcounted_temp_after_array_push,
-    container_value_tag, mixed_unbox_payload_reg, runtime_value_tag, REFERENCE_CELL_VALUE_TAG,
+    container_value_tag, mixed_unbox_payload_reg, packed_layout_symbol, runtime_value_tag,
+    REFERENCE_CELL_VALUE_TAG,
 };
 pub(crate) use wrappers::{
     emit_callback_wrapper, emit_extern_callback_trampoline, emit_fiber_wrapper,

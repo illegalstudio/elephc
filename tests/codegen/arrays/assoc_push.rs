@@ -557,6 +557,30 @@ echo $n, "|", json_encode($rows), "\n";
     assert_eq!(summary(&out.stderr), summary(&baseline.stderr), "{}\ncontrol: {}", out.stderr, baseline.stderr);
 }
 
+/// A call-scoped element alias converts the receiver's typed hash to boxed values before a
+/// by-reference closure capture widens the whole frame slot to a boxed `Mixed`. The conversion
+/// lent an owned view of the hash while the slot's old box kept its own reference, so replacing
+/// the parent from the argument closure left the whole old graph alive. php -n prints `[]`.
+/// The same shape through a user function's by-reference parameter still leaks (its conversion
+/// also acquires the already owned unboxed load) and is not covered here.
+#[test]
+fn test_call_scoped_element_alias_over_a_capture_widened_parent_is_heap_clean() {
+    for (name, source, expected) in [
+        ("array_push", r#"<?php
+function t() {
+    $rows = ["inner" => ["a" => 1]];
+    array_push($rows["inner"], (function () use (&$rows) { $rows = []; return 2; })());
+    echo json_encode($rows), "\n";
+}
+t();
+"#, "[]\n"),
+    ] {
+        let out = compile_and_run_with_heap_debug(source);
+        assert_eq!(out.stdout, expected, "{name}: {}", out.stderr);
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{name}: {}", out.stderr);
+    }
+}
+
 /// Checker-selected classes survive opaque closure effects before a later partial append.
 #[test]
 fn test_associative_push_erased_receiver_class_preserves_partial_writes() {

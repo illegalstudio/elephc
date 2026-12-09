@@ -25,7 +25,7 @@ description: "Compiler internals for is_null(): lowering path, type checks, and 
 - **Result ownership**: `non_heap`
 - **Effects**: `shared`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary

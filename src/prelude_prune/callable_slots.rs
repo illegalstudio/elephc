@@ -27,7 +27,7 @@
 //! - A spread contributes nothing: the parameter each element binds is only known at run time,
 //!   and the checker never links a prelude-backed wrapper for such a name.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::names::{php_symbol_key, Name, NameKind};
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind, TypeExpr, UseItem, UseKind};

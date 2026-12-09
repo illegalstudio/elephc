@@ -86,6 +86,16 @@ impl Checker {
             | ExprKind::MethodCall { .. } | ExprKind::NullsafeMethodCall { .. }
             | ExprKind::NullsafeDynamicMethodCall { .. } | ExprKind::StaticMethodCall { .. }
             | ExprKind::PtrCast { .. } | ExprKind::BufferNew { .. } => {},
+            ExprKind::ArrayReference(inner) => {
+                self.infer_type_with_assignment_effects(inner, env)?;
+            }
+            // `Receiver::$$name`: the receiver names a class, only the property name evaluates.
+            ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+                self.infer_type_with_assignment_effects(property, env)?;
+            }
+            ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+                self.infer_type_with_assignment_effects(receiver, env)?;
+            }
         }
         Ok(())
     }

@@ -409,7 +409,7 @@ fn full_decimal_map(function: &Function, map: ValueId) -> bool {
     };
     if array_inst.op != Op::ArrayNew
         || !matches!(array_inst.result_type, IrType::Heap(IrHeapKind::Array))
-        || !matches!(&array_inst.result_php_type, crate::types::PhpType::Array(inner)
+        || !matches!(&*array_inst.result_php_type, crate::types::PhpType::Array(inner)
             if inner.codegen_repr() == crate::types::PhpType::Int)
     {
         return false;

@@ -11,14 +11,10 @@
 //!   context, drains through `__rt_stream_get_contents`, then closes the synthetic fd with
 //!   `__rt_user_wrapper_fclose`.
 //! - Returns the same owned string pointer/length pair as `__rt_file_get_contents`; a null
-//!   pointer means PHP `false` and emits the standard failure warning.
+//!   pointer means PHP `false`; the failure warning comes from `__rt_fopen` through
+//!   `__rt_wrapper_open_failed`, worded for `file_get_contents()` via `_wrapper_open_fn`.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-/// Prefix of PHP's path-carrying wrapper failure warning.
-const WRAPPER_FAILED_PREFIX: &str = "Warning: file_get_contents(";
-/// Suffix of PHP's path-carrying wrapper failure warning.
-const WRAPPER_FAILED_SUFFIX: &str = "): Failed to open stream: operation failed\n";
 
 /// Emits the wrapper-backed `file_get_contents()` helper for the active target.
 pub fn emit_file_get_contents_wrapper(emitter: &mut Emitter) {
@@ -45,7 +41,11 @@ fn emit_aarch64(emitter: &mut Emitter) {
 
     abi::emit_symbol_address(emitter, "x3", "_meta_mode_rb");                   // pass the shared "rb" read mode
     emitter.instruction("mov x4, #2");                                          // strlen("rb")
-    emitter.instruction("bl __rt_fopen");                                       // x0 = synthetic wrapper fd, or -1 on failure
+    emitter.instruction("mov x9, #1");                                          // name file_get_contents() in a wrapper open failure
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
+    emitter.instruction("bl __rt_fopen");                                       // x0 = synthetic wrapper fd, or -1 on failure (fopen reports the failure)
+    emitter.instruction("mov x9, #0");                                          // back to the fopen() wording for the next opener
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
     emitter.instruction("cmp x0, #0");                                          // did the wrapper refuse the URL?
     emitter.instruction("b.lt __rt_fgcw_fail");                                 // return PHP false and warn
     emitter.instruction("str x0, [sp, #16]");                                   // save the synthetic fd across drain/close
@@ -77,15 +77,6 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned payload
 
     emitter.label("__rt_fgcw_fail");
-    abi::emit_symbol_address(emitter, "x1", "_diag_fgc_wrapper_prefix");        // warning prefix "Warning: file_get_contents("
-    emitter.instruction(&format!("mov x2, #{}", WRAPPER_FAILED_PREFIX.len()));  // prefix byte length
-    emitter.instruction("bl __rt_diag_warning_fragment");                       // start the path-carrying warning
-    emitter.instruction("ldr x1, [sp, #0]");                                    // reload the wrapper path pointer
-    emitter.instruction("ldr x2, [sp, #8]");                                    // reload the wrapper path length
-    emitter.instruction("bl __rt_diag_warning_fragment");                       // append the failing URL
-    abi::emit_symbol_address(emitter, "x1", "_diag_fgc_wrapper_suffix");        // warning suffix ": Failed to open stream: operation failed"
-    emitter.instruction(&format!("mov x2, #{}", WRAPPER_FAILED_SUFFIX.len()));  // suffix byte length
-    emitter.instruction("bl __rt_diag_warning");                                // finish and dispatch the warning
     emitter.instruction("mov x1, #0");                                          // null string pointer → PHP false
     emitter.instruction("mov x2, #0");                                          // zero failure length
     emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
@@ -109,7 +100,11 @@ fn emit_x86_64(emitter: &mut Emitter) {
 
     abi::emit_symbol_address(emitter, "rdi", "_meta_mode_rb");                  // pass the shared "rb" read mode
     emitter.instruction("mov rsi, 2");                                          // strlen("rb")
-    emitter.instruction("call __rt_fopen");                                     // rax = synthetic wrapper fd, or -1 on failure
+    emitter.instruction("mov r10, 1");                                          // name file_get_contents() in a wrapper open failure
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_wrapper_open_fn", 0);
+    emitter.instruction("call __rt_fopen");                                     // rax = synthetic wrapper fd, or -1 on failure (fopen reports the failure)
+    emitter.instruction("xor r10d, r10d");                                      // back to the fopen() wording for the next opener
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_wrapper_open_fn", 0);
     emitter.instruction("cmp rax, 0");                                          // did the wrapper refuse the URL?
     emitter.instruction("jl __rt_fgcw_fail_x86");                               // return PHP false and warn
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the synthetic fd across drain/close
@@ -143,15 +138,6 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned payload
 
     emitter.label("__rt_fgcw_fail_x86");
-    abi::emit_symbol_address(emitter, "rdi", "_diag_fgc_wrapper_prefix");       // warning prefix "Warning: file_get_contents("
-    emitter.instruction(&format!("mov esi, {}", WRAPPER_FAILED_PREFIX.len()));  // prefix byte length
-    emitter.instruction("call __rt_diag_warning_fragment");                     // start the path-carrying warning
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the wrapper path pointer
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the wrapper path length
-    emitter.instruction("call __rt_diag_warning_fragment");                     // append the failing URL
-    abi::emit_symbol_address(emitter, "rdi", "_diag_fgc_wrapper_suffix");       // warning suffix ": Failed to open stream: operation failed"
-    emitter.instruction(&format!("mov esi, {}", WRAPPER_FAILED_SUFFIX.len()));  // suffix byte length
-    emitter.instruction("call __rt_diag_warning");                              // finish and dispatch the warning
     emitter.instruction("xor eax, eax");                                        // null string pointer → PHP false
     emitter.instruction("xor edx, edx");                                        // zero failure length
     emitter.instruction("add rsp, 96");                                         // release the helper frame

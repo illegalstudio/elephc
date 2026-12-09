@@ -444,7 +444,7 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
         length.operands.clear();
         length.immediate = Some(Immediate::I64(length_value));
         length.result_type = IrType::I64;
-        length.result_php_type = PhpType::Int;
+        length.result_php_type = (PhpType::Int).into();
         length.result_ownership = Ownership::NonHeap;
         length.effects = Op::ConstI64.default_effects();
     } else if is_md5 || is_repeat {
@@ -459,7 +459,7 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             repeat_length.expect("repeat length proven")
         }));
         length.result_type = IrType::I64;
-        length.result_php_type = PhpType::Int;
+        length.result_php_type = (PhpType::Int).into();
         length.result_ownership = Ownership::NonHeap;
         length.effects = Op::ConstI64.default_effects();
     } else if is_bin2hex {
@@ -468,12 +468,12 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             return false;
         };
         length.op = Op::RuntimeCall;
-        length.operands = vec![source];
+        length.operands = vec![source].into();
         length.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
             RuntimeFnId::Bin2HexLen,
         )));
         length.result_type = IrType::I64;
-        length.result_php_type = PhpType::Int;
+        length.result_php_type = (PhpType::Int).into();
         length.result_ownership = Ownership::NonHeap;
         length.effects = RuntimeFnId::Bin2HexLen.intrinsic_effects();
     } else if is_chunk_split {
@@ -494,7 +494,7 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             RuntimeFnId::ChunkSplitLen,
         )));
         length.result_type = IrType::I64;
-        length.result_php_type = PhpType::Int;
+        length.result_php_type = (PhpType::Int).into();
         length.result_ownership = Ownership::NonHeap;
         length.effects = RuntimeFnId::ChunkSplitLen.intrinsic_effects();
     } else if is_case_conversion || is_pairwise_strtr {
@@ -503,10 +503,10 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             return false;
         };
         length.op = Op::StrLen;
-        length.operands = vec![source];
+        length.operands = vec![source].into();
         length.immediate = None;
         length.result_type = IrType::I64;
-        length.result_php_type = PhpType::Int;
+        length.result_php_type = (PhpType::Int).into();
         length.result_ownership = Ownership::NonHeap;
         length.effects = Op::StrLen.default_effects();
     } else {
@@ -514,12 +514,12 @@ fn specialize(function: &mut Function, candidate: InstId, data: &DataPool) -> bo
             return false;
         };
         length.op = Op::RuntimeCall;
-        length.operands = vec![operand];
+        length.operands = vec![operand].into();
         length.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
             RuntimeFnId::Base64EncodedLen,
         )));
         length.result_type = IrType::I64;
-        length.result_php_type = PhpType::Int;
+        length.result_php_type = (PhpType::Int).into();
         length.result_ownership = Ownership::NonHeap;
         length.effects = RuntimeFnId::Base64EncodedLen.intrinsic_effects();
     }

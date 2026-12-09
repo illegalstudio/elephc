@@ -12,9 +12,7 @@ use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::{Arch, Platform};
 use crate::codegen::{abi, emit_box_current_value_as_mixed, CodegenIrError, Result};
 use crate::codegen_support::runtime::UNCAUGHT_EXIT_STATUS;
-use crate::codegen_support::{
-    callable_descriptor, emit_write_current_string_stderr, emit_write_literal_stderr,
-};
+use crate::codegen_support::callable_descriptor;
 use crate::ir::Instruction;
 use crate::types::PhpType;
 
@@ -84,13 +82,23 @@ fn emit_signal_installation_fatal(
 ) -> Result<()> {
     let (prefix, prefix_len) = ctx
         .data
-        .add_string(b"Fatal error: Error installing signal handler for ");
+        .add_string(b"\nFatal error: Error installing signal handler for ");
     let (newline, newline_len) = ctx.data.add_string(b"\n");
-    emit_write_literal_stderr(ctx.emitter, &prefix, prefix_len);
+    abi::emit_fatal_write_piece(ctx.emitter, &prefix, prefix_len, abi::FatalPiece::Head);
     ctx.load_value_to_result(signal)?;
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
-    emit_write_current_string_stderr(ctx.emitter);
-    emit_write_literal_stderr(ctx.emitter, &newline, newline_len);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, x1");                              // digits pointer into the first argument register
+            ctx.emitter.instruction("mov x1, x2");                              // digits length into the second argument register
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rdi, rax");                            // digits pointer into the first argument register
+            ctx.emitter.instruction("mov rsi, rdx");                            // digits length into the second argument register
+        }
+    }
+    abi::emit_fatal_write_call(ctx.emitter, abi::FatalPiece::Tail);
+    abi::emit_fatal_write_piece(ctx.emitter, &newline, newline_len, abi::FatalPiece::Tail);
     abi::emit_exit(ctx.emitter, UNCAUGHT_EXIT_STATUS);
     Ok(())
 }
@@ -136,21 +144,25 @@ fn emit_validate_signal_number(ctx: &mut FunctionContext<'_>) {
 
 /// Installs bridge function pointers into fixed runtime slots without coupling the runtime cache.
 fn emit_initialize_signal_bridge_slots(ctx: &mut FunctionContext<'_>) {
-    let (signal_symbol, next_symbol, begin_symbol, end_symbol) = match ctx.emitter.target.platform {
-        Platform::MacOS => (
-            "_elephc_pcntl_signal",
-            "_elephc_pcntl_signal_next",
-            "_elephc_pcntl_dispatch_begin",
-            "_elephc_pcntl_dispatch_end",
-        ),
-        Platform::Linux => (
-            "elephc_pcntl_signal",
-            "elephc_pcntl_signal_next",
-            "elephc_pcntl_dispatch_begin",
-            "elephc_pcntl_dispatch_end",
-        ),
-        Platform::Windows => return,
-    };
+    let (signal_symbol, next_symbol, begin_symbol, end_symbol, pending_symbol) =
+        match ctx.emitter.target.platform {
+            Platform::MacOS => (
+                "_elephc_pcntl_signal",
+                "_elephc_pcntl_signal_next",
+                "_elephc_pcntl_dispatch_begin",
+                "_elephc_pcntl_dispatch_end",
+                "_elephc_pcntl_aot_signal_pending",
+            ),
+            Platform::Linux => (
+                "elephc_pcntl_signal",
+                "elephc_pcntl_signal_next",
+                "elephc_pcntl_dispatch_begin",
+                "elephc_pcntl_dispatch_end",
+                "elephc_pcntl_aot_signal_pending",
+            ),
+            Platform::Windows => return,
+        };
+    let pending_slot = crate::codegen_support::runtime::PCNTL_PENDING_FLAG_SLOT;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_extern_symbol_address(ctx.emitter, "x9", signal_symbol);
@@ -165,6 +177,9 @@ fn emit_initialize_signal_bridge_slots(ctx: &mut FunctionContext<'_>) {
             abi::emit_extern_symbol_address(ctx.emitter, "x9", end_symbol);
             abi::emit_symbol_address(ctx.emitter, "x10", "__rt_pcntl_dispatch_end_fn");
             ctx.emitter.instruction("str x9, [x10]");                           // publish the dispatch-end bridge
+            abi::emit_extern_symbol_address(ctx.emitter, "x9", pending_symbol);
+            abi::emit_symbol_address(ctx.emitter, "x10", pending_slot);
+            ctx.emitter.instruction("str x9, [x10]");                           // publish the pending-signal flag the safe point reads
         }
         Arch::X86_64 => {
             abi::emit_extern_symbol_address(ctx.emitter, "r9", signal_symbol);
@@ -179,6 +194,9 @@ fn emit_initialize_signal_bridge_slots(ctx: &mut FunctionContext<'_>) {
             abi::emit_extern_symbol_address(ctx.emitter, "r9", end_symbol);
             abi::emit_symbol_address(ctx.emitter, "r10", "__rt_pcntl_dispatch_end_fn");
             ctx.emitter.instruction("mov QWORD PTR [r10], r9");                 // publish the dispatch-end bridge
+            abi::emit_extern_symbol_address(ctx.emitter, "r9", pending_symbol);
+            abi::emit_symbol_address(ctx.emitter, "r10", pending_slot);
+            ctx.emitter.instruction("mov QWORD PTR [r10], r9");                 // publish the pending-signal flag the safe point reads
         }
     }
 }

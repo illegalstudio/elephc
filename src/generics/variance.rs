@@ -15,7 +15,7 @@
 //!   each contravariant slot is the whole of the check, and the reason it cannot be a simple
 //!   "does this type mention T" test.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{
@@ -110,7 +110,10 @@ fn first_violation(templates: &Templates) -> Result<(), Violation> {
     }
     for template in templates.declarations() {
         for param in &template.type_params {
-            if param.variance == Variance::Invariant {
+            // An annotation only php's static analysers read cannot refuse a program: a PHPDoc
+            // `@template-covariant` the body does not honour is php-valid code (Symfony's
+            // `NodeDefinition`). Written `+T`/`-T` syntax is still verified.
+            if param.variance == Variance::Invariant || param.from_docblock {
                 continue;
             }
             verify_parameter(

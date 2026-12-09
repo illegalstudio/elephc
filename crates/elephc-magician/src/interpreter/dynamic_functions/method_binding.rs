@@ -274,12 +274,11 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
                 let previous = bound.value;
                 eval_reject_null_object_argument(callee, position + 1, Some(&params[position]),
                     param_type, previous, context, values)?;
-                bound.value = eval_method_parameter_value_or_throw(
-                    callee,
-                    position + 1,
-                    Some(&params[position]),
+                bound.value = eval_method_parameter_bound_value(
                     param_type,
                     previous,
+                    position,
+                    params.get(position).map(String::as_str).unwrap_or_default(),
                     context,
                     values,
                 )?;
@@ -392,12 +391,19 @@ fn bind_dynamic_positional_method_arg(
     }
     let param_index = *next_positional;
     if param_index >= bound_args.len() {
-        *next_positional = next_positional
+        // A SURPLUS positional argument. php accepts it for a user function, method or closure --
+        // it binds to no parameter and is reachable only through `func_get_args()`, which is the
+        // entire reason that function exists. Refusing it here made every variadic-by-convention
+        // call a fatal, and made the argument-introspection trio unreachable even once it was
+        // implemented. A builtin is different: php raises ArgumentCountError there, and that path
+        // does not come through here.
+        *next_positional = param_index
             .checked_add(1)
             .ok_or(EvalStatus::RuntimeFatal)?;
         return Ok(());
     }
     if bound_args[param_index].is_some() {
+        // Still a fatal: the same parameter filled twice, positionally and by name.
         return Err(EvalStatus::RuntimeFatal);
     }
     let ref_target = method_parameter_ref_target(
@@ -690,6 +696,45 @@ fn eval_method_parameter_value_with_error(
     Err(EvalStatus::RuntimeFatal)
 }
 
+/// Applies a declared parameter type to one bound argument, naming it the way PHP does on failure.
+///
+/// `php -n` 8.5.6 says
+/// `takesInt(): Argument #1 ($n) must be of type int, string given`, and appends
+/// `, called in FILE on line N` when there is a call site to name. It is a catchable `TypeError`
+/// rather than a fatal, which is what lets `try { … } catch (\TypeError)` around a strict call
+/// work at all.
+fn eval_method_parameter_bound_value(
+    param_type: &EvalParameterType,
+    value: RuntimeCellHandle,
+    position: usize,
+    param_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    match eval_method_parameter_value(param_type, value, context, values) {
+        Ok(value) => Ok(value),
+        Err(EvalStatus::RuntimeFatal) => {
+            let (file, _, line, _) = context.call_site();
+            let call_site = if file.is_empty() {
+                String::new()
+            } else {
+                format!(", called in {file} on line {line}")
+            };
+            let message = format!(
+                "{}(): Argument #{} (${}) must be of type {}, {} given{}",
+                context.current_function().unwrap_or_default(),
+                position + 1,
+                param_name,
+                eval_declared_type_spelling(param_type),
+                eval_given_type_spelling(value, values)?,
+                call_site,
+            );
+            eval_throw_type_error(&message, context, values)
+        }
+        Err(status) => Err(status),
+    }
+}
+
 /// Returns whether a value satisfies one eval parameter type without scalar coercion.
 pub(in crate::interpreter) fn eval_method_parameter_type_accepts_exact(
     param_type: &EvalParameterType,
@@ -729,6 +774,12 @@ fn eval_method_parameter_variant_accepts_exact(
         EvalParameterTypeVariant::Generic(ty) => generic_value_accepts(ty, value, context, values),
         EvalParameterTypeVariant::Array => Ok(matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)),
         EvalParameterTypeVariant::Bool => Ok(tag == EVAL_TAG_BOOL),
+        // `EVAL_TAG_CALLABLE` belongs here for the same reason the `Class("Closure")` arm below
+        // already accepts it: a closure built by COMPILED code crosses as a descriptor cell, and
+        // it is a callable in every sense PHP cares about. Leaving it out refused
+        // `HtmlErrorRenderer::__construct(bool|callable $debug, ...)` the closure Symfony's own
+        // container hands it, which is how a compiled prod container failed to build its error
+        // renderer.
         EvalParameterTypeVariant::Callable => Ok(matches!(
             tag,
             EVAL_TAG_STRING | EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE
@@ -736,6 +787,9 @@ fn eval_method_parameter_variant_accepts_exact(
         EvalParameterTypeVariant::Class(class_name) => {
             eval_method_parameter_class_accepts(value, tag, class_name, context, values)
         }
+        // PHP 8.2 value types accept ONE boolean each, not either.
+        EvalParameterTypeVariant::False => Ok(tag == EVAL_TAG_BOOL && !values.truthy(value)?),
+        EvalParameterTypeVariant::True => Ok(tag == EVAL_TAG_BOOL && values.truthy(value)?),
         EvalParameterTypeVariant::Float => Ok(tag == EVAL_TAG_FLOAT),
         EvalParameterTypeVariant::Int => Ok(tag == EVAL_TAG_INT),
         EvalParameterTypeVariant::Iterable => {
@@ -830,6 +884,14 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
             values.cast_string(value).map(Some)
         }
         EvalParameterTypeVariant::String if tag == EVAL_TAG_OBJECT => {
+            // A typed `string` parameter REJECTS an object without `__toString()` (the caller
+            // then raises php's `TypeError`, `must be of type string, stdClass given`); only a
+            // string CONTEXT throws `could not be converted to string`. Converting first made
+            // `curl_escape($ch, new stdClass())` in eval, which reaches the compiled curl
+            // function through this binder, die with the wrong, uncatchable-as-TypeError Error.
+            if !eval_object_has_to_string(value, context, values)? {
+                return Ok(None);
+            }
             let coerced = eval_dynamic_object_string_context_value(value, context, values)?;
             if values.type_tag(coerced)? == EVAL_TAG_STRING {
                 Ok(Some(coerced))
@@ -861,7 +923,9 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
 /// deciding whether to reject them is asking a different question (`null`, `int`, `float` and
 /// `bool` all coerce to `string` under PHP's coercive typing).
 ///
-/// Shared by ordinary builtin string-union binding and optional curl argument validation.
+/// Shared by ordinary builtin string-union binding and optional curl argument validation, used
+/// by `eval_method_parameter_scalar_coercion` for every typed `string` parameter, and by
+/// `builtins::curl::handle::eval_curl_string_argument`.
 pub(in crate::interpreter) fn eval_object_has_to_string(
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
@@ -1193,7 +1257,8 @@ fn eval_method_default_call_arg_is_supported(arg: &EvalCallArg) -> bool {
 fn eval_method_default_array_element_is_supported(element: &EvalArrayElement) -> bool {
     match element {
         EvalArrayElement::Value(value) => eval_method_default_expr_is_supported(value),
-        EvalArrayElement::Reference(_) => false,
+        // A spread has to READ its operand, so it is never a compile-time constant default.
+        EvalArrayElement::Reference(_) | EvalArrayElement::Spread(_) => false,
         EvalArrayElement::KeyValue { key, value } => {
             eval_method_default_expr_is_supported(key)
                 && eval_method_default_expr_is_supported(value)

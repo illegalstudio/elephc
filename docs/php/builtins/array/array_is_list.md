@@ -20,7 +20,7 @@ Checks whether an array is a list (sequential 0-based integer keys).
 
 | Compiled (AOT) | Magician (eval) |
 |---|---|
-| Available | Not available yet |
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

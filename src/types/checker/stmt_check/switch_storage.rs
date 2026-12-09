@@ -8,7 +8,7 @@
 //! - Assignment compatibility is independent of the read views used at control-flow joins.
 //! - Guard-only views do not count as stores, and an existing physical contract stays authoritative.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, Stmt};
@@ -20,7 +20,7 @@ use super::super::Checker;
 
 /// Seeds strict assignment replay from the bindings behind any temporary guard views.
 pub(super) fn entry_bindings(checker: &Checker, env: &TypeEnv) -> TypeEnv {
-    if !checker.strict_locals { return TypeEnv::new(); }
+    if !checker.strict_locals { return TypeEnv::default(); }
     env.iter().filter(|(name, _)| !name.starts_with('\u{1}')).map(|(name, view)| {
         let storage = checker.guarded_local_storage_type(&Expr::var(name), env).unwrap_or(view);
         (name.clone(), storage.clone())
@@ -34,7 +34,7 @@ pub(super) fn observe_arm(
     if !checker.strict_locals { return Vec::new(); }
     let mut writes = LoopWrites::default();
     for stmt in body { collect_value_assignment_stmt(stmt, &mut writes); }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut errors = Vec::new();
     for (name, value) in writes.values {
         if !seen.insert(name) { continue; }

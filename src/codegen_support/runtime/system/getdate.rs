@@ -35,7 +35,8 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("sub sp, sp, #48");                             // frame: [sp]=ts, [sp+8]=tm ptr, [sp+16]=hash ptr
             emitter.instruction("stp x29, x30, [sp, #32]");                     // save frame pointer and return address
             emitter.instruction("add x29, sp, #32");                            // set the frame pointer
-            emitter.instruction("cmn x0, #1");                                  // timestamp == -1 (current-time sentinel)?
+            emitter.instruction("mov x9, #0x8000000000000000");                 // the "no timestamp" sentinel is i64::MIN, so an explicit -1 is a real timestamp
+            emitter.instruction("cmp x0, x9");                                  // timestamp == the current-time sentinel?
             emitter.instruction("b.ne __rt_getdate_have");                      // explicit timestamp supplied → use it
             emitter.instruction("mov x0, #0");                                  // NULL argument to time()
             emitter.bl_c("time");                                               // time(NULL) → x0 = current Unix timestamp
@@ -180,7 +181,8 @@ pub fn emit_getdate(emitter: &mut Emitter) {
             emitter.instruction("push rbp");                                    // frame: [rbp-8]=ts, [rbp-16]=tm ptr, [rbp-24]=hash ptr
             emitter.instruction("mov rbp, rsp");                                // establish the frame pointer
             emitter.instruction("sub rsp, 32");                                 // reserve the local slots (16-aligned)
-            emitter.instruction("cmp rax, -1");                                 // timestamp == -1 (current-time sentinel)?
+            emitter.instruction("mov r11, 0x8000000000000000");                 // the "no timestamp" sentinel is i64::MIN, so an explicit -1 is a real timestamp
+            emitter.instruction("cmp rax, r11");                                // timestamp == the current-time sentinel?
             emitter.instruction("jne __rt_getdate_have_x86");                   // explicit timestamp supplied → use it
             emitter.instruction("xor edi, edi");                                // NULL argument to time()
             emitter.instruction("call time");                                   // time(NULL) → rax = current Unix timestamp

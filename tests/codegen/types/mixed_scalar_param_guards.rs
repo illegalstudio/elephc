@@ -1120,11 +1120,12 @@ function mk(): mixed { return new D(); }
 function p(string $s): void {}
 for ($i = 0; $i < 3; $i++) {
     try { p(mk()); echo "bound\n"; } catch (Throwable $e) { echo "caught\n"; }
+    try { $e = null; } catch (Throwable $x) { echo "released ", $x->getMessage(), "\n"; }
 }
 "#,
     );
     assert!(output.success, "{}", output.stderr);
-    assert_eq!(output.stdout, "caught\ncaught\ncaught\n");
+    assert_eq!(output.stdout, "caught\nreleased d\ncaught\nreleased d\ncaught\nreleased d\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
 
@@ -1546,13 +1547,12 @@ function handler(int $no, string $msg): bool { global $x; $x = 2; return true; }
     assert_eq!(out, "caught closure\nTypeError: ts(): Argument #1 ($s) must be of type string, null given, called in F on line 13\nTypeError: K::st(): Argument #1 ($s) must be of type string, null given, called in F on line 14\nTypeError: K::m(): Argument #1 ($s) must be of type string, null given, called in F on line 15\nobj\nTypeError: K::m(): Argument #1 ($s) must be of type string, null given, called in F on line 16\ncaught var\n[ok]\n[5]\nclosure 2\nfcc 2\nvarfcc 2\nliteral 1\n");
 }
 
-/// A refused argument is released after its `TypeError` is thrown, while it unwinds, so a
-/// destructor it runs throws with the `TypeError` as its previous exception. The guarded value
-/// itself (`p(mk())`) and another guarded operand (`q(box(null), mk())`) used to be released
-/// before the `TypeError` existed, which lost it; an ordinary operand (`r([mk()], ...)`) was
-/// already released by the unwinder. Expected output: php 8.5 with
-/// `zend.exception_ignore_args=1`, the non-retaining trace configuration elephc follows (with
-/// trace arguments retained, PHP keeps the object alive until the `TypeError` is released).
+/// A refused argument stays alive in the `TypeError`'s trace (php's default
+/// `zend.exception_ignore_args=Off`, what `php -n` runs with, and what elephc follows), so its
+/// destructor runs when the `TypeError` is released, not while the call unwinds. The guarded
+/// value itself (`p(mk())`), another guarded operand (`q(box(null), mk())`) and an ordinary
+/// operand (`r([mk()], ...)`) behave alike. `drop()` releases the caught exception inside a
+/// `try`, so the destructor's `LogicException` is observable. Expected output: `php -n` 8.5.
 #[test]
 fn test_refused_argument_destructor_throws_after_the_type_error() {
     let output = compile_and_run_with_heap_debug(
@@ -1567,14 +1567,18 @@ function p(string $s): void { echo "body\n"; }
 function q(int $i, string $s): void { echo "body\n"; }
 function r(array $a, string $s): void { echo "body\n"; }
 function desc(?Throwable $e): string { return $e ? get_class($e) . "(" . explode(', called', $e->getMessage())[0] . ")" . " <- " . desc($e->getPrevious()) : "none"; }
+function drop(): void { global $e; try { $e = null; } catch (Throwable $x) { echo "released: ", desc($x), "\n"; } }
 try { p(mk("a")); echo "after\n"; } catch (Throwable $e) { echo "caught ", desc($e), "\n"; }
+drop();
 try { q(box(null), mk("b")); echo "after\n"; } catch (Throwable $e) { echo "caught ", desc($e), "\n"; }
+drop();
 try { r([mk("c")], box(null)); echo "after\n"; } catch (Throwable $e) { echo "caught ", desc($e), "\n"; }
+drop();
 echo "next\n";
 "#,
     );
     assert!(output.success, "{}", output.stderr);
-    assert_eq!(output.stdout, "destruct a\ncaught LogicException(a) <- TypeError(p(): Argument #1 ($s) must be of type string, D given) <- none\ndestruct b\ncaught LogicException(b) <- TypeError(q(): Argument #1 ($i) must be of type int, null given) <- none\ndestruct c\ncaught LogicException(c) <- TypeError(r(): Argument #2 ($s) must be of type string, null given) <- none\nnext\n");
+    assert_eq!(output.stdout, "caught TypeError(p(): Argument #1 ($s) must be of type string, D given) <- none\ndestruct a\nreleased: LogicException(a) <- none\ncaught TypeError(q(): Argument #1 ($i) must be of type int, null given) <- none\ndestruct b\nreleased: LogicException(b) <- none\ncaught TypeError(r(): Argument #2 ($s) must be of type string, null given) <- none\ndestruct c\nreleased: LogicException(c) <- none\nnext\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }
 
@@ -2066,5 +2070,138 @@ echo f(true, "xyz", 0), f(true, 7, 1), f(true, "ab", 2), f(true, 1.5, 3), f(true
     );
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "0=0: need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 9\n1=1: need_int(): Argument #1 ($n) must be of type int, array given, called in F on line 10\n2=2: K::m(): Argument #1 ($s) must be of type string, array given, called in F on line 11\n3=3: K::sm(): Argument #1 ($f) must be of type float, array given, called in F on line 12\n4=4: K::__construct(): Argument #1 ($s) must be of type string, array given, called in F on line 13\n5=5: need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 14\n6=6: need_int(): Argument #1 ($n) must be of type int, array given, called in F on line 15\n7=7: need_str(): Argument #1 ($s) must be of type string, array given, called in F on line 16\n3721.54197\n");
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// A runtime spread into a method an override replaces binds through the descriptor invoker,
+/// which names the call site php names (`, called in F on line N`) for a call written in the
+/// program, and none for a callback a builtin invokes. Expected output is `php -n` 8.5's.
+#[test]
+fn test_runtime_spread_into_an_overridden_method_names_the_call_site() {
+    let out = compile_and_run(
+        r#"<?php
+function box(mixed $v): mixed { return $v; }
+function side(): array { echo "side\n"; return [2]; }
+class A {
+    public function m(string $s, int ...$rest): string { return "A:" . $s; }
+}
+class B extends A {
+    public function m(string $s, int ...$rest): string { return "B:" . $s; }
+}
+function show(TypeError $e): void { echo str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
+$o = new B();
+$a = new A();
+$v = box(null);
+try { echo $o->m($v, ...side()), "\n"; } catch (TypeError $e) { show($e); }
+try { echo $a->m($v, ...side()), "\n"; } catch (TypeError $e) { show($e); }
+try { echo array_map(fn($x) => $o->m($x), [$v])[0], "\n"; } catch (TypeError $e) { show($e); }
+$f = fn(string $s) => $s;
+try { echo $f($v), "\n"; } catch (TypeError $e) { show($e); }
+try { echo implode(",", array_map($f, [$v])), "\n"; } catch (TypeError $e) { show($e); }
+"#,
+    );
+    assert_eq!(out, "side\nB::m(): Argument #1 ($s) must be of type string, null given, called in F on line 14\nside\nA::m(): Argument #1 ($s) must be of type string, null given, called in F on line 15\nB::m(): Argument #1 ($s) must be of type string, null given, called in F on line 16\n{closure:F:17}(): Argument #1 ($s) must be of type string, null given, called in F on line 18\n{closure:F:17}(): Argument #1 ($s) must be of type string, null given\n");
+}
+
+/// An open callable (`$cb($v)` on an untyped parameter) and `call_user_func*()` name the call site
+/// in an argument `TypeError` like every call written in the program; `array_map()` does not.
+/// Expected output is `php -n` 8.5's.
+#[test]
+fn test_open_callable_and_call_user_func_name_the_call_site() {
+    let out = compile_and_run(
+        r#"<?php
+function need(int $n) { return $n; }
+class K { public function m(int $n) { return $n; } }
+function show(TypeError $e): void { echo str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
+function run($cb, $v) { try { return $cb($v); } catch (TypeError $e) { show($e); } }
+function viaUser($cb, $v) { try { return call_user_func($cb, $v); } catch (TypeError $e) { show($e); } }
+function viaArray($cb, $v) { try { return call_user_func_array($cb, [$v]); } catch (TypeError $e) { show($e); } }
+function viaMap($cb, $v) { try { return array_map($cb, [$v]); } catch (TypeError $e) { show($e); } }
+$x = $argc > 5 ? 1 : "x";
+run('need', $x);
+run([new K, 'm'], $x);
+run(fn(int $n) => $n, $x);
+viaUser('need', $x);
+viaArray('need', $x);
+viaMap('need', $x);
+"#,
+    );
+    let tail = ", called in F on line";
+    let expected = format!(
+        "need(): Argument #1 ($n) must be of type int, string given{tail} 5\nK::m(): Argument #1 ($n) must be of type int, string given{tail} 5\n{{closure:F:12}}(): Argument #1 ($n) must be of type int, string given{tail} 5\nneed(): Argument #1 ($n) must be of type int, string given{tail} 6\nneed(): Argument #1 ($n) must be of type int, string given{tail} 7\nneed(): Argument #1 ($n) must be of type int, string given\n"
+    );
+    assert_eq!(out, expected);
+}
+
+/// A property write through an interface-typed receiver resolves on the object behind it, as php
+/// does: a class that lacks the name gets the deprecated dynamic property (or its `__set`, or the
+/// readonly class's `Error`), and a declared typed slot still checks the value.
+/// Expected output is `php -n` 8.5's.
+#[test]
+fn test_interface_receiver_write_to_a_property_the_object_lacks_follows_php() {
+    let out = compile_and_run_capture(
+        r#"<?php
+interface Root {}
+class Plain implements Root { public int $value = 1; }
+#[AllowDynamicProperties]
+class Dyn implements Root {}
+class Magic implements Root { public function __set($n, $v) { echo "set $n\n"; } }
+readonly class Frozen implements Root { public function __construct(public int $value = 1) {} }
+function write(Root $r): void { $r->extra = 5; echo isset($r->extra) ? "has\n" : "no\n"; }
+function writeTyped(Root $r): void { $r->value = "x"; }
+foreach ([new Plain, new Dyn, new Magic] as $o) { write($o); }
+try { write(new Frozen); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { writeTyped(new Plain); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert!(out.stdout.contains("has\nhas\nset extra\nno\nError: Cannot create dynamic property Frozen::$extra\nCannot assign string to property Plain::$value of type int\n"), "{}", out.stdout);
+    assert!(out.stderr.contains("Deprecated: Creation of dynamic property Plain::$extra is deprecated"), "{}", out.stderr);
+}
+
+/// A scalar refusal raised from the callee-framed thunk lists every argument in the trace. The
+/// trace operands that are already boxed `mixed` locals are borrowed cells: the refusal must
+/// take owned copies (releasing the borrowed cell corrupted its refcount), and a refusal that
+/// repeats must leave the heap clean.
+#[test]
+fn test_framed_scalar_refusal_copies_borrowed_mixed_trace_operands() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+class C {}
+function so(string $s, C $a) { echo "so body ", $s, "\n"; }
+function run(mixed $s, mixed $x) {
+    for ($i = 0; $i < 3; $i++) {
+        try { so($s, $x); } catch (TypeError $e) { echo explode(", called", $e->getMessage())[0], "\n"; }
+    }
+}
+run(null, 42);
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "so(): Argument #1 ($s) must be of type string, null given\n".repeat(3)
+    );
+    assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
+}
+
+/// A deferred binding refusal throws between the creation of the call's hidden argument-tail
+/// array and the call that would take it. The array was not rooted yet, so the unwinder never
+/// released it and every such refusal leaked one 72-byte block while `getTrace()` was read.
+/// php -n prints the trace length twice.
+#[test]
+fn test_deferred_binding_refusal_releases_the_unrooted_argument_tail() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+function g($x) { return $x; }
+function f4(int $a, int $b) { return 1; }
+function t() {
+    try { f4(g("12"), g("7x")); }
+    catch (TypeError $e) { echo count($e->getTrace()), "\n"; $t = $e->getTrace(); echo count($t), "\n"; }
+}
+t();
+"#,
+    );
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(output.stdout, "2\n2\n");
     assert!(output.stderr.contains("leak summary: clean"), "{}", output.stderr);
 }

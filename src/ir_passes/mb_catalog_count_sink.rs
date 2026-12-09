@@ -135,7 +135,7 @@ fn specialize(function: &mut Function, count_id: InstId) -> bool {
     count.immediate = Some(Immediate::RuntimeCall(retargeted));
     count.operands = operands;
     count.result_type = IrType::I64;
-    count.result_php_type = PhpType::Int;
+    count.result_php_type = (PhpType::Int).into();
     count.result_ownership = Ownership::NonHeap;
     count.effects = count_target.intrinsic_effects();
     for id in std::iter::once(query_id).chain(releases) {

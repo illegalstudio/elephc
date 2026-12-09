@@ -49,8 +49,31 @@ impl Checker {
         if let Some((array, index)) = string_offset_write {
             refuse_string_offset_read_modify_write(array, index, prelude, span)?;
         }
+        // The prelude is whatever had to run before the assignment, and an include in value
+        // position contributes its own bookkeeping statements (`IncludeOnceMark`): the static
+        // property write `self::$data ?? self::$data = require 'data.php'` panicked the checker
+        // when only assignment-shaped statements were accepted here.
         for stmt in prelude {
             self.check_stmt(stmt, env)?;
+        }
+
+        if let (
+            ExprKind::Variable(target_name),
+            ExprKind::Variable(value_name),
+            [Stmt {
+                kind: StmtKind::RefAssign {
+                    target: ref_target,
+                    ..
+                },
+                ..
+            }],
+        ) = (&target.kind, &value.kind, prelude)
+        {
+            if target_name == value_name && target_name == ref_target {
+                return env.get(target_name).cloned().ok_or_else(|| {
+                    CompileError::new(span, &format!("Undefined variable: ${}", target_name))
+                });
+            }
         }
         if let Some((array, index)) = string_offset_write {
             // PHP's `($s[$i] = $v)` evaluates to the one-byte string it stored, never to `$v`
@@ -101,7 +124,8 @@ impl Checker {
                 Some(result_target) if result_target != target || stored_prefix_result => result_target,
                 _ => value,
             };
-            return self.infer_type(result_expr, env);
+            let mut result_env = env.clone();
+            return self.infer_type_with_assignment_effects(result_expr, &mut result_env);
         }
 
         let stmt_kind = match &target.kind {
@@ -156,7 +180,8 @@ impl Checker {
             Some(result_target) if result_target != target || stored_prefix_result => result_target,
             _ => value,
         };
-        let result_ty = self.infer_type(result_expr, env)?;
+        let mut result_env = env.clone();
+        let result_ty = self.infer_type_with_assignment_effects(result_expr, &mut result_env)?;
         if may_be_string_offset_write {
             return Ok(PhpType::Mixed);
         }
@@ -209,14 +234,15 @@ impl Checker {
         // A runtime name can also land in any UNTYPED declared slot, which php treats as
         // `mixed`: widen the slots that cannot already hold the value, or a slot inferred as
         // `null` (`public $id;`) rejects the write and a value lands in the property hash.
-        let value_ty = self.infer_type(value, env)?;
+        let value_ty = self.infer_type_with_assignment_effects(value, env)?;
         crate::types::checker::clone_override_storage::record_dynamic_property_write_destination(
             self,
             &receiver_ty,
             &value_ty,
         );
         if let Some(result_target) = result_target {
-            self.infer_type(result_target, env)?;
+            let mut result_env = env.clone();
+            self.infer_type_with_assignment_effects(result_target, &mut result_env)?;
         }
         Ok(())
     }

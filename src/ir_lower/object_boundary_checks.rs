@@ -39,6 +39,21 @@ pub(crate) fn guard_runtime_object_value(
     release_on_reject: bool,
     span: Span,
 ) -> LoweredValue {
+    guard_runtime_object_value_with(ctx, value, boundary, span, |ctx, value| {
+        throw_object_boundary_error(ctx, value, prefix, suffix, release_on_reject, span);
+    })
+}
+
+/// [`guard_runtime_object_value`] with the refusal raised by `reject`, which runs on the
+/// rejected edge and must end it with a throw (or a call that never returns). A call argument
+/// uses this to raise php's `TypeError` from the callee's frame instead of the caller's.
+pub(crate) fn guard_runtime_object_value_with(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    boundary: &ObjectBoundary,
+    span: Span,
+    reject: impl FnOnce(&mut LoweringContext<'_, '_>, LoweredValue),
+) -> LoweredValue {
     if !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) {
         return value;
     }
@@ -75,7 +90,7 @@ pub(crate) fn guard_runtime_object_value(
     }
     ctx.builder.terminate(Terminator::Br { target: rejected, args: vec![] });
     ctx.builder.position_at_end(rejected);
-    throw_object_boundary_error(ctx, value, prefix, suffix, release_on_reject, span);
+    reject(ctx, value);
     ctx.builder.position_at_end(accepted);
     ctx.restore_initialized_slots(initialized);
     value

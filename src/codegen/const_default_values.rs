@@ -50,7 +50,7 @@ pub(in crate::codegen) const MAX_CONST_DEFAULT_DEPTH: usize =
     crate::types::signatures::COMPACT_NATIVE_DEFAULT_MAX_DEPTH;
 
 /// One fully resolved PHP default value.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::codegen) enum ConstDefaultValue {
     Scalar {
         kind: i64,
@@ -67,7 +67,7 @@ pub(in crate::codegen) enum ConstDefaultValue {
 }
 
 /// A selected enum singleton and the ordered case reads required to evaluate its default.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::codegen) struct EnumCaseDefault {
     pub(in crate::codegen) enum_name: String,
     pub(in crate::codegen) case_name: String,
@@ -75,21 +75,21 @@ pub(in crate::codegen) struct EnumCaseDefault {
 }
 
 /// One element of an array-valued resolved default.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::codegen) struct ConstDefaultArrayElement {
     pub(in crate::codegen) key: Option<ConstDefaultArrayKey>,
     pub(in crate::codegen) default: ConstDefaultValue,
 }
 
 /// Static PHP array key retained for an array-valued resolved default.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::codegen) enum ConstDefaultArrayKey {
     Int(i64),
     String(String),
 }
 
 /// One constructor argument of an object-valued resolved default.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::codegen) struct ConstDefaultObjectArg {
     pub(in crate::codegen) name: Option<String>,
     pub(in crate::codegen) default: ConstDefaultValue,
@@ -876,7 +876,7 @@ fn const_default_interface_constant_expr<'a>(
     interface_name: &str,
     constant_name: &str,
 ) -> Option<(&'a str, &'a Expr)> {
-    let mut visited = std::collections::HashSet::new();
+    let mut visited = crate::fast_hash::FastSet::default();
     let mut queue = vec![interface_name.to_string()];
     while let Some(name) = queue.pop() {
         let Some((resolved_name, interface_info)) = resolve_const_default_interface(module, &name)
@@ -920,12 +920,7 @@ pub(in crate::codegen) fn resolve_const_default_class<'a>(
     module: &'a Module,
     class_name: &str,
 ) -> Option<(&'a str, &'a ClassInfo)> {
-    let class_key = php_symbol_key(class_name.trim_start_matches('\\'));
-    module
-        .class_infos
-        .iter()
-        .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == class_key)
-        .map(|(name, info)| (name.as_str(), info))
+    module.class_info_by_key(&php_symbol_key(class_name.trim_start_matches('\\')))
 }
 
 /// Looks up interface metadata by PHP-style case-insensitive name.
@@ -933,10 +928,5 @@ pub(in crate::codegen) fn resolve_const_default_interface<'a>(
     module: &'a Module,
     interface_name: &str,
 ) -> Option<(&'a str, &'a InterfaceInfo)> {
-    let interface_key = php_symbol_key(interface_name.trim_start_matches('\\'));
-    module
-        .interface_infos
-        .iter()
-        .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == interface_key)
-        .map(|(name, info)| (name.as_str(), info))
+    module.interface_info_by_key(&php_symbol_key(interface_name.trim_start_matches('\\')))
 }

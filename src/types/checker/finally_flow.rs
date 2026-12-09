@@ -45,12 +45,21 @@ impl Checker {
     /// Shares throw validation between statement, expression, and effect inference.
     pub(super) fn validate_finally_throw_type(&self, thrown: &PhpType, span: Span) -> Result<(), CompileError> {
         match thrown {
+            // A class the closed world never saw (or a construction of one) is left to php's
+            // runtime: the throw either gets a real Throwable or the `new` raises first.
             PhpType::Object(name) if self.object_type_implements_throwable(name)
-                || self.object_type_may_be_eval_declared(name) => Ok(()),
+                || self.object_type_may_be_eval_declared(name)
+                || self.absent_class_defers_to_runtime(name) => Ok(()),
             PhpType::Mixed if self.eval_barrier_active => Ok(()),
             PhpType::Object(_) => Err(CompileError::new(span,
                 "Type error: throw requires an object implementing Throwable")),
-            _ => Err(CompileError::new(span, "Type error: throw requires an object value")),
+            // `Never` reaches here only from a guard the checker has just proven cannot be taken,
+            // so the statement is unreachable rather than wrong.
+            PhpType::Never => Ok(()),
+            ty if crate::types::checker::type_compat::type_is_gradual_object_family(ty) => Ok(()),
+            other => Err(CompileError::new(span, &format!(
+                "Type error: throw requires an object value (got {})",
+                crate::types::diagnostic_names::php_type_name(other)))),
         }
     }
     /// Opens a catch boundary even when it has no finally of its own.

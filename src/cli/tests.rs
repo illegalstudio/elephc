@@ -585,6 +585,14 @@ fn strict_php_with_define_is_accepted() {
     assert!(config.defines.contains("FEATURE"));
 }
 
+/// Verifies `--lint` sets the lint flag on the parsed config.
+#[test]
+fn lint_flag_sets_lint() {
+    let args = vec!["elephc".into(), "--lint".into(), "app.php".into()];
+    let config = compile_config(&args);
+    assert!(config.lint);
+}
+
 /// Verifies `--strict-locals` sets the strict_locals flag on the parsed config.
 #[test]
 fn strict_locals_flag_sets_strict_locals() {
@@ -599,6 +607,14 @@ fn no_strict_locals_flag_defaults_off() {
     let args = vec!["elephc".into(), "app.php".into()];
     let config = compile_config(&args);
     assert!(!config.strict_locals);
+}
+
+/// Verifies the absence of `--lint` keeps the PHP-divergent lints off.
+#[test]
+fn no_lint_flag_defaults_off() {
+    let args = vec!["elephc".into(), "app.php".into()];
+    let config = compile_config(&args);
+    assert!(!config.lint);
 }
 
 /// Verifies `--quiet` sets the quiet flag.
@@ -843,6 +859,31 @@ fn exact_first_native_token_selects_native_command() {
         panic!("explicit source path must remain a compile command");
     };
     assert_eq!(config.filename, "./native");
+}
+
+/// Verifies the split output-directory form stores the requested path.
+#[test]
+fn output_dir_split_form_stores_value() {
+    let args = vec![
+        "elephc".into(),
+        "--output-dir".into(),
+        "target/out".into(),
+        "app.php".into(),
+    ];
+    let config = compile_config(&args);
+    assert_eq!(config.output_dir.as_deref(), Some(std::path::Path::new("target/out")));
+}
+
+/// Verifies the inline output-directory form parses identically.
+#[test]
+fn output_dir_inline_form_stores_value() {
+    let args = vec![
+        "elephc".into(),
+        "--output-dir=build".into(),
+        "app.php".into(),
+    ];
+    let config = compile_config(&args);
+    assert_eq!(config.output_dir.as_deref(), Some(std::path::Path::new("build")));
 }
 
 /// `build` uses the normal compilation pipeline and accepts its options.

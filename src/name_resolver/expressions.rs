@@ -175,6 +175,9 @@ pub(super) fn resolve_expr(
         ExprKind::Throw(inner) => {
             ExprKind::Throw(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
         }
+        ExprKind::Clone(inner) => {
+            ExprKind::Clone(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
+        }
         ExprKind::Print(inner) => {
             ExprKind::Print(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
         }
@@ -309,6 +312,16 @@ pub(super) fn resolve_expr(
                 rewrite_hash_options_call(&function_name, &resolved_args, symbols)
             {
                 rewritten
+            } else if let Some(rewritten) = rewrite_array_multisort(&function_name, &resolved_args) {
+                rewritten
+            } else if let Some(rewritten) = rewrite_compact(name, &resolved_args, symbols) {
+                rewritten
+            } else if let Some(rewritten) = rewrite_function_alias(name, &resolved_args, symbols) {
+                rewritten
+            } else if let Some(rewritten) =
+                unwrap_call_user_func_array_references(&function_name, &resolved_args, symbols)
+            {
+                rewritten
             } else {
                 ExprKind::FunctionCall {
                     name: function_name,
@@ -333,6 +346,12 @@ pub(super) fn resolve_expr(
                 })
                 .collect(),
         ),
+        ExprKind::ArrayReference(value) => ExprKind::ArrayReference(Box::new(resolve_expr(
+            value,
+            current_namespace,
+            imports,
+            symbols,
+        ))),
         ExprKind::ArrayLiteralMixed(entries) => ExprKind::ArrayLiteralMixed(
             entries
                 .iter()
@@ -402,7 +421,9 @@ pub(super) fn resolve_expr(
             param_attributes: param_attributes.clone(),
             variadic: variadic.clone(),
             variadic_by_ref: *variadic_by_ref,
-            variadic_type: variadic_type.clone(),
+            variadic_type: variadic_type
+                .as_ref()
+                .map(|ty| resolve_type_expr(ty, current_namespace, imports, symbols)),
             return_type: return_type
                 .as_ref()
                 .map(|ty| resolve_type_expr(ty, current_namespace, imports, symbols)),
@@ -432,12 +453,17 @@ pub(super) fn resolve_expr(
                 .collect(),
         },
         ExprKind::ConstRef(name) => {
-            let resolved = resolved_name(resolve_constant_name(
-                name,
-                current_namespace,
-                imports,
-                symbols,
-            ));
+            let resolved = resolve_constant_name(name, current_namespace, imports, symbols);
+            // An unqualified name this file cannot bind keeps php's global fallback: the
+            // namespaced constant is tried first and the global one after it, so a constant only
+            // another file (or the runtime) defines still resolves. See `Name::function_fallback`.
+            let keeps_global_fallback = name.is_unqualified()
+                && resolved.contains('\\')
+                && !symbols.has_constant(&resolved)
+                && name
+                    .last_segment()
+                    .is_none_or(|segment| !imports.constants.contains_key(segment));
+            let resolved = resolved_name(resolved);
             let deprecated_read = (!in_constant_expression())
                 .then(|| global_constant_read_deprecation(&resolved))
                 .flatten()
@@ -452,7 +478,13 @@ pub(super) fn resolve_expr(
                         .then(|| intl_deprecated_constant_read(&resolved.as_canonical(), expr.span))
                         .flatten()
                 });
-            deprecated_read.unwrap_or(ExprKind::ConstRef(resolved))
+            deprecated_read.unwrap_or_else(|| {
+                ExprKind::ConstRef(if keeps_global_fallback {
+                    resolved.with_function_fallback()
+                } else {
+                    resolved
+                })
+            })
         }
         // `new Box<int>(...)`. Both halves need resolving and the CATCH-ALL below would resolve
         // neither: the class type has to canonicalize to the same name the declaration does or
@@ -465,13 +497,42 @@ pub(super) fn resolve_expr(
                 .map(|arg| resolve_expr(arg, current_namespace, imports, symbols))
                 .collect(),
         },
-        ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name: resolved_name(resolve_special_or_class_name(
+        ExprKind::NewObject { class_name, args } => {
+            let class_name = resolved_name(resolve_special_or_class_name(
                 class_name,
                 current_namespace,
                 imports,
                 symbols,
-            )),
+            ));
+            // `new ReflectionClass('Alias')` reflects the one class an alias names.
+            let names_class_argument = matches!(
+                class_name.as_canonical().trim_start_matches('\\').to_ascii_lowercase().as_str(),
+                "reflectionclass" | "reflectionobject" | "reflectionenum" | "reflectionmethod"
+                    | "reflectionproperty" | "reflectionclassconstant"
+            );
+            ExprKind::NewObject {
+                class_name,
+                args: args
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, arg)| {
+                        let arg = resolve_expr(arg, current_namespace, imports, symbols);
+                        if idx == 0 && names_class_argument {
+                            if let Some(rewritten) = super::alias_class_literal(symbols, &arg, false) {
+                                return rewritten;
+                            }
+                        }
+                        arg
+                    })
+                    .collect(),
+            }
+        }
+        // `new $class(Foo::class)`: the arguments are ordinary expressions in the enclosing
+        // namespace. They were left untouched, so a `::class` argument lost its namespace and
+        // Laravel's `new $collection(...)`/`new $cls(PostResource::class)` handed the callee
+        // `PostResource` instead of `App\Http\Resources\PostResource`.
+        ExprKind::NewDynamic { name_expr, args } => ExprKind::NewDynamic {
+            name_expr: Box::new(resolve_expr(name_expr, current_namespace, imports, symbols)),
             args: args
                 .iter()
                 .map(|arg| resolve_expr(arg, current_namespace, imports, symbols))
@@ -556,6 +617,12 @@ pub(super) fn resolve_expr(
             }
             ExprKind::ScopedConstantAccess {
                 receiver: resolved_receiver,
+                name: name.clone(),
+            }
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, name } => {
+            ExprKind::DynamicScopedConstantAccess {
+                receiver: Box::new(resolve_expr(receiver, current_namespace, imports, symbols)),
                 name: name.clone(),
             }
         }
@@ -650,29 +717,25 @@ pub(super) fn resolve_expr(
                     name: resolved_name("__elephc_list_identifiers".to_string()),
                     args: resolved_args,
                 }
-            } else if method_key == "fromcallable"
+            } else if let Some(rewritten) = (method_key == "fromcallable"
                 && resolved_args.len() == 1
                 && matches!(
                     &resolved_receiver,
                     StaticReceiver::Named(name)
                         if name.last_segment().is_some_and(|segment| segment.eq_ignore_ascii_case("Closure"))
                             && !symbols.declares_class_like(&name.as_canonical())
+                ))
+            .then(|| {
+                closure_from_literal_callable(
+                    &resolved_args[0],
+                    current_namespace,
+                    imports,
+                    symbols,
                 )
-                // A literal `"Class::method"` names no function: it stays a factory call, which
-                // resolves the method (and its visibility) like a runtime-selected string.
-                && matches!(&resolved_args[0].kind, ExprKind::StringLiteral(name) if !name.contains("::"))
+            })
+            .flatten()
             {
-                let ExprKind::StringLiteral(candidate) = &resolved_args[0].kind else {
-                    unreachable!("Closure::fromCallable literal guard must hold")
-                };
-                ExprKind::FirstClassCallable(CallableTarget::Function(resolved_name(
-                    resolve_function_name(
-                        &parse_callback_name(candidate),
-                        current_namespace,
-                        imports,
-                        symbols,
-                    ),
-                )))
+                rewritten
             } else {
                 ExprKind::StaticMethodCall {
                     receiver: resolved_receiver,
@@ -726,6 +789,20 @@ pub(super) fn resolve_expr(
             element_type: resolve_type_expr(element_type, current_namespace, imports, symbols),
             len: Box::new(resolve_expr(len, current_namespace, imports, symbols)),
         },
+        ExprKind::Yield { key, value } => ExprKind::Yield {
+            key: key.as_ref().map(|key| {
+                Box::new(resolve_expr(key, current_namespace, imports, symbols))
+            }),
+            value: value.as_ref().map(|value| {
+                Box::new(resolve_expr(value, current_namespace, imports, symbols))
+            }),
+        },
+        ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(resolve_expr(
+            inner,
+            current_namespace,
+            imports,
+            symbols,
+        ))),
         // A named argument wraps its value expression — without this arm the value escaped
         // resolution entirely, so e.g. `new self(url: new Url('/'))` left the imported `Url`
         // alias unresolved ("Undefined class: Url").
@@ -924,6 +1001,60 @@ fn rewrite_hash_options_call(name: &str, args: &[Expr], symbols: &Symbols) -> Op
     })
 }
 
+/// Desugars `array_multisort()` calls the native two-array helper cannot answer (anything but
+/// exactly two plain variables) into `__elephc_array_multisort($spec, ...$storage)`.
+///
+/// php-src reads each argument as either an array (taken by reference when it names storage) or a
+/// sort flag, deciding when the call runs. The written call decides the split here: an argument
+/// that names storage (a variable, element, or property) goes to the by-reference tail, and the
+/// `$spec` entry for it is `null`; any other argument (a flag constant, a literal, a call result)
+/// is the `$spec` entry itself. A variable holding a flag still works: the helper treats an integer
+/// found in the tail as a flag.
+fn rewrite_array_multisort(name: &str, args: &[Expr]) -> Option<ExprKind> {
+    if !name.trim_start_matches('\\').eq_ignore_ascii_case("array_multisort") || args.is_empty() {
+        return None;
+    }
+    if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. })) {
+        return None;
+    }
+    let names_storage = |arg: &Expr| {
+        matches!(
+            arg.kind,
+            ExprKind::Variable(_)
+                | ExprKind::ArrayAccess { .. }
+                | ExprKind::PropertyAccess { .. }
+                | ExprKind::StaticPropertyAccess { .. }
+        )
+    };
+    // Two variables or properties go to the builtin, which sorts them natively when both are
+    // integer arrays (or both boxed) and otherwise redirects to the helper once their types are
+    // known (`compat_preludes`). An element has no local storage the native helper could rewrite.
+    if args.len() == 2
+        && args.iter().all(|arg| {
+            matches!(arg.kind, ExprKind::Variable(_) | ExprKind::PropertyAccess { .. })
+        })
+    {
+        return None;
+    }
+    let span = args[0].span;
+    let spec = args
+        .iter()
+        .map(|arg| {
+            if names_storage(arg) {
+                Expr::new(ExprKind::Null, arg.span)
+            } else {
+                arg.clone()
+            }
+        })
+        .collect();
+    let mut call_args = vec![Expr::new(ExprKind::ArrayLiteral(spec), span)];
+    call_args.extend(args.iter().filter(|arg| names_storage(arg)).cloned());
+    Some(ExprKind::FunctionCall {
+        name: resolved_name("__elephc_array_multisort".to_string()),
+        args: call_args,
+    })
+}
+
 /// Returns whether a resolved function reference is PHP's global `array_rand`.
 fn is_array_rand_function(name: &str) -> bool {
     name.trim_start_matches('\\').eq_ignore_ascii_case("array_rand")
@@ -934,6 +1065,85 @@ fn is_array_rand_function(name: &str) -> bool {
 /// correspond to a known alias. This maps PHP's procedural date API onto elephc's OOP classes
 /// before type checking, so `date_create($s)` becomes `new DateTime($s)`, `date_diff($a, $b)`
 /// becomes `$a->diff($b)`, and so on.
+/// Desugars `compact('a', ['b', 'c'])` with literal names to `['a' => $a ?? null, ...]`.
+///
+/// `compact()` reads the CALLER's variables by name, which compiled code has no table for, so a
+/// call reached nothing (`Call to undefined function compact()`), and Laravel controllers build
+/// every view's data with it. Spelled out as reads, the variables stay visible to the checker,
+/// the optimizer and lowering, so a store only `compact` reads is not dead. An UNDEFINED name
+/// must be left out with php's `compact(): Undefined variable $a` warning, which only lowering
+/// can decide (`crate::ir_lower::local_definedness`): it recognizes the entries this rewrite
+/// builds with [`compact_entry_variable`]. Duplicate names collapse to one key as in php. A name
+/// that is not a literal (`compact($n)`) keeps the call.
+fn rewrite_compact(name: &crate::names::Name, args: &[Expr], symbols: &Symbols) -> Option<ExprKind> {
+    if !(name.is_unqualified() || name.is_fully_qualified())
+        || !name
+            .last_segment()
+            .is_some_and(|segment| segment.eq_ignore_ascii_case("compact"))
+        || symbols.declares_function("compact")
+        || args.is_empty()
+    {
+        return None;
+    }
+    fn collect(expr: &Expr, names: &mut Vec<String>) -> bool {
+        match &expr.kind {
+            ExprKind::StringLiteral(value) => {
+                if !names.contains(value) {
+                    names.push(value.clone());
+                }
+                true
+            }
+            ExprKind::ArrayLiteral(items) => items.iter().all(|item| collect(item, names)),
+            _ => false,
+        }
+    }
+    let mut names = Vec::new();
+    if !args.iter().all(|arg| collect(arg, &mut names)) {
+        return None;
+    }
+    let span = args[0].span;
+    Some(ExprKind::ArrayLiteralAssoc(
+        names
+            .into_iter()
+            .map(|variable| {
+                let read = Expr::new(
+                    ExprKind::NullCoalesce {
+                        value: Box::new(Expr::new(ExprKind::Variable(variable.clone()), span)),
+                        default: Box::new(Expr::new(ExprKind::Null, span)),
+                    },
+                    span,
+                );
+                (Expr::new(ExprKind::StringLiteral(variable), span), read)
+            })
+            .collect(),
+    ))
+}
+
+/// Returns the variable a `compact()` entry built by [`rewrite_compact`] reads, or `None` for any
+/// other array entry.
+///
+/// The rewrite gives the key, the `??`, its variable and its `null` default ONE span, the span
+/// of the call's first argument. Source code cannot produce that: four distinct
+/// tokens never share one position. So the shape plus the shared span identifies the entry,
+/// and a hand-written `['a' => $a ?? null]` keeps ordinary `??` semantics.
+pub(crate) fn compact_entry_variable<'a>(key: &'a Expr, value: &'a Expr) -> Option<&'a str> {
+    let ExprKind::StringLiteral(key_name) = &key.kind else {
+        return None;
+    };
+    let ExprKind::NullCoalesce { value: read, default } = &value.kind else {
+        return None;
+    };
+    let ExprKind::Variable(name) = &read.kind else {
+        return None;
+    };
+    (name == key_name
+        && matches!(default.kind, ExprKind::Null)
+        && value.span == key.span
+        && read.span == key.span
+        && default.span == key.span)
+        .then_some(name.as_str())
+}
+
 fn rewrite_date_procedural_alias(
     name: &str,
     args: &[Expr],
@@ -1022,8 +1232,11 @@ fn rewrite_date_procedural_alias(
                 args: full,
             })
         }
-        "date_create" if args.len() <= 2 => Some(new_object("DateTime")),
-        "date_create_immutable" if args.len() <= 2 => Some(new_object("DateTimeImmutable")),
+        // `date_create()` answers `false` for a string it cannot parse, where `new DateTime` throws.
+        "date_create" if args.len() <= 2 => Some(static_call("DateTime", "__elephc_date_create")),
+        "date_create_immutable" if args.len() <= 2 => {
+            Some(static_call("DateTimeImmutable", "__elephc_date_create"))
+        }
         "date_create_from_format" if args.len() == 2 || args.len() == 3 => {
             Some(static_call("DateTime", "createFromFormat"))
         }
@@ -1216,6 +1429,168 @@ fn rewrite_date_procedural_alias(
     }
 }
 
+/// PHP's plain function aliases, as `(alias, canonical)`: the alias behaves exactly like the
+/// function it names, so a call is rewritten to that function and introspection answers for it.
+///
+/// Only aliases whose target elephc implements are listed; a call to any of them used to fail at
+/// run time (`Call to undefined function sizeof()`) and `function_exists()` answered `false`.
+pub(crate) const FUNCTION_ALIASES: &[(&str, &str)] = &[
+    ("sizeof", "count"),
+    ("key_exists", "array_key_exists"),
+    ("pos", "current"),
+    ("strchr", "strstr"),
+    ("fputs", "fwrite"),
+    ("doubleval", "floatval"),
+    ("ini_alter", "ini_set"),
+    ("user_error", "trigger_error"),
+    ("diskfreespace", "disk_free_space"),
+    ("set_file_buffer", "stream_set_write_buffer"),
+    ("stream_register_wrapper", "stream_wrapper_register"),
+    ("socket_set_blocking", "stream_set_blocking"),
+];
+
+/// Returns the function a PHP function alias names, matching the last namespace segment
+/// case-insensitively like the date aliases.
+pub(crate) fn canonical_function_alias(name: &str) -> Option<&'static str> {
+    let bare = name.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
+    FUNCTION_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == bare)
+        .map(|(_, canonical)| *canonical)
+}
+
+/// Passes the variables behind `&$x` elements of a literal `call_user_func_array()` argument array
+/// straight to the callback.
+///
+/// php binds a by-reference parameter to the referenced variable, so the callee's write reaches
+/// it; a by-value parameter receives its value either way. The static desugaring of the call
+/// turns the elements into arguments, where an array-reference node is not an expression at all:
+/// the named form panicked the lowering and the positional form was refused ("callback parameter
+/// $v must be passed a variable").
+fn unwrap_call_user_func_array_references(
+    function_name: &crate::names::Name,
+    args: &[Expr],
+    symbols: &Symbols,
+) -> Option<ExprKind> {
+    if !function_name
+        .as_canonical()
+        .trim_start_matches('\\')
+        .eq_ignore_ascii_case("call_user_func_array")
+    {
+        return None;
+    }
+    let [callback, array] = args else {
+        return None;
+    };
+    let unwrap = |expr: &Expr| match &expr.kind {
+        ExprKind::ArrayReference(inner) | ExprKind::Reference(inner) => (**inner).clone(),
+        _ => expr.clone(),
+    };
+    let has_reference =
+        |expr: &Expr| matches!(expr.kind, ExprKind::ArrayReference(_) | ExprKind::Reference(_));
+    // A callback held in a variable becomes the direct call `$cb(...)`, the path that writes a
+    // by-reference parameter back to its variable; the static `call_user_func_array` desugaring
+    // could not write a by-reference `mixed` parameter back into a typed local at all.
+    // A callback named by a string literal that is a declared function or a builtin with a
+    // by-reference parameter (`'sort'`, `'parse_str'`, `'preg_match'`) is the direct call too:
+    // the static desugaring refused `call_user_func_array('sort', [&$a])` with "could not be
+    // passed by reference" where php sorts `$a`.
+    let named_callee = match &callback.kind {
+        ExprKind::StringLiteral(raw) => {
+            let name = raw.trim_start_matches('\\');
+            let by_ref_builtin = crate::builtins::registry::function_sig(name)
+                .is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref));
+            (!name.is_empty()
+                && !name.contains("::")
+                && (symbols.declares_function(name) || by_ref_builtin))
+                .then(|| name.to_string())
+        }
+        _ => None,
+    };
+    if matches!(callback.kind, ExprKind::Variable(_)) || named_callee.is_some() {
+        let call_args = match &array.kind {
+            ExprKind::ArrayLiteral(items) if items.iter().any(has_reference) => {
+                Some(items.iter().map(unwrap).collect::<Vec<_>>())
+            }
+            ExprKind::ArrayLiteralAssoc(pairs)
+                if pairs.iter().any(|(_, value)| has_reference(value)) =>
+            {
+                pairs
+                    .iter()
+                    .map(|(key, value)| match &key.kind {
+                        ExprKind::StringLiteral(name) => Some(Expr::new(
+                            ExprKind::NamedArg {
+                                name: name.clone(),
+                                value: Box::new(unwrap(value)),
+                            },
+                            value.span,
+                        )),
+                        ExprKind::IntLiteral(_) => Some(unwrap(value)),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
+            }
+            _ => None,
+        };
+        if let Some(args) = call_args {
+            if let ExprKind::Variable(callback_var) = &callback.kind {
+                return Some(ExprKind::ClosureCall {
+                    var: callback_var.clone(),
+                    args,
+                });
+            }
+            if let Some(name) = named_callee {
+                return Some(ExprKind::FunctionCall {
+                    name: crate::names::Name::unqualified(&name),
+                    args,
+                });
+            }
+        }
+    }
+    let array_kind = match &array.kind {
+        ExprKind::ArrayLiteral(items) if items.iter().any(has_reference) => {
+            ExprKind::ArrayLiteral(items.iter().map(unwrap).collect())
+        }
+        ExprKind::ArrayLiteralAssoc(pairs) if pairs.iter().any(|(_, value)| has_reference(value)) => {
+            ExprKind::ArrayLiteralAssoc(
+                pairs
+                    .iter()
+                    .map(|(key, value)| (key.clone(), unwrap(value)))
+                    .collect(),
+            )
+        }
+        _ => return None,
+    };
+    Some(ExprKind::FunctionCall {
+        name: function_name.clone(),
+        args: vec![callback.clone(), Expr::new(array_kind, array.span)],
+    })
+}
+
+/// Rewrites a call to a PHP function alias into a call to the function it names.
+///
+/// Like `compact`, only an unqualified or fully qualified spelling qualifies: an unqualified call
+/// inside a namespace falls back to the global function at run time, and the caller has already
+/// ruled out a user function of the same name.
+fn rewrite_function_alias(
+    name: &crate::names::Name,
+    args: &[Expr],
+    symbols: &Symbols,
+) -> Option<ExprKind> {
+    if !(name.is_unqualified() || name.is_fully_qualified()) {
+        return None;
+    }
+    let alias = name.last_segment()?;
+    let canonical = canonical_function_alias(alias)?;
+    if symbols.declares_function(alias) {
+        return None;
+    }
+    Some(ExprKind::FunctionCall {
+        name: crate::names::Name::unqualified(canonical),
+        args: args.to_vec(),
+    })
+}
+
 /// The lowercase names of PHP's procedural date/time aliases, in one enumerable place.
 ///
 /// Mirrors the name set in `rewrite_date_procedural_alias` (the alias arms there minus their
@@ -1341,4 +1716,73 @@ pub(crate) fn date_procedural_alias_arity(name: &str) -> Option<(usize, usize)> 
         _ => return None,
     };
     Some(range)
+}
+
+/// Rewrites `Closure::fromCallable(<literal>)` to the first-class callable php builds from it.
+///
+/// `'name'` becomes `name(...)`, `'Class::m'` and `['Class', 'm']` become `Class::m(...)`,
+/// `[$object, 'm']` becomes `$object->m(...)`, and a closure or first-class callable is returned
+/// as itself (php hands back the same Closure). Anything else stays a runtime call. Only the
+/// function name went through this before; the rest reached the eval bridge, which leaked its
+/// argument and could not accept a compiled Closure at all ("function "" not found").
+/// `arg` is already name-resolved. Callback strings name classes from the root namespace, and
+/// `self`/`parent`/`static` inside one depend on the calling scope, so those stay runtime.
+fn closure_from_literal_callable(
+    arg: &Expr,
+    current_namespace: Option<&str>,
+    imports: &Imports,
+    symbols: &Symbols,
+) -> Option<ExprKind> {
+    let static_target = |class: &str, method: &str| -> Option<ExprKind> {
+        let class = class.trim_start_matches('\\');
+        if class.is_empty()
+            || method.is_empty()
+            || matches!(class.to_ascii_lowercase().as_str(), "self" | "parent" | "static")
+        {
+            return None;
+        }
+        Some(ExprKind::FirstClassCallable(CallableTarget::StaticMethod {
+            receiver: StaticReceiver::Named(resolved_name(class.to_string())),
+            method: php_symbol_key(method),
+        }))
+    };
+    match &arg.kind {
+        ExprKind::StringLiteral(candidate) => match candidate.split_once("::") {
+            // A literal `"Class::method"` names no function: it stays a factory call, which
+            // resolves the method (and its visibility) like a runtime-selected string.
+            Some(_) => None,
+            None => Some(ExprKind::FirstClassCallable(CallableTarget::Function(resolved_name(
+                resolve_function_name(
+                    &parse_callback_name(candidate),
+                    current_namespace,
+                    imports,
+                    symbols,
+                ),
+            )))),
+        },
+        ExprKind::ArrayLiteral(items) => match items.as_slice() {
+            [receiver, method] => {
+                let ExprKind::StringLiteral(method) = &method.kind else {
+                    return None;
+                };
+                if method.contains("::") {
+                    return None;
+                }
+                match &receiver.kind {
+                    ExprKind::StringLiteral(class) => static_target(class, method),
+                    // `$object->m(...)` of a method the class lacks is php's Error, where the factory
+                    // raises a TypeError: a closed world keeps `[$object, 'm']` on the factory, whose
+                    // lowering checks the method when the closure is created.
+                    _ if crate::closed_world::is_enabled() => None,
+                    _ => Some(ExprKind::FirstClassCallable(CallableTarget::Method {
+                        object: Box::new(receiver.clone()),
+                        method: php_symbol_key(method),
+                    })),
+                }
+            }
+            _ => None,
+        },
+        ExprKind::Closure { .. } | ExprKind::FirstClassCallable(_) => Some(arg.kind.clone()),
+        _ => None,
+    }
 }

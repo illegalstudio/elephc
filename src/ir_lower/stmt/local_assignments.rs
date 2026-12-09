@@ -9,6 +9,54 @@
 
 use super::*;
 
+/// Lowers `$x = $x + <int literal>` and `$x = $x - <int literal>` (and so `$x += 3`, `$x -= 3`) on
+/// a boxed Mixed local bound to a reference
+/// cell as `Op::MixedAddInt` / `Op::MixedSubInt`.
+///
+/// A widened by-reference parameter holds a boxed Mixed, and the generic numeric add boxed a fresh
+/// result for every step. `MixedAddInt` updates a sole-owner integer box in place instead and
+/// keeps PHP's overflow, coercion, warnings and TypeErrors for every other payload; the two ops
+/// share one helper that takes the operator, so the diagnostics name the written one. Plain Mixed
+/// locals keep it too, because the numeric-domain passes already optimise their accumulators.
+fn try_lower_ref_local_add_int(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value: &Expr,
+    span: Span,
+) -> bool {
+    let ExprKind::BinaryOp { left, op: binop, right } = &value.kind else {
+        return false;
+    };
+    let (ExprKind::Variable(variable), ExprKind::IntLiteral(addend)) = (&left.kind, &right.kind) else {
+        return false;
+    };
+    use crate::parser::ast::BinOp;
+    let op = match binop {
+        BinOp::Add => Op::MixedAddInt,
+        BinOp::Sub if *addend != i64::MIN => Op::MixedSubInt,
+        _ => return false,
+    };
+    if variable != name
+        || !ctx.has_local_slot(name)
+        || !ctx.is_ref_bound_local(name)
+        || !matches!(ctx.local_type(name).codegen_repr(), PhpType::Mixed)
+    {
+        return false;
+    }
+    crate::ir_lower::local_definedness::define_before_increment(ctx, name, span);
+    let old = ctx.load_local(name, Some(span));
+    let new = ctx.emit_value(
+        op,
+        vec![old.value],
+        Some(Immediate::I64(*addend)),
+        PhpType::Mixed,
+        op.default_effects(),
+        Some(value.span),
+    );
+    ctx.store_local(name, new, PhpType::Mixed, Some(span));
+    true
+}
+
 /// Lowers a plain PHP local assignment.
 pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
     // A declared scalar local binds a literal the parameter rule decides as that literal.
@@ -25,7 +73,13 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     // checker injects the variable as `Void` and emits a warning. At the
     // lowering level, we must initialize the local slot to null/0 before
     // the compound read so the runtime does not read garbage from the stack.
-    if is_compound_assignment_self_read(value, name, span) && !ctx.has_local_slot(name) {
+    // A superglobal is always defined: seeding it here wrote null over the request's `$_SERVER`
+    // the first time a function ran `$_SERVER += $_ENV` (Symfony's `Dotenv::populate()`).
+    if is_compound_assignment_self_read(value, name, span)
+        && !ctx.has_local_slot(name)
+        && !crate::globals_array::is_alias(name)
+        && !crate::superglobals::is_superglobal(name)
+    {
         let null_value = ctx.builder.emit_const_null();
         let null_lowered = LoweredValue { value: null_value, ir_type: IrType::I64 };
         ctx.store_local(name, null_lowered, PhpType::Void, Some(span));
@@ -33,6 +87,9 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     }
 
     if super::string_append::try_lower(ctx, name, value, span) {
+        return;
+    }
+    if try_lower_ref_local_add_int(ctx, name, value, span) {
         return;
     }
 
@@ -59,7 +116,15 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
                 .then(|| crate::ir_lower::expr::lower_bound_closure_for_assignment(ctx, value))
                 .flatten()
         })
+        .or_else(|| {
+            name.starts_with(crate::parser::ast::NESTED_APPEND_TEMP_PREFIX)
+                .then(|| crate::ir_lower::expr::lower_array_access_quietly(ctx, value))
+                .flatten()
+        })
         .unwrap_or_else(|| lower_expr(ctx, value));
+    if ctx.builder.insertion_block_is_terminated() {
+        return;
+    }
     // The checker recorded this assignment as a RE-BINDING of `$name` (an incompatible retype, or
     // a storage-only split of two numeric bindings such as a reused loop counter): end the old
     // binding here, so the store below mints a fresh slot at the new type instead of widening a
@@ -120,6 +185,7 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     // type with `global_alias_type` (already `Mixed`) and stores through the global symbol, so a
     // marked top-level local another body writes via `global $a` keeps exactly the representation
     // it has today.
+    let lowered = detach_copied_mixed_cell(ctx, value, lowered, span);
     let mixed_storage_site = ctx.is_recorded_mixed_storage_site(span, name);
     if mixed_storage_site && !ctx.has_local_slot(name) {
         ctx.declare_local(name, PhpType::Mixed);
@@ -184,6 +250,48 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
 }
 
 /// Returns whether a closure literal captures the local being assigned.
+/// Gives `$copy = $place` its own boxed `Mixed` cell when `$place` holds one.
+///
+/// A PHP assignment copies the value, but a boxed cell was shared by pointer: both names held the
+/// same cell, and the in-place element writes on boxed containers (`mixed_array_append`,
+/// `__rt_mixed_array_set`) mutated it for both. `$old = $this->items; $this->items[] = 'x';` left
+/// `$old` holding the new element, and a `mixed` parameter copied then written did the same. The
+/// clone is a fresh cell over the SAME payload with its refcount raised, so the payload itself is
+/// still shared until a write — which the array runtime then separates like any other shared array.
+fn detach_copied_mixed_cell(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: &Expr,
+    lowered: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let reads_a_place = matches!(
+        value.kind,
+        ExprKind::Variable(_)
+            | ExprKind::PropertyAccess { .. }
+            | ExprKind::StaticPropertyAccess { .. }
+    );
+    if !reads_a_place || lowered.ir_type != IrType::Heap(crate::ir::IrHeapKind::Mixed) {
+        return lowered;
+    }
+    // The copy holds the same value, so it keeps the source's type: a `?Closure` read stays
+    // `callable|null` (invoked without a candidate selector) instead of decaying to `mixed`.
+    let source_ty = ctx.builder.value_php_type(lowered.value);
+    let detached = ctx.emit_value(
+        Op::MixedClone,
+        vec![lowered.value],
+        None,
+        source_ty,
+        Op::MixedClone.default_effects(),
+        Some(span),
+    );
+    // A property read hands back its own reference to the SAME cell, so owning it is no evidence
+    // of a private copy; the clone replaces it, and that reference is dropped here.
+    if ctx.value_is_owning_temporary(lowered) {
+        crate::ir_lower::ownership::release_if_owned(ctx, lowered, Some(span));
+    }
+    detached
+}
+
 pub(super) fn closure_captures_local(value: &Expr, name: &str) -> bool {
     matches!(
         &value.kind,
@@ -277,6 +385,27 @@ pub(super) fn contextualize_local_assignment(
         return (converted, contextual_ty);
     }
 
+    // A call whose result the checker could only type as the bare `array` contract (an operand
+    // such as `(array) $i` was dynamic when the call was checked) arrives as a boxed cell, while
+    // the loop contract gave the slot an indexed `array<mixed>` layout. Storing the cell as is
+    // left the next iteration reading a Mixed box as an array pointer (`array_merge($acc,
+    // (array) $i)` crashed in `__rt_str_persist`); the boundary conversion unboxes it, raising
+    // php's TypeError for a non-array exactly like a declared parameter would.
+    if has_loop_contract
+        && ctx.has_local_slot(name)
+        && source_ty.is_php_array()
+        && matches!(contextual_repr, PhpType::Array(_))
+        && crate::ir_lower::gradual_coercions::boundary_coercion_narrows_gradual(&contextual_repr)
+    {
+        let converted = crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+            ctx,
+            lowered,
+            &contextual_repr,
+            Some(span),
+        );
+        return (converted, contextual_ty);
+    }
+
     if matches!(
         (&source_repr, &contextual_repr),
         (
@@ -290,7 +419,7 @@ pub(super) fn contextualize_local_assignment(
             lowered,
             &source_repr,
             &contextual_repr,
-            span,
+            Some(span),
         );
         return (converted, contextual_ty);
     }
@@ -314,12 +443,21 @@ pub(super) fn contextualize_local_assignment(
             lowered,
             &source_repr,
             &contextual_repr,
-            span,
+            Some(span),
         );
         return (converted, contextual_ty);
     }
 
-    if matches!(value.kind, ExprKind::ArrayLiteral(_))
+    // A SUPERGLOBAL's contextual type is not an inference guess that a later walk may revise: it
+    // is the program's request storage, a hash every scope reads by name, and the symbol behind it
+    // is dereferenced as one everywhere. So an indexed array assigned to it must be converted
+    // whatever produced it — `$_GET = $this->query->all();` reaches here with a call's
+    // `array<mixed>`, not with a literal, and keeping the indexed pointer would publish it through
+    // a symbol every reader treats as a `Hash`. The literal-only rule below stays for ordinary
+    // locals, where the target representation is a contract this pass inferred rather than one the
+    // program declared.
+    let target_is_program_storage = crate::superglobals::is_superglobal(name);
+    if (target_is_program_storage || matches!(value.kind, ExprKind::ArrayLiteral(_)))
         && matches!(source_repr, PhpType::Array(_))
         && matches!(contextual_repr, PhpType::AssocArray { .. })
     {
@@ -415,12 +553,7 @@ pub(super) fn local_has_loop_storage_contract(
     name: &str,
     target: &PhpType,
 ) -> bool {
-    ctx.loop_storage_types.iter().any(|((scope, _), contracts)| {
-        scope == &ctx.loop_storage_scope
-            && contracts
-                .get(name)
-                .is_some_and(|contract| contract.codegen_repr() == target.codegen_repr())
-    })
+    crate::ir_lower::module_index::has_loop_storage_contract(ctx, name, target)
 }
 
 /// Lowers a by-reference assignment, dispatching on the kind of reference source.
@@ -430,7 +563,62 @@ pub(super) fn local_has_loop_storage_contract(
 /// - `$a = &call()` binds the local to the cell returned by a by-reference callee.
 /// - `$a = &$arr[idx]` binds the local to the indexed-array element's inline storage.
 pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, target: &str, source: &Expr, span: Span) {
+    // `$GLOBALS['k'] = &$v`: the global `k` takes over the durable reference cell of `v`'s global
+    // storage (the checker only admits global-storage sources). One share of that cell is
+    // acquired and handed to `k`'s symbol, which releases the cell it held.
+    if crate::globals_array::is_alias(target) {
+        if let ExprKind::Variable(source_name) = &source.kind {
+            let source_is_global = crate::globals_array::is_alias(source_name)
+                || ctx.local_uses_global_storage(source_name);
+            let cell = if source_is_global {
+                let source_global = ctx.intern_global_storage_name(source_name);
+                ctx.emit_value(
+                    Op::GlobalRefCell, Vec::new(), Some(Immediate::GlobalName(source_global)),
+                    PhpType::Int, Op::GlobalRefCell.default_effects(), Some(span),
+                )
+            } else {
+                // A frame local: promote it to a boxed-Mixed reference cell and give the global
+                // a share of it. The cell outlives the frame (the global holds it), as php's
+                // reference to a local does.
+                ctx.promote_local_mixed_ref_cell(source_name, Some(span));
+                // The local's own slot holds the cell pointer once it is reference-bound (the
+                // owner slot is null for an incoming by-reference parameter).
+                let Some(slot) = ctx.local_slots.get(source_name).copied() else { return };
+                let borrowed = ctx.emit_value(
+                    Op::LoadLocalRefCellPtr, Vec::new(), Some(Immediate::LocalSlot(slot)),
+                    PhpType::Pointer(None), Op::LoadLocalRefCellPtr.default_effects(), Some(span),
+                );
+                ctx.emit_value(
+                    Op::RetainRefCellShare, vec![borrowed.value], None,
+                    PhpType::Pointer(None), Op::RetainRefCellShare.default_effects(), Some(span),
+                )
+            };
+            let target_global = ctx.intern_global_storage_name(target);
+            ctx.emit_void(
+                Op::RebindGlobalRefCell, vec![cell.value], Some(Immediate::GlobalName(target_global)),
+                Op::RebindGlobalRefCell.default_effects(), Some(span),
+            );
+            // The global now exists: a later top-level read of `$k` is a defined read, not the
+            // constant undefined-variable path a name never stored in this frame takes.
+            if ctx.in_main {
+                if let Some(storage) = crate::globals_array::alias_target(target) {
+                    if !ctx.has_local_slot(storage) {
+                        ctx.declare_local(storage, PhpType::Mixed);
+                    }
+                    ctx.mark_local_initialized(storage);
+                }
+            }
+        }
+        return;
+    }
     match &source.kind {
+        ExprKind::Variable(source_name)
+            if crate::superglobals::is_superglobal(source_name)
+                && target != source_name
+                && !crate::superglobals::is_superglobal(target) =>
+        {
+            ctx.bind_superglobal_ref_alias(target, source_name, Some(span));
+        }
         ExprKind::Variable(source_name) => {
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);
             ctx.alias_local_ref_cell(target, source_name, Some(span));
@@ -438,8 +626,20 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
                 ctx.bind_fiber_start_sig(target, sig);
             }
         }
+        // `$obj->prop = &$_SERVER`, which the parser spells as a copy plus this reverse bind: the
+        // property takes the superglobal's cell instead of the superglobal adopting the property's.
+        ExprKind::PropertyAccess { object, property } if crate::superglobals::is_superglobal(target) => {
+            let object = lower_expr(ctx, object);
+            if ctx.builder.insertion_block_is_terminated() {
+                return;
+            }
+            ctx.bind_property_to_superglobal_cell(object, property, target, Some(span));
+        }
         ExprKind::PropertyAccess { .. } => {
             crate::ir_lower::expr::lower_ref_assign_property(ctx, target, source, span);
+        }
+        ExprKind::DynamicPropertyAccess { .. } => {
+            crate::ir_lower::expr::lower_ref_assign_dynamic_property(ctx, target, source, span);
         }
         ExprKind::StaticPropertyAccess { .. } => {
             crate::ir_lower::expr::lower_ref_assign_static_property(ctx, target, source, span);

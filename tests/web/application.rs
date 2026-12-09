@@ -277,6 +277,30 @@ Worker::register(new Application());
     }
 }
 
+/// A buffer `handle()` leaves open is sent at the end of every request, the first one too. The
+/// bootstrap's own drain left `__rt_ob_flush_all`'s re-entry guard set, so the first request's
+/// drain did nothing and its output was discarded (`""`, then `2:ok`).
+#[test]
+fn web_application_first_request_sends_its_open_output_buffer() {
+    let fixture = Fixture(make_test_dir("web_application_first_ob"));
+    let binary = application(&fixture, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    private int $count = 0;
+    public function handle(Elephc\Web\Request $request): void {
+        $this->count++;
+        ob_start();
+        echo $this->count, ':ok';
+    }
+    public function shutdown(): void {}
+}
+Elephc\Web\Worker::register(new Application());
+"#);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&binary, &addr, "1");
+    assert_eq!(body(&addr, "/"), "1:ok");
+    assert_eq!(body(&addr, "/"), "2:ok");
+}
+
 /// A planned recycle executes shutdown and a new PID runs a new bootstrap exactly once.
 #[test]
 fn web_application_recycle_bootstraps_new_worker() {
@@ -331,16 +355,28 @@ fn web_application_cli_rejects_unsupported_lifecycles() {
     }
 }
 
-/// Registration enforces the nominal request/shutdown interface during type checking.
+/// Registration enforces the nominal request/shutdown interface. As in php, an object of the
+/// wrong class is a `TypeError` at the call, not a compile refusal: the checker defers a
+/// mismatch an object might still satisfy at run time. The bootstrap fails on it, so the
+/// application never serves and the master gives up.
 #[test]
 fn web_application_registration_is_typed() {
     let fixture = Fixture(make_test_dir("web_application_type"));
-    let source = fixture.0.join("invalid.php");
-    fs::write(&source, "<?php Elephc\\Web\\Worker::register(new stdClass());").unwrap();
-    let result = Command::new(elephc_bin()).arg("build").args(["--web", "--web-lifecycle=application"]).arg(source).output().unwrap();
-    assert!(!result.status.success());
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(stderr.contains("WorkerApplication"), "{stderr}");
+    let binary = application(&fixture, "<?php Elephc\\Web\\Worker::register(new stdClass());");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let stderr_path = fixture.0.join("bootstrap.stderr");
+    let stderr_file = fs::File::create(&stderr_path).unwrap();
+    let mut server = ServerGuard::new(Command::new(binary).args(["--listen", &addr, "--workers", "1"]).stdout(Stdio::null()).stderr(Stdio::from(stderr_file)).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let status = loop {
+        assert!(TcpStream::connect(&addr).is_err(), "an unregistered application accepted a connection");
+        if let Some(status) = server.try_wait().unwrap() { break status; }
+        assert!(Instant::now() < deadline, "startup crash-loop protection did not stop the master");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(!status.success());
+    let diagnostics = fs::read_to_string(stderr_path).unwrap();
+    assert!(diagnostics.contains("bootstrap TypeError: ") && diagnostics.contains("WorkerApplication"), "{diagnostics}");
 }
 
 /// Streams created during bootstrap and retained from a request outlive request resource pruning.
@@ -478,10 +514,10 @@ function install_notification_owner(bool $throws): void {
 class Application implements Elephc\Web\WorkerApplication {
     public function handle(Elephc\Web\Request $request): void {
         global $mutations;
-        install_notification_owner(isset($_GET['throw']));
         $before = $mutations;
         $caught = 'ok';
         try {
+            install_notification_owner(isset($_GET['throw']));
             stream_context_set_params(stream_context_get_default(), [
                 'notification' => static function(int $code): void {},
             ]);
@@ -497,4 +533,29 @@ Elephc\Web\Worker::register(new Application());
     assert_eq!(body(&addr, "/"), "ok:1");
     assert_eq!(body(&addr, "/?throw=1"), "caught:1");
     assert_eq!(body(&addr, "/"), "ok:1");
+}
+
+/// The default stream context is one resource per request: eval sees the host's, the options an
+/// eval `stream_context_set_default()` installs reach the host, and nothing leaks into the next
+/// request (`php -n` ids: the first resource of a request is 4, the default context).
+#[test]
+fn web_application_shares_the_default_context_with_eval_per_request() {
+    let fixture = Fixture(make_test_dir("web_application_default_context_eval"));
+    let binary = application(&fixture, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    public function handle(Elephc\Web\Request $request): void {
+        $before = json_encode(stream_context_get_options(stream_context_get_default()));
+        eval('stream_context_set_default(["http" => ["x" => 1]]); echo get_resource_id(stream_context_get_default()), ":";');
+        $host = stream_context_get_default();
+        echo get_resource_id($host), ":", $before, ":", json_encode(stream_context_get_options($host));
+    }
+    public function shutdown(): void {}
+}
+Elephc\Web\Worker::register(new Application());
+"#);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&binary, &addr, "1");
+    for _ in 0..3 {
+        assert_eq!(body(&addr, "/"), "4:4:[]:{\"http\":{\"x\":1}}");
+    }
 }

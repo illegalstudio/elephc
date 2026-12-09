@@ -30,12 +30,13 @@ use crate::types::{
     checker::infer_expr_type_syntactic, merge_array_key_types, normalized_array_key_type,
     ExternFunctionSig, FunctionSig, PhpType, ReturnArgAlias, ThrowAccessKind,
 };
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 mod constants;
 mod dynamic_callable_factory;
 mod array_merge_values;
 use array_merge_values::lower_array_value_for_merge;
+mod late_bound_call;
 mod nullsafe_chain;
 mod ref_place_args;
 mod boxed_user_sort;
@@ -44,7 +45,7 @@ mod scalar_literals;
 mod element_values;
 pub(crate) use element_values::{container_element_type, project_element_value};
 mod local_values;
-use local_values::lower_local_value;
+pub(crate) use local_values::lower_local_value;
 mod numeric_binary;
 mod prepared_binary;
 mod declared_scalar_locals;
@@ -67,6 +68,8 @@ mod lazy_branches;
 mod pipe;
 mod assignments;
 mod ordinary_property_incdec;
+pub(crate) use ordinary_property_incdec::{marked_step_value as marked_incdec_step};
+pub(crate) use ordinary_property_incdec::{element_step_assignment, integer_element_message_for, reject_float_element_result};
 mod ordinary_prefix_storage;
 mod native_xml_updates;
 mod static_dimension_incdec;
@@ -77,6 +80,9 @@ mod assignment_rhs_capture;
 mod weak_map_places;
 mod static_property_updates;
 use static_property_updates::{finish_static_compound_receiver, guard_static_compound_property_read};
+mod compat_preludes;
+pub(crate) use compat_preludes::by_reference_arity_helper;
+mod gradual_array_calls;
 mod function_calls;
 mod eval_barriers;
 mod lazy_isset;
@@ -129,7 +135,7 @@ mod append_updates;
 pub(crate) use append_updates::store_alias as store_append_update_cell;
 mod array_access;
 mod string_offset_owners;
-mod array_access_types;
+pub(in crate::ir_lower) mod array_access_types;
 mod ternary_cast;
 mod missing_string;
 pub(crate) use missing_string::loop_region_missing_string_names;
@@ -140,7 +146,7 @@ mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;
 mod object_construction;
-mod property_access;
+pub(crate) mod property_access;
 mod property_probes;
 mod reference_returns;
 use reference_returns::{
@@ -159,6 +165,7 @@ pub(crate) mod enum_argument_guards;
 mod enum_method_args;
 mod enum_static_args;
 mod enum_ref_args;
+pub(crate) mod magic_call_fallback;
 mod reflection_class_calls;
 mod reflection_method_calls;
 mod reflection_property_calls;
@@ -171,11 +178,17 @@ mod class_introspection_mixed;
 mod core_introspection;
 mod reflection_new_instance;
 mod nullable_method_calls;
+mod override_arity;
 mod packed_builtin_args;
 mod method_metadata;
 mod static_method_calls;
+mod definite_argument_errors;
+mod unknown_named_arguments;
+pub(crate) use definite_argument_errors::BIND_ERROR_THUNK_PREFIX;
 mod private_late_static_calls;
 mod scoped_values;
+#[cfg(test)]
+pub(crate) use scoped_values::DESCENDANT_QUERIES;
 mod buffer_length;
 mod generators;
 mod instanceof_coercions;
@@ -219,6 +232,13 @@ use unset::*;
 use array_builtin_args::*;
 use weak_string_unions::*;
 use builtin_special_args::*;
+pub(crate) use call_arg_coercion::apply_scalar_param_cast;
+pub(crate) use assignments::lower_descendant_property_assign;
+pub(crate) use assignments::lower_discarded_inc_dec;
+pub(crate) use callable_resolution::instance_callable_object_class_and_nullability;
+pub(crate) use property_access::class_extends_class;
+pub(in crate::ir_lower) use call_arg_coercion::param_accepts_object_without_string_coercion;
+pub(in crate::ir_lower) use lazy_isset::emit_quiet_property_fetch;
 use call_arg_coercion::*;
 pub(crate) use call_arg_coercion::coerce_scalar_arg_to_param_storage;
 pub(crate) use constants::{
@@ -230,6 +250,50 @@ use positional_spreads::*;
 use packed_builtin_args::*;
 use named_args::*;
 use named_spreads::*;
+
+/// Lowers the quiet `isset($target)` probe used by write-context desugarings.
+///
+/// The target is parser-stabilized before this entry point is reached, so it is
+/// safe for the ensuing write path to replay it after a negative probe.
+pub(in crate::ir_lower) fn lower_synthesized_isset_for_write_target(
+    ctx: &mut LoweringContext<'_, '_>,
+    target: &Expr,
+) -> Option<LoweredValue> {
+    let args = [target.clone()];
+    lower_lazy_isset(ctx, "isset", &args, target)
+}
+
+/// Whether a property walk is known to end at a declared native array slot.
+///
+/// Write-context lowering may use a quiet `isset` probe only for this shape. A
+/// virtual property can observe `__isset` separately from the ordinary `__get`
+/// performed by an indirect write, so introducing that probe there would change
+/// PHP-visible behavior.
+pub(in crate::ir_lower) fn property_access_is_declared_native_array(
+    ctx: &LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &str,
+) -> bool {
+    if !matches!(
+        // No member expression is at hand; the receiver's own span stands in for it.
+        property_isset_action(ctx, object, property, object),
+        Some(IssetPropertyAction::Initialized)
+    ) {
+        return false;
+    }
+    let Some((class_name, _)) = isset_object_expr_class(ctx, object) else {
+        return false;
+    };
+    ctx.classes
+        .get(class_name.trim_start_matches('\\'))
+        .and_then(|class_info| class_info.visible_property(property))
+        .is_some_and(|(_, (_, property_ty))| {
+            matches!(
+                property_ty.codegen_repr(),
+                PhpType::Array(_) | PhpType::AssocArray { .. }
+            )
+        })
+}
 use variadic_args::*;
 use indexed_array_literals::*;
 use assoc_array_literals::*;
@@ -251,6 +315,7 @@ use property_probes::*;
 use method_calls::*;
 use closure_binding::*;
 use member_receivers::{checked_member_receiver_type, lower_member_receiver, refine_member_receiver};
+pub(crate) use member_receivers::lower_unset_member_receiver;
 pub(crate) use member_receivers::refine_member_receiver_at_span;
 use reflection_class_calls::*;
 use reflection_method_calls::*;
@@ -262,6 +327,14 @@ use class_introspection::*;
 use core_introspection::*;
 use reflection_new_instance::*;
 use nullable_method_calls::*;
+use override_arity::*;
+pub(crate) use override_arity::reset_method_declarer_index;
+#[cfg(test)]
+pub(crate) use method_metadata::memoized_signature_stats;
+#[cfg(test)]
+pub(crate) use method_metadata::METHOD_SCAN_CLASSES;
+#[cfg(test)]
+pub(crate) use override_arity::WIDER_OVERRIDE_CANDIDATES;
 use method_metadata::*;
 pub(in crate::ir_lower) use method_metadata::method_signature;
 use static_method_calls::*;
@@ -270,9 +343,14 @@ use generators::*;
 use instanceof_coercions::*;
 use merge_temps::*;
 
+pub(in crate::ir_lower) use instanceof_coercions::{
+    instanceof_branch_local_type, statically_known_instanceof_result,
+};
+
 pub(crate) use callable_resolution::{
     is_bound_closure_assignment_shape, lower_bound_closure_for_assignment,
 };
+pub(in crate::ir_lower) use callable_resolution::call_signature;
 pub(crate) use pending_owners::lower_with_pending_owners;
 pub(crate) use branch_conditions::lower_condition;
 pub(crate) use call_operand_owners::{
@@ -287,7 +365,6 @@ pub(crate) use enum_argument_guards::{
     guard_reference_argument_value, guard_reference_parameter_entry,
     reference_parameter_needs_entry_guard,
 };
-pub(crate) use property_access::class_extends_class;
 pub(crate) use property_access::packed_receiver_class;
 pub(crate) use property_access::extern_receiver_class;
 pub(crate) use callable_tracking::{
@@ -298,23 +375,27 @@ pub(crate) use callable_tracking::{
 };
 #[allow(unused_imports)]
 pub(crate) use callable_tracking::LoweredCallableArrayAssignment;
-pub(crate) use closures::{body_contains_eval_call, lower_closure_for_assignment};
+pub(crate) use closures::{body_contains_eval_call, body_writes_local, lower_closure_for_assignment};
 pub(crate) use indexed_array_literals::{
     array_literal_type_for_ir, is_pointer_array_destination, lower_array_literal_with_expected_type,
-    lower_expr_for_destination,
+    lower_expr_for_destination, lower_indexed_array_spread_into_array,
 };
 pub(crate) use array_access::{
-    array_access_element_result_type, index_expr_key_type,
-    lower_array_access_from_lowered_receiver,
+    array_access_element_result_type, index_expr_key_type, lowered_index_expr_key_type,
+    lower_array_access_from_lowered_receiver, lower_array_access_quietly,
     lower_by_ref_foreach_element_source,
 };
 pub(crate) use array_access_types::type_satisfies_array_access_for_ir;
+pub(in crate::ir_lower) use array_access_types::program_operator_classes;
 pub(crate) use assignments::lower_null_coalesce_update_stmt;
 pub(crate) use assignments::lower_null_coalesce_update_stmt_to;
 pub(crate) use weak_map_places::lower_weak_map_incdec_stmt;
 pub(crate) use weak_map_places::lower_weak_map_append;
+pub(crate) use weak_map_places::lower_weak_map_nested_assign;
 pub(crate) use weak_map_places::lower_weak_map_denied_append;
+pub(crate) use weak_map_places::lower_weak_map_nested_append;
 use weak_map_places::lower_weak_map_incdec_expression;
+pub(crate) use closures::expr_contains_eval_call;
 pub(crate) use instanceof_coercions::{
     coerce_array_key_to_int_at_span, coerce_to_int_at_span, coerce_to_string_at_span,
 };
@@ -328,8 +409,9 @@ pub(crate) use property_access::{
     lower_property_get_from_value, lower_dynamic_property_fetch_from_operands,
     lower_native_xml_property_write_fetch,
     lower_owned_ref_assign_array_elem, lower_ref_assign_array_elem, lower_ref_assign_call,
-    lower_ref_assign_property, lower_ref_assign_static_property,
-    prepare_scoped_addressable_ref_array_receiver, static_property_result_type,
+    lower_ref_assign_dynamic_property, lower_ref_assign_property, lower_ref_assign_static_property,
+    prepare_scoped_addressable_ref_array_receiver,
+    static_property_result_type,
 };
 pub(crate) use property_fetch_for_write::{
     is_static_property_write_chain, lower_static_property_write_chain,
@@ -339,25 +421,104 @@ pub(crate) use property_fetch_for_write::{
 };
 pub(crate) use string_concat::string_value_needs_persistence;
 pub(crate) use string_concat::persist_pending_string;
-pub(super) use assoc_array_literals::{
-    array_access_expr_value_type_for_ir, method_call_expr_type_for_ir,
+pub(crate) use string_concat::{
+    persist_concat_lhs_if_rhs_can_reset, runtime_call_string_is_fresh,
+    string_op_uses_scratch_storage,
+};
+pub(in crate::ir_lower) use assoc_array_literals::{
+    array_access_expr_value_type_for_ir, lower_array_reference_or_value,
+    method_call_expr_type_for_ir,
     property_access_expr_type_for_ir,
 };
 pub(super) use call_return_types::call_return_type;
+pub(in crate::ir_lower) use merge_temps::coerce_container_to_mixed_payload;
 pub(super) use scalar_param_guards::install_param_decl_lines;
 pub(super) use call_return_types::eir_user_function_return_type;
 pub(super) use method_metadata::closure_return_method_call_type;
 pub(super) use nullsafe_chain::result_storage_type as nullsafe_chain_result_storage_type;
-pub(super) use merge_temps::coerce_container_to_mixed_payload;
 pub(super) use nullable_method_calls::lower_dynamic_method_call_with_receiver;
 pub(super) use static_method_calls::static_method_call_expr_type_for_ir;
 pub(crate) use static_method_calls::static_receiver_class_name;
 
 /// Lowers an expression and returns its EIR value.
+/// Calls a no-argument instance method on an already lowered receiver, for statement lowering
+/// (`foreach` over an `IteratorAggregate` asks it for its iterator). The carrier expression only
+/// supplies the span; the result type comes from the method's signature.
+pub(crate) fn lower_zero_arg_method_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    method: &str,
+    span: Span,
+) -> LoweredValue {
+    let carrier = Expr::new(ExprKind::Null, span);
+    // The call is synthesized (`foreach` asks its aggregate for `getIterator()`) and carries the
+    // loop source's span, which the checker keyed to the SOURCE's own receiver: `$this->children`
+    // read inside a class that declares `getIterator()` refined the aggregate to `$this`'s class,
+    // so the loop called the enclosing class's `getIterator()` and iterated its result. The
+    // receiver's static class is already settled, so neither the recorded-access check nor the
+    // member receiver refinement keyed by that span may run.
+    nullable_method_calls::lower_method_call_with_refined_receiver(
+        ctx,
+        object,
+        method,
+        &[],
+        Op::MethodCall,
+        &carrier,
+    )
+}
+
 pub(crate) fn lower_expr(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
+    // `new X`, `X::m()` and `X::C` on a class whose file may not be included yet.
+    if matches!(
+        expr.kind,
+        ExprKind::NewObject { .. }
+            | ExprKind::StaticMethodCall { .. }
+            | ExprKind::ScopedConstantAccess { .. }
+            | ExprKind::NewDynamic { .. }
+            | ExprKind::DynamicScopedConstantAccess { .. }
+            | ExprKind::FunctionCall { .. }
+    ) {
+        crate::ir_lower::class_activation_guard::guard_class_use(ctx, expr);
+    }
     ctx.expression_depth += 1;
     let value = lower_expr_inner(ctx, expr);
     ctx.expression_depth -= 1;
+    // A `class_alias()` call that stayed in the program declares its alias where it runs, so the
+    // alias's activation cell rises right after the call, not at the end of the file.
+    if let ExprKind::FunctionCall { name, args } = &expr.kind {
+        if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("class_alias") {
+            let source_path = expr.span.source_path().map(std::path::PathBuf::from).unwrap_or_default();
+            let known_source = ctx
+                .source_catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.id_for_path(&source_path).is_some());
+            if let Some((_, alias)) = crate::autoload::resolved_class_alias_args(args).filter(|_| known_source) {
+                let event = Stmt::new(
+                    StmtKind::ClassLikeActivate {
+                        name: alias,
+                        kind: crate::parser::ast::ClassLikeKind::Class,
+                        source_path,
+                        starts_inactive: false,
+                    },
+                    crate::span::Span::dummy(),
+                );
+                crate::ir_lower::stmt::lower_stmt(ctx, &event);
+            }
+        }
+    }
+    if crate::ir_lower::context::is_by_ref_call_result_site(expr.span)
+        && crate::types::checker::is_call_result_argument(expr)
+    {
+        // php binds the value to a temporary for the by-reference parameter and notices it.
+        let message = ctx.intern_string("Notice: Only variables should be passed by reference\n");
+        ctx.emit_void(
+            Op::Warn,
+            Vec::new(),
+            Some(Immediate::Data(message)),
+            Op::Warn.default_effects(),
+            Some(expr.span),
+        );
+    }
     value
 }
 
@@ -428,6 +589,12 @@ pub(super) fn lower_undefined_global_read(
 
 /// Dispatches one expression while its reference-call context remains distinct from nested operands.
 fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
+    if let Some(value) = unknown_named_arguments::lower_unknown_named_argument(ctx, expr) {
+        return value;
+    }
+    if let Some(value) = definite_argument_errors::lower_definite_argument_mismatch(ctx, expr) {
+        return value;
+    }
     if let Some(value) = nullsafe_chain::lower(ctx, expr) {
         return value;
     }
@@ -463,13 +630,33 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
                     expr.span,
                     name.to_string(),
                 ));
+                // A top-level read of a name some function writes through `global $x` or
+                // `$GLOBALS['x']` (or binds by reference) reads the program-global storage that
+                // write created, whether or not this frame ever stored it.
+                if ctx.in_main
+                    && !ctx.has_local_slot(name)
+                    && ctx.all_global_var_names.contains(name)
+                    && !crate::superglobals::is_superglobal(name)
+                {
+                    ctx.declare_local(name, PhpType::Mixed);
+                    ctx.mark_local_initialized(name);
+                }
                 if ctx.has_local_slot(name)
                     || ctx.reads_from_eval_scope(name)
                     || ctx.has_eval_barrier()
                     || entry_initialized_local(ctx, name)
+                    // A `$GLOBALS['x']` alias names the global's own storage, which exists whether
+                    // or not this frame has read it before (`isset($GLOBALS['x'])` is the first).
+                    || crate::globals_array::is_alias(name)
                     || checker_read.is_some_and(|ty| *ty != PhpType::Void)
+                    // A loop that stores the variable further down its body hands the next
+                    // iteration that value: the read is a definedness question, not a
+                    // constant NULL.
+                    || crate::ir_lower::local_definedness::read_may_see_a_later_loop_store(ctx, name)
                 {
-                    lower_local_value(ctx, name, expr.span)
+                    // The definedness flags warn for a variable that is only conditionally
+                    // assigned on the path to this read.
+                    crate::ir_lower::local_definedness::lower_variable_read(ctx, name, expr.span)
                 } else {
                     lower_undefined_variable_read(ctx, name, expr)
                 }
@@ -478,6 +665,38 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::InstanceOf { value, target } => lower_instanceof(ctx, value, target, expr),
         ExprKind::Negate(inner) => lower_numeric_unary(ctx, inner, Op::INeg, Op::FNeg, expr),
         ExprKind::Not(inner) => lower_not(ctx, inner, expr),
+        // php complements every byte of a string operand (brick/math's `~$bytes`).
+        ExprKind::BitNot(inner)
+            if merge_temps::materialized_expr_type_for_merge(ctx, inner) == PhpType::Str =>
+        {
+            lower_function_call(
+                ctx,
+                &crate::names::Name::unqualified(crate::string_bitnot_prelude::STRING_BITNOT_NAME),
+                std::slice::from_ref(inner.as_ref()),
+                expr,
+            )
+        }
+        // A run-time-typed operand is a string, a number or a TypeError, decided by a helper.
+        // A program that declares an internal class with a `~` handler (SimpleXMLElement's
+        // refusal adapter, GMP) keeps the object-aware lowering, whose scalar fallback is the
+        // typed `MixedBitNot` runtime call.
+        ExprKind::BitNot(inner)
+            if matches!(
+                merge_temps::materialized_expr_type_for_merge(ctx, inner),
+                PhpType::Mixed | PhpType::Union(_)
+            ) && !crate::ir_lower::class_scans::contract_classes(ctx).iter().any(|name| {
+                elephc_builtin_contract::lookup_class(name)
+                    .and_then(|class| class.operators)
+                    .is_some_and(|operators| operators.bit_not.is_some())
+            }) =>
+        {
+            lower_function_call(
+                ctx,
+                &crate::names::Name::unqualified(crate::string_bitnot_prelude::MIXED_BITNOT_NAME),
+                std::slice::from_ref(inner.as_ref()),
+                expr,
+            )
+        }
         ExprKind::BitNot(inner) => lower_int_unary(ctx, inner, Op::IBitNot, expr),
         ExprKind::Throw(inner) => lower_throw_expr(ctx, inner, expr),
         ExprKind::ErrorSuppress(inner) => lower_error_suppress(ctx, inner, expr),
@@ -507,7 +726,13 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::PostDecrement(name) => lower_inc_dec(ctx, name, false, true, expr),
         ExprKind::FunctionCall { name, args } => lower_function_call(ctx, name, args, expr),
         ExprKind::ArrayLiteral(items) => lower_array_literal(ctx, items, expr),
-        ExprKind::ArrayLiteralAssoc(pairs) => lower_assoc_array_literal(ctx, pairs, expr),
+        ExprKind::ArrayLiteralAssoc(pairs) => {
+            crate::ir_lower::local_definedness::lower_compact_literal(ctx, pairs, expr)
+                .unwrap_or_else(|| lower_assoc_array_literal(ctx, pairs, expr))
+        }
+        ExprKind::ArrayReference(_) => {
+            unreachable!("array-reference nodes are lowered by their containing literal")
+        }
         ExprKind::ArrayLiteralMixed(entries) => lower_mixed_array_literal(ctx, entries, expr),
         ExprKind::Match { subject, arms, default } => lower_match(ctx, subject, arms, default.as_deref(), expr),
         ExprKind::ArrayAccess { array, index } => lower_array_access(ctx, array, index, expr),
@@ -569,11 +794,19 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::StaticPropertyAccess { receiver, property } => {
             lower_static_property_get(ctx, receiver, property, expr)
         }
+        ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+            lower_dynamic_static_property_get(ctx, receiver, property, expr)
+        }
         ExprKind::MethodCall {
             object,
             method,
             args,
-        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr, false),
+        } => {
+            if let Some(static_bind) = closure_bind_to_as_static_bind(ctx, object, method, args, expr) {
+                return lower_expr(ctx, &static_bind);
+            }
+            lower_method_call(ctx, object, method, args, Op::MethodCall, expr, false)
+        }
         ExprKind::NullsafeMethodCall {
             object,
             method,
@@ -596,10 +829,118 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::ScopedConstantAccess { receiver, name } => {
             lower_scoped_constant(ctx, receiver, name, expr)
         }
+        ExprKind::DynamicScopedConstantAccess { receiver, name } => {
+            lower_dynamic_scoped_constant(ctx, receiver, name, expr)
+        }
         ExprKind::NewScopedObject { receiver, args } => lower_new_scoped_object(ctx, receiver, args, expr),
         ExprKind::MagicConstant(kind) => lower_magic_constant(ctx, kind, expr),
         ExprKind::Yield { key, value } => lower_yield(ctx, key.as_deref(), value.as_deref(), expr),
         ExprKind::YieldFrom(inner) => lower_yield_from(ctx, inner, expr),
+    }
+}
+
+/// Rewrites `$closureValue->bindTo($newThis, $scope)` into `Closure::bind($closureValue, $newThis, $scope)`.
+///
+/// The two spellings are the same operation in PHP. Both now reach `closure_binding`, which
+/// classifies the scope at run time; the static form additionally lowers a closure literal in the
+/// bind's scope (`lower_static_closure_bind`). The rewrite is
+/// limited to the case the instance form cannot handle: a receiver whose static type is a
+/// callable VALUE (not a closure literal, whose body the instance form already specializes), with
+/// an explicit scope and plain positional arguments. Everything else keeps its existing path.
+/// Only a `mixed` receiver is rewritten (see the body).
+fn closure_bind_to_as_static_bind(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    method: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<Expr> {
+    if php_symbol_key(method) != "bindto"
+        || args.len() < 2
+        || matches!(object.kind, ExprKind::Closure { .. })
+        || args
+            .iter()
+            .any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)))
+    {
+        return None;
+    }
+    // A `mixed` receiver holding a closure (`$m = H::$hs["k"] ??= static function () {...}`) binds
+    // the same way, but only in a world where nothing else answers `bindTo()`: an object of a
+    // class declaring its own `bindTo` must keep its method call.
+    let receiver_type = materialized_expr_type_for_merge(ctx, object);
+    let receiver_repr = receiver_type.codegen_repr();
+    let class_answers_bind_to = ctx
+        .classes
+        .iter()
+        .any(|(name, class)| name.as_str() != "Closure" && class.methods.contains_key("bindto"));
+    // Where a class does declare `bindTo` (symfony's `HttpOptions`), php decides on the object the
+    // receiver holds, so the two calls are split at run time. The method call of the `else` arm
+    // comes back here with the span already seen, and takes the ordinary path.
+    if receiver_repr == PhpType::Mixed && class_answers_bind_to {
+        if !is_repeatable_receiver(object) || !ctx.closure_bind_splits.insert(expr.span) {
+            return None;
+        }
+        let closure_bind = closure_bind_call(object, args, expr);
+        let is_closure = Expr::new(
+            ExprKind::InstanceOf {
+                value: Box::new(object.clone()),
+                target: InstanceOfTarget::Name(Name::from("Closure".to_string())),
+            },
+            expr.span,
+        );
+        return Some(Expr::new(
+            ExprKind::Ternary {
+                condition: Box::new(is_closure),
+                then_expr: Box::new(closure_bind),
+                else_expr: Box::new(expr.clone()),
+            },
+            expr.span,
+        ));
+    }
+    // A DECLARED `callable` value is stored boxed (its codegen repr is `Mixed`) but is still a
+    // callable value, which keeps the instance form below.
+    let mixed_closure_receiver = receiver_repr == PhpType::Mixed
+        && !class_answers_bind_to
+        && !matches!(receiver_type, PhpType::Callable | PhpType::DeclaredCallable);
+    // A `callable` receiver keeps the instance form: `lower_closure_bind_method` classifies the
+    // scope itself, and only the instance form retires a temporary receiver AFTER the receiver and
+    // scope arguments, the order php destroys them in (`f()->bindTo(new A, new S)` runs `S`'s
+    // destructor before the closure's captured `$this`'s). The static spelling retires the source
+    // first, which is right for `Closure::bind()` and wrong here.
+    if !mixed_closure_receiver {
+        return None;
+    }
+    Some(closure_bind_call(object, args, expr))
+}
+
+/// Spells `$object->bindTo(...)` as `Closure::bind($object, ...)`.
+fn closure_bind_call(object: &Expr, args: &[Expr], expr: &Expr) -> Expr {
+    let mut bind_args = Vec::with_capacity(args.len() + 1);
+    bind_args.push(object.clone());
+    bind_args.extend(args.iter().cloned());
+    Expr::new(
+        ExprKind::StaticMethodCall {
+            receiver: StaticReceiver::Named(Name::from("Closure".to_string())),
+            method: "bind".to_string(),
+            args: bind_args,
+        },
+        expr.span,
+    )
+}
+
+/// Whether reading `object` twice cannot run anything: a variable, or a property or element of one.
+fn is_repeatable_receiver(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::Variable(_) | ExprKind::This => true,
+        ExprKind::PropertyAccess { object, .. } => is_repeatable_receiver(object),
+        ExprKind::ArrayAccess { array, index } => {
+            is_repeatable_receiver(array)
+                && matches!(
+                    index.kind,
+                    ExprKind::IntLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::Variable(_)
+                )
+        }
+        _ => false,
     }
 }
 
@@ -781,6 +1122,26 @@ fn lower_initialized_property_isset(
     });
 
     ctx.builder.position_at_end(uninitialized_block);
+    // Emptied by `unset()` on a class with `__isset`: php's lazy-initialization idiom asks it.
+    let object_type = ctx.builder.value_php_type(object.value);
+    let lazily_unset = singular_object_class(&object_type).is_some_and(|(class_name, _)| {
+        ctx.classes.get(class_name.trim_start_matches('\\')).is_some_and(|info| {
+            info.lazily_unset_properties.contains(property) && info.methods.contains_key("__isset")
+        })
+    });
+    if lazily_unset {
+        let answered = native_isset::lower_magic_property_isset(ctx, object, property, arg);
+        store_value_into_temp(ctx, &temp_name, PhpType::Bool, answered, arg.span);
+        branch_to(ctx, merge);
+        ctx.builder.position_at_end(read_block);
+        let read_value = property_access::lower_initialized_slot_read(ctx, object, property, arg);
+        let is_set = emit_builtin_call_value(ctx, "isset", vec![read_value.value], PhpType::Int, arg.span, None);
+        let is_set = ctx.truthy_consuming(is_set, Some(arg.span));
+        store_value_into_temp(ctx, &temp_name, PhpType::Bool, is_set, arg.span);
+        branch_to(ctx, merge);
+        ctx.builder.position_at_end(merge);
+        return take_owned_temp(ctx, &temp_name, arg.span);
+    }
     // The READ arm hands the receiver to `lower_property_get_from_value`, which consumes it. This
     // arm answers without reading, so an OWNING receiver has nowhere to go and leaked one object
     // per call: `isset(mk()->p)` three times reported `allocs=3 frees=0`, where the same program
@@ -800,7 +1161,7 @@ fn lower_initialized_property_isset(
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(read_block);
-    let read_value = lower_property_get_from_value(ctx, object, property, Op::PropGet, arg);
+    let read_value = property_access::lower_initialized_slot_read(ctx, object, property, arg);
     let is_set = emit_builtin_call_value(
         ctx,
         "isset",
@@ -842,8 +1203,7 @@ fn lower_initialized_static_property_isset(
     let merge = ctx
         .builder
         .create_named_block("isset.static_property.merge", Vec::new());
-    let name = format!("{}::{}", receiver_name(receiver), property);
-    let data = ctx.intern_string(&name);
+    let data = crate::ir_lower::stmt::static_property_ref_data(ctx, receiver, property);
     let initialized = ctx.emit_value(
         Op::StaticPropInitialized,
         Vec::new(),
@@ -938,7 +1298,14 @@ fn lower_initialized_property_empty(
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(read_block);
-    let read_value = lower_property_get_from_value(ctx, object, property, Op::PropGet, arg);
+    // `empty()` needs the VALUE: php asks `__isset` and then `__get`, the `??` fetch.
+    let read_value = property_access::lower_initialized_slot_read_in_mode(
+        ctx,
+        object,
+        property,
+        PropertyFetchMode::Coalesce,
+        arg,
+    );
     let empty_value = lazy_isset::lower_empty_of_probed_value(ctx, read_value, construct, arg);
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, empty_value, arg.span);
     branch_to(ctx, merge);
@@ -969,8 +1336,7 @@ fn lower_initialized_static_property_empty(
     let merge = ctx
         .builder
         .create_named_block("empty.static_property.merge", Vec::new());
-    let name = format!("{}::{}", receiver_name(receiver), property);
-    let data = ctx.intern_string(&name);
+    let data = crate::ir_lower::stmt::static_property_ref_data(ctx, receiver, property);
     let initialized = ctx.emit_value(
         Op::StaticPropInitialized,
         Vec::new(),
@@ -1093,17 +1459,140 @@ fn rewrite_literal_param_bindings(sig: &FunctionSig, args: &[Expr]) -> Option<Ve
 /// `BuiltinArgumentLowering::ArrayInternalPointer(op)` descriptor, never by matching the
 /// PHP name here, so the six stay distinguishable as metadata all the way down.
 ///
-/// The receiver's internal pointer is a hidden `Int` frame slot beside the array local
-/// (`LoweringContext::array_pointer_cursor_slot`). A read (`key`/`current`) loads that
-/// cursor and boxes the key/value at it; a seek (`next`/`prev`/`reset`/`end`) first calls
-/// `ArrayPtrSeek` to compute the new cursor, stores it back, and then boxes the value at
-/// the new position — the same two-step shape PHP's own implementations use.
+/// A plain-local receiver keeps its internal pointer in a hidden `Int` frame slot beside
+/// that local (`LoweringContext::array_pointer_cursor_slot`). A read (`key`/`current`)
+/// loads that cursor and boxes the key/value at it; a seek (`next`/`prev`/`reset`/`end`)
+/// first calls `ArrayPtrSeek`, stores the new cursor, and then boxes the selected value.
 ///
+/// A stable non-local place (`$cfg['items']`, `$box->items`, `self::$queue`) keeps a frame
+/// cursor named after its spelling (`array_pointer_place_cursor_key`), so a seek and a later
+/// read of the same place in one frame agree; binding the place (or a place it is nested in)
+/// to a different array rewinds it. The cursor stays in the frame: php's pointer lives in the
+/// array, which has no room for it here, so a call on the place in another frame starts over.
+/// Other receiver expressions are evaluated exactly once and start from the first position:
+/// read-only expression receivers and fresh call results need no persistent cursor, so a
+/// call-local zero cursor preserves their temporary-value semantics.
+///
+/// Whether this is an internal-pointer call on a `$this` property whose class keeps its cursor.
+fn array_pointer_call_has_property_cursor(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+) -> bool {
+    let is_pointer_call = matches!(
+        crate::builtins::registry::lookup(&php_symbol_key(name.trim_start_matches('\\')))
+            .map(|def| def.spec.semantics.argument_lowering),
+        Some(crate::builtins::semantics::BuiltinArgumentLowering::ArrayInternalPointer(_))
+    );
+    let [Expr { kind: ExprKind::PropertyAccess { object, property }, .. }] = args else {
+        return false;
+    };
+    let cursor = crate::parser::ast::array_pointer_cursor_property(property);
+    is_pointer_call
+        && matches!(object.kind, ExprKind::This)
+        && ctx.current_class.as_deref().is_some_and(|class| {
+            ctx.classes
+                .get(class)
+                .is_some_and(|info| info.properties.iter().any(|(name, _)| *name == cursor))
+        })
+}
+
+/// Names the frame-local cursor of an internal-pointer call on a stable non-local place.
+///
+/// php keeps the pointer in the array, so `end($cfg['items']); key($cfg['items'])` reads the
+/// last key and `reset(self::$queue)` followed by `next(self::$queue)` in a loop walks the
+/// queue. Such a place has no local of its own to put a cursor beside, so the frame keeps one
+/// per place spelling: a variable or `$this` followed by literal property names and literal
+/// keys, or a named / `self` / `static` / `parent` static property. A computed key
+/// (`$rows[$i]`) or a call names a different array each time and keeps the call-local cursor.
+pub(crate) fn array_pointer_place_cursor_key(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+) -> Option<String> {
+    let is_pointer_call = matches!(
+        crate::builtins::registry::lookup(&php_symbol_key(name.trim_start_matches('\\')))
+            .map(|def| def.spec.semantics.argument_lowering),
+        Some(crate::builtins::semantics::BuiltinArgumentLowering::ArrayInternalPointer(_))
+    );
+    let [receiver] = args else {
+        return None;
+    };
+    if !is_pointer_call
+        || matches!(receiver.kind, ExprKind::Variable(_))
+        || array_pointer_call_has_property_cursor(ctx, name, args)
+    {
+        return None;
+    }
+    stable_place_spelling(ctx, receiver)
+}
+
+/// Spells a place whose every step is fixed at compile time, or answers `None`.
+///
+/// `self::` and `parent::` are spelled with the class they name, so `self::$queue` and
+/// `Box::$queue` inside `Box` share one cursor.
+pub(crate) fn stable_place_spelling(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::Variable(name) => Some(format!("${name}")),
+        ExprKind::This => Some("$this".to_string()),
+        ExprKind::PropertyAccess { object, property } => {
+            Some(format!("{}->{property}", stable_place_spelling(ctx, object)?))
+        }
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            Some(format!("{}::${property}", static_place_class_spelling(ctx, receiver)?))
+        }
+        ExprKind::ArrayAccess { array, index } => Some(format!(
+            "{}[{}]",
+            stable_place_spelling(ctx, array)?,
+            stable_place_key_spelling(index)?
+        )),
+        _ => None,
+    }
+}
+
+/// Spells the class of a static-property place, resolving `self` and `parent` lexically.
+pub(crate) fn static_place_class_spelling(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+) -> Option<String> {
+    let current = || ctx.current_class.as_deref().map(|class| class.trim_start_matches('\\'));
+    let class = match receiver {
+        StaticReceiver::Named(name) => name.as_str().trim_start_matches('\\').to_string(),
+        StaticReceiver::Self_ => current()?.to_string(),
+        StaticReceiver::Parent => ctx
+            .classes
+            .get(current()?)
+            .and_then(|info| info.parent.clone())?
+            .trim_start_matches('\\')
+            .to_string(),
+        StaticReceiver::Static => return Some("static".to_string()),
+        StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => return None,
+    };
+    Some(php_symbol_key(&class))
+}
+
+/// Spells a literal array key of a stable place, or answers `None` for a computed one.
+pub(crate) fn stable_place_key_spelling(index: &Expr) -> Option<String> {
+    match &index.kind {
+        ExprKind::StringLiteral(key) => Some(format!("{key:?}")),
+        ExprKind::IntLiteral(key) => Some(key.to_string()),
+        _ => None,
+    }
+}
+
+/// Rewinds the frame cursors of a place that is about to be bound to a different array, and of
+/// every place nested in it (`LoweringContext::reset_place_array_pointer_cursors`).
+pub(crate) fn reset_place_array_pointer_cursors(ctx: &mut LoweringContext<'_, '_>, place: Option<String>) {
+    if let Some(place) = place {
+        ctx.reset_place_array_pointer_cursors(&place);
+    }
+}
+
 /// Returns `None` for anything this path cannot own (named/spread arguments or a wrong
 /// argument count) so the generic builtin path still runs. The checker has already rejected
 /// addressable receivers such as properties and array elements with a source-level diagnostic
-/// (`crate::builtins::array::internal_pointer`); temporary call/match/ternary results reach
-/// this path and are materialized into a hidden local above.
+/// (`crate::builtins::array::internal_pointer`) except the stable places above; a temporary
+/// call/match/ternary result is evaluated once and read with a call-local zero cursor.
 fn lower_array_internal_pointer(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -1142,24 +1631,45 @@ fn lower_array_internal_pointer(
             Some(expr.span),
         ));
     }
-    // A non-variable receiver (a call result such as `current($xml->xpath(...))`) has no
-    // caller-visible cursor, so materialize its value once into a hidden array local. The
-    // cursor then lives beside that local exactly like a source variable's.
-    let variable = match &args[0].kind {
-        ExprKind::Variable(variable) => variable.clone(),
+    let mut cursor_property = None;
+    let (container, cursor_slot, cursor) = match &args[0].kind {
+        ExprKind::Variable(variable) => {
+            let container = ctx.load_local(variable, Some(args[0].span));
+            let cursor_slot = ctx.array_pointer_cursor_slot(variable);
+            let cursor = ctx
+                .builder
+                .emit_load_local(cursor_slot, IrType::I64, PhpType::Int);
+            (container, Some(cursor_slot), cursor)
+        }
+        ExprKind::PropertyAccess { object, property }
+            if array_pointer_call_has_property_cursor(ctx, &canonical, args) =>
+        {
+            let name = crate::parser::ast::array_pointer_cursor_property(property);
+            let cursor_read = Expr::new(
+                ExprKind::PropertyAccess { object: object.clone(), property: name.clone() },
+                args[0].span,
+            );
+            let container = lower_expr(ctx, &args[0]);
+            let cursor = lower_expr(ctx, &cursor_read).value;
+            cursor_property = Some((object.clone(), name));
+            (container, None, cursor)
+        }
+        _ if array_pointer_place_cursor_key(ctx, &canonical, args).is_some() => {
+            let key = array_pointer_place_cursor_key(ctx, &canonical, args)
+                .expect("the guard found a place key");
+            let container = lower_expr(ctx, &args[0]);
+            let cursor_slot = ctx.place_array_pointer_cursor_slot(&key);
+            let cursor = ctx
+                .builder
+                .emit_load_local(cursor_slot, IrType::I64, PhpType::Int);
+            (container, Some(cursor_slot), cursor)
+        }
         _ => {
-            let value = lower_expr(ctx, &args[0]);
-            let ty = ctx.builder.value_php_type(value.value);
-            let temp = ctx.declare_hidden_temp(ty.clone());
-            store_value_into_temp(ctx, &temp, ty, value, args[0].span);
-            temp
+            let container = lower_expr(ctx, &args[0]);
+            let cursor = ctx.builder.emit_const_i64(0);
+            (container, None, cursor)
         }
     };
-    let container = ctx.load_local(&variable, Some(args[0].span));
-    let cursor_slot = ctx.array_pointer_cursor_slot(&variable);
-    let cursor = ctx
-        .builder
-        .emit_load_local(cursor_slot, IrType::I64, PhpType::Int);
     let cursor = match op.seek_mode() {
         None => cursor,
         Some(mode) => {
@@ -1174,7 +1684,21 @@ fn lower_array_internal_pointer(
                 effects_lookup::runtime_effects(),
                 Some(expr.span),
             );
-            ctx.builder.emit_store_local(cursor_slot, moved.value);
+            if let Some(cursor_slot) = cursor_slot {
+                ctx.builder.emit_store_local(cursor_slot, moved.value);
+            }
+            if let Some((object, property)) = cursor_property {
+                let temp_name = ctx.declare_hidden_temp(PhpType::Int);
+                store_value_into_temp(ctx, &temp_name, PhpType::Int, moved, expr.span);
+                let value = Expr::new(ExprKind::Variable(temp_name), expr.span);
+                crate::ir_lower::stmt::lower_stmt(
+                    ctx,
+                    &crate::parser::ast::Stmt::new(
+                        crate::parser::ast::StmtKind::PropertyAssign { object, property, value },
+                        expr.span,
+                    ),
+                );
+            }
             moved.value
         }
     };
@@ -1193,11 +1717,15 @@ fn lower_array_internal_pointer(
         effects_lookup::runtime_effects(),
         Some(expr.span),
     );
+    // A variable's load is owned too when its slot stores another representation (a local seeded
+    // with a Mixed value, then assigned a list, is read as the list through an unboxing copy);
+    // A borrowed read of storage -- a static property's array -- is not released: it freed the
+    // array the property still held.
     // A later store (an `if` join boxing the local, say) can widen the slot to Mixed after
     // this load was lowered, which turns the concrete load into an owned unbox. Retire it
     // provisionally; builder finalization prunes the release while the slot stays concrete.
     if ctx.value_needs_release_after_use(container) {
-        crate::ir_lower::ownership::release_if_owned(ctx, container, Some(expr.span));
+        crate::ir_lower::ownership::release_if_owned(ctx, container, Some(args[0].span));
     }
     Some(result)
 }
@@ -1205,3 +1733,35 @@ fn lower_array_internal_pointer(
 pub(crate) use indexed_array_literals::ir_array_storage_type;
 pub(crate) use assoc_array_literals::merge_ir_assoc_value_type;
 pub(crate) use indexed_array_literals::merge_ir_indexed_element_type;
+
+/// Returns the plain local variable bound to a call's first declared parameter.
+///
+/// Reference-bound locals and hidden place temporaries are excluded because retyping their
+/// storage would also require updating a caller, property, or array-element contract outside the
+/// current frame.
+fn first_parameter_plain_local(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> Option<(String, Span)> {
+    let receiver = args.iter().enumerate().find_map(|(index, arg)| {
+        let (param_index, place) = match &arg.kind {
+            ExprKind::NamedArg { name, value } => (
+                sig.params.iter().position(|(param, _)| param == name)?,
+                value.as_ref(),
+            ),
+            _ => (index, arg),
+        };
+        (param_index == 0).then_some(place)
+    })?;
+    let ExprKind::Variable(name) = &receiver.kind else {
+        return None;
+    };
+    if !ctx.has_local_slot(name) || ctx.is_ref_bound_local(name) {
+        return None;
+    }
+    if name.starts_with("__eir_place") {
+        return None;
+    }
+    Some((name.clone(), receiver.span))
+}

@@ -227,3 +227,100 @@ echo call_user_func(strlen(...), "hello");
     );
     assert_eq!(out, "5");
 }
+
+/// The by-reference builtin `parse_str` reached through a runtime string name, a
+/// first-class callable and `call_user_func_array` write back to the caller's variable, at top
+/// level and inside a class scope that owns private methods (the scoped callable helper).
+/// Expected output is `php -n`'s.
+#[test]
+fn test_by_ref_builtins_through_string_and_array_callables_in_class_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class ByRefHost {
+    private function hidden(): int { return 1; }
+    private static function shout(string $s): string { return strtoupper($s); }
+    public function run(string $q, array $list): string {
+        $out = [];
+        $name = strlen($q) > 100 ? 'x' : 'parse_str';
+        $name($q, $out);
+        $viaArray = [];
+        call_user_func_array('parse_str', ['z=9', &$viaArray]);
+        $first = parse_str(...);
+        $third = [];
+        $first('t=3', $third);
+        return json_encode($out) . json_encode($viaArray) . json_encode($third)
+            . $this->hidden() . self::shout('k');
+    }
+}
+$top = [];
+$f = $argc > 5 ? 'x' : 'parse_str';
+$f('top=1&u[]=2', $top);
+echo json_encode($top), "\n";
+echo (new ByRefHost())->run('a=1&b[]=2', [9, 7, 8]), "\n";
+$cuf = [];
+call_user_func_array('parse_str', ['m=n', &$cuf]);
+echo json_encode($cuf), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "{\"top\":\"1\",\"u\":[\"2\"]}\n{\"a\":\"1\",\"b\":[\"2\"]}{\"z\":\"9\"}{\"t\":\"3\"}1K\n\
+         {\"m\":\"n\"}\n"
+    );
+}
+
+/// By-reference builtins (`sort`, `ksort`, `array_push`, `array_pop`) called through a runtime
+/// string name write through the caller's variable at top level and inside a class that owns a
+/// private method; `call_user_func_array()` with a literal callback and `&$var` elements does
+/// the same for a builtin and a user function. Before the by-reference wrappers the string
+/// calls ended on `Call to undefined function sort()` and `call_user_func_array('sort', [&$a])`
+/// was refused at compile time. Expected output is `php -n`'s.
+#[test]
+fn test_by_ref_builtins_through_runtime_names_and_literal_callbacks() {
+    let out = compile_and_run(
+        r#"<?php
+function addOne(&$n) { $n++; }
+class RefHost {
+    private function hidden(): int { return 1; }
+    public function run(): string {
+        $a = [3, 1, 2];
+        $f = $this->pick('sort');
+        $f($a);
+        $b = ['b' => 1, 'a' => 2];
+        $k = $this->pick('ksort');
+        $k($b);
+        $c = [1, 2];
+        $p = $this->pick('array_push');
+        $p($c, 9);
+        return json_encode($a) . json_encode($b) . json_encode($c) . $this->hidden();
+    }
+    private function pick(string $name): string { return strlen($name) > 100 ? 'x' : $name; }
+}
+$a = [3, 1, 2];
+$f = $argc > 5 ? 'x' : 'sort';
+$f($a);
+echo json_encode($a), "\n";
+$c = [1, 2];
+$p = $argc > 5 ? 'x' : 'array_push';
+$p($c, 9);
+echo json_encode($c), "\n";
+$d = [1, 2, 3];
+$q = $argc > 5 ? 'x' : 'array_pop';
+echo $q($d), json_encode($d), "\n";
+echo (new RefHost())->run(), "\n";
+$arr = [5, 4];
+call_user_func_array('sort', [&$arr]);
+echo json_encode($arr), "\n";
+$arr2 = [1];
+call_user_func_array('array_push', [&$arr2, 7]);
+echo json_encode($arr2), "\n";
+$n = 1;
+call_user_func_array('addOne', [&$n]);
+echo $n, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[1,2,3]\n[1,2,9]\n3[1,2]\n[1,2,3]{\"a\":2,\"b\":1}[1,2,9]1\n[4,5]\n[1,7]\n2\n"
+    );
+}

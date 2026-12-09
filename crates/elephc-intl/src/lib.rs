@@ -72,6 +72,7 @@ extern "C" {
         needed: *mut u64,
     ) -> i32;
     /// Copies the symbolic name of one ICU status code.
+    #[cfg_attr(test, allow(dead_code))]
     fn elephc_icu_intl_error_name(
         code: i32,
         buffer: *mut c_char,

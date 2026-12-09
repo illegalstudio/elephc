@@ -12,7 +12,7 @@
 //! - The call's temporary argument slots, pushes, stores and releases are removed together
 //!   so the loop does not keep paying the bridge marshalling cost.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::ir::{
     DataPool, Function, Immediate, InstId, Op, Ownership, RuntimeCallTarget, RuntimeFnId, ValueId,
@@ -151,7 +151,7 @@ fn fold_decode_length(function: &mut Function, data: &DataPool, length_id: InstI
     length.operands.clear();
     length.immediate = Some(Immediate::I64(decoded.len() as i64));
     length.result_type = crate::ir::IrType::I64;
-    length.result_php_type = PhpType::Int;
+    length.result_php_type = (PhpType::Int).into();
     length.result_ownership = Ownership::NonHeap;
     length.effects = Op::ConstI64.default_effects();
     if let Some(value) = function.value_mut(result) {
@@ -240,7 +240,7 @@ fn fold_header_count(function: &mut Function, data: &DataPool, count_id: InstId)
     count.operands.clear();
     count.immediate = Some(Immediate::I64(1));
     count.result_type = crate::ir::IrType::I64;
-    count.result_php_type = PhpType::Int;
+    count.result_php_type = (PhpType::Int).into();
     count.result_ownership = Ownership::NonHeap;
     count.effects = Op::ConstI64.default_effects();
     if let Some(value) = function.value_mut(result) {
@@ -263,8 +263,8 @@ pub(super) fn neutralize_call_staging(function: &mut Function, call_id: InstId) 
         return;
     };
     let operands = call.operands.clone();
-    let mut slots = HashSet::new();
-    let mut staged = HashSet::new();
+    let mut slots = HashSet::default();
+    let mut staged = HashSet::default();
     for operand in operands {
         let base = through_acquire(function, operand).unwrap_or(operand);
         for inst in &function.instructions {

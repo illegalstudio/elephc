@@ -321,25 +321,5 @@ pub(super) fn emit_stream_type_error_case(
 
 /// Emits a fatal stream TypeError diagnostic and terminates with exit status 1.
 pub(super) fn emit_stream_type_error_and_exit(ctx: &mut FunctionContext<'_>, label: &str, len: usize) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // write the stream TypeError diagnostic to stderr
-            ctx.emitter.adrp("x1", label);                                      // load the diagnostic string page
-            ctx.emitter.add_lo12("x1", "x1", label);                            // resolve the diagnostic string address within the page
-            ctx.emitter.instruction(&format!("mov x2, #{}", len));              // pass the diagnostic byte length to write()
-            ctx.emitter.syscall(4);
-            ctx.emitter.instruction("mov x0, #1");                              // exit with status 1 after reporting the TypeError
-            ctx.emitter.syscall(1);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rsi", label);
-            ctx.emitter.instruction(&format!("mov edx, {}", len));              // pass the diagnostic byte length to write()
-            ctx.emitter.instruction("mov edi, 2");                              // write the stream TypeError diagnostic to stderr
-            ctx.emitter.instruction("mov eax, 1");                              // select Linux x86_64 write syscall
-            ctx.emitter.instruction("syscall");                                 // emit the stream TypeError diagnostic
-            ctx.emitter.instruction("mov edi, 1");                              // exit with status 1 after reporting the TypeError
-            ctx.emitter.instruction("mov eax, 231");                            // select Linux x86_64 exit_group syscall
-            ctx.emitter.instruction("syscall");                                 // terminate the process after the fatal TypeError
-        }
-    }
+    abi::emit_fatal_write_and_exit(ctx.emitter, label, len, 1);
 }

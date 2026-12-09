@@ -30,10 +30,7 @@ try {{ {call}; }} catch (Exception $error) {{ echo 'caught'; }}
     let tokens = crate::lexer::tokenize(&source).unwrap();
     let program = crate::parser::parse(&tokens).unwrap();
     let checked = crate::types::check(&program).unwrap();
-    let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
-        &program, &checked.functions, &checked.classes, &checked.interfaces,
-        &checked.scalar_guard_arg_sites,
-    );
+    let optimizer = PostTypecheckOptimizer::new_with_check_result(&program, &checked);
     let result = optimizer.eliminate_dead_code(
         program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
     );

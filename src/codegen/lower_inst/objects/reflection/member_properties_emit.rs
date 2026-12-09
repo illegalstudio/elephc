@@ -114,6 +114,7 @@ pub(super) fn emit_reflection_constructor_property(
         super::super::emit_boxed_null(ctx);
     }
     abi::emit_pop_reg(ctx.emitter, object_reg);
+    release_previous_mixed_slot(ctx, low_offset);
     abi::emit_store_to_address(ctx.emitter, result_reg, object_reg, low_offset);
     abi::emit_store_zero_to_address(ctx.emitter, object_reg, high_offset);
     abi::emit_reg_move(ctx.emitter, result_reg, object_reg);
@@ -179,6 +180,7 @@ pub(super) fn emit_reflection_parent_class_property(
         emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
     }
     abi::emit_pop_reg(ctx.emitter, object_reg);
+    release_previous_mixed_slot(ctx, low_offset);
     abi::emit_store_to_address(ctx.emitter, result_reg, object_reg, low_offset);
     abi::emit_store_zero_to_address(ctx.emitter, object_reg, high_offset);
     abi::emit_reg_move(ctx.emitter, result_reg, object_reg);
@@ -224,10 +226,34 @@ pub(super) fn emit_reflection_declaring_class_property(
     let Some(low_offset) = declaring_class_offset else {
         return Ok(());
     };
+    let thunk_offset = class_info
+        .property_offsets
+        .get("__declaring_class_thunk")
+        .copied();
     let high_offset = low_offset + 8;
     let result_reg = abi::int_result_reg(ctx.emitter);
     let object_reg = abi::symbol_scratch_reg(ctx.emitter);
+    let materializer = match (thunk_offset, declaring_class_name) {
+        (Some(thunk_offset), Some(declaring_class_name)) => Some((
+            thunk_offset,
+            shallow_reflection_class_materializer_label(ctx, declaring_class_name)?,
+        )),
+        _ => None,
+    };
     abi::emit_push_reg(ctx.emitter, result_reg);
+    if let Some((thunk_offset, label)) = materializer {
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
+        emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+        abi::emit_pop_reg(ctx.emitter, object_reg);
+        abi::emit_store_to_address(ctx.emitter, result_reg, object_reg, low_offset);
+        abi::emit_store_zero_to_address(ctx.emitter, object_reg, high_offset);
+        let address_reg = abi::secondary_scratch_reg(ctx.emitter);
+        abi::emit_symbol_address(ctx.emitter, address_reg, &label);
+        abi::emit_store_to_address(ctx.emitter, address_reg, object_reg, thunk_offset);
+        abi::emit_store_zero_to_address(ctx.emitter, object_reg, thunk_offset + 8);
+        abi::emit_reg_move(ctx.emitter, result_reg, object_reg);
+        return Ok(());
+    }
     if let Some(declaring_class_name) = declaring_class_name {
         emit_reflection_class_builder_address_as_mixed(ctx, declaring_class_name);
     } else {
@@ -312,3 +338,16 @@ pub(super) fn emit_reflection_parameter_array_property_by_name(
     Ok(())
 }
 
+/// Releases the boxed value the slot at `low_offset` of the object in the scratch register still
+/// holds (the constructor's default), keeping the new value in the result register and the object
+/// in the scratch register.
+pub(super) fn release_previous_mixed_slot(ctx: &mut FunctionContext<'_>, low_offset: usize) {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let object_reg = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_push_reg(ctx.emitter, object_reg);
+    abi::emit_load_from_address(ctx.emitter, result_reg, object_reg, low_offset);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_pop_reg(ctx.emitter, object_reg);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+}

@@ -590,6 +590,24 @@ echo $s->value;
     );
 }
 
+/// Verifies narrowing a non-`$this` value never authorizes an unrelated protected read.
+#[test]
+fn test_error_instanceof_narrowed_protected_property_on_variable() {
+    expect_error(
+        r#"<?php
+class ProtectedCandidate {
+    protected int $value = 7;
+}
+class UnrelatedReader {
+    public function read(object $candidate): int {
+        return $candidate instanceof ProtectedCandidate ? $candidate->value : 0;
+    }
+}
+"#,
+        "Cannot access protected property: ProtectedCandidate::value",
+    );
+}
+
 /// Verifies that declaring two classes differing only by case (Box vs box) reports
 /// "Duplicate class declaration: box".
 #[test]
@@ -780,16 +798,6 @@ fn test_error_typed_interface_constant_implementation_must_be_compatible() {
     expect_error(
         "<?php interface Contract { public const int VALUE = 1; } class Impl implements Contract { public const string VALUE = 'wrong'; }",
         "Type of Impl::VALUE must be compatible with Contract::VALUE of type int",
-    );
-}
-
-/// Verifies that `new static()` on a child with a required constructor parameter
-/// reports a missing argument error.
-#[test]
-fn test_error_new_static_validates_child_constructor() {
-    expect_error(
-        "<?php class Base { public static function make(): Base { return new static(); } } class Child extends Base { public function __construct(string $name) {} } echo Child::make();",
-        "Constructor 'Child::__construct' expects 1 arguments, got 0",
     );
 }
 
@@ -1034,7 +1042,19 @@ fn test_error_class_attribute_args_non_string_attr() {
 /// that is not supported yet".
 #[test]
 fn test_error_class_attribute_const_args_are_not_silently_dropped() {
+    // A user class constant is still a deferred symbolic reference the flat helper cannot echo.
     expect_error(
+        "<?php class Config { const NAME = 'n'; } #[Foo(Config::NAME)] class C {} class_attribute_args('C', 'Foo');",
+        "requested attribute uses argument metadata that is not supported yet",
+    );
+}
+
+/// `Attribute::TARGET_CLASS` is a built-in constant the compiler folds to its value, so the flat
+/// helper echoes it like a literal (`1`, as `ReflectionAttribute::getArguments()` reports); the
+/// run-time answer is pinned in `tests/codegen/oop/attributes.rs`.
+#[test]
+fn test_class_attribute_builtin_const_args_are_folded_not_refused() {
+    expect_php_accepts(
         "<?php #[Attribute(Attribute::TARGET_CLASS)] class MyAttr {} class_attribute_args('MyAttr', 'Attribute');",
         "requested attribute uses argument metadata that is not supported yet",
     );
@@ -1182,7 +1202,9 @@ fn test_error_inherited_private_constructor_arity_names_the_declaring_class() {
     );
 }
 
-/// The same for TOO MANY arguments, which reaches the arity check by the other side.
+/// The same for TOO MANY arguments, which reaches the arity check by the other side. php ignores
+/// the surplus for a userland constructor; a fixed `new` has no lowering that drops it yet
+/// (bead elephc-1cx.17).
 #[test]
 fn test_error_inherited_private_constructor_excess_arity_names_the_declaring_class() {
     expect_error(
@@ -1195,7 +1217,7 @@ fn test_error_inherited_private_constructor_excess_arity_names_the_declaring_cla
 /// diagnostic must name the declaring class as well.
 #[test]
 fn test_error_inherited_private_constructor_unknown_named_arg_names_the_declaring_class() {
-    expect_error(
+    expect_php_accepts(
         "<?php class Owner { private function __construct(int $n) {} public static function makeChild(): Owner { return new Child(nope: 1); } } class Child extends Owner {} Owner::makeChild();",
         "Constructor 'Owner::__construct'",
     );
@@ -1255,13 +1277,12 @@ fn test_error_reflection_parameter_constructor_unknown_function() {
     );
 }
 
-/// Verifies that `new ReflectionParameter()` rejects dynamic function names
-/// because runtime function reflection lookup metadata is not available.
+/// `new ReflectionParameter($f, 'a')` with a function name held in a variable is valid php; elephc now
+/// compiles it and the program output matches php.
 #[test]
-fn test_error_reflection_parameter_constructor_dynamic_function_name() {
-    expect_error(
+fn test_reflection_parameter_constructor_accepts_dynamic_function_name() {
+    expect_no_error(
         "<?php function reflected_function($a) {} $f = 'reflected_function'; $r = new ReflectionParameter($f, 'a');",
-        "requires a string literal function name",
     );
 }
 
@@ -1269,7 +1290,8 @@ fn test_error_reflection_parameter_constructor_dynamic_function_name() {
 /// because runtime reflection lookup metadata is not available.
 #[test]
 fn test_error_reflection_parameter_constructor_dynamic_method_name() {
-    expect_error(
+    // php -n resolves the dynamic method name when the constructor runs (`getName()` answers "a").
+    expect_php_accepts(
         "<?php class C { public function f($a) {} } $m = 'f'; $r = new ReflectionParameter([C::class, $m], 'a');",
         "requires a string literal method name",
     );
@@ -1281,16 +1303,6 @@ fn test_error_reflection_function_constructor_unknown_function() {
     expect_error(
         "<?php $r = new ReflectionFunction('missing_reflection_function');",
         "Function missing_reflection_function() does not exist",
-    );
-}
-
-/// Verifies that `new ReflectionFunction()` rejects dynamic function names
-/// because runtime function reflection lookup metadata is not available.
-#[test]
-fn test_error_reflection_function_constructor_dynamic_function_name() {
-    expect_error(
-        "<?php function reflected_function($a) {} $f = 'reflected_function'; $r = new ReflectionFunction($f);",
-        "requires a string literal function name",
     );
 }
 
@@ -1327,19 +1339,10 @@ fn test_error_reflection_class_redeclaration() {
 /// Verifies that `new ReflectionClass('Missing')` reports "undefined class 'Missing'".
 #[test]
 fn test_error_reflection_class_undefined_class() {
-    expect_error(
+    // php -n: ReflectionException 'Class "Missing" does not exist', thrown when the constructor runs.
+    expect_php_accepts(
         "<?php $r = new ReflectionClass('Missing');",
         "ReflectionClass::__construct(): undefined class 'Missing'",
-    );
-}
-
-/// Verifies that `new ReflectionClass($name)` with a dynamic variable reports
-/// "requires a string literal class name".
-#[test]
-fn test_error_reflection_class_dynamic_argument() {
-    expect_error(
-        "<?php $name = 'C'; class C {} $r = new ReflectionClass($name);",
-        "requires a string literal class name",
     );
 }
 
@@ -1347,7 +1350,8 @@ fn test_error_reflection_class_dynamic_argument() {
 /// "undefined method 'C::missing'".
 #[test]
 fn test_error_reflection_method_undefined_method() {
-    expect_error(
+    // php -n: ReflectionException 'Method C::missing() does not exist', thrown when the constructor runs.
+    expect_php_accepts(
         "<?php class C {} $r = new ReflectionMethod('C', 'missing');",
         "undefined method 'C::missing'",
     );

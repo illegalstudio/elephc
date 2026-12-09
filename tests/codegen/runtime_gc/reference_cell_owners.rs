@@ -474,7 +474,9 @@ bindWithThrowingArgumentCleanup();
 /// Owned by-value arguments of a by-reference-returning callee are released when it throws.
 ///
 /// The arguments are rooted before the call, so a same-frame catch still retires both owned
-/// containers instead of stranding them in the caller's evaluation temporaries.
+/// containers instead of stranding them in the caller's evaluation temporaries. php records every frame's arguments in the exception's trace (`zend.exception_ignore_args=Off`, also what `php -n` runs with), so an argument stays alive until the caught exception is released.
+/// Both containers therefore die with `$error` when `bindThrowingReferenceCallee()` returns, after
+/// `caught` was printed (verified against php 8.5).
 #[test]
 fn test_core_reference_return_call_releases_value_arguments_when_the_callee_throws() {
     let source = r#"<?php
@@ -505,9 +507,9 @@ bindThrowingReferenceCallee();
 "#;
     let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);
     assert!(out.success, "stdout={:?}\nstderr={}\n{asm}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "p|p|caught", "{}\n{asm}", out.stderr);
+    assert_eq!(out.stdout, "caughtp|p|", "{}\n{asm}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}\n{asm}", out.stderr);
-    assert_eq!(compile_and_run_tagged(source), "p|p|caught");
+    assert_eq!(compile_and_run_tagged(source), "caughtp|p|");
 }
 
 /// A throwing temporary receiver destructor cannot discard the transferred property cell.
@@ -771,4 +773,61 @@ relayThroughElementAlias();
         out.stderr
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}\n{asm}", out.stderr);
+}
+
+/// Cloning an object whose `string` property is reference-bound copies the string block: a
+/// string payload has no refcount, so a clone that shared the source's block freed it under the
+/// source on the first assignment to either ("free of a still-referenced block").
+#[test]
+fn test_clone_of_a_reference_bound_string_property_owns_its_own_string() {
+    let source = r#"<?php
+class Q1 { public string $s = 'x'; function r() { $q = &$this->s; return $q; } }
+$o = new Q1;
+$o->s = str_repeat("a", 5);
+$d = clone $o;
+unset($d);
+$e = clone $o;
+$e->s = "new";
+$f = clone $o;
+$f->s .= "!";
+echo $o->s, "|", $e->s, "|", $f->s;
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "aaaaa|new|aaaaa!", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A second reference to an element of a property array that already is a reference (bead
+/// elephc-872, the shape closed-world `extract(..., EXTR_REFS)` rewrites into) handed the shared
+/// cell back without consuming the owner its ref-cell receiver gave the helper, so the property
+/// array leaked whole; the nested and the flat binding both have to come out clean.
+#[test]
+fn test_core_second_reference_to_a_property_array_element_releases_the_array() {
+    let source = r#"<?php
+class NestedReferences {
+    public $code = [];
+    public function nested(array $use): string {
+        $this->code['use'] = $use;
+        $a = &$this->code['use']['greeting'];
+        $n = &$this->code['use']['n'];
+        $a .= '!';
+        $n *= 2;
+        return json_encode($this->code['use']);
+    }
+    public function same(): string {
+        $this->code['k'] = 5;
+        $x = &$this->code['k'];
+        $y = &$this->code['k'];
+        $y++;
+        return $x . '|' . $this->code['k'];
+    }
+}
+$o = new NestedReferences();
+echo $o->nested(['greeting' => 'hi', 'n' => 21]), "\n";
+echo $o->same(), "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert_eq!(out.stdout, "{\"greeting\":\"hi!\",\"n\":42}\n6|6\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

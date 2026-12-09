@@ -7,7 +7,7 @@
 //! Key details:
 //! - Conditional declarations retain their identity even before executing their bodies.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use crate::names::php_symbol_key;
 use crate::parser::ast::{Stmt, StmtKind};
 use crate::types::FunctionSig;

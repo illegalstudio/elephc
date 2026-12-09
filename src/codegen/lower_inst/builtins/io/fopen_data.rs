@@ -1,5 +1,5 @@
 //! Purpose:
-//! PHP filter stamps and compile-time data URI streams.
+//! PHP filter stamps for `php://filter` streams.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::io`.
@@ -47,46 +47,6 @@ pub(super) fn emit_php_filter_table_stamps(ctx: &mut FunctionContext<'_>, mode_b
             ctx.emitter.label(&done_label);
         }
     }
-}
-
-/// Lowers a literal `fopen("data://...", ...)` through an in-memory data stream.
-pub(super) fn lower_literal_data_fopen(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    path: &str,
-) -> Result<()> {
-    emit_literal_data_fopen_result(ctx, path)?;
-    store_if_result(ctx, inst)
-}
-
-/// Emits the boxed result for a literal `data://` stream open.
-pub(super) fn emit_literal_data_fopen_result(ctx: &mut FunctionContext<'_>, path: &str) -> Result<()> {
-    match decode_data_uri_for_fopen(path) {
-        Some(bytes) => {
-            let (symbol, len) = ctx.data.add_string(&bytes);
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    abi::emit_symbol_address(ctx.emitter, "x0", &symbol);
-                    ctx.emitter.instruction(&format!("mov x1, #{}", len));      // pass the decoded data:// payload byte length
-                }
-                Arch::X86_64 => {
-                    abi::emit_symbol_address(ctx.emitter, "rdi", &symbol);
-                    ctx.emitter.instruction(&format!("mov rsi, {}", len));      // pass the decoded data:// payload byte length
-                }
-            }
-            abi::emit_call_label(ctx.emitter, "__rt_data_stream");
-        }
-        None => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("mov x0, #-1");                         // unparseable data:// URI lowers to PHP false
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rax, -1");                         // unparseable data:// URI lowers to PHP false
-            }
-        },
-    }
-    box_stream_fd_or_false_result(ctx, "fopen_data");
-    Ok(())
 }
 
 /// Decodes a literal `data://[mediatype][;base64],payload` URL for EIR `fopen`.

@@ -34,7 +34,9 @@ pub(super) fn lower_class_like(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalStmt
             let name = qualify_declaration(scope, &name)?;
             let parents = extends.into_iter().map(|name| ordinary_class_name(scope, name)).collect::<Option<_>>()?;
             let properties = properties.into_iter().map(|value| lower_contract(scope, value)).collect::<Option<_>>()?;
-            let methods = methods.into_iter().map(|value| lower_interface_method(scope, value)).collect::<Option<_>>()?;
+            let methods = super::implicit_nullable::with_class(name.clone(), || {
+                methods.into_iter().map(|value| lower_interface_method(scope, value)).collect::<Option<_>>()
+            })?;
             let constants = constants.into_iter().map(|value| lower_constant(scope, value)).collect::<Option<_>>()?;
             EvalStmt::InterfaceDecl(EvalInterface::with_constants_and_properties(
                 name, parents, constants, properties, methods,
@@ -43,7 +45,9 @@ pub(super) fn lower_class_like(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalStmt
         StmtKind::TraitDecl { name, generics: None, trait_uses, properties, methods, constants } => {
             let name = qualify_declaration(scope, &name)?;
             let (traits, adaptations) = lower_trait_uses(scope, trait_uses)?;
-            let (properties, methods) = lower_members(scope, properties, methods)?;
+            let (properties, methods) = super::implicit_nullable::with_class(name.clone(), || {
+                lower_members(scope, properties, methods)
+            })?;
             let constants = constants.into_iter().map(|value| lower_constant(scope, value)).collect::<Option<_>>()?;
             EvalStmt::TraitDecl(EvalTrait::with_constants_traits_adaptations(
                 name, constants, properties, methods, traits, adaptations,
@@ -70,7 +74,9 @@ pub(super) fn lower_class_like(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalStmt
                 };
                 Some(EvalEnumCase::new(case.name, value).with_attributes(lower_attributes(scope, case.attributes)))
             }).collect::<Option<_>>()?;
-            let methods = methods.into_iter().map(|value| lower_method(scope, value)).collect::<Option<_>>()?;
+            let methods = super::implicit_nullable::with_class(name.clone(), || {
+                methods.into_iter().map(|value| lower_method(scope, value)).collect::<Option<_>>()
+            })?;
             let constants = constants.into_iter().map(|value| lower_constant(scope, value)).collect::<Option<_>>()?;
             EvalStmt::EnumDecl(EvalEnum::with_members_traits_adaptations(
                 name, backing, interfaces, cases, constants, methods, traits, adaptations,
@@ -106,13 +112,15 @@ fn lower_contract(scope: &Scope<'_>, property: ClassProperty) -> Option<EvalInte
 
 /// Converts a method signature that has no interface implementation body.
 fn lower_interface_method(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalInterfaceMethod> {
-    if method.has_body || method.is_final || method.by_ref_return
-        || method.visibility != Visibility::Public || !method.type_params.is_empty()
-    {
+    if method.has_body || method.is_final || method.visibility != Visibility::Public {
         return None;
     }
-    let signature = lower_signature(scope, method.params, method.variadic, method.variadic_by_ref,
-        method.variadic_type, method.return_type, true)?;
+    // A generic contract has no body to specialize: its own type parameters only have to be in
+    // scope while the signature is lowered, exactly as for a concrete generic method.
+    let type_scope = scope.with_type_parameters(&method.type_params);
+    let scope = &type_scope;
+    let signature = lower_signature(scope, super::implicit_nullable::SignatureOwner::Method(&method.name),
+        method.params, method.variadic, method.variadic_by_ref, method.variadic_type, method.return_type, true)?;
     Some(EvalInterfaceMethod::new(method.name, signature.names)
         .with_static(method.is_static)
         .with_source_location(source_location(method.span))
@@ -122,5 +130,6 @@ fn lower_interface_method(scope: &Scope<'_>, method: ClassMethod) -> Option<Eval
         .with_parameter_defaults(signature.defaults)
         .with_parameter_by_ref_flags(signature.by_ref)
         .with_parameter_variadic_flags(signature.is_variadic)
+        .with_returns_by_ref(method.by_ref_return)
         .with_return_type(signature.return_type))
 }

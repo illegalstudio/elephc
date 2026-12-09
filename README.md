@@ -912,6 +912,7 @@ crates/
 ├── elephc-pdo/          # Multi-driver PDO bridge
 ├── elephc-pgsql/        # Procedural PostgreSQL bridge over managed libpq
 ├── elephc-phar/         # PHAR/tar/zip bridge
+├── elephc-proc/         # proc_open() process spawning and wait-status bridge
 ├── elephc-zip/          # ext/zip bridge over the catalog's static libzip
 ├── elephc-probe/        # Sampled profiling and authenticated service endpoint
 ├── elephc-random/       # PHP ext/random engines, CSPRNG, and global Mt19937 state bridge

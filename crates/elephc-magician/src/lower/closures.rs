@@ -23,7 +23,7 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         variadic_type,
         return_type,
         body,
-        is_arrow: false,
+        is_arrow,
         is_static,
         by_ref_return,
         captures,
@@ -32,9 +32,19 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         return None;
     };
 
-    let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, false)?;
+    let signature = lower_signature(
+        scope,
+        super::implicit_nullable::SignatureOwner::Closure(i64::from(expr.span.line)),
+        params,
+        variadic,
+        variadic_by_ref,
+        variadic_type,
+        return_type,
+        scope.in_class,
+    )?;
     let mut lowered_captures: Vec<EvalClosureCapture> = Vec::with_capacity(captures.len());
-    for name in captures {
+    // The shared parser leaves an arrow function's captures empty; they come from the body.
+    for name in captures.into_iter().filter(|_| !is_arrow) {
         if signature.names.contains(&name) || lowered_captures.iter().any(|capture| capture.name() == name) {
             return None;
         }
@@ -43,13 +53,20 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
     }
     let body = lower_branch(scope, body)?;
     super::validate_body_jumps(scope, &body)?;
+    if is_arrow {
+        if let [crate::eval_ir::EvalStmt::Return(Some(value))] = body.as_slice() {
+            lowered_captures = super::arrow_captures::infer_arrow_closure_captures(value, &signature.names);
+        }
+    }
     let span = expr.span;
+    let closure_attributes = elephc_chopper::syntax::parser::take_closure_attributes(span);
     let parameter_attributes = param_attributes
         .into_iter()
         .map(|groups| lower_attributes(scope, groups))
         .collect();
     let function = EvalFunction::new(crate::parser::state::next_closure_function_name(), signature.names, body)
         .with_source_location(EvalSourceLocation::new(i64::from(span.line), i64::from(span.end_line)))
+        .with_attributes(lower_attributes(scope, closure_attributes))
         .with_parameter_attributes(parameter_attributes)
         .with_parameter_types(signature.types)
         .with_parameter_defaults(signature.defaults)

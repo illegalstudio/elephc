@@ -444,6 +444,34 @@ $f = getMixed(new Timer('f')); echo raw(n: ($f = 7), t: getMixed(new Timer('g'))
     assert_eq!(out, "a\nb\nc\nd\ne\ng\n");
 }
 
+/// A later argument can overwrite a mixed local the class check still has to read without
+/// naming it: a by-reference closure capture, `extract()`, a reference alias and a by-reference
+/// callee parameter. The check must see the value the call started with, as php does (`php -n`
+/// prints closure, extract, alias, byref). The `global $g` route (a callee writing a top-level
+/// variable that an earlier argument read) is a separate open gap that pb shares.
+#[test]
+fn test_deferred_class_check_survives_every_unnamed_overwrite_route() {
+    let out = compile_and_run(
+        r#"<?php
+final class Timer { public function __construct(public string $id) {} }
+function nul(?Timer $t, int $n): string { return $t?->id ?? "null"; }
+function getMixed(mixed $v): mixed { return $v; }
+function setref(&$x): int { $x = 7; return 1; }
+$a = getMixed(new Timer('closure'));
+$f = function () use (&$a) { $a = 7; return 1; };
+echo nul($a, $f()), "\n";
+$b = getMixed(new Timer('extract'));
+echo nul($b, extract(['b' => 7])), "\n";
+$d = getMixed(new Timer('alias'));
+$r = &$d;
+echo nul($d, ($r = 7)), "\n";
+$e = getMixed(new Timer('byref'));
+echo nul($e, setref($e)), "\n";
+"#,
+    );
+    assert_eq!(out, "closure\nextract\nalias\nbyref\n");
+}
+
 /// A call that unpacks into a function reading `func_get_args()` binds every parameter from a
 /// boxed slot; a class-like parameter still gets its runtime class check there.
 #[test]

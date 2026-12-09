@@ -346,6 +346,12 @@ relative-to = "target"
 path = "debug/libelephc_tokenizer.a"
 relative-to = "target"
 [[profile.ci.archive.include]]
+path = "debug/libelephc_highlight.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
+path = "debug/libelephc_ini.a"
+relative-to = "target"
+[[profile.ci.archive.include]]
 path = "debug/libelephc_zend.a"
 relative-to = "target"
 [[profile.ci.archive.include]]

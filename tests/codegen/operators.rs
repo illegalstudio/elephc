@@ -41,6 +41,20 @@ fn test_division() {
     assert_eq!(out, "42");
 }
 
+/// Verifies arithmetic accepts a nullable numeric operand through boxed runtime dispatch.
+#[test]
+fn test_nullable_float_arithmetic_without_guard() {
+    let out = compile_and_run(
+        r#"<?php
+function offset(?float $value): float {
+    return $value - 1.0;
+}
+echo offset(4.5), ":", offset(null);
+"#,
+    );
+    assert_eq!(out, "3.5:-1");
+}
+
 
 /// Verifies arithmetic with variables: loads two integers from memory and adds them.
 #[test]
@@ -306,6 +320,20 @@ fn test_modulo() {
 fn test_modulo_zero_remainder() {
     let out = compile_and_run("<?php echo 15 % 5;");
     assert_eq!(out, "0");
+}
+
+/// Verifies `%` over a float source has the static integer type that PHP's operand conversion
+/// produces, so its result can bind directly to an `int` parameter.
+#[test]
+fn test_float_modulo_result_binds_to_int_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function takeInt(int $value): int { return $value; }
+function remainder(float $value): int { return takeInt($value % 3); }
+echo remainder(10.5);
+"#,
+    );
+    assert_eq!(out, "1");
 }
 
 
@@ -613,6 +641,28 @@ echo ($i == $m ? "y" : "n"), ($m == $i ? "y" : "n"), ($i == $h["n"] ? "y" : "n")
 "#,
     );
     assert_eq!(out, "yyyn");
+}
+
+/// Regression: a `Mixed` string compared with a generic array element must use PHP's runtime
+/// loose-comparison table rather than coercing both strings to integer zero.
+#[test]
+fn test_loose_eq_mixed_string_and_generic_array_value() {
+    let out = compile_and_run(
+        r#"<?php
+function compareGenericArrayValue(mixed $needle, array $values): string
+{
+    foreach ($values as $value) {
+        return $needle == $value ? 'same' : 'different';
+    }
+
+    return 'empty';
+}
+
+echo compareGenericArrayValue('cache.adapter.system', ['cache.system']), '|';
+echo compareGenericArrayValue('cache.adapter.system', ['cache.adapter.system']);
+"#,
+    );
+    assert_eq!(out, "different|same");
 }
 
 
@@ -1102,6 +1152,161 @@ fn test_angle_not_equal_does_not_capture_spaced_comparisons() {
     assert_eq!(out, "bool(true)\n");
 }
 
+/// Verifies ordered runtime string comparisons use lexicographic PHP byte-string ordering.
+#[test]
+fn test_runtime_ordered_string_comparisons() {
+    let out = compile_and_run(
+        r#"<?php
+function compare_strings(string $left, string $right): void {
+    echo $left < $right ? '1' : '0';
+    echo $left <= $right ? '1' : '0';
+    echo $left > $right ? '1' : '0';
+    echo $left >= $right ? '1' : '0';
+    echo $left <=> $right;
+}
+compare_strings('abc', 'abd');
+echo '|';
+compare_strings('same', 'same');
+"#,
+    );
+    assert_eq!(out, "1100-1|01010");
+}
+
+/// Verifies gradual and cross-type ordered comparisons use PHP's runtime comparison table.
+#[test]
+fn test_runtime_gradual_ordered_comparisons() {
+    let out = compile_and_run(
+        r#"<?php
+function compare_gradual(mixed $left, mixed $right): void {
+    echo $left < $right ? '1' : '0', ':', $left <=> $right;
+}
+compare_gradual('a', 'b');
+echo '|';
+compare_gradual(0, 'a');
+"#,
+    );
+    assert_eq!(out, "1:-1|1:-1");
+}
+
+/// Verifies PHP string `&`, `|`, and `^` operate byte-wise with their distinct length rules,
+/// including a scratch-backed left operand whose right side performs a call.
+#[test]
+fn test_runtime_string_bitwise_operators() {
+    let out = compile_and_run(
+        r#"<?php
+function string_bits(string $left, string $right): void {
+    echo bin2hex($left & $right), ';';
+    echo bin2hex($left | $right), ';';
+    echo bin2hex($left ^ $right);
+}
+function right_bits(): string { return 'xy'; }
+string_bits('ABC', 'xy');
+echo '|';
+string_bits('A', 'xyz');
+echo '|', bin2hex(('A'.'B') | right_bits());
+"#,
+    );
+    assert_eq!(out, "4040;797b43;393b|40;79797a;39|797b");
+}
+
+/// Verifies gradual bitwise operands choose byte-string behavior only when both runtime values
+/// are strings and otherwise follow PHP's integer coercion path.
+#[test]
+fn test_runtime_gradual_bitwise_operators() {
+    let out = compile_and_run(
+        r#"<?php
+function gradual_bits(mixed $left, mixed $right): void {
+    var_dump($left & $right);
+    var_dump($left | $right);
+    var_dump($left ^ $right);
+}
+gradual_bits('A', 'x');
+gradual_bits('3', 1);
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"@\"\nstring(1) \"y\"\nstring(1) \"9\"\nint(1)\nint(3)\nint(2)\n"
+    );
+}
+
+/// Verifies bitwise and shift operators apply PHP's integer coercion to concrete floats and
+/// boxed numeric unions.
+#[test]
+fn test_runtime_float_bitwise_and_shift_operators() {
+    let out = compile_and_run(
+        r#"<?php
+function numericUnion(bool $fractional): int|float {
+    return $fractional ? 8.9 : 3;
+}
+echo (3.9 & 1), ":", (8.9 >> 1), ":", (1.9 << 2), "|";
+echo (numericUnion(true) >> 1), ":", (numericUnion(false) & 1);
+"#,
+    );
+    assert_eq!(out, "1:4:4|4:1");
+}
+
+/// Verifies PHP byte-string offset assignment uses copy-on-write, relative negative offsets,
+/// positive-offset space extension, numeric string offsets, and the first replacement byte.
+#[test]
+fn test_runtime_string_offset_assignment() {
+    let out = compile_and_run(
+        r#"<?php
+function replacement(): string { return 'YZ'; }
+$value = 'abc';
+$copy = $value;
+$value[1] = 'Z';
+echo $value, '|', $copy;
+$value[-1] = 'Q';
+echo '|', $value;
+$value[5] = replacement();
+echo '|', $value, '|', strlen($value);
+$value['0'] = '!';
+echo '|', $value;
+"#,
+    );
+    assert_eq!(out, "aZc|abc|aZQ|aZQ  Y|6|!ZQ  Y");
+}
+
+/// Verifies a string offset write through a local that is only known as boxed `mixed` (an
+/// untyped parameter, a value that is sometimes `false`) reaches the string, while the same
+/// statement on an array still writes the element.
+///
+/// The write had no lowering for a boxed container holding a string and was dropped silently, so
+/// `function up($s) { $s[0] = 'H'; return $s; }` returned its argument unchanged and
+/// symfony/polyfill-mbstring's `mb_convert_case()` upper-cased nothing. Oracle: php 8.5.
+#[test]
+fn test_string_offset_write_through_a_boxed_mixed_local() {
+    let out = compile_and_run(
+        r#"<?php
+function first($s) { $s[0] = 'H'; return $s; }
+function at($s, $i) { $s[$i] = 'Z'; return $s; }
+function back($s) { $s[-1] = 'Q'; return $s; }
+function wide($s) { $s[5] = 'Q'; return $s; }
+function upper($s) {
+    $map = ['h' => 'H', 'e' => 'E', 'l' => 'L', 'o' => 'O'];
+    $len = strlen($s);
+    $i = 0;
+    while ($i < $len) {
+        $c = substr($s, $i, 1);
+        if (isset($map[$c])) {
+            $n = $i + 1;
+            $u = $map[$c];
+            do {
+                $s[--$n] = $u[0];
+            } while ($n > $i);
+        }
+        $i++;
+    }
+    return $s;
+}
+echo first('hello'), '|', first([1, 2])[0] === 'H' ? 'arr' : 'bad', '|', at('abc', 1), '|', json_encode(at([1, 2], 1));
+echo '|', back('abc'), '|', json_encode(wide('abc')), '|', upper('hello');
+"#,
+    );
+    assert_eq!(out, "Hello|arr|aZc|[1,\"Z\"]|abQ|\"abc  Q\"|HELLO");
+}
+
 
 /// Verifies `<<` with a shift count of 64 or more yields `0` instead of masking the count.
 ///
@@ -1381,8 +1586,8 @@ var_dump($l);
 /// (`"az"` → `"ba"`, `"Zz"` → `"AAa"`, `"zz"` → `"aaa"`), the numeric-string retype
 /// (`"9"` → `int(10)`, `"1.5"` → `float(2.5)`), the empty-string rule (`""` → `"1"`),
 /// and the non-alphanumeric stop (`"a-"` is unchanged while `"-a"` becomes `"-b"`).
-/// Expected output is `LC_ALL=C php 8.4.20` with its `E_DEPRECATED` lines removed —
-/// elephc has no runtime deprecation channel and reproduces only the values.
+/// Expected values are `LC_ALL=C php 8.4.20`'s; its `E_DEPRECATED` lines go to stderr, which
+/// `compile_and_run` does not read (`test_string_incdec_diagnostics_match_php` asserts them).
 #[test]
 fn test_string_increment_matches_php() {
     let out = compile_and_run(
@@ -1435,6 +1640,439 @@ $e = "0";  $e--; var_dump($e);
 }
 
 
+/// Verifies php 8.5's `++`/`--` diagnostics and the kernel on every kind of place: a local, an
+/// array element and a static property (statement, postfix and prefix forms), reaching a user
+/// error handler with php's message, level and line. Expected output is `php -n` 8.5.10.
+#[test]
+fn test_string_incdec_diagnostics_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+class P { public static $t = 'Zz'; public static $u = 'Az'; public static $v = null; public static $n = 5; public static $e = ''; }
+$x = "Az";
+$x++;
+var_dump($x);
+$y = "Q";
+$y--;
+var_dump($y);
+$e = "";
+$e--;
+var_dump($e);
+$f = "";
+$f++;
+var_dump($f);
+$n = null;
+$n--;
+var_dump($n);
+$a = ['k' => 'Az'];
+$a['k']++;
+var_dump($a['k']);
+P::$t++;
+var_dump(P::$t);
+$q = P::$u++;
+var_dump($q, P::$u);
+--P::$t;
+var_dump(P::$t);
+P::$v--;
+var_dump(P::$v);
+P::$v++;
+var_dump(P::$v);
+P::$n++;
+$r = P::$n--;
+var_dump($r, P::$n);
+P::$e--;
+var_dump(P::$e);
+$ok = "5";
+$ok++;
+var_dump($ok);
+foreach (["a", "9z"] as $s) {
+    $z = $s;
+    $z++;
+    var_dump($z);
+}
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let decrement = "[8192] Decrement on non-numeric string has no effect and is deprecated";
+    let empty = "[8192] Decrement on empty string is deprecated as non-numeric";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @8\nstring(2) \"Ba\"\n{decrement} @11\nstring(1) \"Q\"\n{empty} @14\nint(-1)\n\
+         {increment} @17\nstring(1) \"1\"\n{null} @20\nNULL\n{increment} @23\nstring(2) \"Ba\"\n\
+         {increment} @25\nstring(3) \"AAa\"\n{increment} @27\nstring(2) \"Az\"\nstring(2) \"Ba\"\n\
+         {decrement} @29\nstring(3) \"AAa\"\n{null} @31\nNULL\nint(1)\nint(6)\nint(5)\n\
+         {empty} @38\nint(-1)\nint(6)\n{increment} @45\nstring(1) \"b\"\n\
+         {increment} @45\nstring(3) \"10a\"\n"
+    );
+    assert_eq!(out, expected);
+}
+
+/// Verifies `++`/`--` on declared `int`, `float` and `?int` static properties and an untyped float
+/// one: the numeric guard is decided at compile time for the declared types and the results are
+/// php's, in the statement, postfix and prefix forms. Expected output is `php -n` 8.5.10.
+#[test]
+fn test_typed_static_property_incdec_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+class T { public static int $i = 5; public static float $f = 1.5; public static ?int $n = null; public static $u = 2.5; }
+T::$i++;
+$a = T::$i++;
+--T::$i;
+$b = T::$f--;
+T::$f--;
+T::$n++;
+T::$u++;
+$c = ++T::$i;
+var_dump(T::$i, $a, $b, T::$f, T::$n, T::$u, $c);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(7)\nint(6)\nfloat(1.5)\nfloat(-0.5)\nint(1)\nfloat(3.5)\nint(7)\n"
+    );
+}
+
+/// Verifies `++`/`--` on an instance property: a string or null steps by php's kernel, a number
+/// by `± 1`, a typed property keeps its type, and a magic accessor runs `__get` and `__set`
+/// exactly once per operator, in the statement form and in both expression forms.
+/// Expected output is `php -n` 8.5.10.
+#[test]
+fn test_instance_property_incdec_matches_php_with_one_getter_call() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+class Plain { public $s = 'Az'; public $n = 5; public $z = null; public int $t = 1; public ?string $q = 'zz'; }
+class Magic {
+    public int $gets = 0;
+    public int $sets = 0;
+    private array $data = ['s' => 'Az', 'n' => 5, 'z' => null];
+    public function __get($k) { $this->gets++; return $this->data[$k]; }
+    public function __set($k, $v) { $this->sets++; $this->data[$k] = $v; }
+    public function __isset($k) { return isset($this->data[$k]); }
+    public function raw($k) { return $this->data[$k]; }
+}
+$p = new Plain;
+$p->s++;
+var_dump($p->s);
+$r = $p->s++;
+var_dump($r, $p->s);
+$r = ++$p->s;
+var_dump($r, $p->s);
+$p->n++; $p->n--; $r = $p->n++; var_dump($r, $p->n);
+$p->z++; var_dump($p->z);
+$p->z = null; $p->z--; var_dump($p->z);
+$p->t++; $r = $p->t++; var_dump($r, $p->t);
+$p->q++; var_dump($p->q);
+$m = new Magic;
+$m->s++;
+echo "s=", $m->raw('s'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$r = $m->s++;
+echo "r=$r s=", $m->raw('s'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$r = ++$m->s;
+echo "r=$r s=", $m->raw('s'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$m->n++;
+$r = $m->n--;
+echo "r=$r n=", $m->raw('n'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$m->z--;
+echo "z=", var_export($m->raw('z'), true), " gets=", $m->gets, " sets=", $m->sets, "\n";
+$r = --$m->n;
+echo "r=$r n=", $m->raw('n'), " gets=", $m->gets, " sets=", $m->sets, "\n";
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @17\nstring(2) \"Ba\"\n{increment} @19\nstring(2) \"Ba\"\nstring(2) \"Bb\"\n\
+         {increment} @21\nstring(2) \"Bc\"\nstring(2) \"Bc\"\nint(5)\nint(6)\nint(1)\n\
+         {null} @25\nNULL\nint(2)\nint(3)\n{increment} @27\nstring(3) \"aaa\"\n\
+         {increment} @29\ns=Ba gets=1 sets=1\n{increment} @31\nr=Ba s=Bb gets=2 sets=2\n\
+         {increment} @33\nr=Bc s=Bc gets=3 sets=3\nr=6 n=5 gets=5 sets=5\n\
+         {null} @38\nz=NULL gets=6 sets=6\nr=4 n=4 gets=7 sets=7\n"
+    );
+    assert_eq!(out, expected);
+}
+
+/// Verifies a numeric operand never raises a `++`/`--` diagnostic: neither a numeric string,
+/// an int, nor a numeric static property, whatever the php profile.
+#[test]
+fn test_numeric_incdec_raises_no_diagnostic() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg) { echo "[$no] $msg\n"; return true; });
+class C { public static $i = 0; public static $s = "7"; }
+$n = "5"; $n++;
+$i = 9; $i--;
+C::$i++;
+C::$s++;
+var_dump($n, $i, C::$i, C::$s);
+"#,
+    );
+    assert_eq!(out, "int(6)\nint(8)\nint(1)\nint(8)\n");
+}
+
+/// Verifies the marker that tells a property `++;` statement from `+= 1` survives the AST
+/// optimizer and every pass up to EIR lowering: a string steps by php's carry (`"Az"++` is
+/// `"Ba"`), a null decrement stays null, on instance and static properties, at top level, in a
+/// method and in a loop, where each statement keeps its own diagnostic line. Expected output is
+/// `php -n` 8.5.10.
+#[test]
+fn test_property_incdec_marker_survives_the_optimizer_passes() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+class S { public static $t = "Az"; public static $n = null; public $p = "Az"; public $q = null; public $i = 5;
+    function run() { $this->p++; $this->q--; $this->i++; echo $this->p, '|', var_export($this->q, true), '|', $this->i, "\n"; } }
+$o = new S;
+$o->p = "Az";
+$o->p++;
+var_dump($o->p);
+$o->q = null;
+$o->q--;
+var_dump($o->q);
+S::$t++;
+var_dump(S::$t);
+S::$n--;
+var_dump(S::$n);
+(new S)->run();
+function f(S $s) { for ($k = 0; $k < 2; $k++) { $s->p++; S::$t--; } return $s->p; }
+var_dump(f(new S), S::$t);
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let decrement = "[8192] Decrement on non-numeric string has no effect and is deprecated";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @10\nstring(2) \"Ba\"\n{null} @13\nNULL\n{increment} @15\nstring(2) \"Ba\"\n\
+         {null} @17\nNULL\n{increment} @7\n{null} @7\nBa|NULL|6\n\
+         {increment} @20\n{decrement} @20\n{increment} @20\n{decrement} @20\n\
+         string(2) \"Bb\"\nstring(2) \"Ba\"\n"
+    );
+    assert_eq!(out, expected);
+}
+
+/// Verifies `++`/`--` on a bool leaves it unchanged and raises php's "has no effect" warning, on
+/// a local, an array element, an instance, typed and static property, a runtime-named property
+/// and a reference, in the statement, postfix and prefix forms. Expected output is `php -n` 8.5.
+#[test]
+fn test_bool_incdec_warns_and_keeps_the_value_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    $tail = ' on type bool has no effect, this will change in the next major version of PHP';
+    echo $no, ':', $msg === 'Increment' . $tail ? 'inc' : ($msg === 'Decrement' . $tail ? 'dec' : $msg), "@$line|";
+    return true;
+});
+class B { public $b = true; public bool $tb = false; public static $sb = true; }
+$o = new B;
+$l = true; $l++; var_dump($l);
+$l = false; $l--; var_dump($l);
+$l = true; $r = $l++; var_dump($r, $l);
+$l = false; $r = ++$l; var_dump($r, $l);
+$a = ['k' => true]; $a['k']++; var_dump($a['k']);
+$a['k']--; var_dump($a['k']);
+$o->b++; var_dump($o->b);
+$r = $o->b--; var_dump($r, $o->b);
+$o->tb++; var_dump($o->tb);
+B::$sb++; var_dump(B::$sb);
+$r = ++B::$sb; var_dump($r);
+$n = 'b'; $o->$n++; var_dump($o->b);
+$ref = &$l; $ref++; var_dump($l);
+"#,
+    );
+    assert_eq!(
+        out,
+        "2:inc@9|bool(true)\n2:dec@10|bool(false)\n2:inc@11|bool(true)\nbool(true)\n2:inc@12|bool(false)\n\
+         bool(false)\n2:inc@13|bool(true)\n2:dec@14|bool(true)\n2:inc@15|bool(true)\n2:dec@16|bool(true)\n\
+         bool(true)\n2:inc@17|bool(false)\n2:inc@18|bool(true)\n2:inc@19|bool(true)\n2:inc@20|bool(true)\n\
+         2:inc@21|bool(false)\n"
+    );
+}
+
+/// Verifies a runtime-named property read, `+=`, `++` and `--` on a class with `__get`/`__set`
+/// calls the accessors like php (a read through a `mixed` receiver included), also when the
+/// program writes a runtime-named property, which gives the class a per-instance hash the read
+/// must consult before `__get`. Expected output is `php -n` 8.5.
+#[test]
+fn test_runtime_named_magic_property_updates_call_get_and_set_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { private $d = ['x' => 5];
+  function __get($k) { echo "get $k|"; return $this->d[$k]; }
+  function __set($k, $v) { echo "set $k=$v|"; $this->d[$k] = $v; } }
+function readMixed(mixed $m, string $n) { return $m->$n; }
+function writeMixed(mixed $m, string $n) { $m->$n = 9; }
+$m = new M; $n = 'x';
+echo readMixed($m, $n), "\n";
+writeMixed($m, $n); echo "\n";
+$m->$n += 1; echo "\n";
+$m->$n++; echo "\n";
+$u = $m->$n++; echo $u, "\n";
+$u = ++$m->$n; echo $u, "\n";
+$u = $m->$n--; echo $u, "\n";
+function upMixed(mixed $o, string $k) { $o->$k += 2; $o->$k++; return ++$o->$k; }
+echo upMixed($m, $n), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "get x|5\nset x=9|\nget x|set x=10|\nget x|set x=11|\nget x|set x=12|11\nget x|set x=13|13\n\
+         get x|set x=12|13\nget x|set x=14|get x|set x=15|get x|set x=16|16\n"
+    );
+}
+
+/// Verifies `+=`, `++`, `--` and `$m->$n++` on runtime-named properties of a class with
+/// `__get`/`__set` call both magic methods in php's order, through a subclass, from inside the
+/// class (private slots), on a boxed receiver, and on a stdClass. Expected output is `php -n` 8.5.
+#[test]
+fn test_runtime_named_magic_property_compound_forms_match_php() {
+    let out = compile_and_run(
+        r#"<?php
+class M { private $priv = 1; public $pub = 2; public int $ti = 3; private $d = ['x' => 5];
+  function __get($k) { echo "get $k|"; return $this->d[$k] ?? 10; }
+  function __set($k, $v) { echo "set $k=", var_export($v, true), "|"; $this->d[$k] = $v; }
+  function __isset($k) { echo "isset $k|"; return isset($this->d[$k]); }
+  function inside() { $n = 'priv'; $this->$n += 1; $this->$n++; ++$this->$n; var_dump($this->priv); $q = 'gone'; $this->$q++; $this->$q += 5; echo "\n"; } }
+class D extends M {}
+function g(mixed $m) {
+  $n = 'priv'; $m->$n += 1; echo "-"; $m->$n++; echo "-"; --$m->$n; echo "-\n";
+  $n = 'pub'; $m->$n += 1; $m->$n++; var_dump($m->pub);
+  $n = 'ti'; $m->$n += 1; $m->$n++; var_dump($m->ti);
+  $n = 'nope'; $m->$n += 1; echo "-"; $m->$n++; echo "-\n"; }
+foreach ([new M, new D] as $m) {
+  $n = 'x';
+  $m->$n += 1; echo "\n"; $m->$n++; echo "\n"; ++$m->$n; echo "\n";
+  $r = $m->$n++; var_dump($r); $r = ++$m->$n; var_dump($r); $m->$n--; echo "\n";
+  $m->x += 1; echo "\n"; $m->x++; echo "\n";
+  $m->inside(); g($m);
+}
+$o = new stdClass; $n = 'k'; $o->$n = 1; $o->$n += 1; $o->$n++; ++$o->$n; var_dump($o->k);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "get x|set x=6|\n",
+            "get x|set x=7|\n",
+            "get x|set x=8|\n",
+            "get x|set x=9|int(8)\n",
+            "get x|set x=10|int(10)\n",
+            "get x|set x=9|\n",
+            "get x|set x=10|\n",
+            "get x|set x=11|\n",
+            "int(4)\n",
+            "get gone|set gone=11|get gone|set gone=16|\n",
+            "get priv|set priv=11|-get priv|set priv=12|-get priv|set priv=11|-\n",
+            "int(4)\n",
+            "int(5)\n",
+            "get nope|set nope=11|-get nope|set nope=12|-\n",
+            "get x|set x=6|\n",
+            "get x|set x=7|\n",
+            "get x|set x=8|\n",
+            "get x|set x=9|int(8)\n",
+            "get x|set x=10|int(10)\n",
+            "get x|set x=9|\n",
+            "get x|set x=10|\n",
+            "get x|set x=11|\n",
+            "int(4)\n",
+            "get gone|set gone=11|get gone|set gone=16|\n",
+            "get priv|set priv=11|-get priv|set priv=12|-get priv|set priv=11|-\n",
+            "int(4)\n",
+            "int(5)\n",
+            "get nope|set nope=11|-get nope|set nope=12|-\n",
+            "int(4)\n",
+        )
+    );
+}
+
+/// Verifies `++`/`--` of an `int` or `?int` property at the end of the integer range throws php's
+/// "Cannot increment/decrement property ... past its maximal/minimal value" `TypeError` in the
+/// statement, postfix and prefix forms of instance and static properties, leaves the property
+/// unchanged, and keeps stepping an ordinary int, an untyped and a float property. Expected
+/// output is `php -n` 8.5.
+#[test]
+fn test_typed_int_property_incdec_overflow_throws_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public int $ti = PHP_INT_MAX; public int $tm = PHP_INT_MIN; public static int $si = PHP_INT_MAX; public static int $sm = PHP_INT_MIN; public ?int $ni = PHP_INT_MAX; public ?int $nm = PHP_INT_MIN; public float $f = 1.0; public int $ok = 5; public $u = PHP_INT_MAX; }
+function t(callable $f) { try { $f(); echo "no error\n"; } catch (\Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+$a = new A;
+t(function () use ($a) { $a->ti++; });
+t(function () use ($a) { ++$a->ti; });
+t(function () use ($a) { $x = $a->ti++; });
+t(function () use ($a) { $x = ++$a->ti; });
+t(function () use ($a) { $a->tm--; });
+t(function () use ($a) { --$a->tm; });
+t(function () use ($a) { $x = $a->tm--; });
+t(function () { A::$si++; });
+t(function () { ++A::$si; });
+t(function () { $x = A::$si++; });
+t(function () { A::$sm--; });
+t(function () { $x = --A::$sm; });
+t(function () use ($a) { $a->ni++; });
+t(function () use ($a) { $a->nm--; });
+t(function () use ($a) { $a->ok++; echo $a->ok, ' '; });
+t(function () use ($a) { $a->u++; var_dump($a->u); });
+t(function () use ($a) { $a->f++; var_dump($a->f); });
+var_dump($a->ti, $a->tm, A::$si, A::$sm, $a->ni, $a->nm);
+"#,
+    );
+    let error = |verb: &str, property: &str, ty: &str, bound: &str|
+        format!("TypeError: Cannot {verb} property A::${property} of type {ty} past its {bound} value\n");
+    let mut expected = String::new();
+    for _ in 0..4 { expected += &error("increment", "ti", "int", "maximal"); }
+    for _ in 0..3 { expected += &error("decrement", "tm", "int", "minimal"); }
+    for _ in 0..3 { expected += &error("increment", "si", "int", "maximal"); }
+    for _ in 0..2 { expected += &error("decrement", "sm", "int", "minimal"); }
+    expected += &error("increment", "ni", "?int", "maximal");
+    expected += &error("decrement", "nm", "?int", "minimal");
+    expected += "6 no error\nfloat(9.223372036854776E+18)\nno error\nfloat(2)\nno error\n";
+    expected += "int(9223372036854775807)\nint(-9223372036854775808)\nint(9223372036854775807)\n";
+    expected += "int(-9223372036854775808)\nint(9223372036854775807)\nint(-9223372036854775808)\n";
+    assert_eq!(out, expected);
+}
+
+/// Verifies `++`/`--` on a runtime-named property, in the statement, postfix and prefix forms and
+/// through an erased (`mixed`) receiver: a string carries, a null decrement stays null and a
+/// number steps by one, as php's kernel does. Expected output is `php -n` 8.5.10.
+#[test]
+fn test_runtime_named_property_incdec_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) {
+    echo "[$no] $msg @$line\n";
+    return true;
+});
+$o = new stdClass; $o->p = "a9"; $o->q = null; $o->r = 5;
+$nm = 'p'; $nq = 'q'; $nr = 'r';
+$o->$nm++;
+var_dump($o->p);
+$x = $o->{$nm}++;
+++$o->{$nm};
+$o->$nq--;
+$o->$nr++;
+var_dump($x, $o->p, $o->q, $o->r);
+function f(mixed $box, string $name) { $box->$name++; return ++$box->$name; }
+var_dump(f($o, 'p'));
+"#,
+    );
+    let increment = "[8192] Increment on non-numeric string is deprecated, use str_increment() instead";
+    let null = "[2] Decrement on type null has no effect, this will change in the next major version of PHP";
+    let expected = format!(
+        "{increment} @8\nstring(2) \"b0\"\n{increment} @10\n{increment} @11\n{null} @12\n\
+         string(2) \"b0\"\nstring(2) \"b2\"\nNULL\nint(6)\n{increment} @15\n{increment} @15\nstring(2) \"b4\"\n"
+    );
+    assert_eq!(out, expected);
+}
+
 /// Verifies the pre- and post-forms of a string increment: the post-form yields the value
 /// the local held BEFORE the update (including across the numeric retype `"8"` → `int(9)`),
 /// the pre-form yields the updated value.
@@ -1486,6 +2124,25 @@ var_dump($m);
     );
 }
 
+/// Verifies increment accepts a runtime key union whose members are all valid PHP scalar
+/// increment operands and dispatches according to the value returned at runtime.
+#[test]
+fn test_increment_runtime_int_string_key_union() {
+    let out = compile_and_run(
+        r#"<?php
+function findKey(mixed $values): int|string|false {
+    return array_search("needle", $values, true);
+}
+
+$key = findKey(["other", "needle"]);
+if (false !== $key) {
+    echo ++$key;
+}
+"#,
+    );
+    assert_eq!(out, "2");
+}
+
 
 /// Verifies the int/float boundary of a numeric-string increment: a value that still fits
 /// stays an `int`, `PHP_INT_MAX` promotes to `float`, a 20-digit string is already a float,
@@ -1504,6 +2161,85 @@ $d = "9223372036854775807"; $d--; var_dump($d);
         out,
         "int(9223372036854775807)\nfloat(9.223372036854776E+18)\n\
          float(1.0E+20)\nint(9223372036854775806)\n"
+    );
+}
+
+/// Verifies bitwise NOT accepts a boxed `mixed` integer through PHP's integer coercion path.
+#[test]
+fn test_bitwise_not_mixed_integer() {
+    let out = compile_and_run(
+        r#"<?php
+function invert_mixed(mixed $value): int { return ~$value; }
+echo invert_mixed(2);
+"#,
+    );
+    assert_eq!(out, "-3");
+}
+
+/// Verifies a relational comparison against a class constant whose initializer is a NESTED
+/// expression still orders as plain integers.
+///
+/// `const MAX = 16 * 1024 * 1024;` lowers as a runtime-tagged value, so `$n > self::MAX` picks
+/// the runtime relational opcode; constant folding then rewrites the operand to `const_i64
+/// 16777216` and the opcode arrives at the backend with two statically integer operands. That
+/// combination used to abort the whole compile ("php_rel_cmp requires a runtime-tagged operand,
+/// got Int and Int"), which is how `Symfony\Component\Console\Helper\FileInputHelper` refused to
+/// lower. A single-level initializer (`16 * 2`) folds before the comparison is lowered and never
+/// reached this path, which is why the shape needs two multiplications.
+#[test]
+fn test_relational_compare_against_a_folded_class_constant() {
+    let out = compile_and_run(
+        r#"<?php
+class Limits {
+    const MAX = 16 * 1024 * 1024;
+    const MIN = 2 * 3 * 4;
+}
+$n = strlen("abcdef");
+var_dump($n > Limits::MAX);
+var_dump($n < Limits::MAX);
+var_dump($n >= Limits::MIN);
+var_dump($n <= Limits::MIN);
+var_dump(Limits::MIN > $n);
+var_dump(Limits::MIN <= $n);
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(true)\nbool(false)\n"
+    );
+}
+
+/// Verifies a float or bool operand against a folded integer class constant keeps PHP's rules.
+///
+/// These reach the same backend opcode with no runtime tag left on either side, and they are the
+/// reason the integer fast path is restricted to `int` against `int`: PHP compares `true > 24` as
+/// BOOLEANS (`true > true`, false), so ordering the payloads as integers would answer `true`.
+/// They are ordered by boxing both sides into `Mixed` cells and calling PHP's comparison table.
+#[test]
+fn test_relational_compare_of_bool_and_float_against_a_folded_class_constant() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Limits {
+    const MIN = 2 * 3 * 4;
+}
+$f = sqrt(4.0);
+$b = (bool) strlen("x");
+var_dump($f > Limits::MIN);
+var_dump($f < Limits::MIN);
+var_dump($b > Limits::MIN);
+var_dump($b <= Limits::MIN);
+var_dump(Limits::MIN >= $b);
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "bool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(true)\n"
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected a clean heap, got: {}",
+        out.stderr
     );
 }
 
@@ -1691,14 +2427,21 @@ fn test_float_plus_hex_spelling_string_uses_php_grammar() {
 }
 
 /// Verifies the `INF` spelling libc `strtod` accepts cannot reach the float path through a
-/// boxed `Mixed` operand: PHP has no `INF` numeric string, so the run is empty and the
-/// result stays finite.
+/// boxed `Mixed` operand: PHP has no `INF` numeric string, so the run is empty and, as for every
+/// string with no numeric prefix, the addition raises php's `TypeError` instead of reading
+/// infinity. A leading-numeric `"1e2INF"` keeps its `1e2` prefix (with the warning).
 #[test]
 fn test_float_plus_inf_spelling_string_is_not_infinite() {
     let out = compile_and_run(
-        r#"<?php $a = ["x" => "INF", "y" => 1.5]; var_dump($a["y"] + $a["x"]);"#,
+        r#"<?php $a = ["x" => "INF", "y" => 1.5];
+try { var_dump($a["y"] + $a["x"]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+set_error_handler(function ($n, $s) { echo "[$s]\n"; return true; });
+var_dump($a["y"] + "1e2INF");"#,
     );
-    assert_eq!(out, "float(1.5)\n");
+    assert_eq!(
+        out,
+        "Unsupported operand types: float + string\n[A non-numeric value encountered]\nfloat(101.5)\n"
+    );
 }
 
 /// Verifies the underscore separator is not part of PHP's numeric-string grammar, so
@@ -1709,14 +2452,37 @@ fn test_underscore_separator_string_uses_numeric_prefix_only() {
     assert_eq!(out, "int(2)\n");
 }
 
-/// Pins the documented incompatibility for a **runtime** non-numeric string: PHP raises a
-/// `TypeError`, elephc coerces the missing numeric prefix to `0`. Only a constant string
-/// literal is rejected at compile time (see
-/// `error_tests::type_system::test_error_arithmetic_on_string`).
+/// A **runtime** non-numeric string in arithmetic raises php's catchable `TypeError`, naming both
+/// operand types, exactly as a constant one does.
 #[test]
-fn test_runtime_non_numeric_string_coerces_to_zero() {
-    let out = compile_and_run(r#"<?php $x = $argc > 99 ? "1" : "hi"; var_dump($x + 1);"#);
-    assert_eq!(out, "int(1)\n");
+fn test_runtime_non_numeric_string_raises_type_error() {
+    let out = compile_and_run(
+        r#"<?php $x = $argc > 99 ? "1" : "hi";
+try { var_dump($x + 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }"#,
+    );
+    assert_eq!(out, "Unsupported operand types: string + int\n");
+}
+
+/// Unary plus is `$x * 1`: a numeric string becomes an int or float, a bool or null an int, and
+/// it binds like unary minus. Inputs derive from `$argc` so no operand folds at compile time.
+/// Expected output is php 8.5's. Before the fix `+` in prefix position was a parse error.
+#[test]
+fn test_unary_plus_converts_like_multiplication_by_one() {
+    let out = compile_and_run(
+        r#"<?php
+$n = $argc > 0 ? 5 : 2;
+$s = $argc > 0 ? "7.5" : "1";
+$t = $argc > 0 ? "12" : "1";
+$b = $argc > 0;
+$z = $argc > 5 ? 1 : null;
+var_dump(+$n, +$s, +$t, +$b, +$z, -+$n, +-$n, 2 - +$n, +$n * 3);
+echo random_int(-$n, +$n) <= $n ? "ok" : "no", "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(5)\nfloat(7.5)\nint(12)\nint(1)\nint(0)\nint(-5)\nint(-5)\nint(-3)\nint(15)\nok\n"
+    );
 }
 
 
@@ -2175,3 +2941,483 @@ echo "\n";
         "1 false,false\n-1 true,true\n0 false,true\n-1 true,true\n-1 true,true\n0 false,true\n0 false,true\n-112\n-1|1|1|-1|0|0|2|\n"
     );
 }
+
+/// A union with an integer member is a gradual bitwise operand. `match (true)` arms do not narrow,
+/// so league/uri's `Option::add(Option|int|null $option)` reached `$this->value | $option` in
+/// its `default` arm with the whole union, and the class was refused.
+#[test]
+fn test_bitwise_or_accepts_a_union_with_an_integer_member() {
+    let out = compile_and_run(
+        r#"<?php
+final class Opt {
+    private function __construct(public readonly int $value) {}
+    public static function new(int $v = 0): self { return new self($v); }
+    public function add(Opt|int|null $option): self {
+        return match (true) {
+            null === $option => $this,
+            $option instanceof self => self::new($this->value | $option->value),
+            default => self::new($this->value | $option),
+        };
+    }
+}
+echo Opt::new(1)->add(2)->add(Opt::new(8))->add(null)->value, "\n";
+"#,
+    );
+    assert_eq!(out, "11\n");
+}
+
+/// Verifies a runtime `mixed + mixed` that mixes an array with a non-array names both operand
+/// types the way php-src's `zend_binop_error` does (`array + int`, `stdClass + array`, ...),
+/// instead of the placeholder `non-array`.
+#[test]
+fn test_mixed_add_array_with_non_array_names_operand_types() {
+    let out = compile_and_run(
+        r#"<?php
+function add($a, $b) { return $a + $b; }
+$pairs = [[[1], 2], [[1], 1.5], [[1], "s"], [[1], true], [[1], null], [[1], new stdClass()],
+    ["s", [1]], [2, [1]], [null, [1]], [new ArrayObject([]), [1]]];
+foreach ($pairs as $pair) {
+    try { add($pair[0], $pair[1]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Unsupported operand types: array + int\n\
+         Unsupported operand types: array + float\n\
+         Unsupported operand types: array + string\n\
+         Unsupported operand types: array + bool\n\
+         Unsupported operand types: array + null\n\
+         Unsupported operand types: array + stdClass\n\
+         Unsupported operand types: string + array\n\
+         Unsupported operand types: int + array\n\
+         Unsupported operand types: null + array\n\
+         Unsupported operand types: ArrayObject + array\n"
+    );
+}
+
+/// `<`, `>` and `<=>` on two arrays or two objects follow php's `zend_compare`: arrays by element
+/// count, then key by key (a key the other array lacks makes the pair uncomparable, every
+/// relational operator false and `<=>` 1); objects of one class by their properties, objects of
+/// two classes uncomparable; a `DateTimeInterface` pair by its instant. The shared runtime
+/// comparator reported every such pair as equal, so `usort` with `<=>` left rows unsorted.
+#[test]
+fn test_ordering_operators_on_arrays_and_objects_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+class V { public function __construct(public int $a, public string $b) {} }
+class W { public int $a = 1; }
+function show($x) { echo var_export($x, true), "\n"; }
+show([1, 2] < [1, 3]);
+show([3] <=> [1, 2]);
+show([1, 2] <=> [1, 2]);
+show(['a' => 1] < ['b' => 1]);
+show(['a' => 1] > ['b' => 1]);
+show(['a' => 1] <=> ['b' => 1]);
+show([[1, 2], 3] < [[1, 3], 0]);
+$rows = [[3, 'c'], [1, 'a'], [2, 'b']];
+usort($rows, fn (array $x, array $y) => $x <=> $y);
+echo json_encode($rows), "\n";
+show(new V(1, 'x') < new V(2, 'a'));
+show(new V(1, 'x') <=> new V(1, 'x'));
+show(new V(1, 'y') > new V(1, 'x'));
+show(new V(1, 'x') < new W());
+show(new V(1, 'x') > new W());
+$m = $argc > 5 ? 1 : [5, 6];
+$n = $argc > 5 ? 2 : [5, 7];
+show($m < $n);
+show($m <=> $n);
+$d1 = new DateTimeImmutable('2020-01-01 00:00:00', new DateTimeZone('UTC'));
+$d2 = new DateTimeImmutable('2020-01-01 01:00:00', new DateTimeZone('Europe/Paris'));
+$e1 = $argc > 5 ? null : $d1;
+$e2 = $argc > 5 ? null : $d2;
+show($e1 <=> $e2);
+"#,
+    );
+    assert_eq!(
+        out,
+        "true\n-1\n0\nfalse\nfalse\n1\ntrue\n[[1,\"a\"],[2,\"b\"],[3,\"c\"]]\ntrue\n0\ntrue\nfalse\nfalse\ntrue\n-1\n0\n"
+    );
+}
+
+/// Verifies arithmetic on a leading-numeric string (`"9a"`) reports php's `A non-numeric value
+/// encountered` warning at the expression's own line for `+ - * / %`, the compound forms, a
+/// property, a static property and an array element, left operand first, while a fully numeric
+/// string (`" 9 "`) stays silent. Expected output is `php -n` 8.5.
+#[test]
+fn test_leading_numeric_string_arithmetic_warns_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$a = $argc > 5 ? "x" : "9a";
+$i = 2; $f = 1.5;
+t(fn() => $a + 1); t(fn() => 1 + $a); t(fn() => $a - 1); t(fn() => $a * 2); t(fn() => $a / 3);
+t(fn() => $a % 4); t(fn() => 10 % $a); t(fn() => $a + $i); t(fn() => $a + $f); t(fn() => $a + $a);
+t(function() use ($a) { $a += 1; return $a; });
+t(function() use ($a) { $a -= 1; return $a; });
+t(function() use ($a) { $a *= 2; return $a; });
+t(function() use ($a) { $a %= 4; return $a; });
+$m = $argc > 5 ? 1 : "9a";
+t(fn() => $m + 1); t(fn() => $m * 2); t(fn() => $m - 1); t(fn() => $m / 2); t(fn() => $m ** 2); t(fn() => $m % 4);
+$ok = $argc > 5 ? "x" : " 9 ";
+t(fn() => $ok + 1); t(fn() => $ok % 4);
+t(fn() => $a + "3x");
+t(fn() => array_sum([1, "2x"]));
+class P { public $s = "9a"; public static $q = "7z"; }
+$o = new P;
+t(function() use ($o) { $o->s += 1; return $o->s; });
+t(function() use ($o) { P::$q *= 2; return P::$q; });
+$arr = ["4k"]; t(function() use ($arr) { $arr[0] += 1; return $arr[0]; });
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "[6:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(8)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[6:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(11)\n",
+            "[7:A non-numeric value encountered]\n",
+            "float(10.5)\n",
+            "[7:A non-numeric value encountered]\n",
+            "[7:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[8:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[9:A non-numeric value encountered]\n",
+            "int(8)\n",
+            "[10:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(8)\n",
+            "[13:A non-numeric value encountered]\n",
+            "float(4.5)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(81)\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "int(10)\n",
+            "int(1)\n",
+            "[16:A non-numeric value encountered]\n",
+            "[16:A non-numeric value encountered]\n",
+            "int(12)\n",
+            "[17:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "[20:A non-numeric value encountered]\n",
+            "int(10)\n",
+            "[21:A non-numeric value encountered]\n",
+            "int(14)\n",
+            "[22:A non-numeric value encountered]\n",
+            "int(5)\n",
+        )
+    );
+}
+
+
+/// Verifies mixed `**` keeps an integer-form numeric string an int (`"9a" ** 2` is `int(81)` with the
+/// leading-numeric warning), and mixed `/` and `%` read their operands correctly, on every target.
+/// Expected output is `php -n` 8.5.
+#[test]
+fn test_mixed_pow_div_mod_with_numeric_strings_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$a = $argc > 5 ? "x" : "9a";
+$n = $argc > 5 ? "x" : "9";
+$b = $argc > 5 ? "x" : 3;
+$c = $argc > 5 ? "x" : 12;
+t(fn() => $a ** 2); t(fn() => 2 ** $a); t(fn() => $a ** 0.5); t(fn() => $n ** 2); t(fn() => $n ** $b);
+t(fn() => $a / 3); t(fn() => $n / 3); t(fn() => $c / $b); t(fn() => $n / $b); t(fn() => $c / 0);
+t(fn() => $n % 4); t(fn() => 10 % $n);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "[8:A non-numeric value encountered]\n",
+            "int(81)\n",
+            "[8:A non-numeric value encountered]\n",
+            "int(512)\n",
+            "[8:A non-numeric value encountered]\n",
+            "float(3)\n",
+            "int(81)\n",
+            "int(729)\n",
+            "[9:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "int(3)\n",
+            "int(4)\n",
+            "int(3)\n",
+            "DivisionByZeroError: Division by zero\n",
+            "int(1)\n",
+            "int(1)\n",
+        )
+    );
+}
+
+
+/// Verifies a string with no numeric prefix in arithmetic, bitwise and shift operators raises php's
+/// `TypeError: Unsupported operand types: <left> <op> <right>` (the constant operand of `*`, `&`, `|`,
+/// `^` is reported second, `-$s` as `string * int`), while a leading-numeric string only warns and a
+/// numeric one converts silently. Expected output is `php -n` 8.5.
+#[test]
+fn test_non_numeric_string_operands_raise_php_type_errors() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$b = $argc > 5 ? "x" : "abc";
+$e = $argc > 5 ? "x" : "";
+$a = $argc > 5 ? "x" : "9a";
+$n = $argc > 5 ? "x" : "12";
+$i = 2; $f = 1.5;
+t(fn() => $b + 1); t(fn() => $b - 1); t(fn() => $b * 2); t(fn() => $b / 2); t(fn() => $b % 3); t(fn() => $b ** 2);
+t(fn() => 1 + $b); t(fn() => 1 - $b); t(fn() => 1 * $b); t(fn() => 1 / $b); t(fn() => 1 % $b); t(fn() => 1 ** $b);
+t(fn() => $e + 1); t(fn() => 1.5 + $b); t(fn() => $f * $b); t(fn() => $i + $b); t(fn() => $b + $b);
+t(fn() => $b & 1); t(fn() => 1 & $b); t(fn() => $b | 1); t(fn() => $b ^ 1); t(fn() => $b << 1); t(fn() => 1 >> $b);
+t(fn() => -$b); t(fn() => -$a); t(fn() => -$n);
+t(fn() => $a << 1); t(fn() => $n >> 1); t(fn() => $n & 6); t(fn() => $a | 1);
+t(fn() => "abc" + 1); t(fn() => 2 * "xyz");
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: string + int\n",
+            "TypeError: Unsupported operand types: string - int\n",
+            "TypeError: Unsupported operand types: string * int\n",
+            "TypeError: Unsupported operand types: string / int\n",
+            "TypeError: Unsupported operand types: string % int\n",
+            "TypeError: Unsupported operand types: string ** int\n",
+            "TypeError: Unsupported operand types: int + string\n",
+            "TypeError: Unsupported operand types: int - string\n",
+            "TypeError: Unsupported operand types: string * int\n",
+            "TypeError: Unsupported operand types: int / string\n",
+            "TypeError: Unsupported operand types: int % string\n",
+            "TypeError: Unsupported operand types: int ** string\n",
+            "TypeError: Unsupported operand types: string + int\n",
+            "TypeError: Unsupported operand types: float + string\n",
+            "TypeError: Unsupported operand types: float * string\n",
+            "TypeError: Unsupported operand types: int + string\n",
+            "TypeError: Unsupported operand types: string + string\n",
+            "TypeError: Unsupported operand types: string & int\n",
+            "TypeError: Unsupported operand types: string & int\n",
+            "TypeError: Unsupported operand types: string | int\n",
+            "TypeError: Unsupported operand types: string ^ int\n",
+            "TypeError: Unsupported operand types: string << int\n",
+            "TypeError: Unsupported operand types: int >> string\n",
+            "TypeError: Unsupported operand types: string * int\n",
+            "[13:A non-numeric value encountered]\n",
+            "int(-9)\n",
+            "int(-12)\n",
+            "[14:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "int(6)\n",
+            "int(4)\n",
+            "[14:A non-numeric value encountered]\n",
+            "int(9)\n",
+            "TypeError: Unsupported operand types: string + int\n",
+            "TypeError: Unsupported operand types: int * string\n",
+        )
+    );
+}
+
+
+/// Verifies an array operand of `-`, `*`, `/`, `**`, `&` and `|` raises php's "Unsupported operand
+/// types" TypeError (`[] + []` stays the union), and that a closure returning `$a | $b` of two strings
+/// returns the byte-wise string, not an integer. Expected output is `php -n` 8.5.
+#[test]
+fn test_array_operands_raise_type_errors_and_closure_string_bitwise_stays_a_string() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+$arr = $argc > 5 ? 1 : [1];
+$a2 = $argc > 5 ? 1 : [2];
+$i = 3; $s = $argc > 5 ? "x" : "5";
+t(fn() => 1 * $arr); t(fn() => $arr * 2); t(fn() => 1 - $arr); t(fn() => $arr - $i); t(fn() => $arr / 2); t(fn() => 2 / $arr);
+t(fn() => $arr ** 2); t(fn() => 2 ** $arr); t(fn() => $arr + 1); t(fn() => 1 + $arr); t(fn() => $arr + $a2);
+t(fn() => $arr * $a2); t(fn() => $s * $arr); t(fn() => $arr - $s);
+t(fn() => $arr & 1); t(fn() => 1 | $arr);
+$b = $argc > 5 ? "x" : "abc"; $c = $argc > 5 ? "x" : "ab";
+t(fn() => bin2hex($b | $c)); t(fn() => bin2hex($b & $c)); t(fn() => bin2hex($b ^ $c));
+$g = fn($x, $y) => $x | $y; var_dump($g("abc", "ab"), $g(5, 3));
+$h = function (string $x, string $y) { return $x ^ $y; }; var_dump($h("ab", "  "));
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: array * int\n",
+            "TypeError: Unsupported operand types: array * int\n",
+            "TypeError: Unsupported operand types: int - array\n",
+            "TypeError: Unsupported operand types: array - int\n",
+            "TypeError: Unsupported operand types: array / int\n",
+            "TypeError: Unsupported operand types: int / array\n",
+            "TypeError: Unsupported operand types: array ** int\n",
+            "TypeError: Unsupported operand types: int ** array\n",
+            "TypeError: Unsupported operand types: array + int\n",
+            "TypeError: Unsupported operand types: int + array\n",
+            "array(1) {\n",
+            "  [0]=>\n",
+            "  int(1)\n",
+            "}\n",
+            "TypeError: Unsupported operand types: array * array\n",
+            "TypeError: Unsupported operand types: string * array\n",
+            "TypeError: Unsupported operand types: array - string\n",
+            "TypeError: Unsupported operand types: array & int\n",
+            "TypeError: Unsupported operand types: array | int\n",
+            "string(6) \"616263\"\n",
+            "string(4) \"6162\"\n",
+            "string(4) \"0000\"\n",
+            "string(3) \"abc\"\n",
+            "int(7)\n",
+            "string(2) \"AB\"\n",
+        )
+    );
+}
+
+
+/// Verifies `%`, `<<` and `>>` over a boxed `mixed` operand: a leading-numeric string warns at the
+/// expression's line, an array or a string with no numeric prefix raises php's "Unsupported operand
+/// types" TypeError, and a numeric string converts silently. Expected output is `php -n` 8.5.
+#[test]
+fn test_mixed_modulo_and_shift_operands_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump($f()); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+set_error_handler(function ($n, $s, $f, $l) { echo "[$l:$s]\n"; return true; });
+$arr = $argc > 5 ? 1 : [1];
+$b = $argc > 5 ? 1 : "abc";
+$m = $argc > 5 ? 1 : "9a";
+$n = $argc > 5 ? 1 : "12";
+$i = 3;
+t(fn() => $arr % 2); t(fn() => 2 % $arr); t(fn() => $arr << 1); t(fn() => 1 >> $arr);
+t(fn() => $b % 3); t(fn() => 3 % $b); t(fn() => $b << 1); t(fn() => $i >> $b);
+t(fn() => $m % 4); t(fn() => 10 % $m); t(fn() => $m << 1); t(fn() => $m >> 1); t(fn() => $i << $m);
+t(fn() => $n % 5); t(fn() => $n << 2); t(fn() => $n % $m);
+t(fn() => $arr % $b);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: array % int\n",
+            "TypeError: Unsupported operand types: int % array\n",
+            "TypeError: Unsupported operand types: array << int\n",
+            "TypeError: Unsupported operand types: int >> array\n",
+            "TypeError: Unsupported operand types: string % int\n",
+            "TypeError: Unsupported operand types: int % string\n",
+            "TypeError: Unsupported operand types: string << int\n",
+            "TypeError: Unsupported operand types: int >> string\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(18)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(4)\n",
+            "[11:A non-numeric value encountered]\n",
+            "int(1536)\n",
+            "int(2)\n",
+            "int(48)\n",
+            "[12:A non-numeric value encountered]\n",
+            "int(3)\n",
+            "TypeError: Unsupported operand types: array % string\n",
+        )
+    );
+}
+
+
+/// Verifies `~` over a string complements its bytes (also through a closure return and a `mixed`
+/// operand) and over an int complements its bits. Expected output is `php -n` 8.5.
+#[test]
+fn test_bitwise_not_complements_string_bytes_in_closures_and_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f){ try { var_dump(bin2hex($f())); } catch (\Throwable $e) { echo get_class($e),": ",$e->getMessage(),"\n"; } }
+$n = $argc > 5 ? "x" : "12";
+$m = $argc > 5 ? 1 : "ab";
+$k = $argc > 5 ? 1 : 5;
+t(fn() => ~$n); t(fn() => ~$m); t(fn() => ~$k);
+var_dump(bin2hex(~$n), bin2hex(~$m), ~$k);
+function f(string $s) { return bin2hex(~$s); }
+echo f("abc"), "\n";
+function g($x) { return ~$x; }
+var_dump(bin2hex(g("ab")), g(7));
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "string(4) \"cecd\"\n",
+            "string(4) \"9e9d\"\n",
+            "string(4) \"2d36\"\n",
+            "string(4) \"cecd\"\n",
+            "string(4) \"9e9d\"\n",
+            "int(-6)\n",
+            "9e9d9c\n",
+            "string(4) \"9e9d\"\n",
+            "int(-8)\n",
+        )
+    );
+}
+
+/// Verifies `%`, `<<` and `>>` between a string operand and a boxed `mixed` one raise php's
+/// `TypeError` for an operand without a numeric prefix on either side, and warn exactly once, at
+/// the expression's line, for a leading-numeric one. Expected output is `php -n` 8.5.
+#[test]
+fn test_modulo_and_shift_of_string_beside_mixed_follow_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function ($no, $msg, $file, $line) { echo "[$line:$msg]"; return true; });
+function f($m) { return $m; }
+$m = f("abc"); $n = f("12x"); $k = f(7);
+foreach ([$m, $n, $k] as $b) {
+    try { var_dump("5" % $b); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($b % "5"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump("5" << $b); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($b >> "1"); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+$x = "7x"; var_dump($x % $k);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "TypeError: Unsupported operand types: string % string\n",
+            "TypeError: Unsupported operand types: string % string\n",
+            "TypeError: Unsupported operand types: string << string\n",
+            "TypeError: Unsupported operand types: string >> string\n",
+            "[6:A non-numeric value encountered]int(5)\n",
+            "[7:A non-numeric value encountered]int(2)\n",
+            "[8:A non-numeric value encountered]int(20480)\n",
+            "[9:A non-numeric value encountered]int(6)\n",
+            "int(5)\n",
+            "int(2)\n",
+            "int(640)\n",
+            "int(3)\n",
+            "[11:A non-numeric value encountered]int(0)\n",
+        )
+    );
+}
+

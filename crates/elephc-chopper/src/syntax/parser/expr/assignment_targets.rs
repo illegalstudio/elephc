@@ -9,8 +9,8 @@
 //! Key details:
 //! - Target dependencies are tracked so PHP evaluation order is preserved during lowering.
 
+use crate::fast_hash::FastSet as HashSet;
 use crate::syntax::parser::validation_only;
-use std::collections::HashSet;
 
 use crate::syntax::parser::ast::{BinOp, CastType, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind};
 use crate::syntax::parser::stmt::{
@@ -242,11 +242,15 @@ fn desugar_lvalue_incdec_with_scope(
             }, span));
         }
     }
-    if matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
+    if matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::StaticPropertyAccess { .. }) {
         let stem = if scoped { crate::syntax::parser::ast::SCOPED_WRITE_TEMP_PREFIX } else { "" };
         let old = crate::syntax::names::generated_local_name(&format!("{stem}__elephc_incdec_old_{}_{}", span.line, span.col));
         let new = crate::syntax::names::generated_local_name(&format!("{stem}__elephc_incdec_new_{}_{}", span.line, span.col));
         prelude.push(Stmt::new(StmtKind::Assign { name: old.clone(), value: target.clone() }, span));
+        // The getter runs once, into `old`. The step is spelled `old ± 1`; the lowering keeps that
+        // for an int or a float and runs php's incdec kernel on the same capture otherwise, so a
+        // string or null property steps like php and `__get` is never called a second time.
         prelude.push(Stmt::new(StmtKind::Assign {
             name: new.clone(),
             value: Expr::new(ExprKind::BinaryOp {
@@ -356,6 +360,14 @@ pub(super) fn is_assignment_expression_target(expr: &Expr) -> bool {
         | ExprKind::PropertyAccess { .. }
         | ExprKind::DynamicPropertyAccess { .. }
         | ExprKind::StaticPropertyAccess { .. } => true,
+        ExprKind::Runtime(runtime) if crate::syntax::parser::runtime_fragment() => matches!(runtime.as_ref(),
+            crate::syntax::parser::ast::RuntimeExpr::AppendSlot(_)
+                | crate::syntax::parser::ast::RuntimeExpr::VariableVariable(_)
+                | crate::syntax::parser::ast::RuntimeExpr::StaticMember {
+                    member: crate::syntax::parser::ast::RuntimeClassMember::Property(_)
+                        | crate::syntax::parser::ast::RuntimeClassMember::ComputedProperty(_),
+                    ..
+                }),
         ExprKind::ArrayAccess { array, .. } => is_array_assignment_base(array),
         // PHP's grammar allows a call result or an array literal on the left of `=`; only
         // its compiler rejects the write. TOKEN_PARSE must accept those forms.
@@ -390,8 +402,31 @@ fn is_array_assignment_base(expr: &Expr) -> bool {
         | ExprKind::DynamicPropertyAccess { .. }
         | ExprKind::StaticPropertyAccess { .. } => true,
         ExprKind::ArrayAccess { array, .. } => is_array_assignment_base(array),
-        _ => false,
+        _ => is_temporary_write_base(expr),
     }
+}
+
+/// Returns true for an array-write base php evaluates to a TEMPORARY: `$this`, or the result of
+/// a call.
+///
+/// php compiles `f()[] = $v`, `$obj->get()['k'] = $v` and `$this['k'] = $v` alike: the base is
+/// evaluated once and the dimension write goes to that value. An `ArrayAccess` object receives
+/// `offsetSet()`; an array result is a temporary, so the write is simply discarded. Laravel writes
+/// both — `app(DeferredCallbackCollection::class)[] = $deferred` and
+/// `return $this['env'] = …;` in `Application` — and each refused its whole file. The lowering
+/// binds such a base to a hidden local first (`AssignmentExpressionLowerer::bind_temp`), which is
+/// that same "evaluate once, write to the value" rule. Nullsafe calls are excluded: php refuses
+/// them in write context.
+pub(super) fn is_temporary_write_base(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::This
+            | ExprKind::FunctionCall { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::StaticMethodCall { .. }
+            | ExprKind::ClosureCall { .. }
+            | ExprKind::ExprCall { .. }
+    )
 }
 
 /// Stateful lowerer that classifies assignment-expression targets and generates prelude
@@ -530,6 +565,8 @@ impl AssignmentExpressionLowerer {
                         kind: ExprKind::ArrayAccess { .. },
                         ..
                     } => self.stabilize_receiver(other, rhs),
+                    // `f()[k] = v` / `$this[k] = v`: the write goes to the evaluated value.
+                    other if is_temporary_write_base(&other) => self.bind_temp(other),
                     other => other,
                 };
                 Expr::new(
@@ -557,7 +594,15 @@ impl AssignmentExpressionLowerer {
             ExprKind::StaticPropertyAccess { receiver, property } => {
                 Expr::new(ExprKind::StaticPropertyAccess { receiver, property }, span)
             }
-            other => Expr::new(other, span),
+            // The append form hands the base itself here (`f()[] = v`, `$this[] = v`).
+            other => {
+                let expr = Expr::new(other, span);
+                if is_temporary_write_base(&expr) {
+                    self.bind_temp(expr)
+                } else {
+                    expr
+                }
+            }
         }
     }
 
@@ -669,7 +714,7 @@ impl AssignmentExpressionLowerer {
 /// depends on. Used to detect when stabilization is required to preserve
 /// evaluation order (e.g., `$arr[$i] = $arr[$j]` where RHS reads `$arr`).
 pub(super) fn assignment_value_may_mutate_target_dependency(target: &Expr, value: &Expr) -> bool {
-    let mut dependencies = HashSet::new();
+    let mut dependencies = HashSet::default();
     collect_assignment_target_dependencies(target, &mut dependencies);
     !dependencies.is_empty() && expr_may_write_dependency(value, &dependencies)
 }
@@ -740,6 +785,7 @@ fn collect_assignment_target_dependencies(expr: &Expr, dependencies: &mut HashSe
             collect_instanceof_target_dependencies(target, dependencies);
         }
         ExprKind::Negate(value)
+        | ExprKind::ArrayReference(value)
         | ExprKind::Not(value)
         | ExprKind::BitNot(value)
         | ExprKind::Throw(value)
@@ -838,6 +884,12 @@ fn collect_assignment_target_dependencies(expr: &Expr, dependencies: &mut HashSe
         | ExprKind::Yield { .. }
         | ExprKind::YieldFrom(_)
         | ExprKind::MagicConstant(_) => {}
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+            collect_assignment_target_dependencies(property, dependencies);
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+            collect_assignment_target_dependencies(receiver, dependencies);
+        }
     }
 }
 
@@ -886,6 +938,7 @@ fn expr_may_write_dependency(expr: &Expr, dependencies: &HashSet<String>) -> boo
                 || instanceof_target_may_write_dependency(target, dependencies)
         }
         ExprKind::Negate(value)
+        | ExprKind::ArrayReference(value)
         | ExprKind::Not(value)
         | ExprKind::BitNot(value)
         | ExprKind::Throw(value)
@@ -1018,6 +1071,12 @@ fn expr_may_write_dependency(expr: &Expr, dependencies: &HashSet<String>) -> boo
         | ExprKind::Yield { .. }
         | ExprKind::YieldFrom(_)
         | ExprKind::MagicConstant(_) => false,
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+            expr_may_write_dependency(property, dependencies)
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+            expr_may_write_dependency(receiver, dependencies)
+        }
     }
 }
 
@@ -1082,7 +1141,7 @@ fn instanceof_target_may_write_dependency(
 /// dependency set. Collects all dependencies from the expression and checks
 /// for overlap with the provided set.
 fn expr_contains_dependency(expr: &Expr, dependencies: &HashSet<String>) -> bool {
-    let mut found = HashSet::new();
+    let mut found = HashSet::default();
     collect_assignment_target_dependencies(expr, &mut found);
     found.iter().any(|name| dependencies.contains(name))
 }
@@ -1109,6 +1168,7 @@ fn expr_contains_equivalent(expr: &Expr, needle: &Expr) -> bool {
                 || instanceof_target_contains_equivalent(target, needle)
         }
         ExprKind::Negate(value)
+        | ExprKind::ArrayReference(value)
         | ExprKind::Not(value)
         | ExprKind::BitNot(value)
         | ExprKind::Throw(value)
@@ -1247,6 +1307,12 @@ fn expr_contains_equivalent(expr: &Expr, needle: &Expr) -> bool {
         | ExprKind::ClassConstant { .. }
         | ExprKind::ScopedConstantAccess { .. }
         | ExprKind::MagicConstant(_) => false,
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => {
+            expr_contains_equivalent(property, needle)
+        }
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+            expr_contains_equivalent(receiver, needle)
+        }
     }
 }
 

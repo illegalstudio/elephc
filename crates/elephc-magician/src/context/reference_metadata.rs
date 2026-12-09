@@ -14,6 +14,18 @@ use super::*;
 pub type NativeFunctionInvoker =
     unsafe extern "C" fn(*mut c_void, *mut RuntimeCell, i64) -> *mut RuntimeCell;
 
+/// Module-generated global transfer routine. The argument is the live global
+/// scope for this invocation, never a captured caller-frame address.
+pub type NativeGlobalSyncHook = unsafe extern "C" fn(*mut ElephcEvalScope);
+
+/// Both directions are registered together so a bridge cannot silently install
+/// only half of the native/eval global visibility protocol.
+#[derive(Clone, Copy)]
+pub struct NativeGlobalSyncHooks {
+    pub native_to_eval: NativeGlobalSyncHook,
+    pub eval_to_native: NativeGlobalSyncHook,
+}
+
 /// Snapshot of eval execution stacks used to restore caller-sensitive access checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ElephcEvalExecutionScope {
@@ -108,6 +120,19 @@ impl EvalBacktraceFrame {
     }
 }
 
+/// Reads which parameters carry `#[SensitiveParameter]`, and where a sensitive variadic starts.
+pub(crate) fn sensitive_parameter_flags(
+    attributes: &[Vec<crate::eval_ir::EvalAttribute>],
+    variadic: &[bool],
+) -> (Vec<bool>, Option<usize>) {
+    let flags: Vec<bool> = attributes.iter().map(|attributes| attributes.iter()
+        .any(|attribute| attribute.name().trim_start_matches('\\').eq_ignore_ascii_case("SensitiveParameter")))
+        .collect();
+    let start = variadic.iter().position(|variadic| *variadic)
+        .filter(|index| flags.get(*index).copied().unwrap_or(false));
+    (flags, start)
+}
+
 impl EvalFunctionArgsFrame {
     /// Builds an active frame from fixed parameter names and positional surplus values.
     pub(crate) fn new(
@@ -132,17 +157,19 @@ impl EvalFunctionArgsFrame {
 
     /// Keeps redaction metadata separate from func_get_args, which returns real arguments.
     pub(crate) fn set_sensitive_parameters(&mut self, attributes: &[Vec<crate::eval_ir::EvalAttribute>], variadic: &[bool]) {
-        self.sensitive_parameters = attributes.iter().map(|attributes| attributes.iter()
-            .any(|attribute| attribute.name().trim_start_matches('\\').eq_ignore_ascii_case("SensitiveParameter")))
-            .collect();
-        self.sensitive_variadic = variadic.iter().position(|variadic| *variadic)
-            .filter(|index| self.sensitive_parameters.get(*index).copied().unwrap_or(false));
+        (self.sensitive_parameters, self.sensitive_variadic) = sensitive_parameter_flags(attributes, variadic);
     }
 
     /// Reports whether a positional argument belongs to a sensitive fixed or variadic parameter.
     pub(crate) fn is_sensitive(&self, position: usize) -> bool {
         self.sensitive_parameters.get(position).copied().unwrap_or(false)
             || self.sensitive_variadic.is_some_and(|start| position >= start)
+    }
+
+    /// Lists which actual arguments a backtrace must redact, or nothing when none is sensitive.
+    pub(crate) fn sensitive_positions(&self) -> Vec<bool> {
+        let flags: Vec<bool> = (0..self.actual_count).map(|position| self.is_sensitive(position)).collect();
+        if flags.iter().any(|flag| *flag) { flags } else { Vec::new() }
     }
 
     /// Returns the live activation scope associated before the frame was pushed.
@@ -187,17 +214,17 @@ pub(super) struct EvalMagicScope {
 #[derive(Clone)]
 pub enum EvalReferenceTarget {
     Variable {
-        scope: *mut ElephcEvalScope,
+        scope: crate::scope::EvalScopeRef,
         name: String,
     },
     ArrayElement {
-        scope: *mut ElephcEvalScope,
+        scope: crate::scope::EvalScopeRef,
         array_name: String,
-        index: RuntimeCellHandle,
+        index: EvalArrayReferenceKey,
     },
     NestedArrayElement {
         array_target: Box<EvalReferenceTarget>,
-        index: RuntimeCellHandle,
+        index: EvalArrayReferenceKey,
     },
     ObjectProperty {
         object: RuntimeCellHandle,
@@ -209,6 +236,15 @@ pub enum EvalReferenceTarget {
         property: String,
         access_scope: ElephcEvalExecutionScope,
     },
+    /// One function's `static` local, which lives in the context and outlives every activation.
+    ///
+    /// A by-reference RETURN of a static local must name it this way. The scope-based
+    /// `Variable` target points into the activation scope, which is drained the moment the call
+    /// returns, so the caller would hold a reference into freed storage.
+    StaticLocal {
+        function: String,
+        name: String,
+    },
     Cell {
         cell: RuntimeCellHandle,
     },
@@ -216,6 +252,34 @@ pub enum EvalReferenceTarget {
         slot: usize,
         source_tag: u64,
     },
+}
+
+impl EvalReferenceTarget {
+    /// Returns the object an `ObjectProperty` target names.
+    ///
+    /// A property alias (`$this->ref = &$items`) keeps a reference of its own to that object (the
+    /// binding retains it), so whoever drops or copies an alias entry gives back or takes that
+    /// reference through this handle.
+    pub fn property_alias_object(&self) -> Option<RuntimeCellHandle> {
+        match self {
+            Self::ObjectProperty { object, .. } => Some(*object),
+            _ => None,
+        }
+    }
+
+    /// Names the target's kind for eval traces.
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Variable { .. } => "Variable",
+            Self::ArrayElement { .. } => "ArrayElement",
+            Self::NestedArrayElement { .. } => "NestedArrayElement",
+            Self::ObjectProperty { .. } => "ObjectProperty",
+            Self::StaticProperty { .. } => "StaticProperty",
+            Self::StaticLocal { .. } => "StaticLocal",
+            Self::Cell { .. } => "Cell",
+            Self::InvokerSlot { .. } => "InvokerSlot",
+        }
+    }
 }
 
 /// Normalized PHP array key used for eval-side reference metadata.

@@ -23,10 +23,10 @@ description: "Compiler internals for chown(): lowering path, type checks, and ru
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `may_alias_arguments`
+- **Result ownership**: `fresh`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary
@@ -37,7 +37,7 @@ description: "Compiler internals for chown(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function chown(string $filename, string $user): bool
+function chown(string $filename, string|int $user): bool
 ```
 
 ## What the type checker enforces

@@ -8,7 +8,11 @@
 //! Key details:
 //! - Symbol names and table layouts are link-time ABI shared with generated code and runtime helper labels.
 
-mod fixed;
+mod class_methods_registry;
+mod class_relation_registry;
+mod const_registry;
+mod member_exists_registry;
+pub(crate) mod fixed;
 /// Also home of `escaped_bytes()`, the crate's single assembler-string escaper:
 /// reachable outside this module so non-runtime emitters (`crate::debug_info`)
 /// escape quoted directive operands the same way.
@@ -19,11 +23,23 @@ mod serialization;
 
 pub(crate) use serialization::SerializableReturnAbi;
 
+/// Emit the closed-world class/interface/trait registry data tables for runtime lookups.
+pub(crate) use const_registry::{emit_class_registry_data, emit_interface_registry_data};
+/// Emit the closed-world per-class public-method payload registry.
+pub(crate) use class_methods_registry::emit_class_methods_registry_data;
+/// Emit the closed-world per-class relation payload registry.
+pub(crate) use class_relation_registry::emit_class_relation_registry_data;
+/// Emit the closed-world constant/enum registry data tables for runtime lookups.
+pub(crate) use const_registry::emit_const_registry_data;
+/// Emit the closed-world member-existence registry backing dynamic member names.
+pub(crate) use member_exists_registry::emit_member_exists_registry_data;
 pub(crate) use fixed::emit_runtime_data_fixed;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
 pub(crate) use user::emit_runtime_data_user;
-pub(crate) use user::is_uri_opaque_handle;
-pub(crate) use user::{is_user_filter_contract_method, is_user_wrapper_contract_method};
+pub(crate) use user::property_hidden_from_property_exists;
+pub(crate) use user::{
+    is_user_filter_contract_method, is_user_wrapper_contract_method, user_wrapper_contract_param_type,
+};
 pub(crate) use user::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 pub(crate) use user::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
 
@@ -118,14 +134,6 @@ pub(crate) const OB_CLOSURE_INVOKE_NAME: &str = "Closure::__invoke";
 
 pub(crate) const DIRNAME_LEVELS_MSG: &str =
     "Fatal error: dirname(): Argument #2 ($levels) must be greater than or equal to 1\n";
-/// Fatal error message written by `__rt_stack_overflow` when a function prologue finds the
-/// stack pointer below `_stack_limit`. PHP 8.3+ reports the same condition as
-/// `Fatal error: Uncaught Error: Maximum call stack size of N bytes
-/// (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion?`;
-/// elephc has no per-call-site context in the fatal path (it is entered with almost no
-/// stack left), so it reports the same condition without the byte count and location.
-pub(crate) const STACK_OVERFLOW_MSG: &str =
-    "Fatal error: Maximum call stack size reached. Infinite recursion?\n";
 /// Fatal error message when an array allocation request cannot be sized safely,
 /// i.e. `capacity * elem_size` does not fit in the machine word. PHP reports the
 /// same class of failure as a `ValueError` naming the offending argument
@@ -199,7 +207,6 @@ pub(crate) const UNSER_OPTIONS_TYPE_PREFIX: &str =
 pub(crate) const UNSER_ERROR_PREFIX: &str = "Warning: unserialize(): Error at offset ";
 pub(crate) const UNSER_ERROR_OF: &str = " of ";
 pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes";
-pub(crate) const UNSER_ERROR_ON_LINE: &str = " on line ";
 pub(crate) const UNSER_ERROR_NEWLINE: &str = "\n";
 
 /// Prefix for a catchable TypeError naming an invalid `allowed_classes` policy value.
@@ -215,6 +222,21 @@ pub(crate) const UNSER_ALLOWED_CLASSES_ENTRY_PREFIX: &str =
 /// 8.5. The class is only known at run time when the value arrives boxed, so the message is
 /// composed from these two fragments around the name.
 pub(crate) const OBJECT_NOT_ARRAY_PREFIX: &str = "Cannot use object of type ";
+/// Message fragments of the catchable Error raised when a boxed buffer handle is used as a PHP
+/// value (cast, compare, dump, encode): a buffer is not a PHP value, and a typed one is refused
+/// at compile time for the same uses.
+pub(crate) const BUFFER_VALUE_PREFIX: &str = "Cannot use a value of type ";
+/// Name the buffer-as-value Error reports.
+pub(crate) const BUFFER_VALUE_NAME: &str = "buffer";
+/// Message prefix of the Error a Mixed-held packed record raises for a field it does not declare;
+/// the typed record refuses the same name at compile time with the same words.
+pub(crate) const PACKED_FIELD_PREFIX: &str = "Undefined packed field: ";
+/// Separator between the class and the field name in that message.
+pub(crate) const PACKED_FIELD_SEPARATOR: &str = "::";
+/// Name the packed-record-reference-as-value Error reports.
+pub(crate) const PACKED_VALUE_NAME: &str = "packed record";
+/// Suffix of the buffer-as-value Error.
+pub(crate) const BUFFER_VALUE_SUFFIX: &str = " as a PHP value; only its elements can be read and written";
 /// Suffix for PHP's catchable Error when an object is indexed like an array.
 pub(crate) const OBJECT_NOT_ARRAY_SUFFIX: &str = " as array";
 /// Prefix for PHP's catchable Exception when an object's class forbids serialization.
@@ -351,11 +373,6 @@ pub(crate) const UNSER_PROPERTY_ASSIGN_PREFIX: &str = "Cannot assign ";
 /// as a controlled fatal instead of writing past the conversion buffer.
 pub(crate) const SPRINTF_WIDTH_MSG: &str =
     "Fatal error: Uncaught ValueError: Width must be between 0 and 2147483647\n";
-/// Fatal error message when a `printf`-family conversion would write past the shared
-/// `_concat_buf` result arena. The arena follows `--heap-size`, so this only reports a
-/// result larger than the program's configured memory budget.
-pub(crate) const SPRINTF_OVERFLOW_MSG: &str =
-    "Fatal error: sprintf(): formatted result exceeds the configured string buffer\n";
 /// Fatal error message when a `printf`-family format string consumes more arguments than
 /// were supplied. PHP raises `ArgumentCountError`; elephc reports the same class of error
 /// as a controlled fatal because the alternative is reading past the pushed argument records.

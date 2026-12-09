@@ -120,6 +120,9 @@ pub(in crate::syntax::parser::stmt) fn parse_global(
     loop {
         match tokens.get(*pos).map(|(t, _)| t) {
             Some(Token::Variable(n)) => {
+                // `global $GLOBALS;` (psysh's `GlobalVariableEnumerator::getGlobals()`) binds a
+                // global named `GLOBALS`, null, which php then lists among the globals; every
+                // read of `$GLOBALS` itself is the superglobal (`globals_snapshot_prelude`).
                 vars.push(n.clone());
                 *pos += 1;
             }

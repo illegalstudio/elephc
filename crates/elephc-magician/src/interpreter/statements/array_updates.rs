@@ -165,8 +165,25 @@ pub(super) fn eval_dynamic_destructor_for_release(
     eval_dynamic_destructor_for_object_cell(identity, object, context, values).map(|_| ())
 }
 
-/// Calls a dynamic eval `__destruct()` hook for an already-boxed object cell.
+/// Runs whatever a released eval object owes before the runtime frees it.
+///
+/// A Generator owes the `finally` blocks of every `try` it is still suspended inside, which is
+/// how PHP answers an abandoned `foreach`; an ordinary dynamic object owes its `__destruct()`.
 pub(crate) fn eval_dynamic_destructor_for_object_cell(
+    identity: u64,
+    object: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    if context.has_eval_generator(identity) {
+        eval_generator_finalize(identity, context, values)?;
+        return Ok(true);
+    }
+    eval_dynamic_destruct_method_for_object_cell(identity, object, context, values)
+}
+
+/// Calls a dynamic eval `__destruct()` hook for an already-boxed object cell.
+fn eval_dynamic_destruct_method_for_object_cell(
     identity: u64,
     object: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
@@ -212,6 +229,10 @@ pub(super) fn eval_array_unset_element_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
+    if is_globals_array(array) {
+        let name = eval_global_name(index, context, scope, values)?;
+        return unset_global_value(&name, context, scope, values);
+    }
     match array {
         EvalExpr::ArrayGet { .. } => {
             return super::property_dimension_unset::eval_nested_dimension_unset(
@@ -383,6 +404,134 @@ pub(super) fn eval_array_without_key_result(
     Ok(rebuilt)
 }
 
+/// Executes short array destructuring and stores each selected positional element.
+pub(in crate::interpreter) fn eval_array_destructure_stmt(
+    targets: &[Option<EvalDestructureTarget>],
+    value: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let array = eval_owned_expr(value, context, scope, values)?;
+    let result = eval_destructure_into(targets, array, context, scope, values);
+    let released = eval_release_value(context, values, array);
+    result.and(released)
+}
+
+/// Writes one destructuring pattern's slots from an already-evaluated right-hand side.
+///
+/// A non-array right-hand side is NOT fatal: `php -n` 8.5.6 gives every target null and takes
+/// the right-hand side as the expression's value, warning `Cannot use int as array` only for a
+/// non-null scalar. Refusing here broke `[, , , $x] = $scopes[$name] ?? null;`, which is
+/// `var-exporter`'s `LazyDecoratorTrait` and is written precisely so the null case is reachable.
+pub(in crate::interpreter) fn eval_destructure_into(
+    targets: &[Option<EvalDestructureTarget>],
+    array: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let tag = values.type_tag(array)?;
+    // An `ArrayAccess` object destructures through `offsetGet()`: `[$a, $b] = $collection->partition(...)`
+    // is how Blade's component attribute bag splits its attributes.
+    let readable = matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)
+        || (tag == EVAL_TAG_OBJECT && eval_array_access_object_matches(array, context, values)?);
+    for (position, target) in targets.iter().enumerate() {
+        let Some(target) = target else {
+            continue;
+        };
+        // php fetches every target from the right-hand side, so a non-null scalar warns once per
+        // target (`[$a, $b] = 5;` warns twice); a skipped `[, $x]` slot fetches nothing.
+        if !readable && tag != EVAL_TAG_NULL {
+            values.warning(&format!(
+                "Cannot use {} as array",
+                eval_array_destructure_type_name(tag)
+            ))?;
+        }
+        let element = if readable {
+            let key = match target.key.as_ref() {
+                Some(key) => eval_owned_expr(key, context, scope, values)?,
+                None => values.int(position as i64)?,
+            };
+            let element = eval_array_get_result(array, key, context, values);
+            let key_released = eval_release_value(context, values, key);
+            let element = element?;
+            key_released?;
+            // A storage read answers a borrowed handle; the slot below takes an owner of its own.
+            if element.is_borrowed() { values.retain(element)? } else { element }
+        } else {
+            values.null()?
+        };
+        match &target.slot {
+            EvalDestructureSlot::Nested(inner) => {
+                let result = eval_destructure_into(inner, element, context, scope, values);
+                eval_release_value(context, values, element)?;
+                result?;
+            }
+            EvalDestructureSlot::Lvalue(EvalExpr::LoadVar(name)) => {
+                // Array reads own a reference but may return the very cell already in the
+                // destination. Scope replacement treats identical cells as an in-place
+                // write, so detach that assignment result before transferring its owner.
+                let element = if visible_scope_cell(context, scope, name) == Some(element) {
+                    let copied = values.copy_value(element);
+                    eval_release_value(context, values, element)?;
+                    copied?
+                } else {
+                    element
+                };
+                for replaced in set_scope_cell(
+                    context,
+                    scope,
+                    name.clone(),
+                    element,
+                    ScopeCellOwnership::Owned,
+                    values,
+                )? {
+                    eval_release_value(context, values, replaced)?;
+                }
+            }
+            EvalDestructureSlot::Lvalue(lvalue) => {
+                eval_store_value_in_lvalue(lvalue, element, context, scope, values)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates a destructuring assignment used as an EXPRESSION and returns its RHS value.
+///
+/// PHP's value here is the right-hand side itself, which is what makes
+/// `if ([, , , $x] = $scopes[$name] ?? null)` a usable condition: the `if` tests the array, not
+/// the last slot.
+pub(in crate::interpreter) fn eval_array_destructure_assign(
+    targets: &[Option<EvalDestructureTarget>],
+    value: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let assigned = eval_owned_expr(value, context, scope, values)?;
+    if let Err(status) = eval_destructure_into(targets, assigned, context, scope, values) {
+        let _ = eval_release_value(context, values, assigned);
+        return Err(status);
+    }
+    Ok(assigned)
+}
+
+/// Maps runtime tags to PHP's array-destructuring warning spelling.
+fn eval_array_destructure_type_name(tag: u64) -> &'static str {
+    match tag {
+        EVAL_TAG_INT => "int",
+        EVAL_TAG_STRING => "string",
+        EVAL_TAG_FLOAT => "float",
+        EVAL_TAG_BOOL => "bool",
+        EVAL_TAG_OBJECT => "object",
+        EVAL_TAG_RESOURCE => "resource",
+        EVAL_TAG_CALLABLE => "callable",
+        _ => "unknown",
+    }
+}
+
 /// Propagates an array-element reference write without borrowing the array's value owner.
 pub(super) fn eval_array_element_reference_write(
     array: RuntimeCellHandle,
@@ -390,24 +539,32 @@ pub(super) fn eval_array_element_reference_write(
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    let Some(key) = eval_array_reference_key(index, values)? else { return Ok(()); };
-    let Some(target) = context.array_element_alias(array, &key).cloned() else { return Ok(()); };
+) -> Result<bool, EvalStatus> {
+    let Some(key) = eval_array_reference_key(index, values)? else { return Ok(false); };
+    let Some(target) = context.array_element_alias(array, &key).cloned() else { return Ok(false); };
     match target {
         EvalReferenceTarget::Variable { scope, name } => {
-            let scope = unsafe { scope.as_mut() }.ok_or(EvalStatus::RuntimeFatal)?;
-            write_back_owned_variable_ref_target(scope, &name, value, context, values)
+            // The activation that bound the element has returned (a closure's `use (&$x)` from
+            // a by-reference `foreach` outliving its method): nothing is left to update, exactly
+            // as `write_back_method_ref_target` treats the same target.
+            let Some(scope) = (unsafe { scope.live_mut() }) else {
+                return Ok(false);
+            };
+            write_back_owned_variable_ref_target(scope, &name, value, context, values).map(|()| false)
         }
         EvalReferenceTarget::Cell { cell } if !context.local_reference_types(cell).is_empty() || values.reference_is_shared(cell)? => {
-            write_back_method_ref_target(&target, value, context, values)
+            write_back_method_ref_target(&target, value, context, values).map(|()| false)
         }
         EvalReferenceTarget::Cell { .. } => {
             // The following array store owns its replacement. Keeping a borrowed RHS cell in
             // alias metadata would outlive operand cleanup and read recycled storage afterward.
             context.remove_array_element_alias(array, &key);
-            Ok(())
+            Ok(false)
         }
-        _ => write_back_method_ref_target(&target, value, context, values),
+        // The alias lives in persistent storage (an element of another array, a property or a
+        // static): the write already reached it, and the caller must not commit its own stale
+        // copy of that storage over it afterwards.
+        _ => write_back_method_ref_target(&target, value, context, values).map(|()| true),
     }
 }
 
@@ -431,7 +588,7 @@ fn eval_owned_array_set_index(
 }
 
 /// Converts indexed arrays to associative arrays before writing a non-numeric string key.
-pub(super) fn eval_array_set_target_for_index(
+pub(in crate::interpreter) fn eval_array_set_target_for_index(
     array: RuntimeCellHandle,
     index: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,

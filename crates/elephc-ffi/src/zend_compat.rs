@@ -187,7 +187,7 @@ mod tests {
         let message = b"web-response";
         CAPTURED_LEN.store(0, Ordering::SeqCst);
         CAPTURED_PTR.store(0, Ordering::SeqCst);
-        elephc_stdout_terminal.store(capture_terminal as usize, Ordering::SeqCst);
+        elephc_stdout_terminal.store(capture_terminal as *const () as usize, Ordering::SeqCst);
         let written =
             elephc_ffi_default_zend_write(message.as_ptr() as *const c_char, message.len());
         elephc_stdout_terminal.store(0, Ordering::SeqCst);

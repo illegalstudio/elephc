@@ -55,8 +55,11 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         "_preg_last_error", "_preg_exec_error",
         "_json_error_line", "_json_error_column", "_json_error_scan_count", "_json_error_scan_bytes",
         "_ser_value_counter", "_ser_legacy_active", "_unser_legacy_active",
-        "_ser_obj_count", "_unser_count", "_unser_active", "_php_backtrace_next_line",
+        "_ser_obj_count", "_unser_count", "_unser_active",
         "_http_active_host_ptr", "_http_active_proxy_ptr",
+        // Output of an earlier request must not make `headers_sent()` true for this one
+        // (php starts each request with no output sent).
+        "_headers_sent", "_output_start_line", "_output_start_file_len",
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
@@ -185,6 +188,28 @@ mod tests {
             let collect = request.find("__rt_gc_collect_cycles_explicit").unwrap();
             let pg_end = request.find(&target.extern_symbol("elephc_pg_request_end")).unwrap();
             assert!(pg_end > collect, "{name}");
+        }
+    }
+
+    /// A boxed Mixed IR global is an eight byte `.comm`, so its release must not store at offset
+    /// eight: that word belongs to whichever symbol the linker placed next, independent of order.
+    #[test]
+    fn application_shutdown_global_release_stores_only_its_own_word() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.data.global_names.push("probe".into());
+            let mut emitter = Emitter::new(target);
+            emit(&mut emitter, &module, &DataSection::new());
+            let assembly = emitter.output();
+            let entry = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_shutdown_cleanup"))).unwrap();
+            let shutdown = &assembly[entry..];
+            let start = shutdown.find(&ir_global_symbol("probe")).unwrap();
+            let release = &shutdown[start..];
+            let release = &release[..release.find("__rt_cleanup_call").unwrap()];
+            for second_word in ["#8]", "#0x8]", "+ 8]", "+8]"] {
+                assert!(!release.contains(second_word), "{name}: the global release writes {second_word}\n{release}");
+            }
         }
     }
 

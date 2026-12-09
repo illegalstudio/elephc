@@ -52,6 +52,10 @@ impl IrPass for ArraySumIntBounds {
             return false;
         }
         let escaping = address_escaping_slots(function);
+        // A function without a cycle has no loop: skip the dominance and loop analyses.
+        if !super::cfg::may_have_cycle(function) {
+            return false;
+        }
         let dominance = compute_dominance(function);
         let loops = compute_loops(function, &dominance);
         if loops.is_empty() {
@@ -112,8 +116,8 @@ fn defining_instruction_with_id(function: &Function, value: ValueId) -> Option<(
 }
 
 /// Returns the block position of each instruction.
-fn instruction_positions(function: &Function) -> std::collections::HashMap<InstId, (BlockId, usize)> {
-    let mut positions = std::collections::HashMap::new();
+fn instruction_positions(function: &Function) -> crate::fast_hash::FastMap<InstId, (BlockId, usize)> {
+    let mut positions = crate::fast_hash::FastMap::default();
     for block in &function.blocks {
         for (position, &id) in block.instructions.iter().enumerate() {
             positions.insert(id, (block.id, position));
@@ -126,8 +130,8 @@ fn instruction_positions(function: &Function) -> std::collections::HashMap<InstI
 fn plan_call(
     function: &Function,
     loops: &super::loops::LoopInfo,
-    positions: &std::collections::HashMap<InstId, (BlockId, usize)>,
-    escaping: &std::collections::HashSet<LocalSlotId>,
+    positions: &crate::fast_hash::FastMap<InstId, (BlockId, usize)>,
+    escaping: &crate::fast_hash::FastSet<LocalSlotId>,
     candidate: InstId,
 ) -> Option<Plan> {
     let call = function.instruction(candidate)?;
@@ -225,7 +229,7 @@ fn apply(function: &mut Function, plan: Plan) -> bool {
     let Some(call) = function.instruction_mut(plan.call) else {
         return false;
     };
-    call.operands = vec![plan.source, flag];
+    call.operands = vec![plan.source, flag].into();
     call.immediate = Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
         RuntimeFnId::ArraySumIntCached,
     )));

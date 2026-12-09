@@ -63,6 +63,10 @@ pub fn emit_fire_notification(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x9", "_stream_notification_callback");
     emitter.instruction("ldr x9, [x9]");                                        // load the captured callback descriptor pointer
     emitter.instruction("cbz x9, __rt_hfn_done");                               // no callback registered → nothing to fire
+    emitter.instruction("ldr x10, [x9]");                                       // the slot holds the php value as a Mixed cell: its tag
+    emitter.instruction("cmp x10, #10");                                        // only a callable can be fired
+    emitter.instruction("b.ne __rt_hfn_done");                                  // any other notification value is kept but never invoked
+    emitter.instruction("ldr x9, [x9, #8]");                                    // the callable descriptor inside the cell
     emitter.instruction("str x9, [sp, #56]");                                   // save the descriptor across the arg-building calls
 
     emitter.instruction("str x0, [sp, #0]");                                    // save code
@@ -211,6 +215,9 @@ fn emit_fire_notification_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the callback descriptor pointer
     emitter.instruction("test r10, r10");                                       // is a callback registered?
     emitter.instruction("jz __rt_hfn_done_x86");                                // no callback → nothing to fire
+    emitter.instruction("cmp QWORD PTR [r10], 10");                             // the slot holds the php value as a Mixed cell: only a callable can be fired
+    emitter.instruction("jne __rt_hfn_done_x86");                               // any other notification value is kept but never invoked
+    emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                        // the callable descriptor inside the cell
     emitter.instruction("mov QWORD PTR [rbp - 64], r10");                       // save the descriptor across the arg-building calls
 
     // -- allocate a 6-slot argument array and stamp value_type = Mixed once --

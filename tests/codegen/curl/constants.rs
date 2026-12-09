@@ -73,3 +73,19 @@ echo CURLOPT_BINARYTRANSFER, "\n";
         "[8192] Constant CURLOPT_BINARYTRANSFER is deprecated since 8.4, as it had no effect since 5.1.2\n19914\n"
     );
 }
+
+/// An array handed to `new CURLFile()` is `TypeError` at run time with php's exact message.
+#[test]
+fn curlfile_array_filename_throws_type_error() {
+    if skip_without_curl_native("curlfile_array_filename_throws_type_error") {
+        return;
+    }
+    let out = compile_and_run(r#"<?php
+try { new CURLFile([1, 2]); echo "no error\n"; }
+catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#);
+    assert_eq!(
+        out,
+        "TypeError: CURLFile::__construct(): Argument #1 ($filename) must be of type string, array given\n"
+    );
+}

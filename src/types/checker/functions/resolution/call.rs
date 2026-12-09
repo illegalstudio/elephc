@@ -10,11 +10,35 @@
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{FunctionSig, PhpType, TypeEnv};
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use crate::types::checker::{Checker, FnDecl};
 
 impl Checker {
+    /// Whether this call's unpack lands on a by-reference parameter suffix of a user function
+    /// (declared or already resolved): the rule lowering routes the call by
+    /// (`crate::types::call_args::spread_reaches_by_ref_suffix`).
+    fn spread_reaches_user_by_ref_suffix(&self, name: &str, args: &[Expr]) -> bool {
+        if let Some(sig) = self.functions.get(name) {
+            return crate::types::call_args::spread_reaches_by_ref_suffix(sig, args);
+        }
+        let Some(decl) = self.fn_decls.get(name) else {
+            return false;
+        };
+        let Some((positional, limit)) = crate::types::call_args::spread_binding_window(
+            args, |param| decl.params.iter().position(|declared| declared == param),
+        ) else {
+            return false;
+        };
+        crate::types::call_args::by_ref_suffix_start_of(
+            |index| decl.ref_params.get(index).copied().unwrap_or(false),
+            decl.params.len(),
+            decl.variadic.as_ref().map(|_| decl.variadic_by_ref),
+            positional,
+        )
+        .is_some_and(|start| start < limit)
+    }
+
     /// Determines the element type for a variadic parameter's container.
     ///
     /// If the element type is `Iterable`, returns `Mixed` since iterables can
@@ -65,6 +89,31 @@ impl Checker {
                 &arg.kind,
                 ExprKind::NamedArg { name, .. } if !regular_params.iter().any(|param| param == name)
             )
+        })
+    }
+
+    /// Returns true when a spread argument that lands in the variadic tail can carry string keys.
+    ///
+    /// `collect(...$hash)` into `function collect(...$args)` binds each string key as a named
+    /// extra, so the variadic slot must be able to hold a hash, exactly like the unknown named
+    /// argument case of [`Self::has_unknown_named_variadic_arg`]. Only a source typed as a hash or
+    /// as `iterable` is treated as keyed; a list-typed source stays a plain `array<T>` tail.
+    pub(crate) fn variadic_tail_spread_keeps_keys(
+        &mut self,
+        args: &[Expr],
+        regular_param_count: usize,
+        env: &TypeEnv,
+    ) -> bool {
+        args.iter().enumerate().any(|(index, arg)| {
+            index >= regular_param_count
+                && matches!(
+                    &arg.kind,
+                    ExprKind::Spread(inner)
+                        if matches!(
+                            self.infer_type(inner, env).map(|ty| ty.codegen_repr()),
+                            Ok(PhpType::AssocArray { .. } | PhpType::Iterable)
+                        )
+                )
         })
     }
 
@@ -119,6 +168,31 @@ impl Checker {
         CompileError::new(span, &format!("Undefined function: {}", name))
     }
 
+    /// Accepts an unresolved direct function call until runtime, matching PHP lookup timing.
+    ///
+    /// The checker still validates argument expressions so nested source errors remain visible;
+    /// EIR lowering later emits the PHP-compatible `Error` before evaluating those arguments.
+    fn try_late_bound_undefined_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        caller_env: &TypeEnv,
+    ) -> Result<Option<PhpType>, CompileError> {
+        if !crate::types::checker::builtins::is_late_bound_undefined_function(name) {
+            return Ok(None);
+        }
+        // A date/calendar alias called with the wrong number of arguments is a known function
+        // the resolver declined to rewrite, not an undefined one: php reports the arity
+        // (`gregoriantojd() expects exactly 3 arguments, 2 given`), never "undefined function".
+        if crate::name_resolver::date_procedural_alias_arity(name).is_some() {
+            return Ok(None);
+        }
+        // PHP resolves the function before evaluating its arguments. The lowering path therefore
+        // emits the runtime Error without lowering argument expressions or their side effects.
+        let _ = (args, caller_env);
+        Ok(Some(PhpType::Mixed))
+    }
+
     /// Checks a function call, including externs, declared functions, variants,
     /// builtins, call-argument normalization, and return-type inference.
     pub fn check_function_call(
@@ -166,12 +240,38 @@ impl Checker {
             return self.check_function_call(&instantiated, args, span, caller_env);
         }
 
+        // A PHPDoc function template keeps its plain declaration under the written name (php's
+        // symbol); the annotated reading lives in a hidden twin. A direct call by name may use
+        // the twin's instantiation: a free function cannot be overridden, so the call is
+        // statically resolved. Every other way to reach the function (string callable,
+        // reflection, `function_exists`) sees the plain declaration.
+        let twin = format!("{}{}", name, crate::generics::DOC_TWIN_SUFFIX);
+        if self
+            .fn_decls
+            .get(&twin)
+            .is_some_and(|decl| !decl.type_params.is_empty())
+        {
+            let instantiated = self.instantiate_generic_call(&twin, args, span, caller_env)?;
+            return self.check_function_call(&instantiated, args, span, caller_env);
+        }
+
         // `identity<int>(41)` — the type arguments were WRITTEN, and the parser put them in the
         // name. Decoding them back out of the name is what keeps one spelling: the same string
         // the inferred path builds with `instantiated_name`, and the same one every diagnostic
         // prints. The request is recorded on every call, exactly as the inferred path does, so
         // the splice fixpoint and the reachability pruner both see it.
-        if let Some((base, written)) = written_generic_call(name) {
+        if let Some((written_base, written)) = written_generic_call(name) {
+            // `id<int>(…)` on a PHPDoc function template names the hidden twin (see above).
+            let twin_base = format!("{}{}", written_base, crate::generics::DOC_TWIN_SUFFIX);
+            let base = if self
+                .fn_decls
+                .get(&twin_base)
+                .is_some_and(|decl| !decl.type_params.is_empty())
+            {
+                twin_base
+            } else {
+                written_base
+            };
             if self
                 .fn_decls
                 .get(base.as_str())
@@ -188,6 +288,26 @@ impl Checker {
                     return self.check_function_call(&instantiated, args, span, caller_env);
                 }
             }
+        }
+
+        // `f(...$refs)` into by-reference parameters: php binds each one to its unpacked element.
+        // Lowering sends this call through the descriptor invoker (as `call_user_func()` does),
+        // which binds reference markers per parameter, so it is checked exactly like that call.
+        if self.spread_reaches_user_by_ref_suffix(name, args) {
+            for arg in args {
+                self.infer_descriptor_call_arg_type(arg, caller_env)?;
+            }
+            let target = crate::parser::ast::CallableTarget::Function(
+                crate::names::Name::unqualified(name),
+            );
+            // Resolved, not specialized from this call: specializing re-checks the call as a
+            // plain one, which is the refusal this path replaces.
+            let sig = self.resolve_first_class_callable_sig(&target, span, caller_env)?;
+            let result = self.check_known_callable_call_allowing_by_ref_spread(
+                &sig, args, span, caller_env, &format!("Function '{}'", name),
+            )?;
+            self.record_by_ref_unpack_outputs(&sig, args, span, caller_env);
+            return Ok(result);
         }
 
         self.refresh_completed_inferred_callee(name);
@@ -313,12 +433,16 @@ impl Checker {
             return Ok(PhpType::Mixed);
         }
 
-        let decl = self
-            .fn_decls
-            .get(name)
-            .cloned()
-            .ok_or_else(|| self.unresolved_function_call_error(name, span))?;
-        let normalization_sig = FunctionSig {
+        let decl = match self.fn_decls.get(name).cloned() {
+            Some(decl) => decl,
+            None => {
+                if let Some(mixed) = self.try_late_bound_undefined_call(name, args, caller_env)? {
+                    return Ok(mixed);
+                }
+                return Err(self.unresolved_function_call_error(name, span));
+            }
+        };
+        let normalization_sig = FunctionSig { decl_line: 0,
             params: decl
                 .params
                 .iter()
@@ -442,6 +566,12 @@ impl Checker {
             let ty = self.infer_type(arg, caller_env)?;
             if let ExprKind::Spread(_) = &arg.kind {
                 for i in arg_idx..decl.params.len() {
+                    // The hidden count slot is not a php parameter: no unpacked element binds
+                    // to it, so no spread check applies; its storage type is still recorded.
+                    if decl.params[i] == crate::func_args::HIDDEN_ARGC_PARAM {
+                        param_types.push((decl.params[i].clone(), PhpType::Int));
+                        continue;
+                    }
                     if let Some(type_ann) = decl.param_types.get(i).and_then(|t| t.as_ref()) {
                         let declared_ty = self.resolve_declared_param_storage_hint(
                             type_ann,
@@ -490,6 +620,9 @@ impl Checker {
                         if matches!(declared_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) {
                             self.record_scalar_guard_arg_site(arg.span);
                         }
+                        // Storage, once validated: see `Checker::callable_param_storage`.
+                        let declared_ty =
+                            Self::callable_param_storage(declared_ty, &decl.body, &decl.params[i]);
                         param_types.push((decl.params[i].clone(), declared_ty));
                     } else if matches!(ty, PhpType::Never) {
                         let param_ty = decl
@@ -526,16 +659,18 @@ impl Checker {
                 }
                 if ty == PhpType::Callable {
                     if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
+                        self.record_callable_param_sig(
                             (name.to_string(), decl.params[arg_idx].clone()),
+                            arg.span,
                             sig,
                         );
                     }
                 }
                 if is_callable_array_type(&ty) {
                     if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
+                        self.record_callable_param_sig(
                             (name.to_string(), decl.params[arg_idx].clone()),
+                            arg.span,
                             sig,
                         );
                     }
@@ -562,11 +697,12 @@ impl Checker {
                 // TypeError. The CALL still binds against the declaration, which is what
                 // `declare(strict_types=1)` compares.
                 if let Some(declared) = declared_ty.as_ref() {
-                    self.require_strict_types_param_binding(
+                    self.require_strict_types_param_binding_deferred(
                         declared,
                         &ty,
-                        arg.span,
+                        arg,
                         &format!("Function '{}' parameter ${}", name, param_name),
+                        arg_idx + 1,
                     )?;
                 }
                 let declared_ty = if self
@@ -585,7 +721,15 @@ impl Checker {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);
-                    let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
+                    // A by-reference parameter a named argument SKIPPED receives its own
+                    // declared default, which is no caller expression at all: php binds it to a
+                    // fresh variable (see `call_validation::is_injected_declared_default`).
+                    let injected_default = decl
+                        .defaults
+                        .get(arg_idx)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|default| default.span == arg.span && default == arg);
+                    let lvalue = !injected_default && self.is_by_ref_argument_lvalue(arg, caller_env)?;
                     let property_place = match declared_ty.as_ref() {
                         Some(expected_ty) => {
                             (matches!(
@@ -617,7 +761,16 @@ impl Checker {
                                 )?
                         }
                     };
-                    if !property_place && !lvalue {
+                    if !injected_default
+                        && !property_place
+                        && !lvalue
+                        && !self.record_by_ref_call_result(arg)
+                    {
+                        let param_name = decl
+                            .params
+                            .get(arg_idx)
+                            .map(String::as_str)
+                            .unwrap_or("arg");
                         return Err(CompileError::new(
                             arg.span,
                             &format!(
@@ -628,6 +781,27 @@ impl Checker {
                     }
                 }
                 if let Some(declared_ty) = declared_ty {
+                    self.binding_position = arg_idx + 1;
+                    self.forget_definite_param_mismatch(arg);
+                    // A `string` handed to a function that declares a `callable` return may come
+                    // back as that callable (`return $name;`), so a literal name there is a
+                    // callable literal too: the runtime dispatch has to link its builtin, as PHP
+                    // would call it.
+                    if !supplied_reference
+                        && declared_ty.codegen_repr() == PhpType::Str
+                        && decl
+                            .return_type
+                            .as_ref()
+                            .is_some_and(crate::types::checker::type_expr_declares_callable)
+                    {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
+                    // A literal handed to a `mixed` parameter may be forwarded to a callable
+                    // parameter, where PHP calls the function it names: the runtime dispatch has
+                    // to link that builtin, so the literal is recorded as a callable name.
+                    if !supplied_reference && declared_ty.codegen_repr() == PhpType::Mixed {
+                        self.record_declared_callable_literal_name(arg, caller_env);
+                    }
                     // A tracked two-slot callable array crosses a declared `callable` boundary
                     // as the descriptor EIR lowering materializes for this exact argument. The
                     // already-resolved call validator applies the same exception; the first call
@@ -685,6 +859,16 @@ impl Checker {
                             arg_idx + 1,
                         )?;
                     }
+                    self.require_bound_param_arg_type(
+                        &declared_ty,
+                        &ty,
+                        arg,
+                        caller_env,
+                        &format!("Function '{}' parameter ${}", name, param_name),
+                        Some((name, decl.params[arg_idx].as_str())),
+                        decl.ref_params.get(arg_idx).copied().unwrap_or(false),
+                        arg_idx + 1,
+                    )?;
                     // A written by-reference array type is a storage contract, not a hint.
                     let specialized_ty = if Self::is_written_reference_array_param(
                         &decl.ref_params,
@@ -695,6 +879,13 @@ impl Checker {
                     } else {
                         Self::specialize_generic_array_param_hint(&declared_ty, &ty)
                     };
+                    // Storage, once validated: a `callable` read as a value keeps the value
+                    // (`Checker::callable_param_storage`), as the declaration pass decided.
+                    let specialized_ty = Self::callable_param_storage(
+                        specialized_ty,
+                        &decl.body,
+                        &decl.params[arg_idx],
+                    );
                     param_types.push((decl.params[arg_idx].clone(), specialized_ty));
                     arg_idx += 1;
                     continue;
@@ -749,8 +940,10 @@ impl Checker {
                         false,
                     )?;
                 }
-                // Argument collected into the variadic parameter: enforce its declared element
-                // type (`int ...$xs`) against every passed argument, matching PHP.
+                // Argument collected into the variadic parameter: bind its declared element
+                // type (`int ...$xs`) against every passed argument using the same weak/strict
+                // rules as a regular declared parameter.
+                self.binding_position = 0;
                 if let Some(declared) = &decl.variadic_type {
                     let vname = decl.variadic.as_deref().unwrap_or_default();
                     let elem_ty = self.resolve_declared_param_type_hint(
@@ -766,11 +959,15 @@ impl Checker {
                         &format!("Function '{}' variadic parameter ${}", name, vname),
                         decl.variadic_by_ref,
                     )?;
-                    self.require_compatible_arg_type(
+                    self.require_bound_param_arg_type(
                         &elem_ty,
                         &ty,
-                        arg.span,
+                        arg,
+                        caller_env,
                         &format!("Function '{}' variadic parameter ${}", name, vname),
+                        None,
+                        decl.variadic_by_ref,
+                        0,
                     )?;
                     if !decl.variadic_by_ref {
                         // A collected list is rebuilt as the element hash, or refused.
@@ -781,15 +978,6 @@ impl Checker {
                             &format!("Function '{}' variadic parameter ${}", name, vname),
                         )?;
                     }
-                    // PHP applies `strict_types` to a variadic element exactly like a regular
-                    // declared parameter, so the strict rejection runs here too; the coercive
-                    // widenings `require_compatible_arg_type` allows are unchanged otherwise.
-                    self.require_strict_types_param_binding(
-                        &elem_ty,
-                        &ty,
-                        arg.span,
-                        &format!("Function '{}' variadic parameter ${}", name, vname),
-                    )?;
                 }
                 arg_idx += 1;
             }
@@ -858,15 +1046,33 @@ impl Checker {
                     &format!("Variadic parameter ${}", vp),
                 )?;
                 param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
-            } else if Self::has_unknown_named_variadic_arg(args, &decl.params) {
+            } else if Self::has_unknown_named_variadic_arg(args, &decl.params)
+                || self.variadic_tail_spread_keeps_keys(args, decl.params.len(), caller_env)
+            {
                 param_types.push((vp.clone(), PhpType::Iterable));
             } else {
                 let variadic_elem_ty = if args.len() > decl.params.len() {
+                    // A real first element: record it, so a later call's respecialization joins
+                    // with it instead of discarding it as the `int` fallback (`w(1); w("s")`
+                    // handed the body "1"). A spread contributes its ELEMENTS' type.
+                    self.param_specialization_seen
+                        .insert((name.to_string(), decl.params.len()));
                     let first = &args[decl.params.len()];
                     if self.spreads_reference_entry_hash(first, caller_env) {
                         PhpType::Mixed
                     } else {
-                        self.infer_type(first, caller_env).unwrap_or(PhpType::Int)
+                        match &first.kind {
+                            ExprKind::Spread(inner) => match self
+                                .infer_type(inner, caller_env)
+                                .unwrap_or(PhpType::Mixed)
+                                .codegen_repr()
+                            {
+                                PhpType::Array(elem) => *elem,
+                                PhpType::AssocArray { value, .. } => *value,
+                                _ => PhpType::Mixed,
+                            },
+                            _ => self.infer_type(first, caller_env).unwrap_or(PhpType::Int),
+                        }
                     }
                 } else {
                     PhpType::Int
@@ -960,7 +1166,7 @@ impl Checker {
         let param_types = self.list_value_param_types(name, &decl, list_value_ty)?;
         let outer_walk = self.refreshed_inferred_callees.is_none();
         if outer_walk {
-            self.refreshed_inferred_callees = Some(HashSet::new());
+            self.refreshed_inferred_callees = Some(HashSet::default());
         }
         let result = self.resolve_function_signature(name, &decl, param_types);
         if outer_walk {
@@ -1063,7 +1269,7 @@ impl Checker {
         let provisional = self.remove_function_signature(name);
         let outer_walk = self.refreshed_inferred_callees.is_none();
         if outer_walk {
-            self.refreshed_inferred_callees = Some(HashSet::new());
+            self.refreshed_inferred_callees = Some(HashSet::default());
         }
         let result = self.check_function_call(name, args, span, caller_env);
         if outer_walk {

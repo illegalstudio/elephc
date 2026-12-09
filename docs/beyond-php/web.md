@@ -96,7 +96,8 @@ every request and readable inside any function scope (no `global` needed):
 - **`$_SERVER`** — `REQUEST_METHOD`, `REQUEST_URI`, `QUERY_STRING`, the request
   headers as `HTTP_*` keys (e.g. `HTTP_USER_AGENT`), `CONTENT_TYPE` /
   `CONTENT_LENGTH` when present, plus `REMOTE_ADDR`, `REMOTE_PORT`, `SERVER_ADDR`,
-  `SERVER_PORT`, `SERVER_NAME`, `SERVER_PROTOCOL`, `REQUEST_TIME`, `REQUEST_SCHEME`,
+  `SERVER_PORT`, `SERVER_NAME`, `SERVER_PROTOCOL`, `REQUEST_TIME`, `REQUEST_TIME_FLOAT`,
+  `REQUEST_SCHEME`, `DOCUMENT_ROOT`, `SCRIPT_FILENAME`, `SCRIPT_NAME`, `PHP_SELF`,
   `GATEWAY_INTERFACE`, and `SERVER_SOFTWARE`.
 - **`$_GET`** — the query string parsed into a string-keyed array, percent-decoded.
 - **`$_POST`** — an `application/x-www-form-urlencoded` request body parsed the

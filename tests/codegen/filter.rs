@@ -195,15 +195,13 @@ eval($code);
         .arg("execute")
         .output()
         .expect("run compiled program");
-    let (stdout, stderr) = split_display_diagnostics(
-        String::from_utf8_lossy(&run.stdout).into_owned(),
-        String::from_utf8_lossy(&run.stderr).into_owned(),
-    );
-    assert_eq!(stdout, "bool(false)\n");
+    // Diagnostics go to stdout, as php's CLI does: the warning precedes the `false` result.
+    let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
-        stderr.contains("regexp validation requires the managed pcre2 package"),
-        "stderr: {stderr}"
+        stdout.starts_with("\nWarning: filter_var(): regexp validation requires the managed pcre2 package"),
+        "stdout: {stdout}"
     );
+    assert!(stdout.ends_with("on line 1\nbool(false)\n"), "stdout: {stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1112,6 +1110,9 @@ fn test_filter_default_deprecation_is_emitted_by_cli_builds() {
     fs::write(&php, "<?php echo \"ok\\n\";").unwrap();
     let output = elephc_cli_command(&directory)
         .args(["--ini", "filter.default=special_chars"])
+        // php writes this startup diagnostic to stdout; the test splits the streams like the
+        // codegen harness does, so the deprecation is observable on stderr.
+        .args(["--ini", "display_errors=stderr"])
         .arg(&php)
         .output()
         .unwrap();

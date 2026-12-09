@@ -8,7 +8,7 @@
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits the `__rt_file` runtime helper: reads a file and splits it into an array of lines.
 ///
@@ -52,7 +52,11 @@ pub fn emit_file(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #32]");                                   // save the PHP $flags bitmask across every helper call
 
     // -- read entire file contents --
-    emitter.instruction("bl __rt_file_get_contents");                           // read file, x1=ptr, x2=len
+    emitter.instruction("mov x9, #2");                                          // name file() in an open failure
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
+    emitter.instruction("bl __rt_file_read_payload");                           // read file, x1=ptr, x2=len
+    emitter.instruction("mov x9, #0");                                          // back to the fopen() wording for the next opener
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_wrapper_open_fn", 0);
     emitter.instruction("stp x1, x2, [sp, #0]");                                // save file data ptr and len on stack
     emitter.instruction("cbz x1, __rt_file_failed");                            // a null payload is a FAILED read, which PHP reports as false
 
@@ -109,8 +113,10 @@ pub fn emit_file(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #16]");                                   // update array pointer after possible growth
     emitter.label("__rt_file_last_skip");
 
-    // -- return array pointer --
+    // -- release the read payload (every line was copied out), then return the array pointer --
     emitter.label("__rt_file_ret");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the owned file payload __rt_file_get_contents returned
+    emitter.instruction("bl __rt_heap_free_safe");                              // free it: the lines are independent copies
     emitter.instruction("ldr x0, [sp, #16]");                                   // return array pointer
     emitter.instruction("b __rt_file_epilogue");                                // skip the failure result on the success path
 
@@ -183,7 +189,11 @@ fn emit_file_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 64");                                         // reserve aligned spill slots for the file payload, line scan cursors, and result array pointer
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the PHP $flags bitmask across every helper call
 
-    emitter.instruction("call __rt_file_get_contents");                         // read the full file payload into an owned elephc string before splitting it into lines
+    emitter.instruction("mov r10, 2");                                          // name file() in an open failure
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_wrapper_open_fn", 0);
+    emitter.instruction("call __rt_file_read_payload");                         // read the full file payload into an owned elephc string before splitting it into lines
+    emitter.instruction("xor r10d, r10d");                                      // back to the fopen() wording for the next opener
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_wrapper_open_fn", 0);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the owned file payload pointer across the later array allocation and line pushes
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the owned file payload length across the later array allocation and scan loop
     emitter.instruction("test rax, rax");                                       // a null payload is a FAILED read, which PHP reports as false
@@ -237,6 +247,8 @@ fn emit_file_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_file_last_skip");
 
     emitter.label("__rt_file_cleanup");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the owned file payload __rt_file_get_contents returned
+    emitter.instruction("call __rt_heap_free_safe");                            // free it: the lines are independent copies
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the result array pointer in the canonical x86_64 integer result register
     emitter.instruction("jmp __rt_file_epilogue");                              // skip the failure result on the success path
 
@@ -314,7 +326,7 @@ mod tests {
             emit_file(&mut emitter);
             let asm = emitter.output();
             let read_at = asm
-                .find("__rt_file_get_contents")
+                .find("__rt_file_read_payload")
                 .expect("file() reads the whole file first");
             let scan_at = asm
                 .find("__rt_file_scan:")

@@ -35,6 +35,14 @@ pub(super) struct ReadPlan {
     labels: HashMap<ReadKey, String>,
 }
 
+impl ReadPlan {
+    /// What a codegen worker needs: the labels to call. The helper bodies are emitted once, by
+    /// the serial pass, before the workers start and before any body is released.
+    pub(super) fn labels_only(&self) -> Self {
+        Self { helpers: Vec::new(), labels: self.labels.clone() }
+    }
+}
+
 /// Returns the original ordinary-read default when no explicit fetch mode exists.
 fn fetch_mode(inst: &Instruction) -> PropertyFetchMode {
     match inst.immediate {
@@ -45,8 +53,16 @@ fn fetch_mode(inst: &Instruction) -> PropertyFetchMode {
 
 /// Finds only literal value reads with the helper's borrowed-input and owned-result ABI.
 fn literal_site(function: &Function, inst: &Instruction) -> Option<DataId> {
+    // Any shared helper body is exempt, not only this pass's own: the keyed named-property getter
+    // (`_eir_shared_named_prop_get_*`) reads the literal property itself, and routing that read
+    // back through this pass made the two helpers call each other until the stack guard fired.
     if function.name.starts_with(PREFIX)
+        || function.name.starts_with("_eir_shared_")
         || function.name.contains("::__propget_") || function.name.contains("::__propset_")
+        // A body with a RUNTIME scope (the hidden scope capture) resolves names as the declaring
+        // class would and gates the access on the stamped scope; the helper has neither.
+        || function.locals.iter().any(|local|
+            local.name.as_deref() == Some(crate::names::CLOSURE_SCOPE_LOCAL))
         || fetch_mode(inst) == PropertyFetchMode::QuietRead
         || inst.result_php_type.codegen_repr() != PhpType::Mixed
         || inst.result_ownership != Ownership::Owned

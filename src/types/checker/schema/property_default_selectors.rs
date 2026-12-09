@@ -11,7 +11,8 @@
 //! - Resolution is bounded, lexical and target-neutral, and never evaluates a constructor.
 //! - Parent initialization failures propagate even when a private property has no child slot.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::FastMap as HashMap;
+use std::collections::HashSet;
 
 use crate::parser::ast::{Expr, ExprKind, Program, StaticReceiver, Stmt, StmtKind};
 use crate::types::deferred_defaults::{
@@ -22,7 +23,7 @@ use super::super::Checker;
 
 /// Resolves selectors against complete schemas and republishes class-initialization errors.
 pub(super) fn normalize(checker: &mut Checker, program: &Program) {
-    let mut globals = HashMap::new();
+    let mut globals = HashMap::default();
     collect_globals(program, &mut globals);
     // Walking every statement expression is only useful when some property default actually
     // names a constant that compile-time schemas cannot resolve. Most programs have none, and
@@ -307,6 +308,21 @@ fn collect_defines_stmt(statement: &Stmt, defines: &mut DefineFacts) {
             collect_defines_expr(object, defines);
             collect_defines_expr(value, defines);
         }
+        StaticPropertyElementRefAssign { index, source, .. } => {
+            collect_defines_expr(index, defines);
+            collect_defines_expr(source, defines);
+        }
+        DynamicStaticPropertyWrite { property, index, value, .. } => {
+            collect_defines_expr(property, defines);
+            if let Some(index) = index {
+                collect_defines_expr(index, defines);
+            }
+            collect_defines_expr(value, defines);
+        }
+        PropertyRefAssign { object, source, .. } => {
+            collect_defines_expr(object, defines);
+            collect_defines_expr(source, defines);
+        }
         StaticPropertyAssign { value, .. } | StaticPropertyArrayPush { value, .. } => {
             collect_defines_expr(value, defines);
         }
@@ -326,7 +342,8 @@ fn collect_defines_stmt(statement: &Stmt, defines: &mut DefineFacts) {
         Break(_) | Continue(_) | Return(None) | NamespaceDecl { .. } | UseDecl { .. }
         | FunctionVariantGroup { .. } | FunctionVariantMark { .. } | Global { .. }
         | PackedClassDecl { .. } | ExternFunctionDecl { .. } | ExternClassDecl { .. }
-        | ExternGlobalDecl { .. } | IncludeOnceMark { .. } | Goto(_) | GotoLabel(_) => {}
+        | ExternGlobalDecl { .. } | IncludeOnceMark { .. } | Goto(_) | GotoLabel(_)
+        | ClassLikeActivate { .. } => {}
     }
 }
 
@@ -343,7 +360,10 @@ fn collect_defines_expr(expr: &Expr, defines: &mut DefineFacts) {
             // `eval()` can define a constant that no source `define()` declares. Record the
             // capability so an unresolved default read is left to the eval-aware runtime lookup
             // instead of being replaced with a compile-time error.
-            defines.contains_eval |= key == "eval";
+            // A transparent literal fragment (`eval('return 1;')`) loads and defines nothing, so
+            // it leaves a missing constant the compile-time error php raises on evaluation.
+            defines.contains_eval |= key == "eval"
+                && crate::prelude_prune::usage::transparent_literal_eval(args).is_none();
             args.iter().for_each(|arg| collect_defines_expr(arg, defines));
         }
         ExprKind::ClosureCall { args, .. } | ExprKind::NewObject { args, .. }

@@ -73,7 +73,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
 
     // -- isolate the legacy node free without losing callback-created resources or IDs --
     emitter.label("__rt_web_inventory_free");
-    for (offset, symbol) in [(56, "_resource_inventory_head"), (64, "_resource_inventory_tail"), (72, "_resource_id_next")] {
+    for (offset, symbol) in [(56, "_resource_inventory_head"), (64, "_resource_inventory_tail"), (72, "_resource_id_next"), (80, "_default_context_id")] {
         abi::emit_load_symbol_to_reg(emitter, value, symbol, 0);
         abi::store_at_offset(emitter, value, offset);
     }
@@ -81,7 +81,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, value, "_resource_inventory_head", 0);
     abi::emit_store_reg_to_symbol(emitter, value, "_resource_inventory_tail", 0);
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
-    for (offset, symbol) in [(56, "_resource_inventory_head"), (64, "_resource_inventory_tail"), (72, "_resource_id_next")] {
+    for (offset, symbol) in [(56, "_resource_inventory_head"), (64, "_resource_inventory_tail"), (72, "_resource_id_next"), (80, "_default_context_id")] {
         abi::load_at_offset(emitter, value, offset);
         abi::emit_store_reg_to_symbol(emitter, value, symbol, 0);
     }

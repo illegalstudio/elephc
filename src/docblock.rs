@@ -14,6 +14,10 @@
 //! - A class says the same four things: `@template` its parameters, `@var`/`@param`/`@return`
 //!   its members' types, and `@extends`/`@implements` the instantiation it inherits. Inside one,
 //!   an ordinary member annotation must mention a class type parameter to be honoured.
+//! - A free function keeps its written declaration under its written name (php sees one, so
+//!   `function_exists`, string callables and reflection must too). The annotated reading is a
+//!   hidden TWIN declaration (`<name>` + [`crate::generics::DOC_TWIN_SUFFIX`]) that the checker
+//!   consults only at a direct call, to instantiate per call.
 //! - An annotation never replaces a native hint php-src enforces (`int $m`, a class name): only
 //!   a missing or loosely enforced hint gives way, and a template no position adopts is not
 //!   adopted at all. php-src ignores the comment, so the annotated file must keep compiling.
@@ -28,14 +32,14 @@
 //!   type form gains it in both.
 
 mod bindings;
+pub mod erasure;
 mod members;
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::names::Name;
 use crate::parser::ast::{
-    GenericDecl, Program, Stmt, StmtKind, TypeExpr, TypeParam,
-    Variance,
+    GenericDecl, Program, Stmt, StmtKind, TypeExpr, TypeParam, Variance,
 };
 
 /// The generic annotations one doc comment carries.
@@ -45,6 +49,10 @@ struct DocBlock {
     type_params: Vec<TypeParam>,
     /// `@param <type> $name`, by parameter name without the `$`.
     params: HashMap<String, TypeExpr>,
+    /// `@param class-string<T> $name`, as parameter name -> template name. The type grammar has
+    /// no `class-string`, so the annotation is not a `params` entry; a PHPDoc method template
+    /// reads it to bind `T` from a `Foo::class` argument (see [`CLASS_STRING_PREFIX`]).
+    class_strings: HashMap<String, String>,
     /// `@return <type>`.
     return_type: Option<TypeExpr>,
     /// `@var <type>`, the annotation a property carries. Only a class member reads it.
@@ -54,6 +62,11 @@ struct DocBlock {
     extends: Vec<(Name, Vec<TypeExpr>)>,
     /// `@implements Iface<T>`, matched to the declaration's `implements` list by name.
     implements: Vec<(Name, Vec<TypeExpr>)>,
+    /// A `@template` tag this reader could not parse (a bound like `BuiltinType<Id::ARRAY>`).
+    /// The template is not adopted, but the declaration still IS a generic one to the people who
+    /// annotate their mentions of it (`GenericType<T>`), so the mention must be forgotten rather
+    /// than refused as a mention of a non-template.
+    unreadable_template: bool,
 }
 
 impl DocBlock {
@@ -82,10 +95,12 @@ impl DocBlock {
     fn is_empty(&self) -> bool {
         self.type_params.is_empty()
             && self.params.is_empty()
+            && self.class_strings.is_empty()
             && self.return_type.is_none()
             && self.var_type.is_none()
             && self.extends.is_empty()
             && self.implements.is_empty()
+            && !self.unreadable_template
     }
 }
 
@@ -150,24 +165,47 @@ impl NameScope {
 fn apply_in(stmts: Program, blocks: &HashMap<(u32, u32), DocBlock>, mut scope: NameScope) -> Program {
     stmts
         .into_iter()
-        .map(|stmt| {
+        .flat_map(|stmt| {
             match &stmt.kind {
                 // A namespace declaration starts a new scope: its imports are its own.
                 StmtKind::NamespaceDecl { name } => {
                     scope = NameScope {
                         namespace: name.as_ref().map(|name| name.parts.join("\\")),
-                        classes: HashMap::new(),
+                        classes: HashMap::default(),
                     };
                 }
                 StmtKind::UseDecl { imports } => scope.import(imports),
                 _ => {}
             }
-            apply_to_stmt(stmt, blocks, &scope)
+            apply_with_twin(stmt, blocks, &scope)
         })
         .collect()
 }
 
 /// Applies the doc comment that ends just above `stmt`, if any.
+///
+/// A function with an adopted `@template` comes back as TWO statements: itself, untouched, and
+/// its annotated twin. Everything else comes back as itself.
+fn apply_with_twin(stmt: Stmt, blocks: &HashMap<(u32, u32), DocBlock>, scope: &NameScope) -> Vec<Stmt> {
+    let is_function = matches!(stmt.kind, StmtKind::FunctionDecl { .. });
+    if !is_function {
+        return vec![apply_to_stmt(stmt, blocks, scope)];
+    }
+    let original = stmt.clone();
+    let mut adopted = apply_to_stmt(stmt, blocks, scope);
+    let had_params = matches!(&original.kind, StmtKind::FunctionDecl { type_params, .. } if !type_params.is_empty());
+    let became_template = matches!(&adopted.kind, StmtKind::FunctionDecl { type_params, .. } if !type_params.is_empty());
+    if had_params || !became_template {
+        return vec![adopted];
+    }
+    // The php-visible symbol stays exactly as written; the annotated reading is the hidden twin.
+    if let StmtKind::FunctionDecl { name, .. } = &mut adopted.kind {
+        name.push_str(crate::generics::DOC_TWIN_SUFFIX);
+    }
+    vec![original, adopted]
+}
+
+/// Applies the annotations of one statement, recursing into namespace blocks.
 fn apply_to_stmt(
     mut stmt: Stmt,
     blocks: &HashMap<(u32, u32), DocBlock>,
@@ -238,6 +276,7 @@ fn apply_to_stmt(
             *return_type = adopted_return;
         }
         StmtKind::ClassDecl {
+            name,
             generics,
             extends,
             implements,
@@ -246,10 +285,14 @@ fn apply_to_stmt(
             ..
         } => {
             let extends_args = adopt_inherited(block, extends.as_ref());
-            adopt_generics(block, generics, extends_args, implements);
-            members::apply(class_templates(generics), properties, methods, blocks, scope);
+            let overlaid = overlay_doc_template(block, generics, name, &extends_args, implements, scope);
+            if overlaid.is_empty() {
+                adopt_generics(block, generics, extends_args, implements);
+            }
+            members::apply(class_templates(generics), &overlaid, properties, methods, blocks, scope);
         }
         StmtKind::InterfaceDecl {
+            name,
             generics,
             extends,
             properties,
@@ -259,23 +302,29 @@ fn apply_to_stmt(
             // An interface has no single parent, so everything it inherits is an interface and
             // everything annotated lands in `interface_args` — which is why `GenericDecl` says
             // `extends_args` is always empty for one.
-            adopt_generics(block, generics, Vec::new(), extends);
-            members::apply(class_templates(generics), properties, methods, blocks, scope);
+            let overlaid = overlay_doc_template(block, generics, name, &[], extends, scope);
+            if overlaid.is_empty() {
+                adopt_generics(block, generics, Vec::new(), extends);
+            }
+            members::apply(class_templates(generics), &overlaid, properties, methods, blocks, scope);
         }
         StmtKind::TraitDecl {
-            generics, properties, methods, ..
+            name, generics, properties, methods, ..
         } => {
-            adopt_generics(block, generics, Vec::new(), &[]);
-            members::apply(class_templates(generics), properties, methods, blocks, scope);
+            let overlaid = overlay_doc_template(block, generics, name, &[], &[], scope);
+            if overlaid.is_empty() {
+                adopt_generics(block, generics, Vec::new(), &[]);
+            }
+            members::apply(class_templates(generics), &overlaid, properties, methods, blocks, scope);
         }
         // Enums carry no class templates, but their methods may declare their own templates.
         StmtKind::EnumDecl { methods, .. } => {
-            members::apply(&mut [], &mut [], methods, blocks, scope);
+            members::apply(&mut [], &[], &mut [], methods, blocks, scope);
         }
         StmtKind::NamespaceBlock { name, body } => {
             let nested = NameScope {
                 namespace: name.as_ref().map(|name| name.parts.join("\\")),
-                classes: HashMap::new(),
+                classes: HashMap::default(),
             };
             *body = apply_in(std::mem::take(body), blocks, nested);
         }
@@ -302,6 +351,90 @@ fn adopt_annotation(
     }
 }
 
+/// The PHPDoc reading of a class-like declaration whose type parameters exist only in its doc
+/// comment (`@template T` above `class Box`).
+///
+/// php never reads a docblock, so the declaration stays exactly as it is written: it is NOT a
+/// template, is never instantiated, and compiles as one class under its written name with its
+/// written native types. What the annotation says is kept here instead, keyed by the class's
+/// lowercased fully qualified name, for whatever pass wants the generic view of it (nothing
+/// consumes it yet beyond [`is_doc_template`], which lets a mention such as `@extends Box<T>` or
+/// `Collection<int, Post>` be forgotten rather than refused as a mention of a non-template).
+#[derive(Debug, Clone)]
+pub struct DocView {
+    /// The `@template` parameters, with their bounds and defaults.
+    pub type_params: Vec<TypeParam>,
+    /// The type arguments annotated on the single parent (`@extends Base<T>`).
+    pub extends_args: Vec<TypeExpr>,
+    /// The type arguments annotated on each inherited interface, aligned with the written list.
+    pub interface_args: Vec<Vec<TypeExpr>>,
+}
+
+fn doc_views() -> &'static std::sync::Mutex<HashMap<String, DocView>> {
+    static VIEWS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, DocView>>> =
+        std::sync::OnceLock::new();
+    VIEWS.get_or_init(|| std::sync::Mutex::new(HashMap::default()))
+}
+
+/// Whether the class-like `key` (lowercased fully qualified name) was declared with PHPDoc
+/// `@template`s only, so that it is an ordinary class whose generic view is a [`DocView`].
+pub(crate) fn is_doc_template(key: &str) -> bool {
+    doc_views()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains_key(key)
+}
+
+/// How many class-likes declared PHPDoc templates only (`ELEPHC_GENERICS_STATS`).
+pub(crate) fn doc_view_count() -> u64 {
+    doc_views().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len() as u64
+}
+
+/// The PHPDoc view recorded for the class-like `key`, if it declared PHPDoc templates.
+pub fn doc_view(key: &str) -> Option<DocView> {
+    doc_views()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(key)
+        .cloned()
+}
+
+/// Records the PHPDoc view of a class-like declaration that declares `@template`s without
+/// native generics, and returns those parameters' names (empty when the declaration is not one).
+///
+/// Written syntax wins, as in [`adopt_generics`]; an annotation that only names someone else's
+/// template (`@extends NativeBox<int>`, no `@template`) is not overlaid either, because that
+/// instantiation is honoured by [`adopt_generics`].
+fn overlay_doc_template(
+    block: Option<&DocBlock>,
+    generics: &Option<Box<GenericDecl>>,
+    name: &str,
+    extends_args: &[TypeExpr],
+    inherited_interfaces: &[Name],
+    scope: &NameScope,
+) -> Vec<String> {
+    if generics.is_some() {
+        return Vec::new();
+    }
+    let Some(block) =
+        block.filter(|block| !block.type_params.is_empty() || block.unreadable_template)
+    else {
+        return Vec::new();
+    };
+    let key = scope.class_key(&Name::unqualified(name));
+    let view = DocView {
+        type_params: block.type_params.clone(),
+        extends_args: extends_args.to_vec(),
+        interface_args: align_inherited(inherited_interfaces, block),
+    };
+    let names = view.type_params.iter().map(|param| param.name.clone()).collect();
+    doc_views()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(key, view);
+    names
+}
+
 /// Gives a declaration its generic half from `block`.
 ///
 /// Written syntax wins over an annotation, so a file can migrate one declaration at a time — and
@@ -320,7 +453,10 @@ fn adopt_generics(
         return;
     };
     let interface_args = align_inherited(inherited_interfaces, block);
-    *generics = GenericDecl::new(block.type_params.clone(), extends_args, interface_args);
+    // Marked as adopted: an inherited annotation naming a class that is no template is php-valid
+    // (the parent's own `@template` may be one this reader cannot parse, `class-string<…>`), so
+    // the instantiation pass forgets it rather than refusing it (`forget_doc_inheritance_of_non_templates`).
+    *generics = GenericDecl::with_origin(block.type_params.clone(), extends_args, interface_args, true);
 }
 
 /// The type parameters in scope for a declaration's members, written or adopted.
@@ -400,12 +536,16 @@ fn parse_block(lines: &[&str]) -> DocBlock {
                     if !block.type_params.iter().any(|p| p.name == param.name) {
                         block.type_params.push(param);
                     }
+                } else {
+                    block.unreadable_template = true;
                 }
             } else if let Some(rest) = segment.strip_prefix("@param ") {
                 if let Some((name, ty)) = parse_param(rest) {
                     // First read wins: a tag MENTIONED in a later description (`see @param U $w`)
                     // must not retype the parameter the earlier annotation bound.
                     block.params.entry(name).or_insert(ty);
+                } else if let Some((name, template)) = parse_class_string_param(rest) {
+                    block.class_strings.entry(name).or_insert(template);
                 }
             } else if let Some(rest) = segment.strip_prefix("@return ") {
                 // First read wins: a later `@return` inside a description (`see @return mixed`)
@@ -503,12 +643,16 @@ fn parse_template(rest: &str, variance: Variance) -> Option<TypeParam> {
         let bound_end = after
             .find(['=', '@'])
             .unwrap_or(after.len());
-        bound = parse_type(after[..bound_end].trim());
+        // A bound this reader cannot parse (Symfony's `@template B of self::*_REFERENCE`) is not
+        // "no bound": dropping it would read `B` wider than it was written. The template is not
+        // adopted at all, and php — which never reads it — sees the same declaration.
+        bound = Some(parse_type(after[..bound_end].trim())?);
         rest = after[bound_end..].trim();
     }
-    let default = rest
-        .strip_prefix('=')
-        .and_then(|value| parse_type(value.trim()));
+    let default = match rest.strip_prefix('=') {
+        Some(value) => Some(parse_type(value.trim())?),
+        None => None,
+    };
     Some(TypeParam {
         name,
         bound,
@@ -534,6 +678,37 @@ fn parse_param(rest: &str) -> Option<(String, TypeExpr)> {
         return None;
     }
     Some((name, ty))
+}
+
+/// The spelling a twin parameter carries for `class-string<T>`: a name no declaration can have
+/// (the parser rejects `<` in one), so no pass mistakes it for a class. Only the PHPDoc twin of a
+/// method template holds it, and only inference reads it.
+pub(crate) const CLASS_STRING_PREFIX: &str = "class-string<";
+
+/// Returns the template `T` named by a twin parameter type spelled `class-string<T>`.
+pub(crate) fn class_string_template(written: &str) -> Option<&str> {
+    let start = written.find(CLASS_STRING_PREFIX)? + CLASS_STRING_PREFIX.len();
+    written[start..].strip_suffix('>').filter(|name| !name.is_empty())
+}
+
+/// Parses `class-string<T> $name`, which the type grammar cannot read, into the parameter name
+/// and the template it names.
+fn parse_class_string_param(rest: &str) -> Option<(String, String)> {
+    let rest = rest.trim();
+    let dollar = rest.find('$')?;
+    let ty = rest[..dollar].trim();
+    let template = ty.strip_prefix(CLASS_STRING_PREFIX)?.strip_suffix('>')?.trim();
+    if template.is_empty() || !template.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let name: String = rest[dollar + 1..]
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, template.to_string()))
 }
 
 /// Parses `@var <type>`, with or without the trailing variable a PHPStan inline `@var` names.
@@ -570,6 +745,10 @@ fn parse_type(text: &str) -> Option<TypeExpr> {
     if text.is_empty() {
         return None;
     }
+    // `array-key` is PHPStan's spelling of `int|string`, the one pseudo-type a template bound
+    // meets everywhere (`@template TKey of array-key`). Left alone it lexes as a subtraction and
+    // the whole template would be refused for a bound the reader cannot parse.
+    let text = text.replace("array-key", "int|string");
     let source = format!("<?php {};", text);
     let tokens = crate::lexer::tokenize(&source).ok()?;
     let mut pos = 1usize;
@@ -578,8 +757,44 @@ fn parse_type(text: &str) -> Option<TypeExpr> {
     // The whole annotation must be consumed, or `array<T>|null` would silently become
     // `array<T>` and the annotation would mean less than it says.
     match tokens.get(pos).map(|(token, _)| token) {
-        Some(crate::lexer::Token::Semicolon) => Some(parsed),
+        Some(crate::lexer::Token::Semicolon) => Some(normalize_doc_pseudo_types(parsed)),
         _ => None,
+    }
+}
+
+/// Reads PHPStan's `list<T>` as the array it is.
+///
+/// The language's grammar knows `array<T>` but not `list<T>`, which it takes for a generic class
+/// named `list`: `callable(T, list<Name>): T` then asks for an instance of `Ns\list<Name>` and
+/// refuses the array php passes (Doctrine's `TableEditor::renameColumnInConstraints()`). php
+/// never reads a docblock, so an annotation must not turn into a class that does not exist.
+fn normalize_doc_pseudo_types(ty: TypeExpr) -> TypeExpr {
+    let norm = |ty: Box<TypeExpr>| Box::new(normalize_doc_pseudo_types(*ty));
+    let norm_all = |types: Vec<TypeExpr>| -> Vec<TypeExpr> {
+        types.into_iter().map(normalize_doc_pseudo_types).collect()
+    };
+    match ty {
+        TypeExpr::GenericClass { name, mut args }
+            if args.len() == 1
+                && name.parts.len() == 1
+                && name.parts[0].eq_ignore_ascii_case("list") =>
+        {
+            TypeExpr::Array(Box::new(normalize_doc_pseudo_types(args.remove(0))))
+        }
+        TypeExpr::GenericClass { name, args } => {
+            TypeExpr::GenericClass { name, args: norm_all(args) }
+        }
+        TypeExpr::Array(inner) => TypeExpr::Array(norm(inner)),
+        TypeExpr::AssocArray { key, value } => {
+            TypeExpr::AssocArray { key: norm(key), value: norm(value) }
+        }
+        TypeExpr::CallableSig { params, ret } => {
+            TypeExpr::CallableSig { params: norm_all(params), ret: norm(ret) }
+        }
+        TypeExpr::Nullable(inner) => TypeExpr::Nullable(norm(inner)),
+        TypeExpr::Union(members) => TypeExpr::Union(norm_all(members)),
+        TypeExpr::Intersection(members) => TypeExpr::Intersection(norm_all(members)),
+        other => other,
     }
 }
 
@@ -602,6 +817,32 @@ mod tests {
         let tokens = crate::lexer::tokenize(source).expect("tokenizes");
         let program = crate::parser::parse(&tokens).expect("parses");
         apply(program, source)
+    }
+
+    /// The hidden annotated twin of the method `name`: a method whose type parameters come from
+    /// PHPDoc stays as written, and its annotated reading is declared once more beside it.
+    fn twin_method<'a>(
+        methods: &'a [crate::parser::ast::ClassMethod],
+        name: &str,
+    ) -> &'a crate::parser::ast::ClassMethod {
+        let twin_name = crate::generics::methods::doc_twin_name(name);
+        methods
+            .iter()
+            .find(|method| method.name == twin_name)
+            .unwrap_or_else(|| panic!("no PHPDoc twin for method {name}"))
+    }
+
+    /// The hidden annotated twin of the function named `name` (see [`apply_with_twin`]).
+    fn twin<'a>(program: &'a Program, name: &str) -> &'a Stmt {
+        let twin_name = format!("{name}{}", crate::generics::DOC_TWIN_SUFFIX);
+        program
+            .iter()
+            .flat_map(|stmt| match &stmt.kind {
+                StmtKind::NamespaceBlock { body, .. } => body.iter().collect::<Vec<_>>(),
+                _ => vec![stmt],
+            })
+            .find(|stmt| matches!(&stmt.kind, StmtKind::FunctionDecl { name, .. } if *name == twin_name))
+            .expect("the function has an annotated twin")
     }
 
     /// Collects the sole generic docblock in a source fixture.
@@ -758,6 +999,18 @@ mod tests {
         assert!(block.params.is_empty());
     }
 
+    /// PHPStan's `list<T>` is the array it describes, also inside a callable signature, never a
+    /// class named `list`.
+    #[test]
+    fn reads_list_as_an_array_everywhere() {
+        let list_of_name = TypeExpr::Array(Box::new(TypeExpr::Named(Name::from("Name"))));
+        assert_eq!(parse_type("list<Name>"), Some(list_of_name.clone()));
+        match parse_type("callable(Name, list<Name>): Name") {
+            Some(TypeExpr::CallableSig { params, .. }) => assert_eq!(params[1], list_of_name),
+            other => panic!("not a callable signature: {other:?}"),
+        }
+    }
+
     /// A trailing union member must not be silently dropped.
     #[test]
     fn requires_the_whole_annotation_to_parse() {
@@ -765,15 +1018,21 @@ mod tests {
         assert!(parse_type("int|").is_none());
     }
 
-    /// Applies generic function annotations as concrete AST type declarations.
+    /// Applies generic function annotations to the TWIN, and leaves the function as written.
     #[test]
     fn applies_the_annotation_to_the_declaration() {
         let source =
             "<?php\n/**\n * @template T\n * @param array<T> $a\n * @return T\n */\nfunction f(array $a) { return $a[0]; }\n";
-        let tokens = crate::lexer::tokenize(source).expect("tokenizes");
-        let program = crate::parser::parse(&tokens).expect("parses");
-        let program = apply(program, source);
+        let program = program_of(source);
         match &program[0].kind {
+            StmtKind::FunctionDecl { name, type_params, return_type, .. } => {
+                assert_eq!(name, "f", "the php symbol keeps its written name");
+                assert!(type_params.is_empty(), "and stays an ordinary function");
+                assert_eq!(*return_type, None);
+            }
+            other => panic!("expected function decl, got {:?}", other),
+        }
+        match &twin(&program, "f").kind {
             StmtKind::FunctionDecl {
                 type_params,
                 params,
@@ -827,14 +1086,15 @@ mod tests {
     #[test]
     fn binds_a_declaration_on_the_docblock_closing_line() {
         for source in [
-            "<?php\n/** @template T */ class Box {}\n",
-            "<?php\n/**\n * @template T\n */ class Box {}\n",
+            "<?php\n/** @template T */ function id(T $v): T { return $v; }\n",
+            "<?php\n/**\n * @template T\n */ function id(T $v): T { return $v; }\n",
         ] {
             let program = program_of(source);
-            let StmtKind::ClassDecl { generics, .. } = &program[0].kind else {
-                panic!("expected a class");
+            let StmtKind::FunctionDecl { type_params, .. } = &twin(&program, "id").kind else {
+                panic!("expected a function");
             };
-            assert_eq!(generics.as_ref().expect("annotated class").type_params[0].name, "T");
+            assert_eq!(type_params.len(), 1);
+            assert_eq!(type_params[0].name, "T");
         }
     }
 
@@ -845,7 +1105,8 @@ mod tests {
         let StmtKind::ClassDecl { generics, methods, .. } = &program[0].kind else {
             panic!("expected a class");
         };
-        assert!(generics.is_some());
+        // A class template is only a `DocView` now: the declaration stays as written.
+        assert!(generics.is_none());
         assert!(methods.iter().all(|method| method.type_params.is_empty()));
     }
 
@@ -857,8 +1118,10 @@ mod tests {
             panic!("expected a class");
         };
         assert!(generics.is_none());
-        assert_eq!(methods[0].type_params[0].name, "T");
-        assert_eq!(methods[1].type_params[0].name, "U");
+        // The methods stay as written; each annotation is read from its own twin.
+        assert!(methods[0].type_params.is_empty() && methods[1].type_params.is_empty());
+        assert_eq!(twin_method(methods, "id").type_params[0].name, "T");
+        assert_eq!(twin_method(methods, "other").type_params[0].name, "U");
     }
 
     /// Apparent annotations inside strings or line comments never become declaration metadata.
@@ -878,19 +1141,23 @@ mod tests {
         let StmtKind::EnumDecl { methods, .. } = &program[0].kind else {
             panic!("expected an enum");
         };
-        assert_eq!(methods[0].type_params.len(), 1);
-        assert_eq!(methods[0].type_params[0].bound, Some(TypeExpr::Int));
-        assert_eq!(methods[0].params[0].1, Some(TypeExpr::Named(Name::unqualified("T"))));
+        // The method stays as written; its annotated reading is the twin's.
+        assert!(methods[0].type_params.is_empty());
+        assert_eq!(methods[0].params[0].1, None);
+        let id = twin_method(methods, "id");
+        assert_eq!(id.type_params.len(), 1);
+        assert_eq!(id.type_params[0].bound, Some(TypeExpr::Int));
+        assert_eq!(id.params[0].1, Some(TypeExpr::Named(Name::unqualified("T"))));
     }
 
-    /// `@template` on a class makes it a template, and its members' annotations name the type
-    /// parameter it declared.
+    /// `@template` on a class does NOT make it a template (php never reads a docblock): the
+    /// declaration stays exactly as written and the annotation is kept as a `DocView`.
     #[test]
-    fn a_class_adopts_its_template_and_member_annotations() {
+    fn a_class_template_stays_as_written_and_records_a_doc_view() {
         let program = program_of(concat!(
             "<?php\n",
             "/** @template T */\n",
-            "class Box {\n",
+            "class ViewBox {\n",
             "    /** @var T */\n",
             "    private $value;\n",
             "    /** @param T $value */\n",
@@ -908,13 +1175,38 @@ mod tests {
         else {
             panic!("expected a class declaration");
         };
-        let generics = generics.as_ref().expect("class became a template");
-        assert_eq!(generics.type_params.len(), 1);
-        assert_eq!(generics.type_params[0].name, "T");
-        let t = TypeExpr::Named(Name::unqualified("T"));
-        assert_eq!(properties[0].type_expr, Some(t.clone()));
-        assert_eq!(methods[0].params[0].1, Some(t.clone()));
-        assert_eq!(methods[1].return_type, Some(t));
+        assert!(generics.is_none());
+        assert_eq!(properties[0].type_expr, None);
+        assert_eq!(methods[0].params[0].1, None);
+        assert_eq!(methods[1].return_type, None);
+        let view = doc_view("viewbox").expect("the annotation is kept as a view");
+        assert_eq!(view.type_params.len(), 1);
+        assert_eq!(view.type_params[0].name, "T");
+        assert!(is_doc_template("viewbox"));
+    }
+
+    /// The restored declaration equals the one parsed with no adoption at all, byte for byte
+    /// (spans included): the overlay leaves nothing of the annotation in the AST.
+    #[test]
+    fn a_doc_template_class_equals_a_parse_without_adoption() {
+        let source = concat!(
+            "<?php\n",
+            "/**\n * @template T of object\n * @extends Base<T>\n * @implements Reader<T>\n */\n",
+            "class EqBox extends Base implements Reader {\n",
+            "    /** @var T */\n",
+            "    private $value;\n",
+            "    /** @param T $value */\n",
+            "    public function __construct($value) { $this->value = $value; }\n",
+            "    /** @return T */\n",
+            "    public function get() { return $this->value; }\n",
+            "}\n",
+        );
+        let tokens = crate::lexer::tokenize(source).expect("tokenizes");
+        let plain = crate::parser::parse(&tokens).expect("parses");
+        let overlaid = apply(plain.clone(), source);
+        assert_eq!(format!("{plain:?}"), format!("{overlaid:?}"));
+        let view = doc_view("eqbox").expect("view");
+        assert_eq!(view.extends_args, vec![TypeExpr::Named(Name::unqualified("T"))]);
     }
 
     /// `@template` on the class must not promote every annotation in the body into a type
@@ -953,10 +1245,10 @@ mod tests {
         else {
             panic!("expected a class declaration");
         };
-        let t = Some(TypeExpr::Named(Name::unqualified("T")));
-        assert_eq!(methods[0].params[0].1, t);
+        // The class template is not adopted, so neither side is retyped: they still agree.
+        assert_eq!(methods[0].params[0].1, None);
         assert!(properties[0].is_promoted);
-        assert_eq!(properties[0].type_expr, t);
+        assert_eq!(properties[0].type_expr, None);
     }
 
     /// `@implements` aligns with the written list index by index, the way `parse_name_list` does,
@@ -969,14 +1261,15 @@ mod tests {
             " * @template T\n",
             " * @implements Reader<T>\n",
             " */\n",
-            "class Box implements Countable, Reader {}\n",
+            "class ImplBox implements Countable, Reader {}\n",
         ));
         let StmtKind::ClassDecl { generics, .. } = &program[0].kind else {
             panic!("expected a class declaration");
         };
-        let generics = generics.as_ref().expect("class became a template");
+        assert!(generics.is_none());
+        let view = doc_view("implbox").expect("the annotation is kept as a view");
         assert_eq!(
-            generics.interface_args,
+            view.interface_args,
             vec![
                 Vec::new(),
                 vec![TypeExpr::Named(Name::unqualified("T"))],
@@ -1021,11 +1314,12 @@ mod tests {
         else {
             panic!("expected an interface declaration");
         };
-        let generics = generics.as_ref().expect("interface became a template");
-        assert_eq!(generics.type_params.len(), 1);
-        assert!(generics.extends_args.is_empty());
+        assert!(generics.is_none());
+        let view = doc_view("stream").expect("the annotation is kept as a view");
+        assert_eq!(view.type_params.len(), 1);
+        assert!(view.extends_args.is_empty());
         assert_eq!(
-            generics.interface_args,
+            view.interface_args,
             vec![vec![TypeExpr::Named(Name::unqualified("T"))]]
         );
         // A bodiless method keeps its native signature: its PHPDoc only describes what an
@@ -1068,23 +1362,13 @@ mod tests {
             "<?php\n",
             "namespace App {\n",
             "    /** @template T */\n",
-            "    class Box {}\n",
+            "    function id(T $v): T { return $v; }\n",
             "}\n",
         ));
-        let StmtKind::NamespaceBlock { body, .. } = &program[0].kind else {
-            panic!("expected a namespace block");
+        let StmtKind::FunctionDecl { type_params, .. } = &twin(&program, "id").kind else {
+            panic!("expected a function declaration");
         };
-        let StmtKind::ClassDecl { generics, .. } = &body[0].kind else {
-            panic!("expected a class declaration");
-        };
-        assert_eq!(
-            generics
-                .as_ref()
-                .expect("class became a template")
-                .type_params[0]
-                .name,
-            "T"
-        );
+        assert_eq!(type_params[0].name, "T");
     }
 
     /// `@param T ...$xs` annotates the variadic, whose type is `T`: the `...` is the parameter's
@@ -1099,7 +1383,7 @@ mod tests {
             " */\n",
             "function f(...$xs) {}\n",
         ));
-        let StmtKind::FunctionDecl { variadic_type, .. } = &program[0].kind else {
+        let StmtKind::FunctionDecl { variadic_type, .. } = &twin(&program, "f").kind else {
             panic!("expected a function declaration");
         };
         assert_eq!(*variadic_type, Some(TypeExpr::Named(Name::unqualified("T"))));
@@ -1108,17 +1392,14 @@ mod tests {
     /// Tagless files retain generic annotations across attributes with nonstructural brackets.
     #[test]
     fn applies_generic_docblocks_after_attributes_in_lfc_sources() {
-        let source = "/** @template T */\n#[Marker(\n    ']'\n)]\nclass Box {}";
+        let source = "/** @template T */\n#[Marker(\n    ']'\n)]\nfunction id(T $v): T { return $v; }";
         let tokens = crate::lexer::tokenize_with_mode(source, crate::source::SourceMode::Lfc)
             .expect("tokenizes");
         let program = apply(crate::parser::parse(&tokens).expect("parses"), source);
-        let StmtKind::ClassDecl { generics, .. } = &program[0].kind else {
-            panic!("expected a class declaration");
+        let StmtKind::FunctionDecl { type_params, .. } = &twin(&program, "id").kind else {
+            panic!("expected a function declaration");
         };
-        assert_eq!(
-            generics.as_ref().expect("class became a template").type_params[0].name,
-            "T"
-        );
+        assert_eq!(type_params[0].name, "T");
     }
 
     /// A method's template carries bounds, defaults, fixed parameters and a variadic element type.
@@ -1134,7 +1415,8 @@ mod tests {
             panic!("expected a class declaration");
         };
         assert!(generics.is_none(), "a method template must not make the class generic");
-        let method = &methods[0];
+        assert!(methods[0].type_params.is_empty() && methods[0].params[0].1.is_none());
+        let method = twin_method(methods, "id");
         assert_eq!(method.type_params.len(), 2);
         assert_eq!(method.type_params[0].name, "T");
         assert_eq!(method.type_params[0].bound, Some(TypeExpr::Named(Name::unqualified("Entity"))));
@@ -1143,6 +1425,73 @@ mod tests {
         assert_eq!(method.variadic_type, Some(TypeExpr::Named(Name::unqualified("U"))));
         // `@return int` names no type parameter, so it does not narrow the native signature.
         assert_eq!(method.return_type, None);
+    }
+
+    /// A method template leaves the declaration exactly as written (spans included): the only
+    /// thing the annotation adds is the hidden twin, and the twin is the one place that reads
+    /// `class-string<T>` over a native `string`.
+    #[test]
+    fn a_doc_template_method_equals_a_parse_without_adoption_but_for_its_twin() {
+        let source = concat!(
+            "<?php\nclass EqReg {\n",
+            "/**\n * @template T of object\n * @param class-string<T> $c\n * @return T\n */\n",
+            "public function get(string $c) { return new $c(); }\n}\n",
+        );
+        let tokens = crate::lexer::tokenize(source).expect("tokenizes");
+        let plain = crate::parser::parse(&tokens).expect("parses");
+        let mut overlaid = apply(plain.clone(), source);
+        let StmtKind::ClassDecl { methods, .. } = &mut overlaid[0].kind else {
+            panic!("expected a class declaration");
+        };
+        let twin = twin_method(methods, "get").clone();
+        methods.retain(|method| !crate::generics::methods::is_doc_twin(&method.name));
+        assert_eq!(format!("{plain:?}"), format!("{overlaid:?}"));
+        assert_eq!(twin.type_params[0].name, "T");
+        assert_eq!(twin.return_type, Some(TypeExpr::Named(Name::unqualified("T"))));
+        assert_eq!(
+            twin.params[0].1,
+            Some(TypeExpr::Named(Name::unqualified("class-string<T>")))
+        );
+        assert_eq!(class_string_template("class-string<T>"), Some("T"));
+        assert_eq!(class_string_template("App\\class-string<T>"), Some("T"));
+        assert_eq!(class_string_template("string"), None);
+    }
+
+    /// A twin carries only what the written body PROVES about its result: `return $p;` (identity)
+    /// and `return new $c(...);` with `class-string<T>`. Every other body, and a native type that
+    /// would change the value, proves nothing.
+    #[test]
+    fn a_twin_carries_only_what_its_body_proves() {
+        use crate::generics::methods::DocProof;
+        let source = concat!(
+            "<?php\nclass Pr {\n",
+            "/**\n * @template T\n * @param T $x\n * @return T\n */\n",
+            "public function same($x) { return $x; }\n",
+            "/**\n * @template T\n * @param T $x\n * @return T\n */\n",
+            "public function typed(int $x) { return $x; }\n",
+            "/**\n * @template T\n * @param T $x\n * @return T\n */\n",
+            "public function narrowed($x): int { return $x; }\n",
+            "/**\n * @template T\n * @param T $x\n * @return T\n */\n",
+            "public function more($x) { echo 1; return $x; }\n",
+            "/**\n * @template T of object\n * @param class-string<T> $c\n * @return T\n */\n",
+            "public function make(string $c): object { return new $c(); }\n",
+            "/**\n * @template T of object\n * @param class-string<T> $c\n * @return T\n */\n",
+            "public function other(string $c) { return new Bar(); }\n}\n",
+        );
+        let program = program_of(source);
+        let StmtKind::ClassDecl { methods, .. } = &program[0].kind else {
+            panic!("expected a class declaration");
+        };
+        let proof = |name: &str| {
+            let twin = twin_method(methods, name);
+            let names: Vec<String> = twin.params.iter().map(|param| param.0.clone()).collect();
+            DocProof::from_twin_body(&twin.body, &names)
+        };
+        assert_eq!(proof("same"), DocProof::Identity { param: 0 });
+        assert_eq!(proof("make"), DocProof::NewClass { param: 0 });
+        for name in ["typed", "narrowed", "more", "other"] {
+            assert_eq!(proof(name), DocProof::None, "{name}");
+        }
     }
 
     /// A template takes over a native hint when every hinted position annotated directly with it
@@ -1178,7 +1527,8 @@ mod tests {
         let StmtKind::ClassDecl { methods, .. } = &program[0].kind else {
             panic!("expected a class declaration");
         };
-        let same = &methods[0];
+        assert!(methods.iter().take(4).all(|method| method.type_params.is_empty()));
+        let same = twin_method(methods, "same");
         assert_eq!(
             same.type_params[0].native_hint,
             hint(
@@ -1193,7 +1543,7 @@ mod tests {
         assert_eq!(same.params[2].1, Some(named("T")));
         assert_eq!(same.return_type, Some(nullable(named("T"))));
         // The return type is the only hinted position: the untyped parameters just take `T`.
-        let untyped = &methods[1];
+        let untyped = twin_method(methods, "untyped");
         assert_eq!(untyped.type_params[0].native_hint, hint("Model", &[], Some(named("Model"))));
         assert_eq!(untyped.params[0].1, Some(named("T")));
         assert_eq!(untyped.return_type, Some(named("T")));
@@ -1201,14 +1551,16 @@ mod tests {
         let differ = &methods[2];
         assert!(differ.type_params.is_empty());
         assert_eq!(differ.params[0].1, Some(named("object")));
+        assert!(!methods.iter().any(|method| method.name == crate::generics::methods::doc_twin_name("differ")));
         // `object` beside the class that bounds the template: the class speaks for both.
-        let wide = &methods[3];
+        let wide = twin_method(methods, "wide");
         assert_eq!(
             wide.type_params[0].native_hint,
             hint("Model", &[("a", named("object"))], Some(named("Model")))
         );
         assert_eq!(wide.params[0].1, Some(named("T")));
-        let StmtKind::FunctionDecl { type_params, params, .. } = &program[1].kind else {
+        // A free function is adopted on its annotated twin; the original stays as written.
+        let StmtKind::FunctionDecl { type_params, params, .. } = &twin(&program, "weak").kind else {
             panic!("expected a function declaration");
         };
         assert_eq!(type_params[0].native_hint, hint("object", &[("o", named("object"))], None));
@@ -1247,9 +1599,12 @@ mod tests {
             panic!("expected a class declaration");
         };
         assert_eq!(properties[0].type_expr, None);
-        assert_eq!(methods[0].type_params[0].name, "U");
-        assert_eq!(methods[0].params[0].1, Some(TypeExpr::Named(Name::unqualified("T"))));
-        assert_eq!(methods[0].params[1].1, Some(TypeExpr::Named(Name::unqualified("U"))));
+        assert!(methods[0].type_params.is_empty());
+        let choose = twin_method(methods, "choose");
+        assert_eq!(choose.type_params[0].name, "U");
+        // `T` is the class's PHPDoc template (a `DocView`, not adopted): it binds nothing here.
+        assert_eq!(choose.params[0].1, None);
+        assert_eq!(choose.params[1].1, Some(TypeExpr::Named(Name::unqualified("U"))));
         assert!(methods[1].type_params.is_empty());
         assert_eq!(methods[1].params[0].1, None);
         assert_eq!(methods[1].return_type, None);

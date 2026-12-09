@@ -21,8 +21,20 @@ pub(super) fn initialize_owned_property_reference(
     base_reg: &str,
     starts_uninitialized: bool,
 ) -> bool {
-    let owns_cell = slot.is_reference && ctx.module.class_infos.get(&slot.class_name)
-        .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
+    // Asked per physical SLOT: a hidden ancestor private `$p` shares its name with the child's
+    // own `$p`, and the name-keyed set describes only the child's, so the ancestor's promoted
+    // slot was left without a cell and its `$r = &$this->p` wrote through null.
+    let index = slot.offset.checked_sub(8).map(|bytes| bytes / 16);
+    let owns_cell = slot.is_reference
+        && index.is_some_and(|index| {
+            ctx.module
+                .class_infos
+                .get(&slot.class_name)
+                .is_some_and(|class| {
+                    class.property_slot_owns_reference(index)
+                        || class.property_slot_is_owned_reference(index)
+                })
+        });
     if owns_cell {
         // Fixed and known dynamic allocations already own this cell. Replacing it would
         // leak that owner and discard its typed-uninitialized marker. Runtime by-name
@@ -30,7 +42,20 @@ pub(super) fn initialize_owned_property_reference(
         let ready = ctx.next_label("property_reference_initialized");
         abi::emit_load_from_address(ctx.emitter, abi::int_result_reg(ctx.emitter), base_reg, slot.offset);
         abi::emit_branch_if_int_result_nonzero(ctx.emitter, &ready);
-        emit_owned_reference_property_cell(ctx, base_reg, slot.offset, &slot.php_type, starts_uninitialized);
+        let guard = index.and_then(|index| {
+            ctx.module
+                .class_infos
+                .get(&slot.class_name)
+                .and_then(|class| class.property_slot_reference_guard(index))
+        });
+        emit_owned_reference_property_cell(
+            ctx,
+            base_reg,
+            slot.offset,
+            &slot.php_type,
+            starts_uninitialized,
+            guard.as_ref(),
+        );
         ctx.emitter.label(&ready);
     }
     owns_cell
@@ -315,6 +340,59 @@ impl PropertyRuntimePlan {
 }
 
 
+/// The module classes that `types::class_inherits_from` says inherit from `class_name`, itself
+/// excluded, read from an index built once per codegen state: property plans asked it of every
+/// class of the module per question (~930 samples of a sampled one-core Symfony demo console
+/// build). The index walks the parent chains exactly as `class_inherits_from` does (raw names,
+/// the same cycle bound), so the set is the scan's; callers order it by class id.
+pub(super) fn module_descendants<'a>(
+    ctx: &FunctionContext<'a>,
+    class_name: &str,
+) -> Vec<(&'a String, &'a crate::types::ClassInfo)> {
+    let module: &'a crate::ir::Module = ctx.module;
+    let descendants = ctx.shared.class_descendants(|| class_descendant_index(module));
+    descendants
+        .get(class_name)
+        .map(|names| {
+            names
+                .iter()
+                .filter(|name| name.as_str() != class_name)
+                .filter_map(|name| module.class_infos.get_key_value(name))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `class_inherits_from` inverted: every ancestor name its walk compares -> the classes reaching it.
+fn class_descendant_index(module: &crate::ir::Module) -> crate::fast_hash::FastMap<String, Vec<String>> {
+    #[cfg(test)]
+    CLASS_DESCENDANT_BUILDS.with(|count| count.set(count.get() + 1));
+    let classes = &module.class_infos;
+    let mut index: crate::fast_hash::FastMap<String, Vec<String>> = Default::default();
+    for (class_name, info) in classes {
+        let mut seen = crate::fast_hash::FastSet::default();
+        let mut current = info.parent.as_deref();
+        let mut guard = 0usize;
+        while let Some(name) = current {
+            if seen.insert(name) {
+                index.entry(name.to_string()).or_default().push(class_name.clone());
+            }
+            guard += 1;
+            if guard > classes.len() + 1 {
+                break;
+            }
+            current = classes.get(name).and_then(|info| info.parent.as_deref());
+        }
+    }
+    index
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Builds of the module class descendant index on this thread.
+    pub(crate) static CLASS_DESCENDANT_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Resolves what one property access does on a named receiver class, per runtime class.
 ///
 /// `Fixed` is claimed only under a proof, never as an optimization. The proof has two parts and
@@ -353,12 +431,7 @@ pub(super) fn resolve_property_runtime_plan(
         .get(normalized)
         .is_some_and(|class_info| class_info.eval_property_storage);
     let mut arms = Vec::new();
-    for (candidate, candidate_info) in &ctx.module.class_infos {
-        if candidate.as_str() == normalized
-            || !crate::types::class_inherits_from(&ctx.module.class_infos, candidate, normalized)
-        {
-            continue;
-        }
+    for (candidate, candidate_info) in module_descendants(ctx, normalized) {
         arms.push(PropertyRuntimeArm {
             class_id: Some(candidate_info.class_id),
             class_name: candidate.clone(),
@@ -371,6 +444,46 @@ pub(super) fn resolve_property_runtime_plan(
     arms.sort_by_key(|arm| arm.class_id);
     arms.push(static_arm);
     Ok(PropertyRuntimePlan::ByClassId(arms))
+}
+
+/// Returns whether the action is the one a runtime-name ladder's shared MISS arm already performs
+/// for the same class: the name lives in (or cannot live in) the class's per-instance hash.
+fn action_is_answered_by_miss_arm(action: &PropertyRuntimeAction) -> bool {
+    matches!(
+        action,
+        PropertyRuntimeAction::DynamicHash { .. } | PropertyRuntimeAction::DynamicMissing { .. }
+    )
+}
+
+/// Drops every arm of a runtime-name plan that the ladder's shared miss arm answers identically,
+/// and turns the fallthrough into a `DynamicMissing` marker the site renders as "go to the miss
+/// arm".
+///
+/// A runtime-name ladder emits one name arm per declared name, and each name arm dispatches over
+/// every runtime class. A name another class declares `private` resolves to a dynamic property on
+/// every OTHER class, and that answer (the class's own hash, at its own offset) is exactly what
+/// the miss arm's per-class plan already holds. Emitting it again per (name, class) made a ladder
+/// on a base class with N subclasses N x N arms: 65 MB of assembly for 200 classes, 40 GB for
+/// 5 000. Only arms that differ from the miss answer (slots, refusals, accessors) stay.
+pub(super) fn fold_miss_answered_arms(plan: PropertyRuntimePlan) -> PropertyRuntimePlan {
+    match plan {
+        // One proven class has a single arm: nothing to fold.
+        PropertyRuntimePlan::Fixed(arm) => PropertyRuntimePlan::Fixed(arm),
+        PropertyRuntimePlan::ByClassId(mut arms) => {
+            let Some(mut fallthrough) = arms.pop() else {
+                return PropertyRuntimePlan::ByClassId(arms);
+            };
+            arms.retain(|arm| !action_is_answered_by_miss_arm(&arm.action));
+            if action_is_answered_by_miss_arm(&fallthrough.action) {
+                fallthrough.action = PropertyRuntimeAction::DynamicMissing { warns_on_miss: false };
+            }
+            if arms.is_empty() {
+                return PropertyRuntimePlan::Fixed(fallthrough);
+            }
+            arms.push(fallthrough);
+            PropertyRuntimePlan::ByClassId(arms)
+        }
+    }
 }
 
 /// Resolves php's answer for one name on ONE class, which is the per-arm decision.
@@ -395,7 +508,7 @@ pub(super) fn resolve_property_runtime_action(
     ) {
         // `$o->p ?? d` keeps php's accessor order: hash entry, then `__isset` when declared,
         // then `__get`. A get-only class still reads the getter on a miss.
-        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
+        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Coalesce))
             && class_declares_method(ctx, class_name, "__get")
         {
             return Ok(PropertyRuntimeAction::MagicProbe {
@@ -419,6 +532,15 @@ pub(super) fn resolve_property_runtime_action(
                     class_name,
                     property,
                 )?,
+            });
+        }
+        // `empty($o->p)` on a class with `__isset` but no `__get` still asks `__isset`; a true
+        // answer has no getter to read, so the value is php's null and the result is empty.
+        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Empty))
+            && class_declares_method(ctx, class_name, "__isset")
+        {
+            return Ok(PropertyRuntimeAction::MagicEmpty {
+                hash_offset: dynamic_property_hash_offset_for_class(ctx, class_name, property)?,
             });
         }
         if let Some(magic) = kind.magic_method() {
@@ -452,6 +574,18 @@ pub(super) fn resolve_property_runtime_action(
                                 class_name,
                                 property,
                             )?,
+                        }
+                    }
+                    // php removes a dynamic entry the hash holds WITHOUT asking `__unset`; the IR
+                    // lowering decides on the presence probe whether the accessor runs instead,
+                    // so this arm is the removal only and never the accessor.
+                    PropertyAccessKind::DirectUnset | PropertyAccessKind::RuntimeUnset => {
+                        match dynamic_property_hash_offset_for_class(ctx, class_name, property)? {
+                            Some(hash_offset) => PropertyRuntimeAction::DynamicHash {
+                                hash_offset,
+                                warns_on_miss: false,
+                            },
+                            None => PropertyRuntimeAction::MagicDeferred,
                         }
                     }
                     _ => PropertyRuntimeAction::MagicDeferred,
@@ -505,12 +639,8 @@ pub(super) fn resolve_property_runtime_action(
                     ),
                 });
             }
-            let warns_on_miss = property_name_is_scope_dynamic(ctx, class_name, property)
-                || !ctx
-                    .module
-                    .class_infos
-                    .get(class_name.trim_start_matches('\\'))
-                    .is_some_and(|class_info| class_info.allow_dynamic_properties);
+            // php warns for EVERY name a value read finds in neither a slot nor the hash.
+            let warns_on_miss = true;
             Ok(
                 match dynamic_property_hash_offset_for_class(ctx, class_name, property)? {
                     Some(hash_offset) => PropertyRuntimeAction::DynamicHash {
@@ -616,6 +746,35 @@ pub(super) fn emit_property_runtime_dispatch(
     label_prefix: &str,
     cleanup: DispatchStackCleanup,
     mut emit_class_id_probe: impl FnMut(&mut FunctionContext<'_>, u64, &str),
+    emit_action: impl FnMut(&mut FunctionContext<'_>, &PropertyRuntimeArm) -> Result<()>,
+) -> Result<()> {
+    // One probe per class id, in id order: the shape every caller had before runs existed.
+    emit_property_runtime_dispatch_runs(
+        ctx,
+        plan,
+        label_prefix,
+        cleanup,
+        |ctx, first, last, label| {
+            for class_id in first..=last {
+                emit_class_id_probe(ctx, class_id, label);
+            }
+        },
+        emit_action,
+    )
+}
+
+/// [`emit_property_runtime_dispatch`] with the class-id probes merged into runs.
+///
+/// Classes that share one body and have consecutive ids are matched by ONE range probe
+/// (`first..=last`, a subtract and an unsigned compare), so a base class with N subclasses
+/// inheriting a name costs one probe for the name instead of N. `emit_run_probe` receives
+/// `first == last` for a lone class.
+pub(super) fn emit_property_runtime_dispatch_runs(
+    ctx: &mut FunctionContext<'_>,
+    plan: &PropertyRuntimePlan,
+    label_prefix: &str,
+    cleanup: DispatchStackCleanup,
+    mut emit_run_probe: impl FnMut(&mut FunctionContext<'_>, u64, u64, &str),
     mut emit_action: impl FnMut(&mut FunctionContext<'_>, &PropertyRuntimeArm) -> Result<()>,
 ) -> Result<()> {
     if let Some(arm) = plan.fixed_arm() {
@@ -627,7 +786,7 @@ pub(super) fn emit_property_runtime_dispatch(
     let Some((fallthrough, dispatched)) = arms.split_last() else {
         return Err(CodegenIrError::invalid_module("property plan without arms"));
     };
-    let labels = dispatched
+    let mut labels = dispatched
         .iter()
         .map(|arm| {
             ctx.next_label(&format!(
@@ -637,23 +796,75 @@ pub(super) fn emit_property_runtime_dispatch(
             ))
         })
         .collect::<Vec<_>>();
+    // Classes that resolve the name to the same slot (every subclass inheriting an ancestor's
+    // property) share ONE body: the probes of the later ones branch to the first one's label.
+    let owners = shared_arm_owners(dispatched);
+    for (index, owner) in owners.iter().enumerate() {
+        labels[index] = labels[*owner].clone();
+    }
     let done_label = ctx.next_label(&format!("{}_done", label_prefix));
+    let mut runs: Vec<(u64, u64, &str)> = Vec::new();
     for (arm, label) in dispatched.iter().zip(labels.iter()) {
-        if let Some(class_id) = arm.class_id {
-            emit_class_id_probe(ctx, class_id, label);
+        let Some(class_id) = arm.class_id else { continue };
+        match runs.last_mut() {
+            Some((_, last, run_label)) if *last + 1 == class_id && *run_label == label.as_str() => {
+                *last = class_id;
+            }
+            _ => runs.push((class_id, class_id, label.as_str())),
         }
+    }
+    for (first, last, label) in runs {
+        emit_run_probe(ctx, first, last, label);
     }
     // No probe matched, so the receiver is the static class itself or a subclass the module never
     // enumerated, which the `Fixed` proof above is exactly about.
     emit_plan_arm(ctx, fallthrough, cleanup, &mut emit_action)?;
     abi::emit_jump(ctx.emitter, &done_label);
-    for (arm, label) in dispatched.iter().zip(labels.iter()) {
+    for (index, (arm, label)) in dispatched.iter().zip(labels.iter()).enumerate() {
+        if owners[index] != index {
+            continue;
+        }
         ctx.emitter.label(label);
         emit_plan_arm(ctx, arm, cleanup, &mut emit_action)?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
     ctx.emitter.label(&done_label);
     Ok(())
+}
+
+/// For each dispatched arm, the index of the first arm whose body is identical (itself when it is
+/// the first, or when its action depends on the class).
+///
+/// Two arms share a body when both address the same physical slot with the same representation and
+/// declaring class, or both refuse with the same message: the emitters of those actions read the
+/// slot or the message and nothing about the runtime class. Hash, accessor and missing-storage arms
+/// name the runtime class (its notice, its hash offset), so each keeps its own body.
+fn shared_arm_owners(arms: &[PropertyRuntimeArm]) -> Vec<usize> {
+    let mut first: crate::fast_hash::FastMap<String, usize> = Default::default();
+    arms.iter()
+        .enumerate()
+        .map(|(index, arm)| {
+            let key = match &arm.action {
+                PropertyRuntimeAction::Slot(slot) => format!(
+                    "slot:{}:{}:{:?}:{}:{}:{}:{}:{:?}:{}:{:?}:{:?}",
+                    slot.class_name,
+                    slot.property,
+                    slot.php_type,
+                    slot.offset,
+                    slot.is_declared,
+                    slot.is_packed,
+                    slot.is_reference,
+                    slot.width.is_some(),
+                    slot.abstract_setter_type_error_prefix.is_some(),
+                    slot.abstract_setter_type_error_prefix,
+                    slot.reference_declaration,
+                ),
+                PropertyRuntimeAction::Refuse { message } => format!("refuse:{message}"),
+                _ => return index,
+            };
+            *first.entry(key).or_insert(index)
+        })
+        .collect()
 }
 
 /// Emits one arm, handling the operation-independent refusal itself.
@@ -795,19 +1006,7 @@ pub(super) fn runtime_name_candidate_properties(
         .iter()
         .map(|(property, _)| property.clone())
         .collect::<Vec<_>>();
-    let mut subclasses = ctx
-        .module
-        .class_infos
-        .iter()
-        .filter(|(candidate, _)| {
-            candidate.as_str() != normalized
-                && crate::types::class_inherits_from(
-                    &ctx.module.class_infos,
-                    candidate.as_str(),
-                    normalized,
-                )
-        })
-        .collect::<Vec<_>>();
+    let mut subclasses = module_descendants(ctx, normalized);
     subclasses.sort_by_key(|(_, candidate_info)| candidate_info.class_id);
     for (_, candidate_info) in subclasses {
         for (property, _) in &candidate_info.properties {
@@ -861,8 +1060,9 @@ pub(super) fn dynamic_property_runtime_plan_for_class(
         || subtree_answers_from_its_own_hash(ctx, normalized, property)?
         // `??` on a class with `__get` but no `__isset` still reads through the getter on a miss
         // (php's BP_VAR_IS fetch), so it needs the runtime plan's `MagicRead` arm.
-        || (matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
+        || (matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Coalesce))
             && subtree_declares_magic_method(ctx, normalized, "__get"))
+        || subtree_declares_the_slot(ctx, normalized, property)
         || kind
             .magic_method()
             .is_some_and(|method| subtree_declares_magic_method(ctx, normalized, method));
@@ -878,14 +1078,41 @@ fn subtree_declares_magic_method(
     class_name: &str,
     method: &str,
 ) -> bool {
-    ctx.module.class_infos.iter().any(|(candidate, class_info)| {
-        (candidate == class_name
-            || crate::types::class_inherits_from(
-                &ctx.module.class_infos,
-                candidate,
-                class_name,
-            ))
-            && class_info.methods.contains_key(&php_symbol_key(method))
+    let method_key = php_symbol_key(method);
+    let declares = |candidate: &str| {
+        ctx.module
+            .class_infos
+            .get(candidate)
+            .is_some_and(|class_info| class_info.methods.contains_key(&method_key))
+    };
+    declares(class_name)
+        || ctx
+            .module
+            .strict_descendants()
+            .get(class_name)
+            .is_some_and(|descendants| descendants.iter().any(|candidate| declares(candidate)))
+}
+
+/// Returns whether a module-declared SUBCLASS declares this name as a slot the static class lacks.
+///
+/// `function f(ClientState $multi) { return $multi->hosts; }` reads a property only the subclass
+/// `NativeClientState` declares: php resolves it on the object's real class. The static class
+/// is only an upper bound, so the access is decided per runtime class, by the same plan the
+/// hash-storage case uses (a declared slot there, a miss everywhere else).
+fn subtree_declares_the_slot(ctx: &FunctionContext<'_>, class_name: &str, property: &str) -> bool {
+    // Only a name the static class does not carry at all: a slot it declares but this scope may not
+    // touch (`DateTime::$timestamp` read by the comparison lowering) stays on the declared path.
+    if !matches!(
+        resolve_property_name_in_current_scope(ctx, class_name, property),
+        PropertyNameResolution::Dynamic
+    ) {
+        return false;
+    }
+    ctx.module.strict_descendants().get(class_name).into_iter().flatten().any(|candidate| {
+        matches!(
+            resolve_property_name_in_current_scope(ctx, candidate, property),
+            PropertyNameResolution::Visible
+        )
     })
 }
 
@@ -914,16 +1141,8 @@ fn subtree_answers_from_its_own_hash(
     ) {
         return Ok(false);
     }
-    for (candidate, _) in &ctx.module.class_infos {
-        if candidate.as_str() == class_name
-            || !crate::types::class_inherits_from(
-                &ctx.module.class_infos,
-                candidate.as_str(),
-                class_name,
-            )
-        {
-            continue;
-        }
+    let descendants = ctx.module.strict_descendants();
+    for candidate in descendants.get(class_name).into_iter().flatten() {
         if dynamic_property_hash_offset_for_class(ctx, candidate, property)?.is_some() {
             return Ok(true);
         }
@@ -947,6 +1166,7 @@ pub(super) fn resolve_property_name_in_current_scope(
     class_name: &str,
     property: &str,
 ) -> PropertyNameResolution {
+    // The ftp prelude's internal methods read the connection's private members.
     let internal_receiver = crate::ftp_prelude::owns_private_members(class_name)
         && ctx.module.class_infos.get(class_name).is_some_and(|class| class.is_internal);
     let internal_caller = (ctx.function.flags.is_internal
@@ -955,12 +1175,84 @@ pub(super) fn resolve_property_name_in_current_scope(
             crate::ftp_prelude::owns_private_members(scope)
                 && ctx.module.class_infos.get(scope).is_some_and(|class| class.is_internal)
         });
-    crate::types::resolve_property_name(
-        &ctx.module.class_infos,
-        class_name,
-        property,
-        if internal_receiver && internal_caller { Some(class_name) } else { ctx.lexical_class() },
-    )
+    let lexical_class = if internal_receiver && internal_caller {
+        Some(class_name)
+    } else {
+        ctx.lexical_class()
+    };
+    // A body with a RUNTIME scope (see `closure_scope_gate`) cannot know its scope here. It
+    // resolves every name as the property's own declaring class would, and the gate raises php's
+    // refusal before the access when the scope that is really bound cannot see the member.
+    if let Some(declaring) = runtime_scope_declaring_class(ctx, class_name, property) {
+        return crate::types::resolve_property_name(
+            &ctx.module.class_infos,
+            class_name,
+            property,
+            Some(declaring.as_str()),
+        );
+    }
+    // `ReflectionProperty::getValue()`/`setValue()` read and write `$object->{$this->name}` in a
+    // builtin body whose lexical class is `ReflectionProperty`. php 8.1+ lets a reflector reach a
+    // private or protected property without `setAccessible()`, so that body resolves the name as
+    // the DECLARING class would: a private property an ancestor declares is invisible from the
+    // receiver's own class, and resolving it there wrote a dynamic property instead of the slot.
+    // Only a user class's property php's reflection sees: a builtin's runtime slots stay hidden.
+    // The one builtin exception is the Throwable payload (`Exception`/`Error`'s `message`,
+    // `previous`, ...), ordinary PHP values php's reflection reaches: Symfony's `ErrorListener`
+    // chains exceptions with `new ReflectionProperty(\Error::class, 'previous')->setValue()`.
+    let reflected_scope = lexical_class
+        .filter(|lexical| {
+            lexical.trim_start_matches('\\').eq_ignore_ascii_case("ReflectionProperty")
+        })
+        .and_then(|_| ctx.module.class_infos.get(class_name.trim_start_matches('\\')))
+        .and_then(|info| {
+            let declaring = info.property_declaring_classes.get(property)?;
+            let throwable_payload = declaring.eq_ignore_ascii_case("Exception")
+                || declaring.eq_ignore_ascii_case("Error");
+            // An ancestor's private property is not in the receiver's own reflection list
+            // (php's `getProperties()` of a subclass omits it), but a reflector built on the
+            // declaring class reaches it: ask the declaring class.
+            let reflected = ctx
+                .module
+                .class_infos
+                .get(declaring.as_str())
+                .unwrap_or(info)
+                .reflection_properties
+                .iter()
+                .any(|name| name == property);
+            ((!info.is_internal || throwable_payload) && reflected).then(|| declaring.clone())
+        });
+    let scope = match reflected_scope.as_deref() {
+        Some(declaring) => Some(declaring),
+        None => lexical_class,
+    };
+    crate::types::resolve_property_name(&ctx.module.class_infos, class_name, property, scope)
+}
+
+/// Returns the class whose scope a RUNTIME-scoped body is resolved as for one property name.
+///
+/// A closure that addresses properties by a runtime name carries the hidden scope capture
+/// `crate::names::CLOSURE_SCOPE_LOCAL`; its scope is decided when `Closure::bind()` stamps the
+/// descriptor, not by `Function::lexical_class`. Resolution therefore answers "as the declaring
+/// class sees it" and `closure_scope_gate` enforces the real scope before the access runs.
+/// `None` for an ordinary body and for a name the receiver does not declare (dynamic either way).
+pub(super) fn runtime_scope_declaring_class(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+) -> Option<String> {
+    ctx.local_slot_by_name(crate::names::CLOSURE_SCOPE_LOCAL)?;
+    // A branch of `lower_per_runtime_scope` knows its scope exactly: ordinary lexical resolution.
+    if ctx.scope_override.is_some() {
+        return None;
+    }
+    let info = ctx.module.class_infos.get(class_name.trim_start_matches('\\'))?;
+    // A builtin's non-public storage is engine-owned (callback environments, raw pointers): its
+    // slots cannot take an arbitrary PHP value, and no userland scope reaches them anyway.
+    if info.is_internal {
+        return None;
+    }
+    info.property_declaring_classes.get(property).cloned()
 }
 
 /// php's answer for ONE property name on ONE class, as the `Mixed` candidate builders read it.
@@ -1031,7 +1323,10 @@ pub(super) fn resolve_property_read_arm(
     // not dispatch magic for a runtime name yet, so neither the refusal nor the undefined-property
     // warning may be emitted for such a class: both would be diagnostics php never reports.
     if class_declares_property_magic(ctx, normalized, mode)
-        && !matches!(resolution, PropertyNameResolution::Visible)
+        && !matches!(
+            resolution,
+            PropertyNameResolution::Visible | PropertyNameResolution::ScopePrivate { .. }
+        )
     {
         return Ok(Some(PropertyNameArm::MagicDeferred));
     }
@@ -1062,11 +1357,22 @@ fn class_declares_property_magic(
     class_name: &str,
     mode: PropertyFetchMode,
 ) -> bool {
-    let magic = if mode.uses_magic_get() { "__get" } else { "__isset" };
-    ctx.module
-        .class_infos
-        .get(class_name)
-        .is_some_and(|class_info| class_info.methods.contains_key(&php_symbol_key(magic)))
+    let declares = |magic: &str| {
+        ctx.module
+            .class_infos
+            .get(class_name)
+            .is_some_and(|class_info| class_info.methods.contains_key(&php_symbol_key(magic)))
+    };
+    match mode {
+        PropertyFetchMode::Read | PropertyFetchMode::QuietRead => declares("__get"),
+        // `isset()` asks `__isset` alone.
+        PropertyFetchMode::Probe | PropertyFetchMode::Isset => declares("__isset"),
+        // `??` consults `__isset` first and then `__get`, so either accessor takes the name away
+        // from the slot and from the diagnostics. `empty()` asks the same two accessors.
+        PropertyFetchMode::Coalesce | PropertyFetchMode::Empty => {
+            declares("__get") || declares("__isset")
+        }
+    }
 }
 
 /// Resolves the ladder arm a property name takes for a REFERENCE binding on ONE class.
@@ -1197,11 +1503,14 @@ pub(super) fn property_name_is_scope_dynamic(
     class_name: &str,
     property: &str,
 ) -> bool {
+    let runtime_scope = runtime_scope_declaring_class(ctx, class_name, property);
     crate::types::property_name_shadows_ancestor_private_slot(
         &ctx.module.class_infos,
         class_name,
         property,
-        ctx.lexical_class(),
+        runtime_scope
+            .as_deref()
+            .or(ctx.lexical_class()),
     )
 }
 
@@ -1233,6 +1542,10 @@ pub(super) fn dynamic_property_hash_offset_for_class(
         .class_infos
         .get(normalized)
         .ok_or_else(|| CodegenIrError::unsupported(format!("unknown class {}", normalized)))?;
+    // First: this runs per descendant per property site, and most classes have no hash to ask.
+    if !class_info.dynamic_property_hash_is_name_addressable() {
+        return Ok(None);
+    }
     // A slot this SCOPE does not resolve the name to is not a collision: php keeps a strict
     // ancestor's private property under a mangled key, so the plain name belongs to the hash here.
     if class_info
@@ -1244,12 +1557,7 @@ pub(super) fn dynamic_property_hash_offset_for_class(
     {
         return Ok(None);
     }
-    if class_info.dynamic_property_hash_is_name_addressable() {
-        return Ok(Some(dynamic_property_hash_offset(
-            class_info.properties.len(),
-        )));
-    }
-    Ok(None)
+    Ok(Some(dynamic_property_hash_offset(class_info.properties.len())))
 }
 
 /// Returns true when a class name is the builtin `stdClass` dynamic-property container.
@@ -1263,6 +1571,158 @@ pub(super) fn object_is_builtin_stdclass(ctx: &FunctionContext<'_>, object: Valu
         ctx.value_php_type(object)?.codegen_repr(),
         PhpType::Object(class_name) if is_builtin_stdclass(&class_name)
     ))
+}
+
+/// Returns the canonical interface name carried by a statically narrowed object value.
+pub(super) fn property_interface_receiver(
+    ctx: &FunctionContext<'_>,
+    object: ValueId,
+) -> Result<Option<String>> {
+    let PhpType::Object(interface_name) = ctx.value_php_type(object)?.codegen_repr() else {
+        return Ok(None);
+    };
+    // Through the shared key index: scanning every interface and lowering each name allocated
+    // once per interface for every property access on an interface-typed receiver.
+    let key = php_symbol_key(interface_name.trim_start_matches('\\'));
+    let resolved = ctx.shared.interface_name_for_key(ctx.module, &key);
+    if std::env::var("ELEPHC_METADATA_TRACE")
+        .ok()
+        .is_some_and(|target| target.trim_start_matches('\\') == interface_name.trim_start_matches('\\'))
+    {
+        eprintln!(
+            "[elephc-metadata-trace] property_interface_receiver={interface_name} resolved={:?}",
+            resolved
+        );
+    }
+    Ok(resolved)
+}
+
+/// Returns an abstract class whose virtual property must dispatch through a concrete subtype.
+pub(super) fn property_abstract_receiver(
+    ctx: &FunctionContext<'_>,
+    object: ValueId,
+    property: &str,
+) -> Result<Option<String>> {
+    let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() else {
+        return Ok(None);
+    };
+    Ok(class_property_runtime_receiver(ctx, &class_name, property))
+}
+
+/// Returns the class whose `property` read must dispatch on the run-time class of the object.
+///
+/// The declared class `class_name` is an upper bound: when it has no visible slot for the name
+/// but is abstract, or a descendant declares it, the slot belongs to whichever subclass the
+/// object is, so only the polymorphic read can find it. `None` means the declared class answers
+/// (or the name is missing everywhere, which the static resolver reports).
+pub(super) fn class_property_runtime_receiver(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+) -> Option<String> {
+    let normalized = class_name.trim_start_matches('\\');
+    if normalized.is_empty() {
+        return Some(String::new());
+    }
+    let class_info = ctx.module.class_infos.get(normalized)?;
+    if class_info.visible_property(property).is_some() {
+        return None;
+    }
+    // An ABSTRACT receiver never has an instance of its own, so the slot always belongs to a
+    // descendant. A CONCRETE base is the same question whenever a descendant declares the
+    // property: the runtime class decides, and only the polymorphic read can ask it.
+    //
+    // This is the backend half of the checker's matching rule in `infer_property_on_class_type`;
+    // the two must agree, because the checker now types such a read as the descendants' declared
+    // type rather than `null`, and a `null` type is what used to fold the access away.
+    if class_info.is_abstract || module_descendant_declares_property(ctx, normalized, property) {
+        return Some(normalized.to_string());
+    }
+    // The checker typed the read from a descendant that reachability then PRUNED (no instance of
+    // it is ever created: symfony/http-client's `CurlClientState`, read through `ClientState` in
+    // a Symfony Demo that never builds a curl client). No live object can hold the slot, so the
+    // read is the polymorphic one with no candidate: php's missing property at run time.
+    if !class_info.dynamic_property_hash_is_name_addressable()
+        && !module_class_or_descendant_has_magic_get(ctx, normalized)
+    {
+        return Some(normalized.to_string());
+    }
+    None
+}
+
+/// Returns whether `ancestor` or a module class descending from it declares `__get`.
+fn module_class_or_descendant_has_magic_get(ctx: &FunctionContext<'_>, ancestor: &str) -> bool {
+    ctx.module.class_infos.iter().any(|(name, info)| {
+        info.methods.contains_key("__get")
+            && (name.trim_start_matches('\\') == ancestor
+                || class_descends_from_module_class(ctx, name, ancestor))
+    })
+}
+
+/// Returns whether any class in the module descending from `ancestor` declares `property`.
+fn module_descendant_declares_property(
+    ctx: &FunctionContext<'_>,
+    ancestor: &str,
+    property: &str,
+) -> bool {
+    ctx.module.class_infos.iter().any(|(name, info)| {
+        name.trim_start_matches('\\') != ancestor
+            && info.visible_property(property).is_some()
+            && class_descends_from_module_class(ctx, name, ancestor)
+    })
+}
+
+/// Returns whether a module class is `base` itself or inherits from it.
+pub(super) fn class_is_same_or_descendant_of(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    base: &str,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    let base = base.trim_start_matches('\\');
+    class_name == base || class_descends_from_module_class(ctx, class_name, base)
+}
+
+/// Returns whether a KNOWN module class has no property of that name in its slot table.
+///
+/// An unknown class (an interface, an extension class) answers `false`: its layout is not a
+/// fact the backend holds, and the callers that ask only have a runtime ladder to offer for a
+/// class whose table is complete.
+pub(super) fn class_lacks_visible_property(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    ctx.module
+        .class_infos
+        .get(normalized)
+        .is_some_and(|info| info.visible_property(property).is_none())
+}
+
+/// Walks a module class's parent chain looking for `ancestor`.
+fn class_descends_from_module_class(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    ancestor: &str,
+) -> bool {
+    let mut current = ctx
+        .module
+        .class_infos
+        .get(class_name.trim_start_matches('\\'))
+        .and_then(|info| info.parent.as_deref());
+    while let Some(parent) = current {
+        let normalized = parent.trim_start_matches('\\');
+        if normalized == ancestor {
+            return true;
+        }
+        current = ctx
+            .module
+            .class_infos
+            .get(normalized)
+            .and_then(|info| info.parent.as_deref());
+    }
+    false
 }
 
 /// Resolves a property slot for a known class name.
@@ -1449,6 +1909,12 @@ pub(in crate::codegen::lower_inst) fn emit_nullable_receiver_object_payload(
 }
 
 /// Boxes a PHP null sentinel as a runtime Mixed cell.
+/// Whether this read is the one a compound assignment makes of its own target, which php never
+/// reads when the receiver cannot take the write, so it must not warn about the receiver.
+pub(in crate::codegen::lower_inst) fn is_compound_self_read(inst: &Instruction) -> bool {
+    inst.origin == Some(crate::ir::PassOrigin::CompoundSelfRead)
+}
+
 pub(in crate::codegen::lower_inst) fn emit_boxed_null(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(
         ctx.emitter,
@@ -1555,4 +2021,17 @@ pub(super) fn resolve_packed_field_slot(
         abstract_setter_type_error_prefix: None,
         reference_declaration: None,
     })
+}
+
+/// Returns the dynamic-property hash slot offset for an undeclared allow-dynamic property.
+pub(super) fn dynamic_property_hash_offset_for_object(
+    ctx: &FunctionContext<'_>,
+    object: crate::ir::ValueId,
+    property: &str,
+) -> Result<Option<usize>> {
+    let object_ty = ctx.value_php_type(object)?;
+    let PhpType::Object(class_name) = object_ty else {
+        return Ok(None);
+    };
+    dynamic_property_hash_offset_for_class(ctx, &class_name, property)
 }

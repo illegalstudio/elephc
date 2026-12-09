@@ -461,16 +461,16 @@ fn emit_classify_escape(emitter: &mut Emitter, labels: &OwnedStringLabels) {
 fn emit_capture_exception(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x0, [x9, #8]");                            // load the escaping Throwable message pointer
-            emitter.instruction("ldr x1, [x9, #16]");                           // load the escaping Throwable message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "x0", "x9");                            // load the escaping Throwable message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "x1", "x9");                           // load the escaping Throwable message length
             emitter.instruction("bl __rt_cdylib_set_error");                    // copy the diagnostic into stable boundary storage
             abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
             abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
             emitter.instruction("bl __rt_decref_any");                          // release the consumed escaping Throwable object
         }
         Arch::X86_64 => {
-            emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                // load the escaping Throwable message pointer
-            emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");               // load the escaping Throwable message length
+            crate::codegen_support::throwable_layout::emit_throwable_message_ptr_load(emitter, "rdi", "r10");                // load the escaping Throwable message pointer
+            crate::codegen_support::throwable_layout::emit_throwable_message_len_load(emitter, "rsi", "r10");               // load the escaping Throwable message length
             emitter.instruction("call __rt_cdylib_set_error");                  // copy the diagnostic into stable boundary storage
             abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
             abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);

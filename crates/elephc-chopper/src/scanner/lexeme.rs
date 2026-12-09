@@ -132,3 +132,46 @@ pub fn compiler_trivia_len(source: &[u8]) -> usize {
     }
     len
 }
+
+/// Reports whether `source` opens a doc comment rather than an ordinary block comment.
+///
+/// PHP's scanner rule is `"/**"{WHITESPACE}`: the third star must be followed by a space, tab or
+/// newline. `/**/`, `/***` banners and `/**x*/` are `T_COMMENT`.
+#[inline]
+pub(super) fn opens_doc_comment(source: &[u8]) -> bool {
+    source.starts_with(b"/**")
+        && source.get(3).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+/// Returns the leading trivia length for a compile that keeps doc comments and closing tags.
+///
+/// The run stops BEFORE a doc comment (the compiler keeps it as a declaration docblock) and
+/// before the `?>` that ends a `//` or `#` line comment, as PHP does: consuming the tag as comment
+/// text would swallow the rest of a template.
+#[inline]
+pub(super) fn compiler_inline_trivia_len(source: &[u8]) -> usize {
+    let mut len = 0;
+    while let Some(&byte) = source.get(len) {
+        if byte.is_ascii_whitespace() {
+            len += 1;
+        } else if matches!(byte, b'/' | b'#') {
+            if opens_doc_comment(&source[len..]) {
+                break;
+            }
+            let Some((kind, step)) = trivia::<false>(&source[len..], false) else {
+                break;
+            };
+            if matches!(kind, Trivia::LineComment) {
+                let comment = &source[len..len + step];
+                if let Some(close) = comment.windows(2).position(|window| window == b"?>") {
+                    len += close;
+                    break;
+                }
+            }
+            len += step;
+        } else {
+            break;
+        }
+    }
+    len
+}

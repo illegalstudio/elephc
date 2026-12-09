@@ -51,10 +51,9 @@ impl InvokerParamShape {
                 Some(crate::func_args::HIDDEN_ARGC_PARAM),
                 "hidden argc must follow the visible regular parameters"
             );
-            debug_assert!(
-                sig.variadic.is_some(),
-                "hidden argc is only appended beside a source variadic"
-            );
+            // Beside a variadic the slot precedes the collector; without one (`func_args`'s
+            // count-only argc) it is the last physical parameter. Either way the invoker
+            // synthesizes it from the container's actual argument count.
         }
         Self {
             visible_regular,
@@ -295,7 +294,7 @@ mod tests {
         variadic: Option<&str>,
     ) -> FunctionSig {
         let count = params.len();
-        FunctionSig {
+        FunctionSig { decl_line: 0,
             params: params
                 .into_iter()
                 .map(|(name, ty)| (name.to_string(), ty))

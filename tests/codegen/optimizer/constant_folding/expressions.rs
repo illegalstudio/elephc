@@ -13,11 +13,17 @@ use super::*;
 /// method bodies (e.g. the eval Reflection surface) legitimately call runtime
 /// string helpers and would trip needle-based assertions about user code.
 fn main_function_asm(user_asm: &str) -> &str {
-    let Some(start) = user_asm.find("@fn name={main} ") else {
+    // The readable assembly marks the function with an `@fn` comment; the compact assembly an
+    // ordinary build writes has no comments, so its `main` label is the fallback.
+    let Some(start) = user_asm
+        .find("@fn name={main} ")
+        .or_else(|| user_asm.find("\n_main:"))
+        .or_else(|| user_asm.find("\nmain:"))
+    else {
         return user_asm;
     };
     let rest = &user_asm[start..];
-    let end = rest[1..].find("@fn name=").map_or(rest.len(), |i| i + 1);
+    let end = rest.find("\n.globl ").unwrap_or(rest.len());
     &rest[..end]
 }
 

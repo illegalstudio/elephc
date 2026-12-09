@@ -23,7 +23,18 @@ impl Fetch {
 }
 
 /// Captures a native write-fetch or a null sentinel after every dimension operand runs.
+///
+/// Selecting the child is receiver work: a `??=` write borrows its VALUE only, and the boxed null
+/// sentinel below is a temporary this fetch owns. Under the borrowed-operand scope it leaked.
 pub(super) fn fetch(
+    ctx: &mut LoweringContext<'_, '_>, receiver: &property_write_receiver::PropertyWriteReceiver,
+    expression: &Expr, property: &str, span: Span,
+) -> Option<Fetch> {
+    ctx.with_independent_write_receiver(|ctx| fetch_child(ctx, receiver, expression, property, span))
+}
+
+/// Selects the child of [`fetch`], whose caller already left the borrowed-operand scope.
+fn fetch_child(
     ctx: &mut LoweringContext<'_, '_>, receiver: &property_write_receiver::PropertyWriteReceiver,
     expression: &Expr, property: &str, span: Span,
 ) -> Option<Fetch> {
@@ -208,6 +219,14 @@ pub(super) fn attached_append(
         Some(Immediate::RuntimeCall(RuntimeCallTarget::PropertyHashFetchForWrite)), PhpType::Mixed,
         effects_lookup::runtime_effects(), Some(span));
     let (array, owner) = crate::ir_lower::expr::root_owned_call_operand(ctx, array, span);
+    append_to_hash_cell(ctx, array, value, span);
+    if let Some(owner) = owner { crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span); }
+}
+
+/// Appends `value` to a fetched dynamic hash cell (the class-independent half of `attached_append`).
+pub(super) fn append_to_hash_cell(
+    ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, value: LoweredValue, span: Span,
+) {
     let borrowed = ctx.emit_value(Op::Borrow, vec![array.value], None, PhpType::Mixed,
         Op::Borrow.default_effects(), Some(span));
     ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
@@ -218,7 +237,6 @@ pub(super) fn attached_append(
         ctx.emit_void(Op::MixedArrayAppend, vec![borrowed.value, value.value], None,
             Op::MixedArrayAppend.default_effects(), Some(span));
     }
-    if let Some(owner) = owner { crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span); }
 }
 
 /// Appends through an ordinary runtime property with an independent COW cell and explicit writeback.
@@ -241,8 +259,21 @@ pub(super) fn ordinary_append(ctx: &mut LoweringContext<'_, '_>, object: Lowered
     let writeback = |ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, value: LoweredValue| {
         ctx.emit_void(Op::MixedArrayAppend, vec![array.value, value.value], None,
             Op::MixedArrayAppend.default_effects(), Some(span));
+        // An ArrayAccess object appended through `offsetSet` is mutated in place and the property
+        // keeps pointing at it: writing it back would be a store php never performs, and it
+        // refuses one on a readonly slot.
+        let is_object = ctx.emit_value(Op::TypePredicate, vec![array.value],
+            Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Object)), PhpType::Bool,
+            Op::TypePredicate.default_effects(), Some(span));
+        let store = ctx.builder.create_named_block("property.append.writeback", vec![]);
+        let done = ctx.builder.create_named_block("property.append.in_place", vec![]);
+        ctx.builder.terminate(Terminator::CondBr { cond: is_object.value,
+            then_target: done, then_args: vec![], else_target: store, else_args: vec![] });
+        ctx.builder.position_at_end(store);
         ctx.emit_void(Op::DynamicPropSet, vec![object.value, name.value, array.value], None,
             Op::DynamicPropSet.default_effects(), Some(span));
+        ctx.builder.terminate(Terminator::Br { target: done, args: vec![] });
+        ctx.builder.position_at_end(done);
     };
     if !super::super::native_dimension_append::lower(ctx, borrowed, value, span, |ctx, array, value| writeback(ctx, array, value)) {
         writeback(ctx, borrowed, value);

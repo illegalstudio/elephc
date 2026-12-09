@@ -105,7 +105,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
         _ => RuntimeCallTarget::Function(RuntimeFnId::StripTagsLen),
     }));
     call.result_type = IrType::I64;
-    call.result_php_type = PhpType::Int;
+    call.result_php_type = (PhpType::Int).into();
     call.result_ownership = Ownership::NonHeap;
     call.effects = RuntimeFnId::StripTagsLen.intrinsic_effects();
     if let Some(value) = function.value_mut(result) {
@@ -115,7 +115,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
     }
     replace_all_uses(
         function,
-        &std::collections::HashMap::from([(length_result, result)]),
+        &crate::fast_hash::FastMap::from_iter([(length_result, result)]),
     );
     for id in std::iter::once(length).chain(releases) {
         if let Some(inst) = function.instruction_mut(id) {

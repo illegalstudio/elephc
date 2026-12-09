@@ -62,7 +62,7 @@
 //!   neutralized and parked in an unreachable block to keep value-def records
 //!   consistent. IR stays validator-clean (the driver re-validates in debug).
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     collect_dispatch_groups, BasicBlock, BlockId, CoreBuiltinOp, DataId, DataPool, Effects, Function,
@@ -91,6 +91,12 @@ const MAX_INLINE_INSTRUCTIONS: usize = 24;
 /// Keep their expansion bounded while admitting an eight-field vertex writer.
 const MAX_INLINE_METHOD_INSTRUCTIONS: usize = 96;
 
+#[cfg(test)]
+thread_local! {
+    /// Function bodies `inline_small_functions` copied into its callee snapshot.
+    pub(crate) static SNAPSHOT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Applies the separate, bounded method budget without widening free-function inlining.
 fn callee_fits_budget(callee: &Function, receiver: bool) -> bool {
     count_non_nop_instructions(callee) <= if receiver {
@@ -98,6 +104,24 @@ fn callee_fits_budget(callee: &Function, receiver: bool) -> bool {
     } else {
         MAX_INLINE_INSTRUCTIONS
     }
+}
+
+/// Returns the per-host inline budget, overridable for measurement.
+///
+/// At the default a single host may absorb 10,000 callees of up to 24 instructions each —
+/// a quarter of a million instructions spliced into one body — which is the shape the Symfony
+/// `--web` build shows (`ReflectionParameter::getDefaultValue` emits 1.2 million assembly
+/// lines). `ELEPHC_INLINE_BUDGET` exists to measure how much of that volume the inliner is
+/// responsible for before deciding whether the cap should move.
+fn inline_budget() -> usize {
+    // Read once: every host of every round asks.
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        std::env::var("ELEPHC_INLINE_BUDGET")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(MAX_INLINES_PER_FUNCTION)
+    })
 }
 
 /// Returns true if `n` is a direct user-function call opcode we consider for inlining.
@@ -238,7 +262,7 @@ fn callee_is_inline_safe(callee: &Function, receiver: bool) -> bool {
             return false;
         }
     }
-    let scoped_temps = if receiver { temporaries::scoped_temps(callee) } else { HashSet::new() };
+    let scoped_temps = if receiver { temporaries::scoped_temps(callee) } else { HashSet::default() };
     if !temporaries::owner_scopes_are_balanced(callee) { return false; }
     let receiver_slot = receiver.then(|| LocalSlotId::from_raw(0));
     for local in &callee.locals {
@@ -375,6 +399,11 @@ fn is_eligible_callee(callee: &Function, recursive: &HashSet<String>, receiver: 
     if callee_mutates_lifetime_tracked_parameter(callee) {
         return false;
     }
+    // The same write can happen through a reference: a parameter handed to a by-reference
+    // parameter is overwritten (and its old value released) by the inner callee.
+    if !callee.by_ref_argument_param_slots.is_empty() {
+        return false;
+    }
     // A directly returned non-parameter local transfers its frame-owned value at the real
     // return boundary. The current splice marks the slot cleanup-excluded, but its continuation
     // parameter cannot distinguish that owner from a borrowed directly returned parameter.
@@ -406,7 +435,7 @@ fn is_eligible_callee(callee: &Function, recursive: &HashSet<String>, receiver: 
 /// `direct_return_local_slot` so the inliner can identify slots the callee epilogue
 /// would have excluded from cleanup (their ownership is moved into the return value).
 fn trace_returned_slot(callee: &Function, value: ValueId) -> Option<LocalSlotId> {
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     trace_returned_slot_inner(callee, value, &mut visited)
 }
 
@@ -467,7 +496,7 @@ fn direct_return_cleanup_is_inline_safe(callee: &Function) -> bool {
 /// transferred to the caller via the continuation parameter), matching the callee
 /// epilogue's directly-returned-slot exclusion.
 fn callee_directly_returned_slots(callee: &Function) -> HashSet<LocalSlotId> {
-    let mut slots = HashSet::new();
+    let mut slots = HashSet::default();
     for block in &callee.blocks {
         if let Some(Terminator::Return { value: Some(value) }) = &block.terminator {
             if let Some(slot) = trace_returned_slot(callee, *value) {
@@ -664,10 +693,17 @@ fn site_is_inlinable(callee: &Function, has_result: bool, result_ownership: Owne
 }
 
 /// Build name -> index map over the user function table (module.functions only).
+///
+/// The entry function shares the name `main` with a user `function main()` but is no call
+/// target, so it is skipped; the first function carrying a name wins, as in codegen's direct-call
+/// resolution (`Module::function_or_closure_by_key`).
 fn build_name_to_index(module: &Module) -> HashMap<String, usize> {
-    let mut m = HashMap::new();
+    let mut m = HashMap::default();
     for (i, f) in module.functions.iter().enumerate() {
-        m.insert(f.name.clone(), i);
+        if f.flags.is_main {
+            continue;
+        }
+        m.entry(f.name.clone()).or_insert(i);
     }
     m
 }
@@ -839,10 +875,10 @@ fn transplant_callee_body(
     callee: &Function,
     method: bool,
 ) -> (HashMap<BlockId, BlockId>, HashMap<ValueId, ValueId>, HashMap<InstId, InstId>, HashMap<LocalSlotId, LocalSlotId>, BlockId) {
-    let mut block_map: HashMap<BlockId, BlockId> = HashMap::new();
-    let mut value_map: HashMap<ValueId, ValueId> = HashMap::new();
-    let mut inst_map: HashMap<InstId, InstId> = HashMap::new();
-    let mut local_map: HashMap<LocalSlotId, LocalSlotId> = HashMap::new();
+    let mut block_map: HashMap<BlockId, BlockId> = HashMap::default();
+    let mut value_map: HashMap<ValueId, ValueId> = HashMap::default();
+    let mut inst_map: HashMap<InstId, InstId> = HashMap::default();
+    let mut local_map: HashMap<LocalSlotId, LocalSlotId> = HashMap::default();
 
     // Parameter slots and directly-returned slots are excluded from the callee's normal
     // epilogue cleanup (borrowed argument / ownership moved into the return value). The
@@ -1097,10 +1133,10 @@ fn apply_inline_at_site(
             if let Some(v) = host.value(rid) {
                 (v.ir_type, v.php_type.clone(), v.ownership)
             } else {
-                (call_inst.result_type, call_inst.result_php_type.clone(), call_inst.result_ownership)
+                (call_inst.result_type, call_inst.result_php_type.to_php(), call_inst.result_ownership)
             }
         } else {
-            (call_inst.result_type, call_inst.result_php_type.clone(), call_inst.result_ownership)
+            (call_inst.result_type, call_inst.result_php_type.to_php(), call_inst.result_ownership)
         };
         host.values.push(Value {
             ir_type: ir_t,
@@ -1214,7 +1250,7 @@ fn apply_inline_at_site(
 
     // Rewrite uses of the original call result to the cont param (if any).
     if let (Some(cr), Some(cp)) = (orig_result_vid, cont_result_param) {
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         m.insert(cr, cp);
         crate::ir_passes::rewrite::replace_all_uses(host, &m);
     }
@@ -1349,8 +1385,9 @@ fn emit_receiver_null_guard(
 /// Everything here is an owned pre-mutation snapshot, so hosts can be borrowed mutably
 /// while it is read.
 struct Callees<'a> {
-    /// Snapshot of `module.functions`, indexed by `CalleeRef::Function`.
-    functions: &'a [Function],
+    /// Snapshot of `module.functions`, indexed by `CalleeRef::Function`: only the functions
+    /// within the inlining budget, the others (`None`) are never candidates.
+    functions: &'a [Option<Function>],
     /// Function name to its index in `functions`.
     name_to_idx: &'a HashMap<String, usize>,
     /// Function call-site name resolution.
@@ -1359,6 +1396,12 @@ struct Callees<'a> {
     methods: &'a methods::MethodTargets,
     /// Names of recursive callees, which are never inlined.
     recursive: &'a HashSet<String>,
+    /// [`is_eligible_callee`] per candidate. It reads only the snapshot body, so one answer
+    /// serves every site of every host; asked per site, its loop analysis of the callee was
+    /// recomputed at each call of a Symfony demo build.
+    eligibility: std::cell::RefCell<HashMap<(bool, usize), bool>>,
+    /// [`callee_stores_a_refcounted_local`] per candidate, for the same reason.
+    stores_refcounted: std::cell::RefCell<HashMap<(bool, usize), bool>>,
 }
 
 /// One resolved inline candidate: a free function or a statically bound method body.
@@ -1370,12 +1413,48 @@ enum CalleeRef {
     Method(usize),
 }
 
+impl CalleeRef {
+    /// A key naming the candidate within one inliner round.
+    fn key(self) -> (bool, usize) {
+        match self {
+            CalleeRef::Function(index) => (false, index),
+            CalleeRef::Method(index) => (true, index),
+        }
+    }
+}
+
 impl Callees<'_> {
+    /// Whether the candidate may be inlined at all, answered once per round.
+    fn eligible(&self, callee: CalleeRef) -> bool {
+        if let Some(&known) = self.eligibility.borrow().get(&callee.key()) {
+            return known;
+        }
+        let receiver = matches!(callee, CalleeRef::Method(_));
+        let answer = is_eligible_callee(self.body(callee), self.recursive, receiver);
+        self.eligibility.borrow_mut().insert(callee.key(), answer);
+        answer
+    }
+
+    /// Whether the candidate stores release-requiring storage into a local, answered once per
+    /// round.
+    fn stores_a_refcounted_local(&self, callee: CalleeRef) -> bool {
+        if let Some(&known) = self.stores_refcounted.borrow().get(&callee.key()) {
+            return known;
+        }
+        let answer = callee_stores_a_refcounted_local(self.body(callee));
+        self.stores_refcounted.borrow_mut().insert(callee.key(), answer);
+        answer
+    }
+
     /// Resolves a call-site instruction to the snapshot body it would execute, if any.
     fn resolve(&self, host: &Function, inst: &Instruction, strings: &[String]) -> Option<CalleeRef> {
         if is_user_call_op(inst.op) {
             let name = self.resolver.resolve(inst)?;
-            return self.name_to_idx.get(&name).map(|&index| CalleeRef::Function(index));
+            return self
+                .name_to_idx
+                .get(&name)
+                .filter(|&&index| self.functions[index].is_some())
+                .map(|&index| CalleeRef::Function(index));
         }
         self.methods
             .resolve(host, inst, strings)
@@ -1385,7 +1464,9 @@ impl Callees<'_> {
     /// Returns the snapshot body of a resolved candidate.
     fn body(&self, callee: CalleeRef) -> &Function {
         match callee {
-            CalleeRef::Function(index) => &self.functions[index],
+            CalleeRef::Function(index) => self.functions[index]
+                .as_ref()
+                .expect("`resolve` names only snapshotted functions"),
             CalleeRef::Method(index) => &self.methods.bodies()[index],
         }
     }
@@ -1400,13 +1481,14 @@ impl Callees<'_> {
 /// `fuel` cap backstops termination; recursive callees are already excluded.
 fn inline_into_function(host: &mut Function, callees: &Callees<'_>, data: &mut DataPool) -> bool {
     let mut any = false;
-    let mut fuel = MAX_INLINES_PER_FUNCTION;
+    let mut fuel = inline_budget();
     loop {
         // Recompute after every splice because an inlined body can add blocks to
-        // an existing loop and can itself contain further eligible call sites.
-        let dominance = compute_dominance(host);
-        let loops = compute_loops(host, &dominance);
-        let value_uses = crate::ir_passes::rewrite::count_value_uses(host);
+        // an existing loop and can itself contain further eligible call sites. Both analyses
+        // are built only when a site needs them: most hosts have no eligible call at all, and
+        // their loop and use analyses were a few percent of a Symfony demo build.
+        let mut loops = None;
+        let mut value_uses = None;
         let mut site: Option<(usize, InstId, CalleeRef)> = None; // (block_idx, inst_id, callee)
         'search: for (bidx, block) in host.blocks.iter().enumerate() {
             for &iid in &block.instructions {
@@ -1416,16 +1498,24 @@ fn inline_into_function(host: &mut Function, callees: &Callees<'_>, data: &mut D
                 let Some(target) = callees.resolve(host, inst, &data.strings) else {
                     continue;
                 };
+                if !callees.eligible(target) {
+                    continue;
+                }
                 let callee = callees.body(target);
                 let has_result = !inst.result_type.is_void()
-                    && inst.result.is_some_and(|value| value_uses.contains_key(&value));
-                let receiver = matches!(target, CalleeRef::Method(_));
-                if is_eligible_callee(callee, callees.recursive, receiver)
-                    && (loops.loop_depth(block.id) == 0
-                        || !callee_stores_a_refcounted_local(callee))
-                    && site_is_inlinable(callee, has_result, inst.result_ownership)
+                    && inst.result.is_some_and(|value| {
+                        value_uses
+                            .get_or_insert_with(|| crate::ir_passes::rewrite::count_value_uses(host))
+                            .contains_key(&value)
+                    });
+                if site_is_inlinable(callee, has_result, inst.result_ownership)
                     && call_args_bind_directly(host, inst, callee)
                     && call_string_args_are_stable(host, inst, callee)
+                    && (!callees.stores_a_refcounted_local(target)
+                        || loops
+                            .get_or_insert_with(|| compute_loops(host, &compute_dominance(host)))
+                            .loop_depth(block.id)
+                            == 0)
                 {
                     site = Some((bidx, iid, target));
                     break 'search;
@@ -1466,9 +1556,21 @@ pub(crate) fn inline_small_functions(module: &mut Module) -> bool {
     let resolver = CallTargetResolver::new(module);
     let methods = methods::MethodTargets::new(module);
 
-    // Snapshot callee bodies once (small); we only inline from the pre-mutation bodies,
-    // and repeated inlining inside one host re-scans the updated host only.
-    let callee_snapshots: Vec<Function> = module.functions.clone();
+    // Snapshot callee bodies once; we only inline from the pre-mutation bodies, and repeated
+    // inlining inside one host re-scans the updated host only. Only a body within the budget
+    // can be inlined, so only those are copied: cloning every function was ~540 samples of a
+    // sampled one-core Symfony demo build.
+    let callee_snapshots: Vec<Option<Function>> = module
+        .functions
+        .iter()
+        .map(|function| {
+            callee_fits_budget(function, false).then(|| {
+                #[cfg(test)]
+                SNAPSHOT_CLONES.with(|count| count.set(count.get() + 1));
+                function.clone()
+            })
+        })
+        .collect();
     let recursive = recursion::compute_recursive_callees(module, &name_to_idx, &resolver, &methods);
     let callees = Callees {
         functions: &callee_snapshots,
@@ -1476,6 +1578,8 @@ pub(crate) fn inline_small_functions(module: &mut Module) -> bool {
         resolver: &resolver,
         methods: &methods,
         recursive: &recursive,
+        eligibility: Default::default(),
+        stores_refcounted: Default::default(),
     };
 
     // Every body table can host call sites to small helpers. They are distinct module
@@ -1556,7 +1660,7 @@ mod string_stability_tests;
 mod tests {
     use super::remap_immediate_local;
     use crate::ir::{Immediate, IterStartMetadata, LocalSlotId};
-    use std::collections::HashMap;
+    use crate::fast_hash::FastMap as HashMap;
 
     /// Transplanting a callee remaps the optional IterStart owner onto the host slot.
     #[test]
@@ -1567,7 +1671,7 @@ mod tests {
             Some(LocalSlotId::from_raw(3)),
             None,
         ));
-        let mut local_map = HashMap::new();
+        let mut local_map = HashMap::default();
         local_map.insert(LocalSlotId::from_raw(3), LocalSlotId::from_raw(11));
         remap_immediate_local(&mut immediate, &local_map);
         assert_eq!(
@@ -1590,7 +1694,7 @@ mod tests {
             None,
             Some(LocalSlotId::from_raw(5)),
         ));
-        let mut local_map = HashMap::new();
+        let mut local_map = HashMap::default();
         local_map.insert(LocalSlotId::from_raw(5), LocalSlotId::from_raw(21));
         remap_immediate_local(&mut immediate, &local_map);
         assert_eq!(
@@ -1613,7 +1717,7 @@ mod tests {
             Some(LocalSlotId::from_raw(3)),
             Some(LocalSlotId::from_raw(5)),
         ));
-        let mut local_map = HashMap::new();
+        let mut local_map = HashMap::default();
         local_map.insert(LocalSlotId::from_raw(3), LocalSlotId::from_raw(11));
         local_map.insert(LocalSlotId::from_raw(5), LocalSlotId::from_raw(21));
         remap_immediate_local(&mut immediate, &local_map);
@@ -1637,7 +1741,7 @@ mod tests {
             Some(LocalSlotId::from_raw(3)),
             Some(LocalSlotId::from_raw(5)),
         ));
-        let mut local_map = HashMap::new();
+        let mut local_map = HashMap::default();
         local_map.insert(LocalSlotId::from_raw(5), LocalSlotId::from_raw(21));
         remap_immediate_local(&mut immediate, &local_map);
         assert_eq!(
@@ -1660,7 +1764,7 @@ mod tests {
             None,
             None,
         ));
-        let mut local_map = HashMap::new();
+        let mut local_map = HashMap::default();
         local_map.insert(LocalSlotId::from_raw(0), LocalSlotId::from_raw(4));
         remap_immediate_local(&mut immediate, &local_map);
         assert_eq!(

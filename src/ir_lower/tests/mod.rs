@@ -8,7 +8,7 @@
 //! - Tests run the same frontend/optimizer ordering used by `--emit-ir` and
 //!   assert that `lower_program` returns validated printable modules.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::codegen::platform::Target;
@@ -38,6 +38,7 @@ macro_rules! supported_target_cases {
 }
 
 mod aggregate_operand_owners;
+mod region_lowering_complexity;
 mod boxed_operators;
 mod loose_comparison_batch;
 mod argument_evaluation_owners;
@@ -57,6 +58,8 @@ mod native_reference_validators;
 mod native_reference_store_modes;
 mod native_reference_parameter_leases;
 mod source_variadic_calls;
+mod class_selection_switch;
+mod class_info_bodies;
 mod method_call_review;
 mod erased_xml_presence;
 mod ordinary_prefix_storage;
@@ -115,6 +118,7 @@ mod method_receiver_roots;
 mod enum_argument_boundaries;
 mod enum_review;
 mod enum_result_owners;
+mod dynamic_call_footprint;
 mod string_append;
 mod eval_ownership;
 mod eval_native_reference_layout;
@@ -132,6 +136,7 @@ mod weak_map_places;
 mod backtrace_labels;
 mod preg_match_all_review;
 mod preg_capture_types;
+mod php_site_symbol;
 mod object_mixed_return_owners;
 mod numeric_string_comparisons;
 mod packed_record_addresses;
@@ -154,6 +159,10 @@ mod switch_initialization;
 mod iter_start_origin;
 mod iterator_cleanup;
 mod iterator_aggregate_owners;
+mod lowering_complexity;
+mod frame_density;
+mod escaped_callable_locals;
+mod magic_call_fallback;
 mod boxed_array_predicates;
 mod boxed_array_set_comparators;
 mod reference_loop_cleanup;
@@ -191,6 +200,55 @@ mod simplexml_target_corpora;
 mod instance_dimension_incdec;
 mod native_property_child_probes;
 mod shared_property_reads;
+mod runtime_name_ladder_size;
+mod erased_write_helpers;
+
+/// The bodies that hold the lowering of the property writes `function` makes through a receiver that
+/// lost its class: the function itself and the shared helpers those writes call
+/// (`crate::ir_lower::erased_writes`), whose bodies are the ladders the sites used to inline.
+fn with_erased_write_helpers<'m>(
+    module: &'m crate::ir::Module, function: &'m crate::ir::Function,
+) -> Vec<&'m crate::ir::Function> {
+    let mut bodies = vec![function];
+    let called = function.instructions.iter()
+        .filter(|inst| is_erased_write_call(module, inst))
+        .filter_map(|inst| match inst.immediate {
+            Some(crate::ir::Immediate::Data(id)) => Some(module.data.function_names[id.as_raw() as usize].as_str()),
+            _ => None,
+        })
+        .collect::<std::collections::HashSet<_>>();
+    bodies.extend(module.functions.iter().filter(|candidate| called.contains(candidate.name.as_str())));
+    assert_eq!(bodies.len(), called.len() + 1, "{} calls an erased-write helper that has no body", function.name);
+    bodies
+}
+
+/// The shared helper of one erased property write: `form` is `set`, `setd`, `push`, `assign`,
+/// `inc`, `dec` or `op<Operator>` and `property` a lower-case name. A body with that single write
+/// lowers inside it exactly as the same statement did inline in the caller.
+fn erased_write_helper<'m>(
+    module: &'m crate::ir::Module, form: &str, property: &str,
+) -> &'m crate::ir::Function {
+    let prefix = format!("{}{form}", crate::names::ERASED_WRITE_HELPER_PREFIX);
+    let suffix = format!("@{property}");
+    module.functions.iter()
+        .find(|candidate| candidate.name.starts_with(&prefix) && candidate.name.ends_with(&suffix))
+        .unwrap_or_else(|| panic!("no erased write helper {form} of {property}"))
+}
+
+/// Whether `inst` is the call of a shared erased-write helper, which is not a call the PHP source wrote.
+fn is_erased_write_call(module: &crate::ir::Module, inst: &crate::ir::Instruction) -> bool {
+    inst.op == crate::ir::Op::Call && matches!(inst.immediate, Some(crate::ir::Immediate::Data(id))
+        if module.data.function_names[id.as_raw() as usize].starts_with(crate::names::ERASED_WRITE_HELPER_PREFIX))
+}
+
+/// Whether `function` or a shared erased-write helper it calls holds an instruction `predicate` accepts.
+fn any_with_erased_writes(
+    module: &crate::ir::Module, function: &crate::ir::Function,
+    predicate: impl Fn(&crate::ir::Instruction) -> bool,
+) -> bool {
+    with_erased_write_helpers(module, function).into_iter()
+        .any(|body| body.instructions.iter().any(&predicate))
+}
 
 /// Runs frontend, type checking, optimization, and EIR lowering for a source string.
 fn lower_source(source: &str) -> crate::ir::Module {
@@ -220,6 +278,9 @@ pub(crate) fn lower_source_at_for_target(
     try_lower_source_at_for_target(source, main_file_path, parent, target)
         .unwrap_or_else(|error| panic!("EIR lowering failed for {display}: {error:?}"))
 }
+
+/// Prelude-inventory group naming the fixture source's own declarations, forced reachable.
+const FIXTURE_DECLARATIONS_GROUP: &str = "ir-lower-test-fixture";
 
 /// Runs the same frontend and lowering but hands back the lowering `Result`.
 ///
@@ -253,7 +314,7 @@ fn try_lower_source_at_for_target_with_reachability(
     let parsed =
         crate::parser::parse_with_mode(&tokens, source_mode).expect("parse failed");
     let main_file_path = PathBuf::from(main_file_path);
-    let defines = HashSet::new();
+    let defines = HashSet::default();
     let parsed = crate::source::finalize_physical_program(
         parsed,
         source,
@@ -263,12 +324,16 @@ fn try_lower_source_at_for_target_with_reachability(
     )
     .expect("physical-source finalization failed");
     let (autoload_registry, parsed) = crate::autoload::Registry::build(parent, parsed);
-    let (ast, _) =
-        crate::resolver::resolve_collecting_includes_with_defines(parsed, parent, &defines)
+    let (ast, _, included_sources) =
+        crate::resolver::resolve_collecting_includes_with_defines_and_sources(parsed, parent, &defines)
             .expect("resolver failed");
     let ast = crate::autoload::collect_aliases(ast).expect("alias collection failed");
     let needs_pgsql = crate::pgsql_prelude::program_uses_surface(&ast);
     let mut prelude_inventory = crate::optimize::reachability::PreludeInventory::new();
+    // The fixture's own declarations stay lowered whether or not its top level calls them: these
+    // tests inspect a named function or method's EIR, and most declare helpers only to lower
+    // them. Compiler preludes are still pruned exactly as `pipeline::compile` prunes them.
+    prelude_inventory.record_program(FIXTURE_DECLARATIONS_GROUP, &ast);
     let ast = crate::pdo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     // Same injection order as `pipeline::compile`: mysqli after PDO, so the
     // shared `elephc_pdo` externs are merged in exactly once.
@@ -310,6 +375,10 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::password_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // The array compatibility preludes `pipeline::compile` injects at the same point.
+    let ast = crate::array_edge_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::array_gradual_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::array_ucompare_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     // The curl prelude's OpenBaseDir guard reads ini_get; the ini surface ships with the
     // injection the production pipeline adds for a program that references it.
@@ -339,6 +408,12 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::dom_modern_prelude::inject_if_used(
+        ast,
+        crate::php_version::PhpVersion::default(),
+        false,
+        &mut prelude_inventory,
+    );
     let ast = crate::version_prelude::inject_if_used(
         ast,
         crate::php_version::PhpVersion::default(),
@@ -353,7 +428,7 @@ fn try_lower_source_at_for_target_with_reachability(
         ast
     };
     let ast = crate::name_resolver::resolve(ast).expect("name resolution failed");
-    let (ast, _) = crate::autoload::run_collecting_included_with_defines(
+    let (ast, _, autoload_sources) = crate::autoload::run_collecting_included_with_defines_and_sources(
         ast,
         parent,
         &autoload_registry,
@@ -362,8 +437,19 @@ fn try_lower_source_at_for_target_with_reachability(
     .expect("autoload failed");
     let ast = crate::dom_html_prelude::inject_after_autoload(ast, &mut prelude_inventory)
         .expect("autoload DOM prelude injection failed");
+    // The compatibility preludes `pipeline::compile` injects once the autoloaded classes are
+    // spliced in (`compat-preludes` phase): the lowering routes `array_merge`, `array_walk`,
+    // `min`/`max`, `filter_var` and friends to these helpers, so a fixture lowered without them
+    // takes the bare native path and no longer matches what a real build emits.
+    let ast = crate::array_edge_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::array_gradual_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::array_ucompare_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::array_merge_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let mut ast = ast;
+    crate::globals_dynamic::lower(&mut ast).expect("computed GLOBALS key lowering failed");
+    let ast = crate::backend_gap_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::object_cast_prelude::inject_if_used(ast, &mut prelude_inventory)
-        .expect("object-cast prelude injection failed");
+        .expect("object-cast prelude failed");
     // Mirrors `pipeline::compile`, which desugars the `func_get_args()` family between
     // `autoload::run` and constant folding. Without it an example using those functions
     // reaches the checker as an undefined call, so the corpus would fail on valid PHP.
@@ -401,11 +487,124 @@ fn try_lower_source_at_for_target_with_reachability(
             .into_iter().collect();
         crate::optimize::prune_unreachable_declarations(ast, &mut check_result,
             crate::optimize::reachability::PruneOptions {
-                inventory: &prelude_inventory, forced_groups: &HashSet::new(),
+                inventory: &prelude_inventory, forced_groups: &HashSet::default(),
                 exported_functions: &roots, eval_forced: false,
             })
     } else { ast };
-    crate::ir_lower::lower_program(&ast, &check_result, target, false)
+    let catalog = crate::ir::SourceCatalog::from_units(std::iter::once(crate::resolver::SourceUnit {
+        canonical_path: main_file_path.canonicalize().unwrap_or_else(|_| main_file_path.clone()),
+        mode: source_mode,
+        source: std::sync::Arc::from(source),
+    }).chain(included_sources.source_units.into_values())
+      .chain(autoload_sources.source_units.into_values()))
+        .expect("source catalog construction failed");
+    let mut module = crate::ir_lower::lower_program_with_source_catalog(
+        &ast, &check_result, target, &main_file_path, false, catalog,
+    )?;
+    module.declared_class_source_files = autoload_sources.class_likes;
+    module.declared_class_source_files.extend(included_sources.class_likes);
+    module.declared_function_source_files = autoload_sources.functions;
+    module.declared_function_source_files.extend(included_sources.functions);
+    drop_internal_comparators(&mut module);
+    Ok(module)
+}
+
+/// Names of the program-wide comparators every lowered module carries for `__rt_php_compare`.
+const INTERNAL_COMPARATORS: [&str; 2] =
+    ["__elephc_internal_object_compare", "__elephc_internal_order_compare"];
+
+/// Removes the always-emitted internal comparators from a lowered test module.
+///
+/// They are runtime support (the shared `__rt_php_compare` calls them), not part of the program a
+/// test inspects: their bodies hold calls, loops and synthetic spans that would otherwise count as
+/// the fixture's own and make the EIR text depend on how many modules the process lowered before.
+pub(super) fn drop_internal_comparators(module: &mut crate::ir::Module) {
+    module.functions.retain(|function| !INTERNAL_COMPARATORS.contains(&function.name.as_str()));
+}
+
+
+#[test]
+fn lowering_source_catalog_preserves_original_entry() {
+    let source = "<?php echo __FILE__;";
+    let module = lower_source(source);
+    let catalog = module.source_catalog().expect("lowering must retain source inputs");
+    let entries: Vec<_> = catalog.iter().collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(&*entries[0].1.source, source);
+    assert_eq!(entries[0].1.mode, crate::source::SourceMode::Php);
+}
+
+/// Verifies lowering the same program twice gives the same EIR.
+///
+/// Every std hash map draws its own seed, including two built by the same process, so a pass
+/// that emits code in a map's order gives a different body each time. The loop storage contract
+/// here holds eight locals, so two runs agreeing by chance is unlikely; it was the order in which
+/// `apply_loop_storage_contracts` boxed them, and it made Symfony's assembly differ between builds.
+#[test]
+fn lowering_is_deterministic_across_runs() {
+    let source = r#"<?php
+function more(): bool
+{
+    static $left = 3;
+    return --$left > 0;
+}
+
+function consume(string $line, int &$cursor): bool
+{
+    $a = 0;
+    $b = 0;
+    $c = 0;
+    $d = 0;
+    $e = 0;
+    $g = 0;
+    do {
+        $n = strspn($line, " ", $cursor);
+        $a += $n;
+        $b += $n;
+        $c += $n;
+        $d += $n;
+        $e += $n;
+        $g += $n;
+        $cursor += $n;
+        if (isset($line[$cursor])) {
+            return 0 < $a + $b + $c + $d + $e + $g;
+        }
+    } while (more());
+    return false;
+}
+
+$c = 0;
+var_dump(consume("   x", $c), $c);
+"#;
+    // Compiler-made spans draw their line from one counter for the whole process, which the tests
+    // running beside this one advance too. Each is renumbered by first appearance, so the runs must
+    // still agree on every instruction, on its order and on which spans are the same one.
+    let run = || number_synthetic_spans(&print_module(&lower_source(source)));
+    let first = run();
+    for _ in 0..3 {
+        assert_eq!(run(), first);
+    }
+}
+
+/// Replaces each compiler-made span line of printed EIR with the rank of its first appearance.
+fn number_synthetic_spans(text: &str) -> String {
+    let mut ranks: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut pieces = text.split("span: ");
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        let digits = piece.len() - piece.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let (line, rest) = piece.split_at(digits);
+        out.push_str("span: ");
+        // The fixture has a few dozen lines; a larger one is a compiler-made position.
+        if line.parse::<u64>().is_ok_and(|line| line > 1_000) {
+            let next = ranks.len();
+            out.push_str(&format!("#{}", ranks.entry(line).or_insert(next)));
+        } else {
+            out.push_str(line);
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 /// Verifies lowering emits valid EIR for functions, arrays, foreach, and loops.
@@ -516,6 +715,76 @@ fn plain_program_omits_unreferenced_builtin_reflection_methods() {
             .all(|function| !function.name.starts_with("Reflection")),
         "plain EIR unexpectedly contains builtin Reflection methods"
     );
+}
+
+/// A `mixed` receiver's Reflection method resolves only through the Reflection family: the builtin
+/// classes and a user class inheriting their bodies. An unrelated class never joins it, which is
+/// what lets every mixed call site scan the family instead of the whole class table.
+#[test]
+fn reflection_family_holds_only_classes_reaching_a_reflection_body() {
+    let module = lower_source(
+        r#"<?php
+class MyReflection extends ReflectionClass {}
+class Plain { public function getName(): string { return 'p'; } }
+function name(mixed $object): string { return $object->getName(); }
+echo name(new MyReflection('Plain')), name(new Plain());
+"#,
+    );
+    let family = super::reflection::reflection_family(&module);
+    assert!(family.iter().any(|name| name == "MyReflection"), "{family:?}");
+    assert!(family.iter().any(|name| name == "ReflectionClass"), "{family:?}");
+    assert!(!family.iter().any(|name| name == "Plain"), "{family:?}");
+    assert!(
+        module.class_methods.iter().any(|function| function.name.eq_ignore_ascii_case("ReflectionClass::getName")),
+        "a mixed getName() call must still lower the Reflection body"
+    );
+}
+
+/// Signature questions that scan the whole class table run once per program, however many call
+/// sites ask: the interface-narrowed and the Mixed-receiver ones used to rescan every class per
+/// call site, about half of a Symfony build's lowering phase.
+#[test]
+fn whole_class_table_signature_questions_scan_once() {
+    lower_source(
+        r#"<?php
+interface Shape { public function area(int $scale = 1); }
+class Square implements Shape { public function area(int $scale = 1) { return 4 * $scale; } }
+class Circle implements Shape { public function area(int $scale = 1) { return 3 * $scale; } }
+function total(Shape $shape): int { return $shape->area() + $shape->area(2) + $shape->area(); }
+function any(mixed $shape): int { return $shape->area() + $shape->area(3); }
+echo total(new Square()), total(new Circle()), any(new Square());
+"#,
+    );
+    let (scans, answers, narrowed) = super::expr::memoized_signature_stats();
+    assert_eq!(scans, answers, "each question scans the class table once");
+    assert!(narrowed.iter().any(|(scope, method)| scope == "Shape" && method == "area"), "{narrowed:?}");
+}
+
+/// The module's folded-name index finds the same function or closure the linear scan codegen
+/// used per direct call found: the first one, functions before closures.
+#[test]
+fn function_or_closure_index_matches_the_linear_scan() {
+    let module = lower_source(
+        r#"<?php
+function Greet(string $who): string { return "hi $who"; }
+function twice(callable $f): string { return $f('a') . $f('b'); }
+echo Greet('x'), twice(fn ($v) => strtoupper($v)), twice(function ($v) { return $v; });
+"#,
+    );
+    assert!(!module.closures.is_empty());
+    for function in module.functions.iter().chain(module.closures.iter()) {
+        let key = crate::names::php_symbol_key(function.name.trim_start_matches('\\'));
+        let expected = module
+            .functions
+            .iter()
+            .chain(module.closures.iter())
+            .find(|candidate| crate::names::php_symbol_key(candidate.name.trim_start_matches('\\')) == key)
+            .map(|candidate| candidate as *const _);
+        let found = module.function_or_closure_by_key(&key).map(|candidate| candidate as *const _);
+        assert_eq!(found, expected, "{}", function.name);
+    }
+    assert!(module.function_or_closure_by_key("greet").is_some());
+    assert!(module.function_or_closure_by_key("missing").is_none());
 }
 
 /// Verifies a native ReflectionClass use retains its constructor and called method body.

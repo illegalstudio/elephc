@@ -84,7 +84,20 @@ fn eval_var_dump_append_value(
         }
         EVAL_TAG_STRING => eval_var_dump_append_string(value, values, depth, is_reference, output),
         EVAL_TAG_FLOAT => {
-            eval_var_dump_append_scalar(b"float", value, values, depth, is_reference, output)
+            // php renders a dumped float with `serialize_precision = -1` (the shortest
+            // round-trip form, `1.8446744073709552E+19`), not the `precision = 14` string
+            // conversion (`1.844674407371E+19`). It is `var_export()`'s form minus the `.0`
+            // that marks an integral value outside exponent notation.
+            let bits = values.raw_value_word(value)?;
+            let mut rendered = super::var_export::eval_var_export_float(f64::from_bits(bits));
+            if rendered.ends_with(".0") && !rendered.contains('E') {
+                rendered.truncate(rendered.len() - 2);
+            }
+            eval_var_dump_append_prefix(depth, is_reference, output);
+            output.extend_from_slice(b"float(");
+            output.extend_from_slice(rendered.as_bytes());
+            output.extend_from_slice(b")\n");
+            Ok(())
         }
         EVAL_TAG_BOOL => eval_var_dump_append_bool(value, values, depth, is_reference, output),
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => eval_var_dump_append_array(
@@ -267,7 +280,8 @@ fn eval_var_dump_append_object(
     output.extend_from_slice(b"object(");
     output.extend_from_slice(class_name.as_bytes());
     output.extend_from_slice(b")#");
-    output.extend_from_slice(object_key.to_string().as_bytes());
+    let handle = values.php_object_handle(value).unwrap_or(object_key as u64);
+    output.extend_from_slice(handle.to_string().as_bytes());
     output.extend_from_slice(b" (");
     output.extend_from_slice(properties.len().to_string().as_bytes());
     output.extend_from_slice(b") {\n");
@@ -315,7 +329,8 @@ fn eval_var_dump_append_native_object(
         super::native_debug::flush(output, context, values)?;
         super::native_debug::with_projection(value, context, values, |hash, context, values| {
             let len = values.array_len(hash)?;
-            output.extend_from_slice(format!("object({class_name})#{object_key} ({len}) {{\n").as_bytes());
+            let handle = values.php_object_handle(value).unwrap_or(object_key as u64);
+            output.extend_from_slice(format!("object({class_name})#{handle} ({len}) {{\n").as_bytes());
             for position in 0..len {
                 super::native_debug::with_entry(hash, position, context, values, |key, element, context, values| {
                     eval_var_dump_append_array_key(key, values, depth + 1, output)?;

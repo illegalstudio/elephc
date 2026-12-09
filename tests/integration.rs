@@ -138,6 +138,40 @@ mod verify_release_artifact;
 mod web_session_tests;
 #[path = "web_tests.rs"]
 mod web_tests;
+#[path = "autoload_file_return_tests.rs"]
+mod autoload_file_return_tests;
+#[path = "closed_world_tests.rs"]
+mod closed_world_tests;
+#[path = "compat_prelude_gate_tests.rs"]
+mod compat_prelude_gate_tests;
+#[path = "display_errors_tests.rs"]
+mod display_errors_tests;
+#[path = "eager_file_polyfill_tests.rs"]
+mod eager_file_polyfill_tests;
+#[path = "error_file_attribution_tests.rs"]
+mod error_file_attribution_tests;
+#[path = "error_handling_surface_tests.rs"]
+mod error_handling_surface_tests;
+#[path = "eval_interpreter_review_tests.rs"]
+mod eval_interpreter_review_tests;
+#[path = "include_once_value_tests.rs"]
+mod include_once_value_tests;
+#[path = "ini_surface_tests.rs"]
+mod ini_surface_tests;
+#[path = "locale_autoloaded_class_tests.rs"]
+mod locale_autoloaded_class_tests;
+#[path = "member_probe_unseen_class_tests.rs"]
+mod member_probe_unseen_class_tests;
+#[path = "parallel_codegen_tests.rs"]
+mod parallel_codegen_tests;
+#[path = "reflection_table_tests.rs"]
+mod reflection_table_tests;
+#[path = "shutdown_function_tests.rs"]
+mod shutdown_function_tests;
+#[path = "static_local_array_tests.rs"]
+mod static_local_array_tests;
+#[path = "symfony_native_abi_tests.rs"]
+mod symfony_native_abi_tests;
 
 /// Returns the runtime-cache directory every test process on this machine shares.
 ///

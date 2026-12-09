@@ -16,7 +16,7 @@
 use super::*;
 use crate::types::{ClassInfo, FunctionSig, InterfaceInfo, PhpType};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 use std::rc::Rc;
 
 mod callables;
@@ -37,6 +37,8 @@ use types::{
 };
 pub(super) use types::{CatchReachability, ThrownTypes};
 pub(crate) use checker::{CheckerExceptionAnalysis, CheckerThrownTypes};
+#[cfg(test)]
+pub(crate) use checker::BUILD_COUNT as CHECKER_EXCEPTION_ANALYSIS_BUILDS;
 
 /// Which calls can fail a callee's entry binding check with a `TypeError`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +68,17 @@ fn entry_check_throws(check: Option<EntryCheck>, args: &[Expr]) -> bool {
     }
 }
 
+/// A named argument the callee does not declare raises `Error: Unknown named parameter $x` when
+/// the call runs, so a `catch (Error)` around any call that names an argument must survive.
+fn named_argument_throws(args: &[Expr]) -> ThrownTypes {
+    if args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
+        // `Error`, or `ArgumentCountError` from a variadic internal function.
+        ThrownTypes::unknown()
+    } else {
+        ThrownTypes::default()
+    }
+}
+
 /// Returns whether every argument is a freshly constructed object.
 ///
 /// A call whose object-typed arguments are all `new Class()` values cannot fail the
@@ -88,7 +101,7 @@ thread_local! {
     /// Exception-flow analysis installed while post-typecheck DCE walks the AST.
     static ACTIVE_EXCEPTION_FLOW: RefCell<Option<Rc<ExceptionFlowAnalysis>>> = const { RefCell::new(None) };
     /// Exact/constrained throwable domains bound to catch variables in the current DCE region.
-    static ACTIVE_CAUGHT_THROW_BINDINGS: RefCell<HashMap<String, ThrownTypes>> = RefCell::new(HashMap::new());
+    static ACTIVE_CAUGHT_THROW_BINDINGS: RefCell<HashMap<String, ThrownTypes>> = RefCell::new(HashMap::default());
 }
 
 /// Fixed-point exception summaries and hierarchy shared by post-typecheck DCE.
@@ -107,6 +120,9 @@ pub(super) struct ExceptionFlowAnalysis {
     return_boundaries: HashMap<String, Rc<ReturnBoundaryFacts>>,
     static_method_throws: HashMap<String, ThrownTypes>,
     instance_method_throws: HashMap<String, ThrownTypes>,
+    /// Instance methods declared private or protected (checker metadata only): a call from
+    /// outside the class raises php's visibility `Error` whatever the method body throws.
+    instance_method_nonpublic: HashMap<String, bool>,
     /// Declared object references can reject a cell retyped by an earlier call at entry.
     function_object_ref_checks: HashMap<String, EntryCheck>,
     static_method_object_ref_checks: HashMap<String, EntryCheck>,
@@ -125,6 +141,20 @@ pub(super) struct ExceptionFlowAnalysis {
     function_returns: HashMap<String, PhpType>,
     static_method_returns: HashMap<String, PhpType>,
     instance_method_returns: HashMap<String, PhpType>,
+    /// Callables the compiler gives a runtime NOMINAL OBJECT BOUNDARY, keyed the same way as
+    /// the summary maps.
+    ///
+    /// These throw a `TypeError` that no AST node spells: `ir_lower` inserts the check from the
+    /// DECLARATION when a wider object crosses into a narrower declared class — at a parameter,
+    /// at a return, or at a typed property write. This analysis runs on the AST, so without this
+    /// seed such a callable summarises as "throws nothing" and `catch (TypeError)` around a call
+    /// to it is pruned as unreachable. The program then dies with an UNCAUGHT TypeError at the
+    /// exact line that has a handler for it.
+    nominal_boundary_callables: HashSet<String>,
+    /// Call and `new` expressions the checker found an argument of that php's scalar-parameter
+    /// binding can reject with a `TypeError` (`CheckResult::binding_type_error_sites`), decided
+    /// per site from the caller's binding mode, the argument's static type and the parameter type.
+    binding_type_error_sites: std::collections::HashSet<crate::span::Span>,
     /// Throws any destructor reachable in this program may raise, for the current round.
     ///
     /// Derived from `instance_method_throws` plus the hierarchy's destructor-enumeration
@@ -139,7 +169,180 @@ pub(super) struct ExceptionFlowAnalysis {
     /// conservative answer and reproduces the previous behavior.
     scalar_frame_callables: HashSet<String>,
     /// Checker-proven upper bounds for local retirement within one lexical frame.
-    checker_retirement_types: Option<Rc<crate::types::TypeEnv>>,
+    ///
+    /// A cell, not a field of a per-query copy: the summaries cover the whole program, and the
+    /// checker queries them once per loop that contains a `catch`.
+    checker_retirement_types: std::cell::RefCell<Option<Rc<crate::types::TypeEnv>>>,
+    /// While one body is summarized, the summary keys it reads (see [`SummaryKind`]); `None`
+    /// outside summarization, where reads are not recorded.
+    summary_reads: RefCell<Option<Vec<SummaryKey>>>,
+}
+
+/// Which of the three summary maps a key belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SummaryKind {
+    Function,
+    StaticMethod,
+    InstanceMethod,
+}
+
+/// One summary: its map and its key in that map.
+type SummaryKey = (SummaryKind, String);
+
+#[cfg(test)]
+thread_local! {
+    /// Bodies summarized by the fixed point; read by the regression test in `optimize::tests`.
+    pub(crate) static EXCEPTION_BODY_SUMMARIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the incremental fixed point is checked against a full recompute
+/// (`ELEPHC_EXCEPTION_FLOW_VERIFY=1`, always on in tests).
+fn exception_flow_verify() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    static VERIFY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VERIFY.get_or_init(|| std::env::var_os("ELEPHC_EXCEPTION_FLOW_VERIFY").is_some())
+}
+
+/// Returns whether a declared type makes the compiler insert a runtime nominal object check.
+///
+/// Deliberately over-approximate: a spurious member only keeps a `catch` that would otherwise be
+/// pruned, which costs a comparison, while a missing one loses the handler entirely.
+fn declares_nominal_object_boundary(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Object(_) => true,
+        PhpType::Union(members) => members.iter().any(declares_nominal_object_boundary),
+        _ => false,
+    }
+}
+
+/// Returns whether a declared parameter type can make a weak-mode argument coercion throw.
+///
+/// A string bound to an `int` parameter converts when the call runs and raises a `TypeError` for
+/// `"abc"`; the checker accepts the call, so the callee's summary must
+/// carry that throw or a caller's `catch (TypeError)` is pruned.
+fn declares_int_coercion_boundary(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Int => true,
+        PhpType::Union(members) => members.iter().any(declares_int_coercion_boundary),
+        _ => false,
+    }
+}
+
+/// [`declares_int_coercion_boundary`] for a declaration's type expression.
+fn type_expr_declares_int_coercion_boundary(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Int => true,
+        TypeExpr::Nullable(inner) => type_expr_declares_int_coercion_boundary(inner),
+        TypeExpr::Union(members) => members.iter().any(type_expr_declares_int_coercion_boundary),
+        _ => false,
+    }
+}
+
+/// Returns whether a signature's parameters or return can force a nominal object coercion.
+fn signature_has_nominal_object_boundary(signature: &FunctionSig) -> bool {
+    declares_nominal_object_boundary(&signature.return_type)
+        || signature.params.iter().enumerate().any(|(index, (_, ty))| {
+            declares_nominal_object_boundary(ty)
+                || (signature.declared_params.get(index).copied().unwrap_or(false)
+                    && declares_int_coercion_boundary(ty))
+                // A by-reference scalar checks the value its variable holds on entry.
+                || (signature.declared_params.get(index).copied().unwrap_or(false)
+                    && signature.ref_params.get(index).copied().unwrap_or(false)
+                    && matches!(ty, PhpType::Float | PhpType::Str | PhpType::Bool))
+        })
+}
+
+/// Returns whether a DECLARED type expression names a class, so the boundary is inserted.
+///
+/// The AST is the only source available when the caller supplies no checker metadata — which is
+/// every hand-built pipeline in the test tree, and the reason this cannot rely on `FunctionSig`
+/// alone. `Named` covers class, interface, enum, `self`, `static` and `parent`; the scalar and
+/// container spellings are their own variants, so anything left is nominal.
+fn type_expr_declares_nominal_object_boundary(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(_) => true,
+        TypeExpr::Nullable(inner) => type_expr_declares_nominal_object_boundary(inner),
+        TypeExpr::Union(members) | TypeExpr::Intersection(members) => members
+            .iter()
+            .any(type_expr_declares_nominal_object_boundary),
+        _ => false,
+    }
+}
+
+/// Collects the callables whose DECLARATION forces a nominal object boundary, from the AST.
+fn collect_ast_nominal_boundary_callables(program: &[Stmt], names: &mut HashSet<String>) {
+    for stmt in program {
+        match &stmt.kind {
+            StmtKind::FunctionDecl {
+                name,
+                params,
+                return_type,
+                ..
+            } => {
+                // Keyed by the RAW declared name, exactly as `collect_exception_bodies` keys the
+                // function summaries. Lowercasing it here silently missed every camelCase
+                // function — `nominalReturn` had a seed nothing could ever look up.
+                if declaration_has_nominal_boundary(params, return_type.as_ref()) {
+                    names.insert(name.clone());
+                }
+            }
+            StmtKind::ClassDecl {
+                name,
+                methods,
+                ..
+            }
+            | StmtKind::InterfaceDecl {
+                name,
+                methods,
+                ..
+            }
+            | StmtKind::TraitDecl {
+                name,
+                methods,
+                ..
+            }
+            | StmtKind::EnumDecl {
+                name,
+                methods,
+                ..
+            } => {
+                for method in methods {
+                    if declaration_has_nominal_boundary(
+                        &method.params,
+                        method.return_type.as_ref(),
+                    ) {
+                        names.insert(method_effect_key(name, &method.name));
+                    }
+                }
+            }
+            // Groupings whose children are ordinary top-level declarations.
+            StmtKind::Synthetic(body)
+            | StmtKind::NamespaceBlock { body, .. }
+            | StmtKind::IncludeOnceGuard { body, .. } => {
+                collect_ast_nominal_boundary_callables(body, names)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Returns whether a declaration's parameter or return type expressions name a class.
+fn declaration_has_nominal_boundary(
+    params: &[(String, Option<TypeExpr>, Option<Expr>, bool)],
+    return_type: Option<&TypeExpr>,
+) -> bool {
+    return_type.is_some_and(type_expr_declares_nominal_object_boundary)
+        || params.iter().any(|(_, param_type, _, by_ref)| {
+            param_type.as_ref().is_some_and(|ty| {
+                type_expr_declares_nominal_object_boundary(ty)
+                    || type_expr_declares_int_coercion_boundary(ty)
+                    // A by-reference scalar checks the value its variable holds on entry.
+                    || (*by_ref
+                        && matches!(ty, TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
+            })
+        })
 }
 
 /// Classifies the entry checks argument binding runs before entering an otherwise clean body.
@@ -350,16 +553,24 @@ pub(super) fn invalidate_active_caught_throw_bindings_for_stmt(stmt: &Stmt) {
 }
 
 impl ExceptionFlowAnalysis {
-    /// Computes exception summaries using checker metadata when available.
-    pub(super) fn from_program(
+    /// Counts the thrown-type summaries that differ from `other`.
+    pub(super) fn differing_summaries(&self, other: &Self) -> usize {
+        differing_entries(&self.function_throws, &other.function_throws)
+            + differing_entries(&self.static_method_throws, &other.static_method_throws)
+            + differing_entries(&self.instance_method_throws, &other.instance_method_throws)
+    }
+
+    /// [`Self::from_program`] with the checker's per-call-site scalar binding verdicts.
+    pub(super) fn from_program_with_binding_sites(
         program: &[Stmt],
         type_metadata: Option<(
             &HashMap<String, FunctionSig>,
-            &HashMap<String, ClassInfo>,
+            &crate::fast_hash::FastMap<String, ClassInfo>,
             &HashMap<String, InterfaceInfo>,
         )>,
+        binding_type_error_sites: std::collections::HashSet<crate::span::Span>,
     ) -> Self {
-        Self::from_program_with_registered_parents(program, type_metadata, &[])
+        Self::build(program, type_metadata, &[], binding_type_error_sites)
     }
 
     /// Adds registered nominal parents without replacing AST callable and default discovery.
@@ -367,15 +578,28 @@ impl ExceptionFlowAnalysis {
         program: &[Stmt],
         type_metadata: Option<(
             &HashMap<String, FunctionSig>,
-            &HashMap<String, ClassInfo>,
+            &crate::fast_hash::FastMap<String, ClassInfo>,
             &HashMap<String, InterfaceInfo>,
         )>,
         registered_parents: &[(String, String)],
     ) -> Self {
-        let mut function_bodies = HashMap::new();
-        let mut static_method_bodies = HashMap::new();
-        let mut instance_method_bodies = HashMap::new();
-        let mut class_contexts = HashMap::new();
+        Self::build(program, type_metadata, registered_parents, Default::default())
+    }
+
+    fn build(
+        program: &[Stmt],
+        type_metadata: Option<(
+            &HashMap<String, FunctionSig>,
+            &crate::fast_hash::FastMap<String, ClassInfo>,
+            &HashMap<String, InterfaceInfo>,
+        )>,
+        registered_parents: &[(String, String)],
+        binding_type_error_sites: std::collections::HashSet<crate::span::Span>,
+    ) -> Self {
+        let mut function_bodies = HashMap::default();
+        let mut static_method_bodies = HashMap::default();
+        let mut instance_method_bodies = HashMap::default();
+        let mut class_contexts = HashMap::default();
         collect_exception_bodies(
             program,
             &mut function_bodies,
@@ -383,7 +607,7 @@ impl ExceptionFlowAnalysis {
             &mut instance_method_bodies,
             &mut class_contexts,
         );
-        let mut reference_parameters = HashMap::new();
+        let mut reference_parameters = HashMap::default();
         callables::collect_reference_parameter_scopes(program, &mut reference_parameters);
         let function_returns = type_metadata
             .map(|(functions, _, _)| {
@@ -468,6 +692,29 @@ impl ExceptionFlowAnalysis {
                     .collect()
             })
             .unwrap_or_default();
+        // Seeded from the same checker metadata the return maps use, and keyed identically, so a
+        // callable's declaration alone puts it in the set — the boundary is inserted later, by
+        // `ir_lower`, from exactly this declaration.
+        let mut nominal_boundary_callables: HashSet<String> = HashSet::default();
+        // The AST pass runs unconditionally: the compiler binary supplies checker metadata, but
+        // every hand-built pipeline in the test tree calls the free functions, which pass `None`.
+        // Seeding only from the metadata left those paths pruning the handler, so the CLI was
+        // right and the test harness was wrong about the same program.
+        collect_ast_nominal_boundary_callables(program, &mut nominal_boundary_callables);
+        if let Some((functions, classes, _)) = type_metadata {
+            for (name, signature) in functions {
+                if signature_has_nominal_object_boundary(signature) {
+                    nominal_boundary_callables.insert(name.clone());
+                }
+            }
+            for (class_name, class) in classes {
+                for (method, signature) in class.static_methods.iter().chain(class.methods.iter()) {
+                    if signature_has_nominal_object_boundary(signature) {
+                        nominal_boundary_callables.insert(method_effect_key(class_name, method));
+                    }
+                }
+            }
+        }
         let declared_classes = class_contexts.keys().cloned().collect();
         let mut hierarchy = if let Some((_, classes, interfaces)) = type_metadata {
             ExceptionHierarchy::from_type_metadata(classes, interfaces, declared_classes)
@@ -479,23 +726,23 @@ impl ExceptionFlowAnalysis {
         let function_bodies = attach_class_contexts(function_bodies, &class_contexts);
         let static_method_bodies = attach_class_contexts(static_method_bodies, &class_contexts);
         let instance_method_bodies = attach_class_contexts(instance_method_bodies, &class_contexts);
-        let mut static_method_unresolved_defaults = HashMap::new();
-        let mut instance_method_unresolved_defaults = HashMap::new();
-        let mut function_unresolved_defaults = HashSet::new();
+        let mut static_method_unresolved_defaults = HashMap::default();
+        let mut instance_method_unresolved_defaults = HashMap::default();
+        let mut function_unresolved_defaults = HashSet::default();
         if type_metadata.is_none() {
             method_defaults::collect_unresolved_functions(program, &mut function_unresolved_defaults);
             method_defaults::collect_unresolved(program,
                 &mut static_method_unresolved_defaults, &mut instance_method_unresolved_defaults);
         }
         let mut analysis = Self {
-            checker_retirement_types: None,
+            checker_retirement_types: std::cell::RefCell::new(None),
             reference_parameters,
             has_internal_object_operators: class_contexts.keys().any(|name|
-                elephc_builtin_contract::lookup_class(name).is_some_and(|class| class.operators.is_some())),
+                elephc_builtin_contract::is_operator_class_name(name)),
             hierarchy,
             function_throws: empty_summaries(function_bodies.keys()),
             never_callables: {
-                let mut names = HashSet::new();
+                let mut names = Default::default();
                 callables::collect_never_callables(program, &mut names);
                 names
             },
@@ -504,6 +751,20 @@ impl ExceptionFlowAnalysis {
                 (php_symbol_key(name), name.clone())).collect(),
             static_method_throws: empty_summaries(static_method_bodies.keys()),
             instance_method_throws: empty_summaries(instance_method_bodies.keys()),
+            instance_method_nonpublic: type_metadata
+                .map(|(_, classes, _)| {
+                    classes
+                        .iter()
+                        .flat_map(|(class_name, class)| {
+                            class
+                                .method_visibilities
+                                .iter()
+                                .filter(|(_, visibility)| **visibility != crate::parser::ast::Visibility::Public)
+                                .map(move |(method, _)| (method_effect_key(class_name, method), true))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             function_object_ref_checks,
             static_method_object_ref_checks,
             instance_method_object_ref_checks,
@@ -532,8 +793,11 @@ impl ExceptionFlowAnalysis {
             function_returns,
             static_method_returns,
             instance_method_returns,
+            nominal_boundary_callables,
+            binding_type_error_sites,
             destructor_throws: ThrownTypes::default(),
-            scalar_frame_callables: HashSet::new(),
+            scalar_frame_callables: HashSet::default(),
+            summary_reads: RefCell::new(None),
         };
         // Purely syntactic, so it is computed once rather than per round.
         destruction::collect_scalar_frame_callables(program, &mut analysis.scalar_frame_callables);
@@ -549,6 +813,29 @@ impl ExceptionFlowAnalysis {
             .hierarchy
             .mark_destructor_sources_open(destructor_sources_open);
 
+        // Incremental rounds. A body's summary is a function of the summaries it reads, of the
+        // destructor summary and of data fixed before the loop, so a round only has to recompute
+        // the bodies that read a summary the previous round changed -- and every body when the
+        // destructor summary changed. Each round still reads only the previous round's state, so
+        // the result is the full round-by-round recompute's; on the Symfony demo that recompute
+        // re-walked every body of the program each round. `ELEPHC_EXCEPTION_FLOW_VERIFY` (always
+        // on in tests) re-summarizes everything once converged and panics on a difference.
+        // Warm-up: summarizing a body can mark names reference-volatile in the optimizer's
+        // program-wide thread-local set (a closure whose by-reference captures are walked), and a
+        // later body reads that set. Whether a body ran before or after the mark depends on map
+        // order, so an unprimed first round and the final full re-summary could disagree. One
+        // discarded pass lets the set settle; marks only accumulate, so every later pass sees it.
+        {
+            #[cfg(test)]
+            let summaries = EXCEPTION_BODY_SUMMARIES.with(std::cell::Cell::get);
+            let _ = analysis.summarize_bodies(&function_bodies);
+            let _ = analysis.summarize_bodies(&static_method_bodies);
+            let _ = analysis.summarize_bodies(&instance_method_bodies);
+            #[cfg(test)]
+            EXCEPTION_BODY_SUMMARIES.with(|count| count.set(summaries));
+        }
+        let mut readers: HashMap<SummaryKey, HashSet<SummaryKey>> = HashMap::default();
+        let mut dirty: Option<HashSet<SummaryKey>> = None;
         for _ in 0..MAX_EXCEPTION_SUMMARY_ITERATIONS {
             // Derived purely from the preceding round's instance-method summaries, and compared
             // for convergence alongside them, so the loop can never return on a stale (and
@@ -556,16 +843,41 @@ impl ExceptionFlowAnalysis {
             let next_destructor_throws = analysis.compute_destructor_throws();
             let destructor_throws_changed = next_destructor_throws != analysis.destructor_throws;
             analysis.destructor_throws = next_destructor_throws;
-            let next_functions = analysis.summarize_bodies(&function_bodies);
-            let next_static_methods = analysis.summarize_bodies(&static_method_bodies);
-            let next_instance_methods = analysis.summarize_bodies(&instance_method_bodies);
-            if !destructor_throws_changed
-                && next_functions == analysis.function_throws
-                && next_static_methods == analysis.static_method_throws
-                && next_instance_methods == analysis.instance_method_throws
-            {
+            let round_dirty = if destructor_throws_changed { None } else { dirty.as_ref() };
+            let next_functions = analysis.summarize_bodies_incrementally(
+                SummaryKind::Function, &function_bodies, &analysis.function_throws, round_dirty, &mut readers);
+            let next_static_methods = analysis.summarize_bodies_incrementally(
+                SummaryKind::StaticMethod, &static_method_bodies, &analysis.static_method_throws,
+                round_dirty, &mut readers);
+            let next_instance_methods = analysis.summarize_bodies_incrementally(
+                SummaryKind::InstanceMethod, &instance_method_bodies, &analysis.instance_method_throws,
+                round_dirty, &mut readers);
+            let mut changed: Vec<SummaryKey> = Vec::new();
+            for (kind, next, previous) in [
+                (SummaryKind::Function, &next_functions, &analysis.function_throws),
+                (SummaryKind::StaticMethod, &next_static_methods, &analysis.static_method_throws),
+                (SummaryKind::InstanceMethod, &next_instance_methods, &analysis.instance_method_throws),
+            ] {
+                changed.extend(
+                    next.iter()
+                        .filter(|(name, summary)| previous.get(*name) != Some(*summary))
+                        .map(|(name, _)| (kind, name.clone())),
+                );
+            }
+            if !destructor_throws_changed && changed.is_empty() {
+                if exception_flow_verify() {
+                    analysis.verify_converged_summaries(
+                        &function_bodies, &static_method_bodies, &instance_method_bodies);
+                }
                 return analysis;
             }
+            let mut next_dirty: HashSet<SummaryKey> = HashSet::default();
+            for key in &changed {
+                if let Some(bodies) = readers.get(key) {
+                    next_dirty.extend(bodies.iter().cloned());
+                }
+            }
+            dirty = Some(next_dirty);
             analysis.function_throws = next_functions;
             analysis.static_method_throws = next_static_methods;
             analysis.instance_method_throws = next_instance_methods;
@@ -620,24 +932,107 @@ impl ExceptionFlowAnalysis {
     fn summarize_bodies(&self, bodies: &HashMap<String, ExceptionBody<'_>>) -> HashMap<String, ThrownTypes> {
         bodies
             .iter()
-            .map(|(name, body)| {
-                let mut thrown = with_reference_parameter_scope(false,
-                    self.reference_parameters.get(name).cloned().unwrap_or_default(), ||
-                    with_return_boundary_facts(self.return_boundaries.get(name), ||
-                        self.block_throws(body.body, &HashMap::new(), body.class_context)))
-                    .combined(self.scope_cleanup_throws(name));
-                if body.returns_non_void
-                    && !crate::termination::block_guarantees_function_exit_with_divergence(
-                        body.body,
-                        &|expr| self.expr_is_declared_never_call(expr, body.class_context),
-                    )
-                {
-                    thrown = thrown.combined(ThrownTypes::exact("TypeError"));
-                }
-                (name.clone(), thrown)
-            })
+            .map(|(name, body)| (name.clone(), self.summarize_body(name, body)))
             .collect()
     }
+
+    /// One body's summary from the preceding fixed-point state.
+    fn summarize_body(&self, name: &str, body: &ExceptionBody<'_>) -> ThrownTypes {
+        #[cfg(test)]
+        EXCEPTION_BODY_SUMMARIES.with(|count| count.set(count.get() + 1));
+        let mut thrown = with_reference_parameter_scope(false,
+            self.reference_parameters.get(name).cloned().unwrap_or_default(), ||
+            with_return_boundary_facts(self.return_boundaries.get(name), ||
+                self.block_throws(body.body, &HashMap::default(), body.class_context)))
+            .combined(self.scope_cleanup_throws(name));
+        // The declaration's own nominal boundary, which no statement in the body spells.
+        if self.nominal_boundary_callables.contains(name) {
+            thrown = thrown.combined(ThrownTypes::exact("TypeError"));
+        }
+        // A declared non-void body that can reach its implicit end raises a `TypeError`.
+        if body.returns_non_void
+            && !crate::termination::block_guarantees_function_exit_with_divergence(
+                body.body,
+                &|expr| self.expr_is_declared_never_call(expr, body.class_context),
+            )
+        {
+            thrown = thrown.combined(ThrownTypes::exact("TypeError"));
+        }
+        thrown
+    }
+
+    /// Like [`Self::summarize_bodies`], but a body outside `dirty` keeps its `previous` summary
+    /// (`None` recomputes every body). Each recomputed body's summary reads are added to
+    /// `readers`, keyed by the summary read; stale entries only ever cause extra recomputation.
+    fn summarize_bodies_incrementally(
+        &self,
+        kind: SummaryKind,
+        bodies: &HashMap<String, ExceptionBody<'_>>,
+        previous: &HashMap<String, ThrownTypes>,
+        dirty: Option<&HashSet<SummaryKey>>,
+        readers: &mut HashMap<SummaryKey, HashSet<SummaryKey>>,
+    ) -> HashMap<String, ThrownTypes> {
+        let mut out = HashMap::with_capacity_and_hasher(bodies.len(), Default::default());
+        let mut probe: SummaryKey = (kind, String::new());
+        for (name, body) in bodies {
+            if let Some(dirty) = dirty {
+                probe.1.clear();
+                probe.1.push_str(name);
+                if !dirty.contains(&probe) {
+                    if let Some(summary) = previous.get(name) {
+                        out.insert(name.clone(), summary.clone());
+                        continue;
+                    }
+                }
+            }
+            *self.summary_reads.borrow_mut() = Some(Vec::new());
+            let thrown = self.summarize_body(name, body);
+            let reads = self.summary_reads.borrow_mut().take().unwrap_or_default();
+            for read in reads {
+                readers.entry(read).or_default().insert((kind, name.clone()));
+            }
+            out.insert(name.clone(), thrown);
+        }
+        out
+    }
+
+    /// Panics unless a full recompute from the converged state reproduces it.
+    fn verify_converged_summaries(
+        &self,
+        function_bodies: &HashMap<String, ExceptionBody<'_>>,
+        static_method_bodies: &HashMap<String, ExceptionBody<'_>>,
+        instance_method_bodies: &HashMap<String, ExceptionBody<'_>>,
+    ) {
+        #[cfg(test)]
+        let summaries = EXCEPTION_BODY_SUMMARIES.with(std::cell::Cell::get);
+        let full = (
+            self.summarize_bodies(function_bodies),
+            self.summarize_bodies(static_method_bodies),
+            self.summarize_bodies(instance_method_bodies),
+        );
+        #[cfg(test)]
+        EXCEPTION_BODY_SUMMARIES.with(|count| count.set(summaries));
+        assert!(
+            full.0 == self.function_throws
+                && full.1 == self.static_method_throws
+                && full.2 == self.instance_method_throws,
+            "ELEPHC_EXCEPTION_FLOW_VERIFY: the incremental exception summaries did not converge to a fixed point"
+        );
+    }
+
+    /// Records that the body being summarized reads summary `key` of `kind`.
+    fn note_summary_read(&self, kind: SummaryKind, key: &str) {
+        if let Some(reads) = self.summary_reads.borrow_mut().as_mut() {
+            reads.push((kind, key.to_string()));
+        }
+    }
+
+    /// A function's summary, recorded as read by the body being summarized.
+    fn function_summary(&self, name: &str) -> Option<&ThrownTypes> {
+        self.note_summary_read(SummaryKind::Function, name);
+        self.function_throws.get(name)
+    }
+
 
     /// Computes escaping throwables for a statement block under catch-variable bindings.
     fn block_throws(
@@ -709,9 +1104,10 @@ impl ExceptionFlowAnalysis {
         bindings: &HashMap<String, ThrownTypes>,
         class_context: Option<&ExceptionClassContext>,
     ) -> ThrownTypes {
+        let types = self.retirement_types();
         let retired = match &stmt.kind {
             StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. } =>
-                self.checker_retirement_types.as_ref().and_then(|types| types.get(name)),
+                types.as_ref().and_then(|types| types.get(name)),
             _ => None,
         };
         self.stmt_throws_at_boundary(stmt, bindings, class_context, true, retired, None)
@@ -992,7 +1388,19 @@ impl ExceptionFlowAnalysis {
     ) -> ThrownTypes {
         let thrown = self.operation_throws_at_boundary(expr, bindings, class_context, include_operands);
         if super::binding_decisions::call_has_scalar_guard_arg(call_args(expr)) {
-            thrown.combined(ThrownTypes::unknown())
+            return thrown.combined(ThrownTypes::unknown());
+        }
+        // The call's own parameter binding: the checker decided, per site, that an argument of
+        // its static type can be rejected at a scalar parameter in this file's binding mode.
+        let call_args = call_args(expr);
+        if !self.binding_type_error_sites.is_empty()
+            && call_args.iter().any(|arg| {
+                self.binding_type_error_sites.contains(&arg.span)
+                    || matches!(&arg.kind, ExprKind::NamedArg { value, .. }
+                        if self.binding_type_error_sites.contains(&value.span))
+            })
+        {
+            thrown.combined(ThrownTypes::exact("TypeError"))
         } else {
             thrown
         }
@@ -1070,7 +1478,7 @@ impl ExceptionFlowAnalysis {
             }
             ExprKind::FunctionCall { name, args } => {
                 let name = self.canonical_exception_function_name(name.as_str());
-                let mut thrown = operands(args);
+                let mut thrown = operands(args).combined(named_argument_throws(args));
                 // `unset` is a PHP language CONSTRUCT the parser models as a call node, not a
                 // callee this analysis dispatches on: it retires the storage it names.
                 if name.eq_ignore_ascii_case("unset") {
@@ -1087,11 +1495,16 @@ impl ExceptionFlowAnalysis {
                 {
                     thrown = thrown.combined(ThrownTypes::unknown());
                 }
-                if let Some(summary) = self.function_throws.get(name) {
+                if let Some(summary) = self.function_summary(name) {
                     return thrown.combined(summary.clone());
                 }
                 if function_call_effect(name, args).may_throw {
                     thrown = thrown.combined(ThrownTypes::unknown());
+                }
+                if effects::builtin_string_param_may_reject(name, args) {
+                    // php throws `TypeError` for `strtoupper([1])` when the call runs; lowering
+                    // inserts that throw, so a `catch (TypeError)` around it must survive.
+                    thrown = thrown.combined(ThrownTypes::exact("TypeError"));
                 }
                 thrown
             }
@@ -1114,6 +1527,7 @@ impl ExceptionFlowAnalysis {
                 args,
             } => {
                 let mut thrown = operands(args)
+                    .combined(named_argument_throws(args))
                     .combined(self.operand_cleanup_throws(args, class_context));
                 if let Some(class_name) = resolve_exception_receiver(receiver, class_context) {
                     if self.resolve_method_value(&class_name, method, &self.static_method_unresolved_defaults) == Some(true) {
@@ -1155,12 +1569,21 @@ impl ExceptionFlowAnalysis {
             } => {
                 let mut thrown = operand(object)
                     .combined(operands(args))
+                    .combined(named_argument_throws(args))
                     .combined(self.operand_cleanup_throws(args, class_context))
                     // A `(new C())->m()` receiver temporary is retired by this call site.
                     .combined(self.temporary_destruction_throws(object, class_context));
                 if let Some(class_name) = exact_receiver_class(object, class_context) {
                     if self.resolve_method_value(&class_name, method, &self.instance_method_unresolved_defaults) == Some(true) {
                         thrown = thrown.combined(ThrownTypes::unknown());
+                    }
+                    // A private or protected method called from outside its class raises
+                    // `Error` ("Call to private method ... from global scope") before its body
+                    // runs, so a `catch (Error)` around the call is reachable.
+                    if self.resolve_method_value(&class_name, method, &self.instance_method_nonpublic) == Some(true)
+                        && class_context.is_none_or(|context| !context.class_name.eq_ignore_ascii_case(&class_name))
+                    {
+                        thrown = thrown.combined(ThrownTypes::exact("Error"));
                     }
                     if let Some(signature) = self.resolve_method_value(
                         &class_name, method, &self.instance_method_error_defaults,
@@ -1188,6 +1611,7 @@ impl ExceptionFlowAnalysis {
             }
             ExprKind::ExprCall { callee, args } => operand(callee)
                 .combined(operands(args))
+                .combined(named_argument_throws(args))
                 .combined(self.operand_cleanup_throws(args, class_context))
                 .combined(self.callable_value_retirement_throws(callee, class_context))
                 .combined(self.callable_expr_throws(callee, bindings, class_context)),
@@ -1201,7 +1625,17 @@ impl ExceptionFlowAnalysis {
                 .combined(if callable_value_binding_effect(callable, std::slice::from_ref(value.as_ref())).may_throw {
                     ThrownTypes::unknown()
                 } else { ThrownTypes::default() }),
-            ExprKind::Closure { .. } | ExprKind::FirstClassCallable(_) => ThrownTypes::default(),
+            ExprKind::Closure { .. } => ThrownTypes::default(),
+            // Creating a callable resolves its target now, not on invocation.
+            // Function lookup can fail with Error; method lookup may additionally
+            // evaluate a receiver or run an autoloader that throws any Throwable.
+            ExprKind::FirstClassCallable(CallableTarget::Function(_)) => ThrownTypes::exact("Error"),
+            // `$object->method(...)`: the receiver expression is evaluated (its own throws) and the
+            // lookup of a missing or inaccessible method raises `Error`; an object receiver never
+            // reaches an autoloader here, so nothing else can escape.
+            ExprKind::FirstClassCallable(CallableTarget::Method { object, .. }) => operand(object)
+                .combined(ThrownTypes::exact("Error")),
+            ExprKind::FirstClassCallable(_) => ThrownTypes::unknown(),
             ExprKind::ArrayLiteral(items) => operands(items),
             ExprKind::ArrayLiteralAssoc(items) => items.iter().fold(
                 ThrownTypes::default(),
@@ -1359,19 +1793,13 @@ impl ExceptionFlowAnalysis {
                 let facts = ReturnBoundaryFacts::new(return_type.as_ref(),
                     params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), body);
                 // The callee owns different locals even when their spellings match the caller.
-                let mut callee_analysis;
-                let analysis = if self.checker_retirement_types.is_some() {
-                    callee_analysis = self.clone();
-                    callee_analysis.checker_retirement_types = None;
-                    &callee_analysis
-                } else { self };
-                with_return_boundary_facts(Some(&facts), || with_reference_value_scope(values, ||
-                    with_reference_parameter_scope(*by_ref_return, references, ||
-                        analysis.block_throws(body, bindings, class_context))))
+                self.with_retirement_types(None, || with_return_boundary_facts(Some(&facts), ||
+                    with_reference_value_scope(values, ||
+                        with_reference_parameter_scope(*by_ref_return, references, ||
+                            self.block_throws(body, bindings, class_context)))))
             }
             ExprKind::FirstClassCallable(CallableTarget::Function(name)) => self
-                .function_throws
-                .get(self.canonical_exception_function_name(name.as_str()))
+                .function_summary(self.canonical_exception_function_name(name.as_str()))
                 .cloned()
                 .unwrap_or_else(ThrownTypes::unknown),
             _ => ThrownTypes::unknown(),
@@ -1404,12 +1832,22 @@ impl ExceptionFlowAnalysis {
         ) {
             entry_check = entry_check.combined(method_defaults::selected_default_throws(&signature, args, span));
         }
+        // A named argument no constructor parameter declares raises `Error: Unknown named parameter`
+        // when the call runs, so a `catch (Error)` around such a `new` must survive.
+        if args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
+            entry_check = entry_check.combined(ThrownTypes::exact("Error"));
+        }
         if let Some(summary) = self.resolve_method_value(
             class_name,
             "__construct",
             &self.instance_method_throws,
         ) {
             return entry_check.combined(summary);
+        }
+        // The builtin Exception/Error constructor refuses a fourth argument with a catchable
+        // `ArgumentCountError` (lowering throws it in place of the construction).
+        if args.len() > 3 && self.hierarchy.is_subtype(class_name, "Throwable") {
+            entry_check = entry_check.combined(ThrownTypes::exact("ArgumentCountError"));
         }
         if self
             .hierarchy
@@ -1430,14 +1868,39 @@ impl ExceptionFlowAnalysis {
         method: &str,
         values: &HashMap<String, T>,
     ) -> Option<T> {
+        // A lookup in one of the method SUMMARY maps is a read the incremental fixed point must
+        // see. Recognised by address rather than by a separate entry point, so no call site can
+        // read a summary unrecorded.
+        let address = values as *const HashMap<String, T> as *const ();
+        let record = if std::ptr::eq(address, &self.static_method_throws as *const _ as *const ()) {
+            Some(SummaryKind::StaticMethod)
+        } else if std::ptr::eq(address, &self.instance_method_throws as *const _ as *const ()) {
+            Some(SummaryKind::InstanceMethod)
+        } else {
+            None
+        };
+        self.resolve_method_value_recording(class_name, method, values, record)
+    }
+
+    /// [`Self::resolve_method_value`], recording each key looked up as a read of `record`.
+    fn resolve_method_value_recording<T: Clone>(
+        &self,
+        class_name: &str,
+        method: &str,
+        values: &HashMap<String, T>,
+        record: Option<SummaryKind>,
+    ) -> Option<T> {
         let mut current = Some(class_name.to_string());
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(class_name) = current {
             let class_key = php_symbol_key(&class_name);
             if !seen.insert(class_key.clone()) {
                 return None;
             }
             let method_key = method_effect_key(&class_name, method);
+            if let Some(kind) = record {
+                self.note_summary_read(kind, &method_key);
+            }
             if let Some(value) = values.get(&method_key) {
                 return Some(value.clone());
             }
@@ -1702,7 +2165,7 @@ fn initialization_may_report(
     let reads = reads_reporting_constant;
     let interface_reports = |name: &str| {
         let mut queue = vec![name.to_string()];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(name) = queue.pop() {
             if !seen.insert(php_symbol_key(&name)) {
                 continue;

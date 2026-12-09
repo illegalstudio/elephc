@@ -6,13 +6,15 @@ description: "Checks whether a variable can be called as a function."
 ## is_callable()
 
 ```php
-function is_callable(mixed $value): bool
+function is_callable(mixed $value, bool $syntax_only = false, ?string $callable_name = null): bool
 ```
 
 Checks whether a variable can be called as a function.
 
 **Parameters**:
 - `$value` (`mixed`)
+- `$syntax_only` (`bool`), default `false`, optional
+- `$callable_name` (`?string`), passed by reference, default `null`, optional
 
 **Returns**: `bool`
 

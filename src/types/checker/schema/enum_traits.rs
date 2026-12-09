@@ -26,7 +26,7 @@
 //! - Each error carries the `LinkOrder` PHP reports it in: the trait's declaration for a pair it
 //!   satisfied, the class or enum otherwise. The driver sorts every linking error by it.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -71,20 +71,20 @@ pub(crate) fn validate_trait_requirements(
     linked: &mut Vec<(LinkOrder, CompileError)>,
     class_build_errors: &HashMap<String, usize>,
 ) {
-    let mut traits = HashMap::new();
+    let mut traits = HashMap::default();
     collect_trait_members(program, rejected, &mut traits);
     if traits.is_empty() {
         return;
     }
     let positions = declaration_positions(program, rejected);
-    let mut class_uses = HashMap::new();
+    let mut class_uses = HashMap::default();
     collect_class_trait_uses(program, rejected, &mut class_uses);
     let mut walk = RequirementWalk::new(&traits);
     // Each class to walk with its contract, whether it has a binding failure, and its error slot.
     let mut walked = Vec::new();
     // The pairs of the classes whose parent failed while compiling, and of every other user.
-    let mut suppressed = HashSet::new();
-    let mut reached = HashSet::new();
+    let mut suppressed = HashSet::default();
+    let mut reached = HashSet::default();
     for class in classes.iter().filter(|class| !class.used_traits.is_empty()) {
         let Some(uses) = class_uses.get(class.name.as_str()) else { continue };
         let contract = walk.uses_contract(uses);
@@ -199,8 +199,8 @@ fn trait_requirement_errors(
     let mut declared: Vec<(usize, String)> = Vec::new();
     collect_trait_names(program, rejected, &mut declared, positions);
     declared.sort_by_key(|(position, _)| *position);
-    let mut seen = HashSet::new();
-    let mut failed = HashSet::new();
+    let mut seen = HashSet::default();
+    let mut failed = HashSet::default();
     for (position, name) in declared {
         let trait_key = php_symbol_key(&name);
         if !seen.insert(trait_key.clone()) {
@@ -343,7 +343,7 @@ fn for_each_declaration<'a>(
 /// `php_symbol_key`, counted through namespace blocks: the position half of a `LinkOrder`. A
 /// redeclared name maps to the declaration PHP keeps, the first one not in `rejected`.
 pub(crate) fn declaration_positions(program: &Program, rejected: &HashSet<Span>) -> HashMap<String, usize> {
-    let mut positions = HashMap::new();
+    let mut positions = HashMap::default();
     let mut next = 0;
     for_each_declaration(program, &mut |stmt, name| {
         if !rejected.contains(&stmt.span) {
@@ -357,7 +357,7 @@ pub(crate) fn declaration_positions(program: &Program, rejected: &HashSet<Span>)
 /// The source position (as in `declaration_positions`) of each declaration statement, keyed by
 /// its span, so a redeclaration has its own.
 pub(crate) fn declaration_statement_positions(program: &Program) -> HashMap<Span, usize> {
-    let mut positions = HashMap::new();
+    let mut positions = HashMap::default();
     let mut next = 0;
     for_each_declaration(program, &mut |stmt, _| {
         positions.entry(stmt.span).or_insert(next);
@@ -394,7 +394,7 @@ fn apply_class_error_edits(
     mut removals: Vec<usize>,
 ) {
     removals.retain(|index| !replacements.iter().any(|(replaced, _, _)| replaced == index));
-    let mut chosen: HashMap<usize, (LinkOrder, CompileError)> = HashMap::new();
+    let mut chosen: HashMap<usize, (LinkOrder, CompileError)> = HashMap::default();
     for (index, order, error) in replacements {
         match chosen.get(&index) {
             Some((kept, _)) if *kept <= order => {}
@@ -641,11 +641,11 @@ impl TraitContract {
     /// Drops the copies of one method reached along several `use` paths, so a diamond of shared
     /// traits does not grow each list exponentially.
     fn dedup(&mut self) {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.required.retain(|method| seen.insert(method.identity()));
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.provided.retain(|method| seen.insert(method.identity()));
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.satisfied.retain(|pair| seen.insert(pair.key()));
     }
 }
@@ -665,7 +665,7 @@ struct RequirementWalk<'t, 'a> {
 impl<'t, 'a> RequirementWalk<'t, 'a> {
     /// Creates a walk over `traits` with an empty memo and no trait being visited.
     fn new(traits: &'t HashMap<String, TraitMembers<'a>>) -> Self {
-        Self { traits, done: HashMap::new(), visiting: HashSet::new() }
+        Self { traits, done: HashMap::default(), visiting: HashSet::default() }
     }
 
     /// Returns what `trait_key` brings into a user. A requirement of a used trait that the

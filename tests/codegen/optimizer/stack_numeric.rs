@@ -72,6 +72,8 @@ fn run_with_oracle(source: &str, php_source: &str, optimized: bool) -> (String, 
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
     command.args(["--heap-debug", "--gc-stats"]);
+    // Runtime diagnostics stay on stderr, apart from the program output compared below.
+    command.args(["--ini", "display_errors=stderr"]);
     if !optimized {
         command.arg("--no-ir-opt");
     }
@@ -159,10 +161,10 @@ fn test_stack_numeric_reduction_is_heap_clean_and_allocation_bounded() {
     let (small_allocs, _) = parse_gc_stats(&small.1);
     assert!(optimized_allocs.abs_diff(small_allocs) <= 8,
         "frame numeric allocation count must stay bounded: small={small_allocs}, large={optimized_allocs}");
-    assert!(
-        optimized_allocs + 900 < plain_allocs,
-        "numeric allocations: optimized={optimized_allocs}, plain={plain_allocs}"
-    );
+    // The frame-local numeric cell is a backend storage choice that applies with `--ir-opt` on
+    // and off, so the plain run keeps the same constant allocation count.
+    assert!(plain_allocs.abs_diff(small_allocs) <= 8,
+        "numeric allocations: optimized={optimized_allocs}, plain={plain_allocs}, small={small_allocs}");
 }
 
 /// A numeric accumulator observed only through its final string form keeps its frame cell.
@@ -238,7 +240,11 @@ sum_echo($argc + 1000);
         .split("@block name=while.exit")
         .next()
         .unwrap();
-    assert!(body.contains("__rt_mixed_numeric_add"), "{body}");
+    // The boxed add is either the runtime helper or its inlined integer fast path.
+    assert!(
+        body.contains("__rt_mixed_numeric_add") || body.contains("op=mixed_numeric_binop"),
+        "{body}"
+    );
     assert!(
         !body.contains("__rt_mixed_from_value"),
         "the scalar rhs must not be boxed:\n{body}"
@@ -299,13 +305,20 @@ sum_tagged_rhs($argc + 9);
         body.contains("stack_numeric_integer"),
         "the accumulator must keep its frame cell:\n{body}"
     );
+    // The loop's `(int)$sum` condition may box its frame cell on an out-of-line slow path, so only
+    // the accumulation itself (up to that cast) is held to the no-helper rule.
+    let accumulation = body.split("op=cast").next().unwrap();
     assert!(
-        !body.contains("__rt_mixed_from_value") && !body.contains("__rt_mixed_numeric_add"),
+        !accumulation.contains("__rt_mixed_from_value")
+            && !accumulation.contains("__rt_mixed_numeric_add"),
         "the narrowed element must stay out of the boxed numeric helper:\n{body}"
     );
+    // The function body ends at `@endfn`; the per-function frame reader emitted after it (present
+    // in every module that can raise) boxes the arguments for a backtrace and releases that box.
+    let function_body = function.split("@endfn").next().unwrap();
     assert!(
-        !function.contains("__rt_decref_mixed"),
-        "frame-only numeric owners must retire without a runtime decref:\n{function}"
+        !function_body.contains("__rt_decref_mixed"),
+        "frame-only numeric owners must retire without a runtime decref:\n{function_body}"
     );
     let condition = function
         .split("@block name=while.cond")

@@ -32,6 +32,7 @@ mod value_types;
 pub(crate) use value_types::{substitute_value_type, value_carrier_type};
 mod site_scope;
 mod splice;
+pub(crate) mod stats;
 pub mod variance;
 pub(crate) mod dispatch;
 
@@ -62,7 +63,7 @@ pub struct GenericContext {
     /// `map<U>` once `Box<T>` has been instantiated — collecting once at the start would miss
     /// every method on an inferred class.
     pub method_templates:
-        std::collections::HashMap<(String, String), methods::MethodTemplate>,
+        crate::fast_hash::FastMap<(String, String), methods::MethodTemplate>,
 }
 
 /// The upper bound on monomorphization rounds.
@@ -72,6 +73,15 @@ pub struct GenericContext {
 /// Exceeding this bound means something grew that depth did not describe, so it is an ERROR —
 /// compiling on regardless would emit a program missing instantiations its call sites need.
 pub const MAX_INSTANTIATION_ROUNDS: usize = 16;
+
+/// The suffix of a PHPDoc function template's hidden twin declaration.
+///
+/// A PHPDoc `@template` must never remove or rename a php symbol, so the function keeps its
+/// written name and types as an ordinary declaration, and the annotated reading is declared once
+/// more under `<name><suffix>`. The checker consults the twin only at a direct call by name; it
+/// is a template, so it never reaches lowering. The name is an ordinary identifier so every pass
+/// that decodes names sees nothing unusual.
+pub const DOC_TWIN_SUFFIX: &str = "__elephc_doc_template";
 
 /// Type-checks `program` to a fixpoint, instantiating every generic call site along the way,
 /// and returns the program with templates replaced by their instantiations.
@@ -86,7 +96,7 @@ pub const MAX_INSTANTIATION_ROUNDS: usize = 16;
 /// that does not exist.
 pub fn monomorphize<F>(
     program: crate::parser::ast::Program,
-    mut check: F,
+    check: F,
 ) -> Result<(crate::parser::ast::Program, crate::types::CheckResult), crate::errors::CompileError>
 where
     F: FnMut(
@@ -94,6 +104,49 @@ where
         &GenericContext,
     ) -> Result<crate::types::CheckResult, crate::errors::CompileError>,
 {
+    monomorphize_recovering(program, check).map_err(|(_, error)| error)
+}
+
+/// [`monomorphize`], but a type-check refusal hands the program back with the error.
+///
+/// The CLI pipeline hands a refused autoloaded class file back to the runtime autoloader and
+/// checks the rest of the program again, so it needs the program the checker refused. The
+/// program comes back only when the FIRST round's check refuses it (every Symfony-style refusal
+/// is raised there); an error from a later round, or from the generic-class expansion, carries
+/// `None` and is final.
+pub fn monomorphize_recovering<F>(
+    program: crate::parser::ast::Program,
+    mut check: F,
+) -> Result<
+    (crate::parser::ast::Program, crate::types::CheckResult),
+    (Option<crate::parser::ast::Program>, crate::errors::CompileError),
+>
+where
+    F: FnMut(
+        &crate::parser::ast::Program,
+        &GenericContext,
+    ) -> Result<crate::types::CheckResult, crate::errors::CompileError>,
+{
+    let result = monomorphize_body(program, &mut check);
+    stats::report();
+    result
+}
+
+fn monomorphize_body<F>(
+    program: crate::parser::ast::Program,
+    check: &mut F,
+) -> Result<
+    (crate::parser::ast::Program, crate::types::CheckResult),
+    (Option<crate::parser::ast::Program>, crate::errors::CompileError),
+>
+where
+    F: FnMut(
+        &crate::parser::ast::Program,
+        &GenericContext,
+    ) -> Result<crate::types::CheckResult, crate::errors::CompileError>,
+{
+    let lost = |error: crate::errors::CompileError| (None, error);
+    DOCBLOCK_INSTANCES.with(|names| names.borrow_mut().clear());
     // Generic CLASSES are resolved first and entirely without the checker: their type arguments
     // are written, not inferred, so instantiating them is pure syntax. Doing it here rather than
     // in the pipeline is what keeps the two in step — an instantiated FUNCTION body can name
@@ -103,15 +156,21 @@ where
     // are called statically), so it is erased before any template is collected or copied.
     let program = erasure::erase_dispatched(program);
     let mut class_templates = classes::collect(&program);
+    if stats::enabled() {
+        // PHPDoc-only templates are not instantiated, so they are counted from their views.
+        let (total, doc) = class_templates.counts();
+        stats::record_templates(total, doc + crate::docblock::doc_view_count());
+    }
     // A variance marker is a promise about the DECLARATION, so it is checked once, here, before
     // anything is spliced. Checking it per instantiation would name a class the programmer never
     // wrote, and checking it after splicing would be too late to name the member at fault.
-    let variance_warnings = variance::verify(&mut class_templates)?;
+    let variance_warnings = variance::verify(&mut class_templates).map_err(lost)?;
     let first = constructors::instantiate(
         program,
         &mut class_templates,
         &classes::InferredConstructions::default(),
-    )?;
+    )
+    .map_err(lost)?;
     let program = first.program;
     let obligations = first.obligations;
     // Warnings the INSTANTIATING pass produced — a bare template name read as an instantiation —
@@ -138,7 +197,21 @@ where
     // produce.
     let mut collected_warnings: Vec<crate::errors::CompileWarning> = Vec::new();
     let mut check_result = loop {
-        let result = check(&program, &context)?;
+        let check_phase = stats::Phase::start();
+        let checked = check(&program, &context);
+        let check_us = check_phase.finish_check();
+        // A by-reference parameter with a written array layout that some call site cannot bind
+        // is demoted to a bare `array` hint and the program is checked again (php does not
+        // enforce the element annotation). Requests of a successful check are stale.
+        let demotions = crate::types::checker::take_ref_param_demotions();
+        if checked.is_err() && !demotions.is_empty() && demote_ref_array_params(&mut program, &demotions) > 0 {
+            continue;
+        }
+        let mut result = match checked {
+            Ok(result) => result,
+            Err(error) if rounds == 0 => return Err((Some(program), error)),
+            Err(error) => return Err((None, error)),
+        };
         for warning in &result.warnings {
             if !collected_warnings
                 .iter()
@@ -174,22 +247,42 @@ where
         {
             break result;
         }
+        let instantiate_phase = stats::Phase::start();
         let (spliced, added) = splice_instantiations(program, &result.requested_instantiations);
         program = spliced;
         let (with_methods, method_added) =
-            methods::instantiate(program, &context.method_templates, &method_work)?;
+            methods::instantiate(program, &context.method_templates, &method_work).map_err(lost)?;
         program = with_methods;
         let (with_clones, clone_added) =
             promotable_clones::splice_promotable_clones(program, clone_work);
         program = with_clones;
-        if added == 0 && method_added == 0 && clone_added == 0 && !class_work {
+        if stats::enabled() {
+            // Which of the four kinds of work asks for another whole check, and a few names.
+            eprintln!(
+                "[elephc-generics] round work: functions={added} methods={method_added} \
+                 clones={clone_added} classes={} requested: functions={:?} methods={:?} classes={:?}",
+                inferred.requested.len(),
+                result.requested_instantiations.iter().take(8).collect::<Vec<_>>(),
+                method_work.instantiations.iter().take(8).collect::<Vec<_>>(),
+                inferred.requested.iter().take(8).collect::<Vec<_>>(),
+            );
+        }
+        if added == 0 && method_added == 0 && !class_work {
+            // Typed clones alone do not make another round. The checker published, resolved and
+            // checked each clone under the very declaration the splice adds (same name, positions
+            // and source identity), so its answers already cover them; checking the whole program
+            // again only repeated them, and cost two extra checks on the Symfony Demo. The one
+            // answer read off the AST rather than the checker is rebuilt on the spliced program.
+            if clone_added > 0 {
+                result.return_alias_summaries = crate::types::collect_return_alias_summaries(&program);
+            }
             break result;
         }
         // The bodies just spliced in were written against `T` and are concrete now, so a
         // `Box<T>` among them has become a `Box<int>` that needs its own class. This is also
         // where the checker's `new Box(5)` inferences are adopted: the class it asked for is
         // spliced and the construction is renamed to it.
-        let round = constructors::instantiate(program, &mut class_templates, &inferred)?;
+        let round = constructors::instantiate(program, &mut class_templates, &inferred).map_err(lost)?;
         program = round.program;
         context.class_type_argument_bounds.extend(round.obligations);
         for warning in round.warnings {
@@ -204,9 +297,10 @@ where
         // template's generic methods, and a call on one of them can only find them from here.
         context.method_templates = methods::collect(&program);
         context.class_templates = class_templates.signatures();
+        stats::round(check_us, instantiate_phase.finish_instantiate());
         rounds += 1;
         if rounds >= MAX_INSTANTIATION_ROUNDS {
-            return Err(crate::errors::CompileError::new(
+            return Err(lost(crate::errors::CompileError::new(
                 Span::dummy(),
                 &format!(
                     "Generic instantiation did not settle after {} rounds. Every round added a \
@@ -214,7 +308,7 @@ where
                      ever-changing type",
                     MAX_INSTANTIATION_ROUNDS
                 ),
-            ));
+            )));
         }
     };
     for warning in instantiation_warnings {
@@ -236,6 +330,7 @@ where
     // names types with no representation — `new Box<U>` — so leaving it in reaches lowering and
     // panics there. Every call the program makes has its own instantiated method by now.
     let program = methods::strip_templates(program);
+    record_written_class_names(&mut check_result);
     Ok((program, check_result))
 }
 
@@ -334,7 +429,7 @@ pub fn infer_bindings(
     declared_params: &[Option<TypeExpr>],
     actual_types: &[PhpType],
 ) -> Result<Bindings, InferError> {
-    infer_bindings_with_args(type_params, declared_params, actual_types, &[])
+    infer_bindings_with_args(type_params, declared_params, actual_types, &[], None)
 }
 
 /// Infers type arguments, also reading the argument EXPRESSIONS where the type cannot say enough.
@@ -349,11 +444,17 @@ pub fn infer_bindings(
 /// position the annotation documents: the native hint the parameter took over
 /// (`TypeParam::native_hint`), or `mixed` when it documents untyped positions. A native
 /// parameter keeps the error: its author wrote compiler syntax and can write the type argument.
+///
+/// `lexical_class` is the class (and its parent) the CALL is written in. A closure literal's
+/// `self`/`static`/`parent` types mean that class, not whatever scope the bound type is later
+/// read in: `Factory::create(static function (int $code): self { ... })` inside a static method
+/// binds `T` to the enclosing class, where the bare keyword was refused outside a class.
 pub fn infer_bindings_with_args(
     type_params: &[TypeParam],
     declared_params: &[Option<TypeExpr>],
     actual_types: &[PhpType],
     args: &[crate::parser::ast::Expr],
+    lexical_class: Option<(&str, Option<&str>)>,
 ) -> Result<Bindings, InferError> {
     // What php-src reads a PHPDoc parameter as when the annotation cannot be honoured.
     let fallback = |name: &str| {
@@ -365,7 +466,14 @@ pub fn infer_bindings_with_args(
     // Each retry erases one more PHPDoc parameter, so the loop ends within `type_params.len()`.
     let mut erased: Vec<(String, TypeExpr)> = Vec::new();
     loop {
-        match infer_bindings_erasing(type_params, declared_params, actual_types, args, &erased) {
+        match infer_bindings_erasing(
+            type_params,
+            declared_params,
+            actual_types,
+            args,
+            lexical_class,
+            &erased,
+        ) {
             Err(InferError::Unconstrained(param) | InferError::Conflict { param, .. })
                 if fallback(&param).is_some()
                     && !erased.iter().any(|(name, _)| name == &param) =>
@@ -411,6 +519,31 @@ pub(crate) fn docblock_params_read_as_mixed(
         .collect()
 }
 
+/// Returns the PHPDoc parameters of a function or method that no array element position may
+/// type: those read as `mixed`, and those bound to nothing but their own bound.
+///
+/// `@template T of object` with `@return array<T>` and an argument that says nothing about `T`
+/// (`class-string<T> $name`, a plain `array`) binds `T` to `object`. The body builds the array
+/// php-src builds, boxed cells, and a declared `array<object>` holds raw object pointers: the
+/// two storages are not interchangeable and the check refused the call. A bare `T` keeps its
+/// bound reading; only the positions inside an array go back to the plain `array`.
+pub(crate) fn docblock_params_read_bare(
+    type_params: &[TypeParam],
+    bindings: &Bindings,
+) -> Vec<String> {
+    type_params
+        .iter()
+        .filter(|param| param.from_docblock)
+        .filter(|param| {
+            bindings.iter().any(|(name, ty)| {
+                name == &param.name
+                    && (is_mixed_type(ty) || param.bound.as_ref() == Some(ty))
+            })
+        })
+        .map(|param| param.name.clone())
+        .collect()
+}
+
 /// Substitutes the type arguments into a declared type, giving an array that mentioned one of
 /// the `erased` parameters its native spelling back.
 ///
@@ -422,11 +555,10 @@ pub(crate) fn substitute_signature_type(
     bindings: &Bindings,
     erased: &[String],
 ) -> TypeExpr {
-    let substituted = substitute_value_type(ty, bindings);
     if erased.is_empty() || !ty.mentions_type_param(erased) {
-        substituted
+        substitute_value_type(ty, bindings)
     } else {
-        erasure::collapse_mixed(substituted)
+        erasure::erase_containers(ty, bindings, erased)
     }
 }
 
@@ -444,6 +576,7 @@ fn infer_bindings_erasing(
     declared_params: &[Option<TypeExpr>],
     actual_types: &[PhpType],
     args: &[crate::parser::ast::Expr],
+    lexical_class: Option<(&str, Option<&str>)>,
     erased: &[(String, TypeExpr)],
 ) -> Result<Bindings, InferError> {
     let names: Vec<String> = type_params
@@ -458,7 +591,36 @@ fn infer_bindings_erasing(
         else {
             continue;
         };
-        bind_from_closure(&names, params, ret, arg, &mut bound)?;
+        bind_from_closure(&names, params, ret, arg, lexical_class, &mut bound)?;
+    }
+    // `@param class-string<T> $c` (a PHPDoc method template's twin) binds `T` to the class a
+    // `Foo::class` argument names. Any other argument binds nothing: `T` then reads as its bound.
+    for (index, declared) in declared_params.iter().enumerate() {
+        let (Some(TypeExpr::Named(written)), Some(arg)) = (declared.as_ref(), args.get(index))
+        else {
+            continue;
+        };
+        let Some(template) = crate::docblock::class_string_template(written.as_str()) else {
+            continue;
+        };
+        if !names.iter().any(|name| name == template)
+            || bound.iter().any(|(name, _)| name == template)
+        {
+            continue;
+        }
+        let crate::parser::ast::ExprKind::ClassConstant { receiver } = &arg.kind else {
+            continue;
+        };
+        let class = match receiver {
+            crate::parser::ast::StaticReceiver::Named(name) => Some(name.clone()),
+            crate::parser::ast::StaticReceiver::Self_ => {
+                lexical_class.map(|(class, _)| Name::unqualified(class))
+            }
+            _ => None,
+        };
+        if let Some(class) = class {
+            bound.push((template.to_string(), TypeExpr::Named(class)));
+        }
     }
     for (declared, actual) in declared_params.iter().zip(actual_types.iter()) {
         let Some(declared) = declared else { continue };
@@ -467,10 +629,34 @@ fn infer_bindings_erasing(
         }
         unify(&names, declared, actual, &mut bound)?;
     }
+    // A PHPDoc `@template` no argument binds (Twig's `@param class-string<TExtension>`, a type
+    // this inference cannot read) takes its bare reading — bound, else `mixed` — instead of
+    // refusing the call: php never reads the annotation, so it cannot make a valid call fail.
+    for param in type_params {
+        if param.from_docblock
+            && param.default.is_none()
+            && !bound.iter().any(|(name, _)| name == &param.name)
+        {
+            let reading = param
+                .bound
+                .clone()
+                .unwrap_or_else(|| TypeExpr::Named(crate::names::Name::unqualified("mixed")));
+            bound.push((param.name.clone(), reading));
+        }
+    }
     let inferred = bound.iter().map(|(name, ty)| (name.clone(), shared::to_shared(ty))).collect();
     elephc_generics::finish(&shared::parameters(type_params), &inferred)
         .map(|bindings| bindings.into_iter().map(|(name, ty)| (name, shared::from_shared(ty))).collect())
         .map_err(shared::infer_error)
+}
+
+/// Rebinds a PHPDoc template parameter to `mixed`, the reading its erased declaration has.
+pub fn erase_doc_binding(bindings: &mut Bindings, name: &str) {
+    let mixed = crate::parser::ast::TypeExpr::Named(crate::names::Name::unqualified("mixed"));
+    match bindings.iter_mut().find(|(bound, _)| bound == name) {
+        Some((_, ty)) => *ty = mixed,
+        None => bindings.push((name.to_string(), mixed)),
+    }
 }
 
 /// Places a call's arguments at the declaration positions they bind to.
@@ -582,6 +768,7 @@ fn bind_from_closure(
     declared_params: &[TypeExpr],
     declared_ret: &TypeExpr,
     arg: &crate::parser::ast::Expr,
+    lexical_class: Option<(&str, Option<&str>)>,
     bound: &mut Vec<(String, TypeExpr)>,
 ) -> Result<(), InferError> {
     let crate::parser::ast::ExprKind::Closure {
@@ -592,15 +779,19 @@ fn bind_from_closure(
     else {
         return Ok(());
     };
+    let lexical = |ty: &TypeExpr| match lexical_class {
+        Some((self_class, parent)) => ty.substitute_relative_class_types(self_class, parent),
+        None => ty.clone(),
+    };
     for (declared, (_, actual, _, _)) in declared_params.iter().zip(params.iter()) {
         let Some(actual) = actual else { continue };
         if declared.mentions_type_param(names) {
-            unify_type_exprs(names, declared, actual, bound)?;
+            unify_type_exprs(names, declared, &lexical(actual), bound)?;
         }
     }
     if let Some(actual) = return_type {
         if declared_ret.mentions_type_param(names) {
-            unify_type_exprs(names, declared_ret, actual, bound)?;
+            unify_type_exprs(names, declared_ret, &lexical(actual), bound)?;
         }
     }
     Ok(())
@@ -736,8 +927,8 @@ pub fn instantiated_type(name: &str) -> Option<TypeExpr> {
 thread_local! {
     /// Per-thread memo for [`instantiated_type`], keyed by the instantiated name.
     static DECODED_INSTANTIATIONS: std::cell::RefCell<
-        std::collections::HashMap<String, Option<TypeExpr>>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
+        crate::fast_hash::FastMap<String, Option<TypeExpr>>,
+    > = std::cell::RefCell::new(crate::fast_hash::FastMap::default());
 }
 
 /// Decodes one instantiated name from scratch, without consulting the memo.
@@ -896,6 +1087,38 @@ pub fn describe_written_error(
     }
 }
 
+thread_local! {
+    /// Instantiated names of classes whose generic half came from PHPDoc only (`Box<int>`),
+    /// collected while one program monomorphizes.
+    static DOCBLOCK_INSTANCES: std::cell::RefCell<crate::fast_hash::FastSet<String>> =
+        std::cell::RefCell::new(crate::fast_hash::FastSet::default());
+}
+
+/// Records that `instantiated` monomorphizes a PHPDoc-only template: php never read the
+/// annotation, so the class it knows is the written one.
+pub(crate) fn note_docblock_instance(instantiated: &str) {
+    DOCBLOCK_INSTANCES.with(|names| {
+        names.borrow_mut().insert(instantiated.to_string());
+    });
+}
+
+/// Gives each PHPDoc-template instantiation of the finished check the name php shows for it
+/// (`Box<int>` is `Box`). A native `class Box<T>` instantiation is elephc's own extension and
+/// keeps its spelling.
+fn record_written_class_names(check_result: &mut crate::types::CheckResult) {
+    let names = DOCBLOCK_INSTANCES.with(|names| std::mem::take(&mut *names.borrow_mut()));
+    for name in names {
+        let Some(cut) = name.find('<') else {
+            continue;
+        };
+        if let Some(info) = check_result.classes.get_mut(&name) {
+            info.written_name = Some(name[..cut].to_string());
+        } else if let Some(info) = check_result.interfaces.get_mut(&name) {
+            info.written_name = Some(name[..cut].to_string());
+        }
+    }
+}
+
 /// Returns the monomorphic name for one instantiation, e.g. `identity<int>`.
 ///
 /// The type arguments are part of the name so two instantiations of the same template are two
@@ -909,6 +1132,37 @@ pub fn instantiated_name(base: &str, bindings: &[(String, TypeExpr)]) -> String 
         .collect::<Vec<_>>()
         .join(", ");
     format!("{}<{}>", base, args)
+}
+
+/// Rewrites the written array hint of each requested by-reference function parameter to a bare
+/// `array`, returning how many parameters changed.
+///
+/// `requests` pairs a case-folded function name with a parameter name, as recorded by
+/// `Checker::request_ref_param_demotion`. Only a by-reference parameter carrying a written
+/// `array<T>` / `array<K, V>` hint is touched.
+fn demote_ref_array_params(
+    program: &mut crate::parser::ast::Program,
+    requests: &[(String, String)],
+) -> usize {
+    use crate::parser::ast::StmtKind;
+    let mut changed = 0;
+    for stmt in program.iter_mut() {
+        let StmtKind::FunctionDecl { name, params, .. } = &mut stmt.kind else {
+            continue;
+        };
+        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
+        for (param_name, type_expr, _, by_ref) in params.iter_mut() {
+            if !*by_ref
+                || !matches!(type_expr, Some(TypeExpr::Array(_) | TypeExpr::AssocArray { .. }))
+                || !requests.iter().any(|(function, param)| *function == key && param == param_name)
+            {
+                continue;
+            }
+            *type_expr = Some(TypeExpr::Named(Name::unqualified("array")));
+            changed += 1;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -1275,5 +1529,127 @@ mod tests {
             instantiated_type(first_name),
             decode_ignoring_memo(first_name)
         );
+    }
+
+    /// A typed clone of an untyped parameter does not check the whole program again: the round
+    /// that asked for it already checked it (two extra full checks on the Symfony Demo).
+    #[test]
+    fn promotable_clones_do_not_cost_another_check() {
+        let source = r#"<?php
+function shift_into($p, $k) {
+    $n = count($p);
+    for ($i = 0; $i < $n; $i++) { $j = $i + $k; $p[$j] = $p[$i]; }
+    return $p;
+}
+function run(int $n) {
+    $a = [1, 2, 3];
+    for ($i = 0; $i < 2; $i++) { $j = $i + 1; $a[$j] = $a[$i]; }
+    $b = shift_into($a, $n);
+    return count($b);
+}
+echo run(1);
+"#;
+        let tokens = crate::lexer::tokenize(source).expect("tokens");
+        let program = crate::parser::parse(&tokens).expect("program");
+        let program = crate::name_resolver::resolve(program).expect("resolved names");
+        let mut checks = 0;
+        let (program, result) = crate::generics::monomorphize(program, |program, context| {
+            checks += 1;
+            crate::types::check_with_options_and_bounds(program, Default::default(), context)
+        })
+        .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(result.requested_promotable_clones.len(), 1, "the clone must be requested");
+        let clone = &result.requested_promotable_clones[0].clone;
+        assert!(
+            program.iter().any(|stmt| matches!(&stmt.kind,
+                crate::parser::ast::StmtKind::FunctionDecl { name, .. } if name == clone)),
+            "the clone must be spliced"
+        );
+        assert!(result.functions.contains_key(clone), "the clone must be typed");
+        assert_eq!(checks, 1, "a clone must not check the program again");
+    }
+    /// A method whose type parameters all come from PHPDoc is not instantiated: several such
+    /// methods called at several types cost the one check, spawn no method copy, and every call
+    /// is still typed by its own binding (php never reads the annotation, so the method stays
+    /// one body under its written name).
+    #[test]
+    fn phpdoc_method_templates_cost_one_check() {
+        let source = r#"<?php
+class Foo { public function hi(): string { return "foo"; } }
+class Bar { public function hi(): string { return "bar"; } }
+class Reg {
+    /**
+     * @template T of object
+     * @param class-string<T> $c
+     * @return T
+     */
+    public function get(string $c) { return new $c(); }
+    /**
+     * @template T
+     * @param T $x
+     * @return T
+     */
+    public function id($x) { return $x; }
+    /**
+     * @template T
+     * @param array<T> $xs
+     * @return T
+     */
+    public function first(array $xs) { return $xs[0]; }
+    /**
+     * @template T of object
+     * @param class-string<T> $c
+     * @return T
+     */
+    public static function make(string $c): object { return new $c(); }
+}
+function run(Reg $r, int $n, string $s, float $f) {
+    echo $r->get(Foo::class)->hi(), $r->get(Bar::class)->hi();
+    echo $r->id($n) + 1, strlen($r->id($s)), $r->id($f) * 2;
+    echo $r->first([1, 2, 3]) * 2, Reg::make(Foo::class)->hi();
+}
+run(new Reg(), 1, "a", 1.5);
+"#;
+        let tokens = crate::lexer::tokenize(source).expect("tokens");
+        let program = crate::parser::parse(&tokens).expect("program");
+        let program = crate::docblock::apply(program, source);
+        let program = crate::name_resolver::resolve(program).expect("resolved names");
+        let mut checks = 0;
+        let (program, result) = crate::generics::monomorphize(program, |program, context| {
+            checks += 1;
+            crate::types::check_with_options_and_bounds(program, Default::default(), context)
+        })
+        .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(checks, 1, "PHPDoc method templates must not cost another check");
+        assert!(result.requested_method_instantiations.is_empty());
+        let methods: Vec<String> = program
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                crate::parser::ast::StmtKind::ClassDecl { name, methods, .. } if name == "Reg" => {
+                    Some(methods.iter().map(|method| method.name.clone()).collect())
+                }
+                _ => None,
+            })
+            .next()
+            .expect("class Reg");
+        assert_eq!(methods, ["get", "id", "first", "make"], "only the written methods remain");
+        // `return new $c();` called with `Foo::class` is a `Foo`, whatever the annotation says;
+        // `return $x;` is its argument: an int or float is the value itself, a string variable keeps
+        // its call and is read back from the box. `first` returns `$xs[0]`,
+        // which proves nothing, so its call keeps the native type.
+        let mut retyped: Vec<String> =
+            result.doc_return_sites.values().map(|ty| format!("{ty:?}")).collect();
+        retyped.sort();
+        retyped.dedup();
+        assert_eq!(
+            retyped,
+            ["Object(\"Bar\")".to_string(), "Object(\"Foo\")".to_string(), "Str".to_string()],
+            "a string variable keeps its call (the box holds it exactly) and is read back"
+        );
+        let mut inlined: Vec<String> =
+            result.doc_inline_sites.values().map(|ty| format!("{ty:?}")).collect();
+        inlined.sort();
+        inlined.dedup();
+        assert_eq!(inlined, ["Float".to_string(), "Int".to_string()]);
     }
 }

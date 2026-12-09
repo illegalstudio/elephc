@@ -8,7 +8,7 @@
 //! Key details:
 //! - Declaration metadata must align with name resolution, inheritance flattening, and runtime/codegen expectations.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -92,16 +92,16 @@ fn build_listed_interface_info(
         )
     })?;
 
-    let mut methods = HashMap::new();
-    let mut late_static_method_returns = HashMap::new();
-    let mut method_declaring_interfaces: HashMap<String, String> = HashMap::new();
+    let mut methods = HashMap::default();
+    let mut late_static_method_returns = HashMap::default();
+    let mut method_declaring_interfaces: HashMap<String, String> = HashMap::default();
     let mut method_order = Vec::new();
-    let mut method_slots = HashMap::new();
-    let mut static_methods = HashMap::new();
-    let mut late_static_static_method_returns = HashMap::new();
-    let mut static_method_declaring_interfaces: HashMap<String, String> = HashMap::new();
+    let mut method_slots = HashMap::default();
+    let mut static_methods = HashMap::default();
+    let mut late_static_static_method_returns = HashMap::default();
+    let mut static_method_declaring_interfaces: HashMap<String, String> = HashMap::default();
     let mut static_method_order = Vec::new();
-    let mut properties = HashMap::new();
+    let mut properties = HashMap::default();
     let mut property_order = Vec::new();
 
     for parent_name in &interface.extends {
@@ -284,7 +284,7 @@ fn build_listed_interface_info(
         }
     }
 
-    let mut direct_property_names = HashSet::new();
+    let mut direct_property_names = HashSet::default();
     for property in &interface.properties {
         if !direct_property_names.insert(property.name.clone()) {
             return Err(CompileError::new(
@@ -313,7 +313,7 @@ fn build_listed_interface_info(
         }
     }
 
-    let mut direct_method_keys = HashSet::new();
+    let mut direct_method_keys = HashSet::default();
     for method in &interface.methods {
         let method_key = php_symbol_key(&method.name);
         if !direct_method_keys.insert(method_key.clone()) {
@@ -480,10 +480,10 @@ fn build_listed_interface_info(
         }
     }
 
-    let mut iface_constants: HashMap<String, crate::parser::ast::Expr> = HashMap::new();
-    let mut constant_types = HashMap::new();
-    let mut constant_declaring_interfaces = HashMap::new();
-    let mut final_constants = HashSet::new();
+    let mut iface_constants: HashMap<String, crate::parser::ast::Expr> = HashMap::default();
+    let mut constant_types = HashMap::default();
+    let mut constant_declaring_interfaces = HashMap::default();
+    let mut final_constants = HashSet::default();
     for parent_name in &interface.extends {
         if let Some(parent_info) = checker.interfaces.get(parent_name) {
             for (k, v) in &parent_info.constants {
@@ -520,7 +520,11 @@ fn build_listed_interface_info(
                 ));
             }
         }
-        iface_constants.insert(c.name.clone(), c.value.clone());
+        let value = super::classes::constants::resolve_lexical_interface_constant_value(
+            &c.value,
+            &interface.name,
+        )?;
+        iface_constants.insert(c.name.clone(), value);
         if let Some(type_expr) = &c.type_expr {
             constant_types.insert(c.name.clone(), type_expr.clone());
         } else {
@@ -548,11 +552,12 @@ fn build_listed_interface_info(
         interface.name.clone(),
         InterfaceInfo {
             interface_id: *next_interface_id,
+            doc_comment: checker.interface_doc_comments.get(&interface.name).cloned(),
             declaration_span: interface.span,
             parents: interface.extends.clone(),
             properties,
             property_order,
-            method_decls: interface.methods.clone(),
+            method_decls: interface.methods.iter().cloned().map(std::sync::Arc::new).collect(),
             methods,
             late_static_method_returns,
             method_declaring_interfaces,
@@ -568,6 +573,7 @@ fn build_listed_interface_info(
             constant_declaring_interfaces,
             final_constants,
             reflection_hidden: checker.names_generic_class_template(&interface.name),
+            written_name: None,
         },
     );
     *next_interface_id += 1;

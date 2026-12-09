@@ -12,7 +12,9 @@ use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
 use crate::syntax::names::Name;
-use crate::syntax::parser::ast::{ArrayEntry, Expr, ExprKind, MagicConstant, RuntimeExpr, StaticReceiver};
+use crate::syntax::parser::ast::{
+    ArrayEntry, BinOp, Expr, ExprKind, MagicConstant, RuntimeExpr, StaticReceiver,
+};
 use crate::syntax::span::Span;
 
 use super::calls::{
@@ -101,13 +103,7 @@ pub(super) fn parse_prefix(
         Token::Plus if crate::syntax::parser::runtime_fragment() => parse_unary(tokens, pos, span, |inner| {
             ExprKind::Runtime(Box::new(RuntimeExpr::UnaryPlus(*inner)))
         }, 35),
-        Token::Plus => parse_unary(tokens, pos, span, |inner| {
-            ExprKind::BinaryOp {
-                left: Box::new(Expr::new(ExprKind::IntLiteral(0), inner.span)),
-                op: crate::syntax::parser::ast::BinOp::Add,
-                right: inner,
-            }
-        }, 35),
+        Token::Plus => parse_unary(tokens, pos, span, unary_plus, 35),
         Token::Minus => parse_unary(tokens, pos, span, ExprKind::Negate, 35),
         Token::Bang => parse_unary(tokens, pos, span, ExprKind::Not, 35),
         Token::Tilde => parse_unary(tokens, pos, span, ExprKind::BitNot, 35),
@@ -336,6 +332,10 @@ pub(super) fn parse_prefix(
             let _ = parse_expr(tokens, pos)?;
             Ok(Expr::new(ExprKind::Null, span))
         }
+        Token::Include | Token::IncludeOnce | Token::Require | Token::RequireOnce => {
+            Ok(crate::syntax::parser::stmt::try_parse_value_include(tokens, pos)?
+                .expect("include keyword guarantees a value-include expression"))
+        }
         // `$this(...)` invokes the current object exactly like `($this)(...)`: through
         // `__invoke` only. A plain `__invoke` method call would fall back to `__call`, which PHP
         // never does for an object invocation.
@@ -358,6 +358,10 @@ pub(super) fn parse_prefix(
         }
         Token::This => parse_simple(tokens, pos, span, ExprKind::This),
         Token::Yield => parse_yield(tokens, pos, span),
+        Token::Dollar => {
+            let name = crate::syntax::parser::variable_variables::parse_name_operand(tokens, pos, span)?;
+            Ok(crate::syntax::parser::variable_variables::read(name, span))
+        }
         other => Err(CompileError::new(
             span,
             &format!("Unexpected token: {}", other.variant_name()),
@@ -505,6 +509,18 @@ fn parse_unary(
     Ok(Expr::new(ctor(Box::new(inner)), span))
 }
 
+/// Builds unary plus `+expr` as `expr * 1`, which is exactly what PHP compiles it to
+/// (`zend_compile_unary_pm` emits `ZEND_MUL expr, 1`): numeric strings convert to int or
+/// float, `null`/`bool` to int, and an operand `*` rejects is rejected the same way.
+fn unary_plus(inner: Box<Expr>) -> ExprKind {
+    let span = inner.span;
+    ExprKind::BinaryOp {
+        left: inner,
+        op: BinOp::Mul,
+        right: Box::new(Expr::new(ExprKind::IntLiteral(1), span)),
+    }
+}
+
 /// Parses a `clone` expression. PHP 8.5 makes `clone` a regular function, so a `(` right
 /// after the keyword starts an ordinary call on the function named `clone` (`clone($o)`,
 /// `clone($o, [...])`) or its first-class callable form (`clone(...)`), sharing the general
@@ -589,9 +605,7 @@ fn parse_prefix_inc_dec(
         }
     }
     if let Ok((target, append_kind)) = operand {
-        if crate::syntax::parser::runtime_fragment() && matches!(
-            target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-        ) {
+        if crate::syntax::parser::runtime_fragment() && super::pratt::is_runtime_write_target(&target) {
             return Ok(super::runtime_members::property_update(
                 target, crate::syntax::parser::ast::RuntimeWrite::IncDec { increment, prefix: true }, span,
             ));
@@ -636,6 +650,50 @@ fn place_suffix_follows(tokens: &[SpannedToken], index: usize) -> bool {
     )
 }
 
+/// The operand standing for `$GLOBALS` in `array_key_exists('<name>', $GLOBALS)` (psysh's
+/// `Shell::isIncluded()` asks for `_composer_autoload_path`): `isset($GLOBALS['<name>']) ?
+/// ['<name>' => true] : []`, whose key answers the call. `pos` is just past `$GLOBALS`.
+///
+/// php also answers true for a global holding null, which this reads as absent.
+fn globals_key_exists_operand(tokens: &[SpannedToken], pos: usize, span: Span) -> Option<Expr> {
+    let token = |offset: usize| tokens.get(pos.checked_sub(offset)?).map(|(token, _)| token);
+    if !matches!(tokens.get(pos).map(|(token, _)| token), Some(Token::RParen))
+        || !matches!(token(2), Some(Token::Comma))
+        || !matches!(token(4), Some(Token::LParen))
+        || !matches!(token(5), Some(Token::Identifier(callee)) if callee.trim_start_matches('\\').eq_ignore_ascii_case("array_key_exists"))
+    {
+        return None;
+    }
+    let Some(Token::StringLiteral(key)) = token(3) else {
+        return None;
+    };
+    if !crate::syntax::globals_array::is_php_variable_name(key) {
+        return None;
+    }
+    let isset = Expr::new(
+        ExprKind::FunctionCall {
+            name: crate::syntax::names::Name::unqualified("isset"),
+            args: vec![Expr::new(ExprKind::Variable(crate::syntax::globals_array::alias_name(key)), span)],
+        },
+        span,
+    );
+    let present = Expr::new(
+        ExprKind::ArrayLiteralAssoc(vec![(
+            Expr::new(ExprKind::StringLiteral(key.clone()), span),
+            Expr::new(ExprKind::BoolLiteral(true), span),
+        )]),
+        span,
+    );
+    Some(Expr::new(
+        ExprKind::Ternary {
+            condition: Box::new(isset),
+            then_expr: Box::new(present),
+            else_expr: Box::new(Expr::new(ExprKind::ArrayLiteral(Vec::new()), span)),
+        },
+        span,
+    ))
+}
+
 /// Parses a variable expression starting with a `Variable` token. Consumes the variable name,
 /// then checks for a following `++`, `--` (postfix form), or `(` (closure-call syntax like `$var(...)`).
 /// Returns a variable, increment/decrement, invocation, or first-class callable conversion.
@@ -647,6 +705,27 @@ fn parse_variable(
     name: String,
 ) -> Result<Expr, CompileError> {
     *pos += 1;
+    // `$GLOBALS` is supported only as a literal-key element access. The Pratt postfix `[` arm
+    // rewrites that shape to an internal alias before later passes see it; every whole-array use
+    // is refused loudly instead of reading an unrelated local named `GLOBALS`.
+    // The interpreter resolves `$GLOBALS[...]` against the real global scope itself, so a runtime
+    // fragment keeps the plain variable.
+    if name == "GLOBALS" && !crate::syntax::parser::runtime_fragment() {
+        if let Some(probe) = globals_key_exists_operand(tokens, *pos, span) {
+            return Ok(probe);
+        }
+        let next = tokens.get(*pos).map(|(token, _)| token);
+        if !matches!(next, Some(Token::LBracket)) && !crate::syntax::globals_array::is_write_token(next) {
+            // A read of the whole array: the closed world's globals, as an array.
+            return Ok(crate::syntax::globals_array::snapshot_call(span));
+        }
+        if let Some(message) = crate::syntax::globals_array::unsupported_use_message(
+            matches!(next, Some(Token::LBracket)),
+            matches!(next, Some(Token::Assign)),
+        ) {
+            return Err(CompileError::new(span, message));
+        }
+    }
     if *pos < tokens.len() {
         match &tokens[*pos].0 {
             Token::PlusPlus => {
@@ -680,7 +759,7 @@ fn parse_variable(
 /// tighter than `* / % + - .` and the comparison/logical operators — so `(int)$x + 3` parses
 /// as `((int)$x) + 3`, matching PHP — while `**` (left bp 37) still binds tighter than the cast.
 /// Otherwise parses as a grouped expression: consumes `(` and `)`, then checks for an immediate
-/// call (`inner(args)`) to support expression-call syntax.
+/// invocation (`inner(args)`) or first-class callable capture (`inner(...)`).
 fn parse_group_or_cast(
     tokens: &[SpannedToken],
     pos: &mut usize,
@@ -688,8 +767,8 @@ fn parse_group_or_cast(
 ) -> Result<Expr, CompileError> {
     if let Some(cast_ty) = peek_cast(tokens, *pos) {
         *pos += 3;
-        // The interpreter's existing casts consume a full concatenation expression.
-        let binding_power = if crate::syntax::parser::runtime_fragment() { 27 } else { 35 };
+
+        let binding_power = 35;
         let inner = parse_expr_bp(tokens, pos, binding_power)?;
         return Ok(Expr::new(
             ExprKind::Cast {
@@ -737,7 +816,45 @@ fn parse_array_literal(
     pos: &mut usize,
     span: Span,
 ) -> Result<Expr, CompileError> {
-    parse_array_literal_with_terminator(tokens, pos, span, &Token::RBracket, "']'")
+    let literal = parse_array_literal_with_terminator(tokens, pos, span, &Token::RBracket, "']'")?;
+    Ok(vivify_literal_reference_roots(literal))
+}
+
+/// `[&$items[0]]` on a null or undefined `$items`: php creates the array and the element, so the
+/// literal runs the same `$items = $items ?? [];` a reference statement does first.
+fn vivify_literal_reference_roots(literal: Expr) -> Expr {
+    let span = literal.span;
+    let values: Vec<&Expr> = match &literal.kind {
+        ExprKind::ArrayLiteral(elems) => elems.iter().collect(),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, value)| value).collect(),
+        _ => return literal,
+    };
+    let mut prelude = Vec::new();
+    for value in values {
+        if let ExprKind::ArrayReference(inner) = &value.kind {
+            if let Some(vivify) =
+                crate::syntax::parser::stmt::vivify_reference_root(inner, span)
+            {
+                prelude.push(vivify);
+            }
+        }
+    }
+    if prelude.is_empty() {
+        return literal;
+    }
+    let holder = crate::syntax::names::generated_local_name(&format!(
+        "__elephc_ref_literal_{}_{}", span.line, span.col
+    ));
+    Expr::new(
+        ExprKind::Assignment {
+            target: Box::new(Expr::new(ExprKind::Variable(holder), span)),
+            value: Box::new(literal),
+            result_target: None,
+            prelude,
+            conditional_value_temp: None,
+        },
+        span,
+    )
 }
 
 /// Parses the legacy `array(...)` literal form after its opening parenthesis.
@@ -831,6 +948,12 @@ fn parse_array_literal_with_terminator(
         let expr = parse_expr(tokens, pos)?;
         let expr = wrap_reference_element(reference_span, expr)?;
         if *pos < tokens.len() && tokens[*pos].0 == Token::DoubleArrow {
+            if matches!(expr.kind, ExprKind::Reference(_) | ExprKind::ArrayReference(_)) {
+                return Err(CompileError::new(
+                    expr.span,
+                    "An array key cannot be passed by reference",
+                ));
+            }
             if !is_assoc {
                 promote_indexed_array_items_to_assoc(&mut elems, &mut assoc_elems, &mut mixed_elems);
             }
@@ -944,31 +1067,64 @@ fn take_reference_marker(tokens: &[SpannedToken], pos: &mut usize) -> Option<Spa
     Some(metadata.span)
 }
 
-/// Wraps a parsed element in `ExprKind::Reference` when the `&` marker preceded it.
+/// Wraps a parsed element as a by-reference array element when the `&` marker preceded it.
 ///
-/// Only a variable is materialized today: lowering makes the new hash entry a managed reference
-/// cell and rebinds that local to it, which cannot express an arbitrary lvalue without a
-/// dedicated storage-replacement primitive.
+/// A plain local variable becomes `ExprKind::Reference`: lowering makes the new hash entry a
+/// managed reference cell and rebinds that local to it. A request superglobal, an element of a
+/// local array (`[&$a[$k]]`) and a property of `$this` or a variable (`[&$o->p]`) become
+/// `ExprKind::ArrayReference`, whose entry owns a share of the place's reference cell so the array
+/// may outlive the declaring frame (web superglobals' storage does outlive it). `$this` can never
+/// be rebound, so a reference to it is the value (psysh's AutoCompleter registers
+/// `[&$this, 'callback']`). A deeper place (`&$a[$i][$j]`) is refused here rather than silently
+/// stored by value.
 fn wrap_reference_element(span: Option<Span>, expr: Expr) -> Result<Expr, CompileError> {
     let Some(marker) = span else {
         return Ok(expr);
     };
-    let ExprKind::Variable(name) = &expr.kind else {
-        return Err(CompileError::new(
-            expr.span,
-            "Reference array elements must reference a variable",
-        ));
-    };
-    if name == "GLOBALS" {
-        return Err(CompileError::new(
+    if matches!(expr.kind, ExprKind::This) {
+        return Ok(expr);
+    }
+    let reference_span = marker.merge(expr.span);
+    match &expr.kind {
+        ExprKind::Variable(name) if name == "GLOBALS" => Err(CompileError::new(
             expr.span,
             "$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax",
-        ));
+        )),
+        ExprKind::Variable(name) if crate::syntax::superglobals::is_superglobal(name) => Ok(
+            Expr::new(ExprKind::ArrayReference(Box::new(expr)), reference_span),
+        ),
+        // `$GLOBALS` read as a whole is the snapshot call: php refuses to reference it.
+        ExprKind::FunctionCall { name, args }
+            if args.is_empty()
+                && name.last_segment() == Some(crate::syntax::globals_array::SNAPSHOT_FUNCTION) =>
+        {
+            Err(CompileError::new(
+                expr.span,
+                "$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax",
+            ))
+        }
+        ExprKind::Variable(_) => Ok(Expr::new(
+            ExprKind::Reference(Box::new(expr)),
+            reference_span,
+        )),
+        ExprKind::ArrayAccess { array, .. }
+            if matches!(
+                &array.kind,
+                ExprKind::Variable(name) if !crate::syntax::superglobals::is_superglobal(name)
+            ) =>
+        {
+            Ok(Expr::new(ExprKind::ArrayReference(Box::new(expr)), reference_span))
+        }
+        ExprKind::PropertyAccess { object, .. }
+            if matches!(&object.kind, ExprKind::This | ExprKind::Variable(_)) =>
+        {
+            Ok(Expr::new(ExprKind::ArrayReference(Box::new(expr)), reference_span))
+        }
+        _ => Err(CompileError::new(
+            expr.span,
+            "Reference elements in array literals currently require a variable, an element of a local array or a property",
+        )),
     }
-    Ok(Expr::new(
-        ExprKind::Reference(Box::new(expr.clone())),
-        marker.merge(expr.span),
-    ))
 }
 
 /// Converts positional items parsed before a keyed array entry into integer-keyed pairs.

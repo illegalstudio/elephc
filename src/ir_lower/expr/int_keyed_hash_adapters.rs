@@ -155,7 +155,19 @@ fn value_list_arguments(
     let ExprKind::Variable(local) = &arg.kind else {
         return None;
     };
-    let local_type = ctx.local_type(local);
+    let mut local_type = ctx.local_type(local);
+    if !matches!(local_type.codegen_repr(), PhpType::AssocArray { .. }) {
+        // A gradual helper (the sort of a boxed list) leaves the storage boxed `Mixed` while the
+        // checker still knows the hash the read sees; the checked type decides the rewrite.
+        if let Some(read) = ctx
+            .local_value_read_types
+            .get(&(ctx.loop_storage_scope.clone(), arg.span, local.to_string()))
+        {
+            if matches!(read.codegen_repr(), PhpType::AssocArray { .. }) {
+                local_type = read.clone();
+            }
+        }
+    }
     let concrete_hash = matches!(local_type.codegen_repr(), PhpType::AssocArray { .. });
     if !is_int_keyed_hash(&local_type) && !(any_keys && concrete_hash) {
         return None;
@@ -252,6 +264,82 @@ pub(super) fn adapt_operands(
             replace_with_values(ctx, operands, index, span);
         }
     }
+    box_lists_next_to_a_mixed_list(ctx, canonical, operands, span);
+}
+
+/// Boxes each packed list of `array_merge(array<mixed>, array<int>, ...)` into an `array<mixed>`.
+///
+/// The native merge copies slots of one layout, and a list of boxed values (which may hold
+/// reference cells php keeps in the result) cannot be merged with raw scalar slots. Boxing the
+/// scalar side lets the boxed merge copy every slot, cells included.
+fn box_lists_next_to_a_mixed_list(
+    ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
+    operands: &mut [ValueId],
+    span: Span,
+) {
+    if canonical != "array_merge" || !merge_mixes_boxed_and_scalar_lists(|index| {
+        operands.get(index).map(|operand| ctx.builder.value_php_type(*operand).codegen_repr())
+    }) {
+        return;
+    }
+    for operand in operands.iter_mut() {
+        let ty = ctx.builder.value_php_type(*operand).codegen_repr();
+        if matches!(&ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+            || matches!(&ty, PhpType::AssocArray { .. })
+        {
+            continue;
+        }
+        let source = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
+        let acquired = crate::ir_lower::ownership::acquire_if_refcounted(ctx, source, Some(span));
+        let boxed = ctx.emit_owned_value(
+            Op::ArrayToMixed,
+            vec![acquired.value],
+            None,
+            PhpType::Array(Box::new(PhpType::Mixed)),
+            Op::ArrayToMixed.default_effects(),
+            Some(span),
+        );
+        let original = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
+        crate::ir_lower::ownership::release_if_owned(ctx, original, Some(span));
+        *operand = boxed.value;
+    }
+}
+
+/// Reports whether every operand (read by index) is a packed list of a scalar or boxed element
+/// and at least one is an `array<mixed>` next to one that is not.
+pub(super) fn merge_mixes_boxed_and_scalar_lists(
+    operand_type: impl Fn(usize) -> Option<PhpType>,
+) -> bool {
+    // The checker types the merge as its FIRST operand, so only a leading `array<mixed>` makes
+    // the boxed result agree with the checked type.
+    let mut boxed = false;
+    let mut scalar = false;
+    let mut hash_first = false;
+    let mut index = 0;
+    while let Some(ty) = operand_type(index) {
+        match ty {
+            PhpType::Array(element) => match element.codegen_repr() {
+                PhpType::Mixed if index == 0 => boxed = true,
+                PhpType::Mixed => {}
+                PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str => scalar = true,
+                _ => return false,
+            },
+            // An int-keyed hash of boxed values (a list that took a reference element) merges
+            // through the boxed merge, which takes exactly two operands.
+            PhpType::AssocArray { key, value }
+                if index == 0
+                    && key.codegen_repr() == PhpType::Int
+                    && value.codegen_repr() == PhpType::Mixed =>
+            {
+                boxed = true;
+                hash_first = true;
+            }
+            _ => return false,
+        }
+        index += 1;
+    }
+    boxed && scalar && (!hash_first || index == 2)
 }
 
 /// Reports whether every operand is a packed list or an int-keyed hash of one value layout,
@@ -317,7 +405,7 @@ pub(super) fn reconcile_result(
     if !adapts_result(canonical) {
         return call;
     }
-    let Some(checked) = ctx.builtin_call_types.get(&span).cloned() else {
+    let Some(checked) = ctx.builtin_call_type_at(span).cloned() else {
         return call;
     };
     let PhpType::AssocArray { value: checked_value, .. } = checked.codegen_repr() else {
@@ -426,7 +514,7 @@ pub(super) fn restore_pending_receiver_hash(ctx: &mut LoweringContext<'_, '_>, s
         Some(span),
     );
     if let Some(slot) = ctx.local_slots.get(&local).copied() {
-        ctx.release_stored_local_value_before_overwrite(&local, slot, Some(span));
+        ctx.release_stored_local_value_before_overwrite(&local, slot, &ctx.builder.local_php_type(slot), Some(span));
     }
     ctx.store_retyped_container_local(&local, rebuilt, layout, Some(span));
 }

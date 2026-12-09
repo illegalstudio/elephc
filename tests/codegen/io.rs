@@ -36,6 +36,8 @@ mod stat_ext;
 mod paths;
 #[path = "io/modify.rs"]
 mod modify;
+#[path = "io/by_ref_outputs.rs"]
+mod by_ref_outputs;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
 #[path = "io/high_fds.rs"]
@@ -44,3 +46,5 @@ mod high_fds;
 mod feof_short_read;
 #[path = "io/symlinks.rs"]
 mod symlinks;
+#[path = "io/proc_open.rs"]
+mod proc_open;

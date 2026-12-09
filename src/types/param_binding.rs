@@ -1,8 +1,8 @@
 //! Purpose:
 //! Owns the PHP parameter-binding rules that let a declared parameter accept an argument
-//! of a different type: coercive scalar binding (`string $s` accepting `42`), callable-name
-//! strings (`callable $f` accepting `"strtoupper"`), and the `declare(strict_types=1)` mode
-//! that switches every one of those conversions off.
+//! of a different type: coercive scalar binding (`string $s` accepting `42`), weak
+//! `Stringable` object conversion, callable-name strings (`callable $f` accepting
+//! `"strtoupper"`), and the `declare(strict_types=1)` mode that switches those conversions off.
 //!
 //! Called from:
 //! - `crate::types::checker::functions::resolution` (acceptance + diagnostics)
@@ -42,6 +42,148 @@ pub(crate) use union::{
     runtime_int_binding_needs_diagnostics, runtime_reference_param_acceptance,
     runtime_scalar_param_binding, runtime_strict_param_acceptance, runtime_weak_int_param_acceptance,
 };
+
+/// Extracts the one named object class a value of type `actual` could still be at this boundary.
+///
+/// A union naming SEVERAL object classes has no single class for the runtime guard to test, so
+/// [`nominal_object_boundary_target`] turns it away. The value crossing the boundary narrows it,
+/// though: a class unrelated to the argument's own static class can never be what arrives, and
+/// PHP's single inheritance makes "unrelated" decidable. Symfony's
+/// `ViewEvent::__construct(ControllerArgumentsMetadata|ControllerArgumentsEvent|null)` is called
+/// with a `?ControllerMetadata`, and only `ControllerArgumentsMetadata` descends from it — so the
+/// existing one-class guard is exactly the check PHP performs there.
+///
+/// `related` answers whether two class names are the same or one descends from the other. Returns
+/// `None` unless exactly one member survives, leaving every genuinely ambiguous union refused.
+pub(crate) fn nominal_object_boundary_target_for_source(
+    expected: &PhpType,
+    actual: &PhpType,
+    related: &dyn Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let actual_class = single_named_object_class(actual)?;
+    let PhpType::Union(members) = expected else {
+        return None;
+    };
+    let mut surviving = None;
+    for member in members {
+        match member {
+            PhpType::Void | PhpType::Never => {}
+            PhpType::Object(name) if !name.trim_start_matches('\\').is_empty() => {
+                if !related(name.trim_start_matches('\\'), &actual_class) {
+                    continue;
+                }
+                if surviving.is_some() {
+                    return None;
+                }
+                surviving = Some(name.clone());
+            }
+            _ => return None,
+        }
+    }
+    surviving
+}
+
+/// Returns the one named object class a type describes, seeing through a nullable union.
+fn single_named_object_class(ty: &PhpType) -> Option<String> {
+    match ty {
+        PhpType::Object(name) if !name.trim_start_matches('\\').is_empty() => {
+            Some(name.trim_start_matches('\\').to_string())
+        }
+        PhpType::Union(members) => {
+            let mut found = None;
+            for member in members {
+                match member {
+                    PhpType::Void | PhpType::Never => {}
+                    PhpType::Object(name) if !name.trim_start_matches('\\').is_empty() => {
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(name.trim_start_matches('\\').to_string());
+                    }
+                    _ => return None,
+                }
+            }
+            found
+        }
+        _ => None,
+    }
+}
+
+/// Extracts the sole named object accepted by a nominal object boundary.
+///
+/// Nullable object unions are supported because PHP preserves null while checking every object
+/// value against the named class or interface. Any union with another value category is left to
+/// the ordinary compatibility and gradual-boundary rules.
+pub(crate) fn nominal_object_boundary_target(expected: &PhpType) -> Option<String> {
+    match expected {
+        PhpType::Object(name) if !name.trim_start_matches('\\').is_empty() => Some(name.clone()),
+        PhpType::Union(members) => {
+            let mut target = None;
+            for member in members {
+                match member {
+                    PhpType::Void | PhpType::Never => {}
+                    PhpType::Object(name) if !name.trim_start_matches('\\').is_empty() => {
+                        if target.as_ref().is_some_and(|existing| existing != name) {
+                            return None;
+                        }
+                        target = Some(name.clone());
+                    }
+                    _ => return None,
+                }
+            }
+            target
+        }
+        _ => None,
+    }
+}
+
+/// Returns whether a known object can cross `expected` only after a runtime nominal check.
+pub(crate) fn object_requires_runtime_nominal_guard(
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    matches!(actual.codegen_repr(), PhpType::Object(_))
+        && nominal_object_boundary_target(expected).is_some()
+}
+
+/// Returns whether a gradual value needs a runtime object-or-null return-boundary check.
+///
+/// This is deliberately separate from parameter binding: a union such as `Object|false` is
+/// represented as boxed Mixed at runtime, so a declared nullable-object return must validate its
+/// active tag and class at either a parameter or return boundary.
+pub(crate) fn gradual_object_requires_runtime_nominal_guard(
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    matches!(actual.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && nominal_object_boundary_target(expected).is_some()
+}
+
+/// Returns whether a nullable integer must be checked before crossing an `int` parameter.
+///
+/// PHP accepts the program and throws `TypeError` only if the runtime value is null. Elephc's
+/// compact `TaggedScalar` representation carries exactly the payload and null tag needed to make
+/// that decision at the call boundary.
+pub(crate) fn nullable_int_requires_runtime_param_guard(
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    expected.codegen_repr() == PhpType::Int
+        && actual.codegen_repr() == PhpType::TaggedScalar
+}
+
+/// Returns whether `ty` is php's `?int` (`int|null`), whatever storage the target gives it.
+pub(crate) fn is_nullable_int(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Union(members) => {
+            members.iter().any(|member| *member == PhpType::Int)
+                && members
+                    .iter()
+                    .all(|member| matches!(member, PhpType::Int | PhpType::Void))
+        }
+        _ => false,
+    }
+}
 
 /// How a declared parameter binds an argument whose type does not already match.
 #[derive(Debug, Clone, PartialEq)]
@@ -241,7 +383,14 @@ pub(crate) fn classify_param_binding(
     if expected == actual {
         return ParamBinding::Identity;
     }
-    if *expected == PhpType::Callable {
+    // `?callable` binds a callable-name string exactly as a bare `callable` does.
+    let nullable_callable = matches!(
+        expected,
+        PhpType::Union(members)
+            if members.contains(&PhpType::Callable)
+                && members.iter().all(|member| matches!(member, PhpType::Callable | PhpType::Void))
+    );
+    if *expected == PhpType::Callable || nullable_callable {
         return classify_callable_string_binding(actual, arg);
     }
     // Compound guards can expose several scalar alternatives instead of an opaque Mixed.
@@ -302,6 +451,22 @@ pub(crate) fn classify_param_binding(
             }
         }
     }
+    // A union of classes (`A|B`, `?A|B`) takes a value of unknown class (`mixed`, plain `object`)
+    // through the run-time class guard; php decides when the call runs.
+    if let PhpType::Union(members) = expected {
+        let class_union = members.iter().any(|member| matches!(member, PhpType::Object(name) if !name.is_empty()))
+            && members.iter().all(|member| matches!(member, PhpType::Void)
+                || matches!(member, PhpType::Object(name) if !name.is_empty()));
+        if class_union
+            && (matches!(actual, PhpType::Mixed)
+                || matches!(actual, PhpType::Object(name) if name.is_empty()))
+        {
+            return ParamBinding::ObjectGuard;
+        }
+    }
+    if weak_binding_selects_string_for_all_variants(expected, actual) {
+        return ParamBinding::Cast(CastType::String);
+    }
     match (expected.codegen_repr(), actual.codegen_repr()) {
         // `string $s` accepts every other scalar. `(string)` is total for int, float and
         // bool, produces no PHP notice, and elephc's cast already matches PHP byte for byte
@@ -317,6 +482,121 @@ pub(crate) fn classify_param_binding(
         (PhpType::Int, PhpType::Float | PhpType::Str)
         | (PhpType::Float, PhpType::Str) => classify_numeric_binding(expected, arg),
         _ => ParamBinding::Rejected,
+    }
+}
+
+/// Spells a declared scalar/array union the way php words it in a `TypeError`.
+///
+/// elephc's own rendering names a bare `array` `array<mixed>|array<mixed, mixed>` and keeps
+/// declaration order, where php says `array|bool` and puts `null` last (`?string` for the
+/// two-member nullable form). Only the members `gradual_union_requires_runtime_param_guard`
+/// admits get this treatment; anything else falls back to the type's own spelling.
+pub(crate) fn php_union_error_name(ty: &PhpType) -> String {
+    let PhpType::Union(members) = ty else {
+        return ty.to_string();
+    };
+    let mut ranked: Vec<(u8, &'static str)> = Vec::new();
+    for member in members {
+        let (order, name) = match member {
+            PhpType::Array(_) | PhpType::AssocArray { .. } => (0, "array"),
+            PhpType::Str => (1, "string"),
+            PhpType::Int => (2, "int"),
+            PhpType::Float => (3, "float"),
+            PhpType::Bool => (4, "bool"),
+            PhpType::Void => (5, "null"),
+            _ => return ty.to_string(),
+        };
+        if !ranked.iter().any(|(_, seen)| *seen == name) {
+            ranked.push((order, name));
+        }
+    }
+    ranked.sort_by_key(|(order, _)| *order);
+    if ranked.len() == 2 && ranked[1].1 == "null" {
+        return format!("?{}", ranked[0].1);
+    }
+    ranked.iter().map(|(_, name)| *name).collect::<Vec<_>>().join("|")
+}
+
+/// Returns whether a boxed gradual argument needs an active-tag check for a declared union.
+///
+/// The supported union members map directly to stable Mixed runtime tags, so the guard can
+/// preserve the boxed ABI value unchanged after validation. Nominal objects, callables,
+/// iterables, resources, and the literal `false` subtype need richer checks and deliberately
+/// stay on their existing paths.
+pub(crate) fn gradual_union_requires_runtime_param_guard(
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    if expected == actual
+        || expected.codegen_repr() != PhpType::Mixed
+        || actual.codegen_repr() != PhpType::Mixed
+    {
+        return false;
+    }
+    let PhpType::Union(members) = expected else {
+        return false;
+    };
+    !members.is_empty()
+        && members.iter().all(|member| {
+            matches!(
+                member,
+                PhpType::Int
+                    | PhpType::Float
+                    | PhpType::Str
+                    | PhpType::Bool
+                    | PhpType::Void
+                    | PhpType::Array(_)
+                    | PhpType::AssocArray { .. }
+            )
+        })
+}
+
+/// Returns whether weak PHP binding selects `string` for every possible source variant.
+///
+/// Exact scalar arms and PHP's numeric-preference rules take precedence over string coercion.
+/// Restricting this fallback to unions without `int`, `float`, or `bool` therefore covers total
+/// scalar conversion without guessing about lossy numeric union selection. A nullable source is
+/// accepted only when the target is nullable too; lowering then preserves null and casts only the
+/// non-null scalar branch.
+fn weak_binding_selects_string_for_all_variants(
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    let (target_accepts_string, target_accepts_null) = match expected {
+        PhpType::Str => (true, false),
+        PhpType::Union(members) => {
+            let mut has_string = false;
+            let mut has_null = false;
+            for member in members {
+                match member {
+                    PhpType::Str => has_string = true,
+                    PhpType::Void => has_null = true,
+                    PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False => {
+                        return false;
+                    }
+                    _ => {}
+                }
+            }
+            (has_string, has_null)
+        }
+        _ => (false, false),
+    };
+    if !target_accepts_string {
+        return false;
+    }
+    match actual {
+        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False => true,
+        PhpType::Union(members) => !members.is_empty()
+            && members.iter().all(|member| match member {
+                PhpType::Str
+                | PhpType::Int
+                | PhpType::Float
+                | PhpType::Bool
+                | PhpType::False => true,
+                PhpType::Void => target_accepts_null,
+                _ => false,
+            }),
+        _ => false,
     }
 }
 
@@ -361,6 +641,96 @@ pub(crate) fn strict_scalar_declaration(ty: &PhpType) -> bool {
     }
 }
 
+/// A union of scalars, `null` and arrays that holds at least one array (`array|string|null`).
+///
+/// Strict mode compares a scalar argument against its scalar members by identity and rejects it
+/// for the array and `null` members; objects, `mixed` and callables keep their runtime checks.
+pub(crate) fn strict_scalar_array_union(ty: &PhpType) -> bool {
+    let PhpType::Union(members) = ty else {
+        return false;
+    };
+    let is_array = |member: &PhpType| {
+        matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. }) || member.is_php_array()
+    };
+    members.iter().any(is_array)
+        && members
+            .iter()
+            .all(|member| is_array(member) || strict_scalar_declaration(member))
+}
+
+/// One of PHP's four scalar type declarations, as strict mode compares them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StrictScalar {
+    Int,
+    Float,
+    Str,
+    Bool,
+}
+
+/// Classifies a declared type as one of PHP's scalar type declarations, or `None` when strict
+/// mode has nothing to say about it.
+///
+/// The *declared* type is inspected rather than `codegen_repr()`, which would flatten a union to
+/// `Mixed` and a resource to `Int` and so invent scalar identities strict mode must not judge.
+fn strict_scalar_kind(ty: &PhpType) -> Option<StrictScalar> {
+    match ty {
+        PhpType::Int => Some(StrictScalar::Int),
+        PhpType::Float => Some(StrictScalar::Float),
+        PhpType::Str => Some(StrictScalar::Str),
+        PhpType::Bool | PhpType::False => Some(StrictScalar::Bool),
+        _ => None,
+    }
+}
+
+/// Whether binding `arg` (statically typed `actual`) to the scalar-declared parameter `expected`
+/// can raise a `TypeError` when the call runs, in the caller's `strict` or coercive mode.
+///
+/// The one predicate the exception-flow analysis queries per call site (through the checker's
+/// `binding_type_error_sites`), so a `catch (TypeError)` survives exactly around the calls php can
+/// reject. A parameter whose declared type holds no scalar is not judged here (class, array and
+/// `mixed` bindings have their own boundaries).
+///
+/// - strict: accepted only when the argument's static type is an exact member of the declared
+///   type, an `int` at a `float`, or a literal `null` at a nullable type; every other static type
+///   (including `mixed`, unions, arrays, objects) may fail.
+/// - coercive: accepted when [`classify_param_binding`] says php binds it unchanged or with an
+///   exact coercion (`Identity`, `Cast`, `Const`); a non-numeric-safe string at `int`/`float`, a
+///   `mixed`, an array, an object or a `null` at a non-nullable parameter may fail.
+pub(crate) fn scalar_binding_may_raise_type_error(
+    expected: &PhpType,
+    actual: &PhpType,
+    arg: &Expr,
+    strict: bool,
+) -> bool {
+    let members: Vec<&PhpType> = match expected {
+        PhpType::Union(members) => members.iter().collect(),
+        other => vec![other],
+    };
+    if !members.iter().any(|member| strict_scalar_kind(member).is_some()) {
+        return false;
+    }
+    let null_accepted = members.iter().any(|member| matches!(member, PhpType::Void));
+    if matches!(arg.kind, ExprKind::Null) || matches!(actual, PhpType::Void) {
+        return !null_accepted;
+    }
+    if strict {
+        let Some(_) = strict_scalar_kind(actual) else {
+            return true;
+        };
+        !members.iter().any(|member| {
+            strict_scalar_kind(member).is_some()
+                && strict_param_binding_rejection(member, actual).is_none()
+        })
+    } else {
+        !members.iter().any(|member| {
+            matches!(
+                classify_param_binding(member, actual, arg),
+                ParamBinding::Identity | ParamBinding::Cast(_) | ParamBinding::Const(_)
+            )
+        })
+    }
+}
+
 /// Reports why `declare(strict_types=1)` forbids binding `actual` to a declared `expected`
 /// parameter, or `None` when PHP performs the binding in strict mode too.
 ///
@@ -379,6 +749,31 @@ pub(crate) fn strict_param_binding_rejection(
     expected: &PhpType,
     actual: &PhpType,
 ) -> Option<String> {
+    // A union that mixes scalars with arrays and `null` (`array|string|null`, the internal
+    // `setlocale()` contract) is judged for a scalar argument only: no member accepts a value of a
+    // different scalar identity, and an array member never accepts a scalar.
+    let array_union = !strict_scalar_declaration(expected) && strict_scalar_array_union(expected);
+    if array_union {
+        let accepted = match actual {
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False => {
+                let PhpType::Union(members) = expected else { return None };
+                members.iter().any(|member| {
+                    strict_scalar_declaration(member) && strict_member_accepts(member, actual)
+                })
+            }
+            _ => true,
+        };
+        if accepted {
+            return None;
+        }
+        return Some(format!(
+            "`declare(strict_types=1)` is active in this file, so PHP performs no conversion here \
+             and throws `TypeError: ... must be of type {}, {} given`; add an explicit cast at the \
+             call site",
+            crate::types::diagnostic_names::php_type_name(expected),
+            crate::types::diagnostic_names::php_type_name(actual),
+        ));
+    }
     if !strict_scalar_declaration(expected) {
         return None;
     }
@@ -499,6 +894,11 @@ fn classify_union_scalar_binding(expected: &PhpType, actual: &PhpType, arg: &Exp
     }
     // An exact member is already the desired type; never coerce it toward another member.
     if members.contains(actual) {
+        return None;
+    }
+    // `false` is a `bool` that PHP accepts as is wherever `bool` is a member; casting it to the
+    // `int` or `string` member made `return false;` in a `string|bool` function yield "".
+    if *actual == PhpType::False && members.contains(&PhpType::Bool) {
         return None;
     }
     // PHP's union preference order is int, float, string, bool. Otherwise the first
@@ -715,19 +1115,130 @@ fn literal_php_type(kind: &ExprKind) -> Option<PhpType> {
     }
 }
 
-/// Returns the explicit cast that implements a *value-level* scalar parameter binding.
+/// Returns the explicit cast that implements a *value-level* parameter binding.
 ///
 /// `actual` is the lowered argument's codegen type, so this fires for runtime values as well
-/// as literals. Returns `None` when no total scalar coercion applies.
+/// as literals. Returns `None` when no total scalar coercion applies. An object conversion is
+/// returned only for a declared string arm; the checker has already proven the concrete object
+/// implements `Stringable` before lowering consumes this helper.
 ///
 /// The classifier is shared with the checker so the two cannot disagree; the placeholder
 /// argument is inert because only the value-independent `ParamBinding::Cast` outcome is kept,
 /// and every expression-sensitive outcome maps to `None` here.
 pub(crate) fn scalar_param_cast(expected: &PhpType, actual: &PhpType) -> Option<CastType> {
+    // A union that names the value's own scalar type holds it unchanged: `string|bool` returning
+    // `false` is `false`, not the string cast `""` its first member would pick.
+    if matches!(
+        actual,
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False
+    ) && matches!(expected, PhpType::Union(members)
+        if members.contains(actual)
+            || (*actual == PhpType::False && members.contains(&PhpType::Bool)))
+    {
+        return None;
+    }
+    if matches!(actual.codegen_repr(), PhpType::Object(_))
+        && param_accepts_weak_string_coercion(expected)
+        && !union_admits_object_as_is(expected, actual)
+    {
+        // The checker only admits this path after proving that the concrete object implements
+        // `Stringable`. Lowering deliberately consumes that proof instead of duplicating class
+        // metadata, which is not available at this stage.
+        return Some(CastType::String);
+    }
+    // php coerces a scalar only when no member accepts it as it is: `return false;` from
+    // `string|bool` is `false`, not the string cast of it.
+    if let PhpType::Union(members) = expected {
+        if members
+            .iter()
+            .any(|member| member == actual || (*actual == PhpType::False && *member == PhpType::Bool))
+        {
+            return None;
+        }
+    }
     let placeholder = Expr::new(ExprKind::Null, crate::span::Span::dummy());
     match classify_param_binding(expected, actual, &placeholder) {
         ParamBinding::Cast(target) => Some(target),
         _ => None,
+    }
+}
+
+/// Whether a union holds the object unchanged, so PHP never reaches its `string` arm.
+///
+/// PHP coerces an argument only when no member accepts it as it is. Doctrine's
+/// `ParameterTypeInferer::inferType(): ParameterType|ArrayParameterType|int|string` returns
+/// `ArrayParameterType::INTEGER`; the `string` member made every return a string cast, and the
+/// enum case died with `could not be converted to string` on every symfony/demo query with an
+/// `IN (:ids)` list.
+fn union_admits_object_as_is(expected: &PhpType, actual: &PhpType) -> bool {
+    let PhpType::Object(actual_class) = actual.codegen_repr() else {
+        return false;
+    };
+    let actual_class = actual_class.trim_start_matches('\\');
+    let PhpType::Union(members) = expected else {
+        return false;
+    };
+    members.iter().any(|member| match member {
+        PhpType::Mixed => true,
+        PhpType::Object(name) => {
+            let name = name.trim_start_matches('\\');
+            name.eq_ignore_ascii_case(actual_class) || name.eq_ignore_ascii_case("object")
+        }
+        _ => false,
+    })
+}
+
+/// Returns the object classes of a gradual union argument PHP's weak mode may bind through the
+/// declared `string` arm, or `None` when the shape does not apply.
+///
+/// The argument must be a union of named objects and, when the declaration admits null, null
+/// (`ReflectionNamedType|ReflectionUnionType|ReflectionIntersectionType|null` handed to
+/// `Type|string|null`, symfony/ux-live-component's `LiveComponentDebugCommand::displayType()`).
+/// The caller still proves, with its own class metadata, that every class is `Stringable` and that
+/// no class-like member of the declaration accepts it as it is.
+pub(crate) fn object_union_string_binding_classes<'a>(
+    expected: &PhpType,
+    actual: &'a PhpType,
+) -> Option<Vec<&'a str>> {
+    if !param_accepts_weak_string_coercion(expected) {
+        return None;
+    }
+    let expected_admits_null = match expected {
+        PhpType::Union(members) => {
+            if members.iter().any(|member| matches!(member, PhpType::Mixed)) {
+                return None;
+            }
+            members.iter().any(|member| matches!(member, PhpType::Void))
+        }
+        _ => false,
+    };
+    let PhpType::Union(members) = actual else {
+        return None;
+    };
+    let mut classes = Vec::new();
+    for member in members {
+        match member {
+            PhpType::Void if expected_admits_null => {}
+            PhpType::Object(name) if !name.is_empty() && !name.eq_ignore_ascii_case("object") => {
+                classes.push(name.as_str());
+            }
+            _ => return None,
+        }
+    }
+    (!classes.is_empty()).then_some(classes)
+}
+
+/// Returns whether a declared parameter contains a `string` arm that PHP may select through
+/// weak object-to-string parameter coercion.
+///
+/// This inspects the source declaration rather than `codegen_repr()`: union storage collapses
+/// to `Mixed`, but PHP still selects its `string` member when a `Stringable` object is passed
+/// from a non-strict call site.
+pub(crate) fn param_accepts_weak_string_coercion(expected: &PhpType) -> bool {
+    match expected {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().any(param_accepts_weak_string_coercion),
+        _ => false,
     }
 }
 
@@ -1024,5 +1535,49 @@ mod tests {
             classify_param_binding(&PhpType::Bool, &PhpType::Str, &string_arg("a")),
             ParamBinding::Cast(CastType::Bool)
         );
+    }
+
+    /// Verifies a union with `string` as its only scalar arm performs total weak conversion.
+    #[test]
+    fn scalar_to_sole_string_union_binding_uses_the_cast() {
+        let expected = PhpType::Union(vec![
+            PhpType::Str,
+            PhpType::Array(Box::new(PhpType::Mixed)),
+            PhpType::Void,
+        ]);
+        let arg = Expr::new(ExprKind::IntLiteral(42), crate::span::Span::dummy());
+        assert_eq!(
+            classify_param_binding(&expected, &PhpType::Int, &arg),
+            ParamBinding::Cast(CastType::String)
+        );
+        let numeric_union = PhpType::Union(vec![PhpType::Int, PhpType::Str]);
+        // php -n: `f(int|string $x)` called with `true` binds int(1), so the bool is cast, not refused.
+        assert_eq!(
+            classify_param_binding(&numeric_union, &PhpType::Bool, &arg),
+            ParamBinding::Cast(CastType::Int)
+        );
+        let nullable_scalar = PhpType::Union(vec![PhpType::Int, PhpType::Void]);
+        assert_eq!(
+            classify_param_binding(&expected, &nullable_scalar, &arg),
+            ParamBinding::Cast(CastType::String)
+        );
+        assert_eq!(
+            classify_param_binding(&PhpType::Str, &nullable_scalar, &arg),
+            ParamBinding::Rejected
+        );
+    }
+
+    /// Verifies lowering retains the declared union shape when selecting its weakly coercive
+    /// `string` member for an object already proven `Stringable` by the checker.
+    #[test]
+    fn stringable_object_binding_selects_string_union_member() {
+        let expected = PhpType::Union(vec![PhpType::Str, PhpType::Iterable]);
+        let actual = PhpType::Object("Label".to_string());
+        assert!(param_accepts_weak_string_coercion(&expected));
+        assert_eq!(
+            scalar_param_cast(&expected, &actual),
+            Some(CastType::String)
+        );
+        assert!(!param_accepts_weak_string_coercion(&PhpType::Iterable));
     }
 }

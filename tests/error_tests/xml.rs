@@ -67,13 +67,12 @@ fn xml_parser_set_option_requires_the_option() {
     );
 }
 
-/// `xml_parse()`'s data must be a string, not an array.
+/// `xml_parse()`'s data must be a string, not an array: php throws `TypeError` when the call
+/// RUNS, so the program compiles (`tests/codegen/xml/parser_arguments.rs` asserts the message).
 #[test]
 fn xml_parse_rejects_non_string_data() {
-    expect_xml_error(
-        "<?php $p = xml_parser_create(); xml_parse($p, ['<a/>'], true);",
-        "xml_parse",
-    );
+    let result = check_source("<?php $p = xml_parser_create(); xml_parse($p, ['<a/>'], true);");
+    assert!(result.is_ok(), "php defers this to a run-time TypeError; got: {result:?}");
 }
 
 /// `xml_parse_into_struct()`'s outputs must be plain variables.
@@ -223,7 +222,7 @@ fn xml_set_element_handler_rejects_extra_required_parameters_after_an_unpack() {
 fn xml_set_element_handler_rejects_handlers_inside_a_dynamic_unpack() {
     expect_xml_error(
         "<?php $p = xml_parser_create(); $tail = [function ($parser, $name, $attributes) { echo $name; }, null]; xml_set_element_handler($p, ...$tail);",
-        "xml_set_element_handler() takes exactly 3 arguments",
+        "xml_set_element_handler() cannot take a spread argument",
     );
 }
 
@@ -233,10 +232,12 @@ fn simplexml_load_string_requires_data() {
     expect_xml_error("<?php simplexml_load_string();", "simplexml_load_string");
 }
 
-/// SimpleXML rejects arrays where its XML source requires a string.
+/// SimpleXML rejects arrays where its XML source requires a string: php throws `TypeError` when
+/// the call RUNS, so the program compiles (`tests/codegen/simplexml/load_arguments.rs` asserts it).
 #[test]
 fn simplexml_load_string_rejects_array_data() {
-    expect_xml_error("<?php simplexml_load_string(['<r/>']);", "simplexml_load_string");
+    let result = check_source("<?php simplexml_load_string(['<r/>']);");
+    assert!(result.is_ok(), "php defers this to a run-time TypeError; got: {result:?}");
 }
 
 /// SimpleXML constructors validate their required source argument.
@@ -245,14 +246,28 @@ fn simplexml_constructor_requires_data() {
     expect_xml_error("<?php new SimpleXMLElement();", "__construct");
 }
 
-/// Native counters refuse reference/static layouts which cannot store their numeric replacement.
+/// Native counters refuse a by-reference parameter, whose caller slot cannot take the numeric
+/// replacement. php itself accepts these (`$xml++` on `<r>2</r>` leaves `int(3)`), so this is a
+/// storage limit of the compiler, not a php rule; the static-local shape below IS accepted.
 #[test]
 fn simplexml_counter_rejects_unboxable_storage() {
     for source in [
         "<?php function bump(SimpleXMLElement &$xml): void { $xml++; } $xml = new SimpleXMLElement('<r>2</r>'); bump($xml);",
         "<?php class CounterXml extends SimpleXMLElement {} function bump(CounterXml &$xml): void { --$xml; } $xml = new CounterXml('<r>2</r>'); bump($xml);",
-        "<?php function bump(): void { static $xml; $xml = new SimpleXMLElement('<r>2</r>'); ++$xml; } bump();",
     ] {
         expect_xml_error(source, "Copy it into a plain local first");
     }
+}
+
+/// `++` on a SimpleXMLElement held in a `static` local is valid php (`int(3)`): the untyped static
+/// is boxed `mixed`, so the checker no longer refuses it with the former "Copy it into a plain
+/// local first" diagnostic. The run-time answer is pinned by
+/// `test_simplexml_counter_on_a_static_local_follows_php` in
+/// `tests/codegen/simplexml/boxed_operators.rs`.
+#[test]
+fn simplexml_counter_on_a_static_local_is_accepted_like_php() {
+    expect_php_accepts(
+        "<?php function bump(): void { static $xml; $xml = new SimpleXMLElement('<r>2</r>'); ++$xml; } bump();",
+        "Copy it into a plain local first",
+    );
 }

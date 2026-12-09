@@ -15,7 +15,7 @@
 //! - The helper keeps full JSON validation and falls back to the exact decoder for numeric
 //!   roots and escaped/numeric object keys, so `count()` TypeErrors stay php-src exact.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{FastMap as HashMap, FastSet as HashSet};
 
 use crate::ir::{
     DataPool, Function, Immediate, InstId, IrType, LocalKind, LocalSlotId, Op, Ownership,
@@ -202,7 +202,7 @@ fn defining_instruction_with_id(function: &Function, value: ValueId) -> Option<(
 
 /// Returns the block position of each instruction.
 fn instruction_positions(function: &Function) -> HashMap<InstId, (usize, usize)> {
-    let mut positions = HashMap::new();
+    let mut positions = HashMap::default();
     for (block_index, block) in function.blocks.iter().enumerate() {
         for (position, &id) in block.instructions.iter().enumerate() {
             positions.insert(id, (block_index, position));
@@ -272,7 +272,7 @@ fn direct_mixed_source(
 
     let chain_set: HashSet<InstId> = chain_ids.iter().copied().collect();
     let mut removable = chain_ids;
-    let mut temp_slots = HashSet::new();
+    let mut temp_slots = HashSet::default();
     for value in chain_values {
         for (raw, inst) in function.instructions.iter().enumerate() {
             if !inst.operands.contains(&value) {
@@ -391,7 +391,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
         RuntimeFnId::JsonDecodeCount,
     )));
     decode.result_type = IrType::I64;
-    decode.result_php_type = PhpType::Int;
+    decode.result_php_type = (PhpType::Int).into();
     decode.result_ownership = Ownership::NonHeap;
     decode.effects = RuntimeFnId::JsonDecodeCount.intrinsic_effects();
     if let Some(value) = function.value_mut(decoded) {
@@ -401,7 +401,7 @@ fn specialize(function: &mut Function, candidate: InstId) -> bool {
     }
     replace_all_uses(
         function,
-        &HashMap::from([(count_result, decoded)]),
+        &HashMap::from_iter([(count_result, decoded)]),
     );
     if let Some(inst) = function.instruction_mut(candidate) {
         neutralize_to_nop(inst);

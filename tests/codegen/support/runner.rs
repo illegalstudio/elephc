@@ -73,6 +73,9 @@ struct TestBridgeStaticlib {
     lib_name: &'static str,
     /// Cargo package that produces `lib<lib_name>.a` for tests.
     package: &'static str,
+    /// System libraries linked by name on Apple targets, mirroring `apple_libraries` in the
+    /// production bridge table.
+    apple_libraries: &'static [&'static str],
     /// PHP extension names this bridge identifies, mirroring `php_extensions` in the
     /// production bridge table. Empty for bridges with no distinct extension surface.
     php_extensions: &'static [&'static str],
@@ -80,39 +83,54 @@ struct TestBridgeStaticlib {
 
 /// Lists bridge staticlibs that codegen fixtures may link through `extra_link_libs`.
 const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
+    // The session surface every CLI build carries (`session_prelude::inject_cli_session_surface`)
+    // reaches the web bridge's session state, so a fixture naming a session function links it.
+    TestBridgeStaticlib {
+        lib_name: "elephc_web",
+        package: "elephc-web",
+        apple_libraries: &[],
+        php_extensions: &["session"],
+    },
     TestBridgeStaticlib {
         lib_name: "elephc_sysv",
         package: "elephc-sysv",
+        apple_libraries: &[],
         php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_tidy",
         package: "elephc-tidy",
+        apple_libraries: &[],
         php_extensions: &["tidy"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_tokenizer",
         package: "elephc-tokenizer",
+        apple_libraries: &[],
         php_extensions: &["tokenizer"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_filter",
         package: "elephc-filter",
+        apple_libraries: &[],
         php_extensions: &["filter"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_uri",
         package: "elephc-uri",
+        apple_libraries: &[],
         php_extensions: &["uri"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_tls",
         package: "elephc-tls",
+        apple_libraries: &[],
         php_extensions: &["openssl"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_pdo",
         package: "elephc-pdo",
+        apple_libraries: &[],
         // This archive backs both PDO and mysqli; the injected surface reports which
         // extension is actually present, matching the production bridge table.
         php_extensions: &[],
@@ -120,126 +138,164 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
     TestBridgeStaticlib {
         lib_name: "elephc_crypto",
         package: "elephc-crypto",
+        apple_libraries: &[],
         php_extensions: &["hash"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_openssl",
         package: "elephc-openssl",
+        apple_libraries: &[],
         php_extensions: &["openssl"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_bcmath",
         package: "elephc-bcmath",
+        apple_libraries: &[],
         php_extensions: &["bcmath"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_gmp",
         package: "elephc-gmp",
+        apple_libraries: &[],
         php_extensions: &["gmp"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_sodium",
         package: "elephc-sodium",
+        apple_libraries: &[],
         php_extensions: &["sodium"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_password",
         package: "elephc-password",
+        apple_libraries: &[],
         php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_random",
         package: "elephc-random",
+        apple_libraries: &[],
         php_extensions: &["random"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_uri",
         package: "elephc-uri",
+        apple_libraries: &[],
         php_extensions: &["uri"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_mbstring",
         package: "elephc-mbstring",
+        apple_libraries: &[],
         php_extensions: &["mbstring"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_iconv",
         package: "elephc-iconv",
+        apple_libraries: &[],
         php_extensions: &["iconv"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_pcntl",
         package: "elephc-pcntl",
+        apple_libraries: &[],
         php_extensions: &["pcntl", "posix"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_proc",
         package: "elephc-proc",
+        apple_libraries: &[],
         php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_phar",
         package: "elephc-phar",
+        apple_libraries: &[],
         php_extensions: &["Phar"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_highlight",
+        package: "elephc-highlight",
+        apple_libraries: &[],
+        php_extensions: &[],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_ini",
+        package: "elephc-ini",
+        apple_libraries: &[],
+        php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_tz",
         package: "elephc-tz",
+        apple_libraries: &[],
         php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_image",
         package: "elephc-image",
+        apple_libraries: &[],
         php_extensions: &["gd"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_magician",
         package: "elephc-magician",
+        apple_libraries: &["iconv"],
         php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_reference",
         package: "elephc-reference",
+        apple_libraries: &[],
         php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_curl",
         package: "elephc-curl",
+        apple_libraries: &[],
         php_extensions: &["curl"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_zip",
         package: "elephc-zip",
+        apple_libraries: &[],
         php_extensions: &["zip"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_fileinfo",
         package: "elephc-fileinfo",
+        apple_libraries: &[],
         php_extensions: &["fileinfo"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_ftp",
         package: "elephc-ftp",
+        apple_libraries: &[],
         php_extensions: &["ftp"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_readline",
         package: "elephc-readline",
+        apple_libraries: &[],
         php_extensions: &["readline"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_xml",
         package: "elephc-xml",
+        // libxml2's encoding handlers call iconv, separate on every Apple SDK.
+        apple_libraries: &["iconv"],
         php_extensions: &["xml", "xmlwriter", "SimpleXML"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_intl",
         package: "elephc-intl",
+        apple_libraries: &[],
         php_extensions: &["intl"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_ffi",
         package: "elephc-ffi",
+        apple_libraries: &[],
         php_extensions: &["ffi"],
     },
 ];
@@ -377,17 +433,34 @@ pub(crate) fn get_runtime_obj() -> &'static Path {
         // The shared test runtime is a superset: fixtures that inline the mixed-string
         // ladder (notably the tokenizer prelude's PhpToken) need the handler-pop and
         // shallow-clone families even without a source-level handler or clone.
-        let runtime_asm = elephc::codegen::generate_runtime_with_features(
-            8_388_608,
+        let runtime_asm = pristine_runtime_asm(8_388_608);
+        disk_cached_runtime_obj(&runtime_asm)
+    })
+}
+
+/// Generates the base runtime assembly for `heap_size` on a thread of its own.
+///
+/// Runtime generation reads the compilation's thread-local state (PHP profile, `--ini`
+/// overrides, the Throwable message slot, the OPcache manifest). The base object is shared by
+/// the whole process and keyed by the hash of this text, so it must not depend on which test
+/// thread asked first: a test that had already compiled a program set that state on its own
+/// thread, and the first caller's variant became "the" base runtime, which another test then
+/// compared against a freshly generated default and found different. A fresh thread starts
+/// from the defaults every time.
+fn pristine_runtime_asm(heap_size: usize) -> String {
+    std::thread::spawn(move || {
+        elephc::codegen::generate_runtime_with_features(
+            heap_size,
             target(),
             elephc::codegen::RuntimeFeatures {
                 handler_state: true,
                 object_clone: true,
                 ..elephc::codegen::RuntimeFeatures::none()
             },
-        );
-        disk_cached_runtime_obj(&runtime_asm)
+        )
     })
+    .join()
+    .expect("runtime generation thread panicked")
 }
 
 /// Returns a cached runtime object assembled from the exact runtime assembly string.
@@ -398,8 +471,10 @@ pub(crate) fn get_runtime_obj() -> &'static Path {
 pub(crate) fn runtime_obj_for_asm(runtime_asm: &str) -> std::path::PathBuf {
     let _phase = fixture_phase_timing("runtime-obj");
     let hash = runtime_asm_hash(runtime_asm);
-    let cache = RUNTIME_OBJS_BY_ASM.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    let mut cache = cache.lock().expect("runtime asm cache poisoned");
+    let cache = RUNTIME_OBJS_BY_ASM.get_or_init(|| Mutex::new(elephc::fast_hash::FastMap::default()));
+    // A test that panics while assembling one runtime variant must not take every later test
+    // down with it: the map only ever holds finished objects, so it is safe to keep using.
+    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(path) = cache.get(&hash) {
         return path.clone();
     }
@@ -422,15 +497,7 @@ fn runtime_asm_hash(asm: &str) -> u64 {
 /// Generates ARM64/x86_64 runtime assembly without optional feature families; used by tests
 /// that need non-default heap sizes.
 pub(crate) fn assemble_custom_runtime(heap_size: usize) -> std::path::PathBuf {
-    let runtime_asm = elephc::codegen::generate_runtime_with_features(
-        heap_size,
-        target(),
-        elephc::codegen::RuntimeFeatures {
-            handler_state: true,
-            object_clone: true,
-            ..elephc::codegen::RuntimeFeatures::none()
-        },
-    );
+    let runtime_asm = pristine_runtime_asm(heap_size);
     disk_cached_runtime_obj(&runtime_asm)
 }
 
@@ -442,21 +509,8 @@ mod runtime_cache_tests {
     /// assembly gets a different one, and every returned object is a non-empty file.
     #[test]
     fn runtime_objects_are_shared_on_disk_by_assembly_hash() {
-        let base_features = elephc::codegen::RuntimeFeatures {
-            handler_state: true,
-            object_clone: true,
-            ..elephc::codegen::RuntimeFeatures::none()
-        };
-        let base = elephc::codegen::generate_runtime_with_features(
-            8_388_608,
-            target(),
-            base_features,
-        );
-        let bigger = elephc::codegen::generate_runtime_with_features(
-            16_777_216,
-            target(),
-            base_features,
-        );
+        let base = pristine_runtime_asm(8_388_608);
+        let bigger = pristine_runtime_asm(16_777_216);
         let first = disk_cached_runtime_obj(&base);
         let second = disk_cached_runtime_obj(&base);
         let other = disk_cached_runtime_obj(&bigger);
@@ -1390,6 +1444,11 @@ pub(crate) fn link_binary(
             if needs_libpq {
                 ld_cmd.arg("-lpq");
             }
+            for bridge in requested_bridge_staticlibs(&actual_link_libs) {
+                for library in bridge.apple_libraries {
+                    ld_cmd.arg(format!("-l{library}"));
+                }
+            }
             append_test_frameworks(&mut ld_cmd, &final_plan);
             // The PostgreSQL driver in the PDO bridge pulls in `whoami`, which
             // references CoreFoundation / SystemConfiguration on macOS.
@@ -1461,7 +1520,7 @@ fn test_link_plan(
     use elephc::link_plan::{LinkItem, LinkOrigin, LinkPlan};
 
     let mut plan = LinkPlan::new();
-    let mut named = std::collections::HashSet::new();
+    let mut named = elephc::fast_hash::FastSet::default();
     let mut xml_pushed = false;
     for library in &requirements.checker_libraries {
         if library == "System" || !named.insert(library.clone()) {
@@ -2505,8 +2564,9 @@ pub(crate) fn assemble_and_run_capture_with_env(
 /// Assembles and runs one fixture with stderr merged into stdout at the OS level.
 ///
 /// PHP's CLI writes `display_errors` diagnostics to stdout, and PHPT `--EXPECT--`
-/// records them interleaved with program output. elephc writes runtime diagnostics to
-/// stderr, so a PHPT runner must merge the two file descriptors before reading them;
+/// records them interleaved with program output. elephc displays runtime diagnostics on
+/// stdout too; a PHPT runner still merges the two file descriptors so that stderr-only output
+/// (fatal reports of the runtime itself, heap-debug counters) keeps its position;
 /// concatenating captured streams afterwards would lose the source order.
 pub(crate) fn assemble_and_run_capture_merged(
     user_asm: &str,

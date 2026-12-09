@@ -42,6 +42,7 @@ pub(super) fn patch_reflection_class_object(class_name: &str, class_info: &mut C
                     "isuserdefined",
                     "hasmethod",
                     "hasproperty",
+                    "hasconstant",
                     "implementsinterface",
                     "issubclassof",
                     "isinstance",

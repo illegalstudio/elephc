@@ -47,8 +47,9 @@ function unserialize(string $data, mixed $options = []): mixed
 ## Eval interpreter (magician)
 
 - **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/core/unserialize.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/unserialize.rs) (`eval_builtin!`)
-- **Execution**: shared generated-runtime ABI (`RuntimeBuiltinId(95)`).
-- **Dispatch hooks**: _none_ (shared runtime dispatch)
+- **Execution**: Magician interpreter adapter.
+- **Adapter reason**: `dynamic-object-coercion`.
+- **Dispatch hooks**: `direct`, `values`
 
 ## Cross-references
 

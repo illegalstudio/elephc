@@ -25,6 +25,9 @@
 //! - Callable payloads are Closure objects, not class-table pointers; rejected writes name them directly.
 
 use crate::codegen_support::abi;
+use crate::codegen_support::callable_invoker_args::{
+    ARRAY_GLOBAL_REF_CELL_TAG, ARRAY_LOCAL_REF_CELL_TAG, INVOKER_ARG_REF_CELL_TAG,
+};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::CLOSURE_CLASS_NAME;
@@ -77,7 +80,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save key_lo for indexed-array addressing
     emitter.instruction("str x2, [sp, #16]");                                   // save key_hi so integer keys can be distinguished
     emitter.instruction("str x3, [sp, #24]");                                   // save the boxed value consumed by the write
-    emitter.instruction("bl __rt_mixed_deref");                                 // follow a reference receiver to its writable current value
+    emitter.instruction("bl __rt_mixed_deref_for_write");                       // follow references and element reference markers to the writable value
     emitter.instruction("str x0, [sp, #0]");                                    // save the concrete receiver for payload publication
 
     emitter.instruction("cbz x0, __rt_mixed_array_set_drop");                   // non-existent Mixed targets cannot be mutated
@@ -94,6 +97,8 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_array_set_autovivify");                // PHP keyed writes autovivify null into an array
     emitter.instruction("cmp x9, #1");                                          // is the Mixed payload a string?
     emitter.instruction("b.eq __rt_mixed_array_set_string");                    // a string takes PHP's string offset write
+    emitter.instruction("cmp x9, #15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("b.eq __rt_mixed_array_set_buffer");                    // element writes go through the buffer descriptor
     emitter.instruction("b __rt_mixed_array_set_drop");                         // non-array Mixed payloads cannot be mutated here
     emitter.label("__rt_mixed_array_set_indexed");
     emitter.instruction("ldr x10, [x0, #8]");                                   // load the indexed-array pointer from the Mixed payload
@@ -144,11 +149,39 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x0]");                                        // inspect the stored boxed tag
     emitter.instruction("cmp x9, #11");                                         // invoker-backed variadic slots must retain caller identity
     emitter.instruction("b.eq __rt_mixed_array_set_promote");                   // share hash_set's ownership-safe invoker writeback
+    emitter.instruction(&format!("cmp x9, #{}", ARRAY_GLOBAL_REF_CELL_TAG));    // does the slot own a share of a global reference?
+    emitter.instruction("b.eq __rt_mixed_array_set_owned_ref");                 // a plain write goes through it
+    emitter.instruction(&format!("cmp x9, #{}", ARRAY_LOCAL_REF_CELL_TAG));     // does the slot own a share of a local reference?
+    emitter.instruction("b.eq __rt_mixed_array_set_owned_ref");                 // a plain write goes through it
     emitter.instruction("cmp x9, #7");                                          // recognize a nested Mixed wrapper
     emitter.instruction("b.ne __rt_mixed_array_set_release_slot");              // ordinary values use normal slot replacement
     emitter.instruction("ldr x9, [x0, #16]");                                   // inspect the persistent reference marker
     emitter.instruction("cmp x9, #1");                                          // recognize shared PHP reference storage
     emitter.instruction("b.eq __rt_mixed_array_set_reference");                 // write through the existing reference identity
+    emitter.instruction("b __rt_mixed_array_set_release_slot");                 // ordinary boxes are simply replaced
+    // -- an element reference marker `{12|13, cell, source_tag}`: `=&` rebinds it, a value goes through --
+    emitter.label("__rt_mixed_array_set_owned_ref");
+    emitter.instruction("ldr x14, [sp, #24]");                                  // the incoming box
+    emitter.instruction("cbz x14, __rt_mixed_array_set_store_through");         // a null box is a plain value
+    emitter.instruction("ldr x13, [x14]");                                      // inspect the incoming box's tag
+    emitter.instruction(&format!("cmp x13, #{}", INVOKER_ARG_REF_CELL_TAG));    // is the incoming value a reference too?
+    emitter.instruction("b.eq __rt_mixed_array_set_release_slot");              // `=&` rebinds: release this slot's share, store the new one
+    emitter.instruction(&format!("cmp x13, #{}", ARRAY_GLOBAL_REF_CELL_TAG));   // is the incoming value a global reference?
+    emitter.instruction("b.eq __rt_mixed_array_set_release_slot");              // `=&` rebinds: release this slot's share, store the new one
+    emitter.instruction(&format!("cmp x13, #{}", ARRAY_LOCAL_REF_CELL_TAG));    // is the incoming value a local reference?
+    emitter.instruction("b.eq __rt_mixed_array_set_release_slot");              // `=&` rebinds: release this slot's share, store the new one
+    emitter.label("__rt_mixed_array_set_store_through");
+    emitter.instruction("str x0, [sp, #56]");                                   // keep the slot's marker for the typed-cell fallback
+    emitter.instruction("mov x1, x14");                                         // the incoming box is the value to write through
+    emitter.instruction("mov x2, #0");                                          // a box has no high word
+    emitter.instruction("mov x3, #7");                                          // runtime value tag 7 = boxed Mixed
+    emitter.instruction("bl __rt_ref_marker_store");                            // write the value into the shared reference cell
+    emitter.instruction("cbnz x0, __rt_mixed_array_set_done");                  // the slot keeps its marker; nothing else to store
+    emitter.instruction("ldr x0, [sp, #56]");                                   // a typed cell: replace the marker as before
+    // Publish-before-retire, php's assignment order: the replacement is in the slot before the
+    // overwritten cell is released, because that release can run a destructor that writes this
+    // same array (and may grow it, freeing the buffer held here). An overwrite never changes the
+    // length, so nothing touches the array after the release.
     emitter.label("__rt_mixed_array_set_release_slot");
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload the attached array before any destructor can reenter
     emitter.instruction("ldr x9, [sp, #40]");                                   // recover the index after marker inspection
@@ -220,6 +253,7 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_assoc_store");
     emitter.instruction("ldr x10, [sp, #0]");                                   // recover the concrete owning cell
     emitter.instruction("ldr x10, [x10, #8]");                                  // reload its hash payload after lookup
+    emitter.instruction("str x10, [sp, #48]");                                  // remember the table handed to the hash-set helper
     emitter.instruction("mov x0, x10");                                         // pass the current hash table to the hash-set helper
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the normalized key low word
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the normalized key high word
@@ -228,6 +262,13 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x5, #7");                                          // runtime value tag 7 = boxed Mixed
     emitter.instruction("bl __rt_hash_set");                                    // insert or update the hash entry, preserving PHP key semantics
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload the owning Mixed cell after hash mutation
+    // Releasing the overwritten value can run a destructor that writes this same array through
+    // the cell; a write that grows it publishes a new table and frees the one handed to
+    // `__rt_hash_set`, whose return is then stale. The cell's table is the live one.
+    emitter.instruction("ldr x11, [x10, #8]");                                  // the table the cell holds now
+    emitter.instruction("ldr x12, [sp, #48]");                                  // the table handed to the hash-set helper
+    emitter.instruction("cmp x11, x12");                                        // did a reentrant write replace it?
+    emitter.instruction("b.ne __rt_mixed_array_set_done");                      // yes: keep the newer table the cell already holds
     emitter.instruction("str x0, [x10, #8]");                                   // publish the possibly-reallocated hash table back to the Mixed cell
     emitter.instruction("b __rt_mixed_array_set_done");                         // finish after mutating the associative array
 
@@ -393,6 +434,15 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return to generated code
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_set_buffer");
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload key_hi
+    emitter.instruction("cmn x11, #1");                                         // only integer keys address a buffer
+    emitter.instruction("b.ne __rt_mixed_array_set_drop");                      // a string key cannot be applied
+    emitter.instruction("ldr x1, [sp, #8]");                                    // the element index
+    emitter.instruction("ldr x3, [sp, #24]");                                   // the boxed value the write consumes
+    emitter.instruction("bl __rt_mixed_buffer_set");                            // store the element and release the boxed value
+    emitter.instruction("b __rt_mixed_array_set_done");                         // the helper consumed the value
 }
 
 /// x86_64 implementation of the `__rt_mixed_array_set` runtime helper.
@@ -419,7 +469,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save key_hi so integer keys can be distinguished
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save the boxed value consumed by the write
     emitter.instruction("mov rax, rdi");                                        // pass the possibly referenced receiver
-    emitter.instruction("call __rt_mixed_deref");                               // follow references to the writable current value
+    emitter.instruction("call __rt_mixed_deref_for_write");                     // follow references and element reference markers to the writable value
     emitter.instruction("mov rdi, rax");                                        // restore the concrete receiver argument
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the concrete receiver for payload publication
 
@@ -438,6 +488,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_array_set_autovivify");                  // PHP keyed writes autovivify null into an array
     emitter.instruction("cmp r10, 1");                                          // is the Mixed payload a string?
     emitter.instruction("je __rt_mixed_array_set_string");                      // a string takes PHP's string offset write
+    emitter.instruction("cmp r10, 15");                                         // tag 15 is a boxed buffer handle
+    emitter.instruction("je __rt_mixed_array_set_buffer");                      // element accesses go through the buffer descriptor
     emitter.instruction("jmp __rt_mixed_array_set_drop");                       // non-array Mixed payloads cannot be mutated here
     emitter.label("__rt_mixed_array_set_indexed");
     emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the indexed-array pointer from the Mixed payload
@@ -488,10 +540,37 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_mixed_array_set_release_slot");                // absent slots contain no persistent reference
     emitter.instruction("cmp QWORD PTR [rax], 11");                             // invoker-backed variadic slots must retain caller identity
     emitter.instruction("je __rt_mixed_array_set_promote");                     // share hash_set's ownership-safe invoker writeback
+    emitter.instruction(&format!("cmp QWORD PTR [rax], {}", ARRAY_GLOBAL_REF_CELL_TAG)); // does the slot own a share of a global reference?
+    emitter.instruction("je __rt_mixed_array_set_owned_ref");                   // a plain write goes through it
+    emitter.instruction(&format!("cmp QWORD PTR [rax], {}", ARRAY_LOCAL_REF_CELL_TAG)); // does the slot own a share of a local reference?
+    emitter.instruction("je __rt_mixed_array_set_owned_ref");                   // a plain write goes through it
     emitter.instruction("cmp QWORD PTR [rax], 7");                              // recognize a nested Mixed wrapper
     emitter.instruction("jne __rt_mixed_array_set_release_slot");               // ordinary values use normal slot replacement
     emitter.instruction("cmp QWORD PTR [rax + 16], 1");                         // inspect the persistent reference marker
     emitter.instruction("je __rt_mixed_array_set_reference");                   // write through the existing reference identity
+    emitter.instruction("jmp __rt_mixed_array_set_release_slot");               // ordinary boxes are simply replaced
+    // -- an element reference marker `{12|13, cell, source_tag}`: `=&` rebinds it, a value goes through --
+    emitter.label("__rt_mixed_array_set_owned_ref");
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // the incoming box
+    emitter.instruction("test rsi, rsi");                                       // a null box is a plain value
+    emitter.instruction("jz __rt_mixed_array_set_store_through");               // write it through the reference
+    emitter.instruction("mov r11, QWORD PTR [rsi]");                            // inspect the incoming box's tag
+    emitter.instruction(&format!("cmp r11, {}", INVOKER_ARG_REF_CELL_TAG));     // is the incoming value a reference too?
+    emitter.instruction("je __rt_mixed_array_set_release_slot");                // `=&` rebinds: release this slot's share, store the new one
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_GLOBAL_REF_CELL_TAG));    // is the incoming value a global reference?
+    emitter.instruction("je __rt_mixed_array_set_release_slot");                // `=&` rebinds: release this slot's share, store the new one
+    emitter.instruction(&format!("cmp r11, {}", ARRAY_LOCAL_REF_CELL_TAG));     // is the incoming value a local reference?
+    emitter.instruction("je __rt_mixed_array_set_release_slot");                // `=&` rebinds: release this slot's share, store the new one
+    emitter.label("__rt_mixed_array_set_store_through");
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // keep the slot's marker for the typed-cell fallback
+    emitter.instruction("mov rdi, rax");                                        // the slot's marker box
+    emitter.instruction("xor edx, edx");                                        // a box has no high word
+    emitter.instruction("mov ecx, 7");                                          // runtime value tag 7 = boxed Mixed
+    emitter.instruction("call __rt_ref_marker_store");                          // write the value into the shared reference cell
+    emitter.instruction("test rax, rax");                                       // was the value written through?
+    emitter.instruction("jnz __rt_mixed_array_set_done");                       // the slot keeps its marker; nothing else to store
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // a typed cell: replace the marker as before
+    // Publish-before-retire (see the AArch64 arm).
     emitter.label("__rt_mixed_array_set_release_slot");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the attached array before any destructor can reenter
     emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // recover the index after marker inspection
@@ -559,6 +638,7 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_array_set_assoc_store");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the concrete owning cell
     emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                        // reload its hash payload after lookup
+    emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // remember the table handed to the hash-set helper
     emitter.instruction("mov rdi, r10");                                        // pass the current hash table to the hash-set helper
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the normalized key low word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the normalized key high word
@@ -567,6 +647,10 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, 7");                                           // runtime value tag 7 = boxed Mixed
     emitter.instruction("call __rt_hash_set");                                  // insert or update the hash entry, preserving PHP key semantics
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the owning Mixed cell after hash mutation
+    // A reentrant write that grew the array already published the live table (see the AArch64 arm).
+    emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // the table the cell holds now
+    emitter.instruction("cmp r11, QWORD PTR [rbp - 48]");                       // did a reentrant write replace the table handed to the helper?
+    emitter.instruction("jne __rt_mixed_array_set_done");                       // yes: keep the newer table the cell already holds
     emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // publish the possibly-reallocated hash table back to the Mixed cell
     emitter.instruction("jmp __rt_mixed_array_set_done");                       // finish after mutating the associative array
 
@@ -727,6 +811,14 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsp, rbp");                                        // restore stack pointer
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return to generated code
+    // A boxed buffer handle (tag 15): the hi word names the element shape.
+    emitter.label("__rt_mixed_array_set_buffer");
+    emitter.instruction("cmp QWORD PTR [rbp - 24], -1");                        // only integer keys address a buffer
+    emitter.instruction("jne __rt_mixed_array_set_drop");                       // a string key cannot be applied
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // the element index
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // the boxed value the write consumes
+    emitter.instruction("call __rt_mixed_buffer_set");                          // store the element and release the boxed value
+    emitter.instruction("jmp __rt_mixed_array_set_done");                       // the helper consumed the value
 }
 
 const STRING_OFFSET_TYPE_ERROR_MSG_LEN: usize =

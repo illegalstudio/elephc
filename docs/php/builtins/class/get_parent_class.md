@@ -6,7 +6,7 @@ description: "Returns the name of the parent class of an object or class."
 ## get_parent_class()
 
 ```php
-function get_parent_class(mixed $object_or_class = null): string
+function get_parent_class(mixed $object_or_class = null): string|false
 ```
 
 Returns the name of the parent class of an object or class.
@@ -14,7 +14,7 @@ Returns the name of the parent class of an object or class.
 **Parameters**:
 - `$object_or_class` (`mixed`), default `null`, optional
 
-**Returns**: `string`
+**Returns**: `string|false`
 
 ## Availability
 

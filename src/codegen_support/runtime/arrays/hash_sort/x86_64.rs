@@ -123,7 +123,11 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return without mutating the table
 
     emitter.label("__rt_hsort_begin");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("test rsi, 4");                                         // bit 2 selects a user comparator
+    emitter.instruction("jnz __rt_hsort_user_begin");                           // user comparators keep the staged merge engine
+    emitter.instruction("jmp __rt_hash_sort_zs");                               // every native order runs the shared zend_sort engine
+    emitter.label("__rt_hsort_user_begin");
+    emitter.instruction("push rbp");                                          // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the merge-sort frame pointer
     emitter.instruction("sub rsp, 112");                                        // allocate the aligned merge-sort frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the hash-table pointer

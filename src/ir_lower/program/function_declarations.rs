@@ -13,7 +13,7 @@ use super::*;
 pub(crate) fn collect_function_global_names(
     statements: &[Stmt],
 ) -> HashMap<String, Option<HashSet<String>>> {
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     collect_function_global_names_into(statements, &mut names);
     names
 }
@@ -216,11 +216,11 @@ pub(super) fn lower_function_declarations(
     statements: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
 ) {
     lower_function_declarations_inner(statements, module, check_result, constants,
-        fiber_return_sigs, &mut HashSet::new());
+        fiber_return_sigs, &mut HashSet::default());
 }
 
 /// Lowers every function declaration reachable in the statement tree.
@@ -228,8 +228,8 @@ fn lower_function_declarations_inner(
     statements: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+    constants: &crate::fast_hash::FastMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &crate::fast_hash::FastMap<String, crate::types::FunctionSig>,
     seen: &mut HashSet<DeclarationOrigin>,
 ) {
     for stmt in statements {
@@ -433,7 +433,7 @@ mod tests {
             module.source_paths.insert(17, "/fixture/library.php".into());
             let wrapped = Stmt::new(StmtKind::Synthetic(vec![second]), first.span);
             lower_function_declarations(&[first, wrapped], &mut module, &checked,
-                &HashMap::new(), &HashMap::new());
+                &HashMap::default(), &HashMap::default());
             assert_eq!(module.functions.len(), 1, "{name}: one physical body");
             crate::ir::validate_function(&module.functions[0]).unwrap();
         }
@@ -452,7 +452,7 @@ mod tests {
             module.source_paths.insert(first.span.source_id(), "/fixture/first.php".into());
             module.source_paths.insert(17, if same_file { "/fixture/first.php" } else { "/fixture/second.php" }.into());
             lower_function_declarations(&[first, second], &mut module, &checked,
-                &HashMap::new(), &HashMap::new());
+                &HashMap::default(), &HashMap::default());
             assert_eq!(module.functions.len(), 2, "distinct origins must not be silently discarded");
         }
     }
@@ -469,7 +469,7 @@ mod tests {
                 module.source_paths.insert(0, "/fixture/synthetic.php".into());
             }
             lower_function_declarations(&[first.clone(), first], &mut module, &checked,
-                &HashMap::new(), &HashMap::new());
+                &HashMap::default(), &HashMap::default());
             assert_eq!(module.functions.len(), 2);
         }
     }

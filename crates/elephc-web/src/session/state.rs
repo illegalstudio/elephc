@@ -553,6 +553,9 @@ pub unsafe extern "C" fn elephc_web_session_set_cookie_params(
     httponly: i64,
     samesite_ptr: *const c_char,
 ) {
+    clear_bool_text("session.cookie_secure");
+    clear_bool_text("session.cookie_partitioned");
+    clear_bool_text("session.cookie_httponly");
     core::ptr::write(core::ptr::addr_of_mut!(COOKIE_LIFETIME), lifetime);
     set_cstr(
         core::ptr::addr_of_mut!(COOKIE_PATH),
@@ -590,6 +593,7 @@ pub unsafe extern "C" fn elephc_web_session_get_strict_mode() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_strict_mode(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(STRICT_MODE), v);
+    clear_bool_text("session.use_strict_mode");
 }
 
 /// Returns the serialize handler name as a NUL-terminated C string
@@ -723,6 +727,7 @@ pub unsafe extern "C" fn elephc_web_session_get_use_only_cookies() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_use_only_cookies(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(USE_ONLY_COOKIES), v);
+    clear_bool_text("session.use_only_cookies");
 }
 
 /// Returns the `session.use_cookies` flag (default: 1).
@@ -735,6 +740,7 @@ pub unsafe extern "C" fn elephc_web_session_get_use_cookies() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_use_cookies(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(USE_COOKIES), v);
+    clear_bool_text("session.use_cookies");
 }
 
 /// Returns the `session.lazy_write` flag (default: 1).
@@ -747,6 +753,7 @@ pub unsafe extern "C" fn elephc_web_session_get_lazy_write() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_lazy_write(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(LAZY_WRITE), v);
+    clear_bool_text("session.lazy_write");
 }
 
 /// Returns the `session.use_trans_sid` flag (default: 0).
@@ -760,6 +767,7 @@ pub unsafe extern "C" fn elephc_web_session_get_use_trans_sid() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_use_trans_sid(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(USE_TRANS_SID), v);
+    clear_bool_text("session.use_trans_sid");
 }
 
 /// Returns the `session.trans_sid_tags` string (default:
@@ -926,6 +934,46 @@ pub unsafe extern "C" fn elephc_web_session_set_auto_start(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(SESSION_AUTO_START), v);
 }
 
+/// The text a script gave `ini_set()` for a boolean `session.*` directive this request, keyed by
+/// directive name. php stores the string (`ini_set('session.use_strict_mode', false)` reads back
+/// `""`, `"off"` stays `"off"`) and derives the flag from it, while the bridge keeps only the
+/// flag; `ini_get()` answers the stored text for as long as it still parses to the current flag.
+/// Cleared by every request reset and by any flag setter that changes the directive another way.
+pub(super) static mut BOOL_TEXTS: Vec<(String, CString)> = Vec::new();
+
+/// Forgets the text stored for one boolean directive.
+unsafe fn clear_bool_text(option: &str) {
+    (*core::ptr::addr_of_mut!(BOOL_TEXTS)).retain(|(name, _)| name != option);
+}
+
+/// Stores the text `ini_set()` was given for a boolean `session.*` directive.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_bool_text_set(option: *const c_char, value: *const c_char) {
+    let option = cstr_to_string(option);
+    let text = CString::new(cstr_to_string(value).replace('\0', "")).unwrap_or_default();
+    let texts = &mut *core::ptr::addr_of_mut!(BOOL_TEXTS);
+    texts.retain(|(name, _)| *name != option);
+    texts.push((option, text));
+}
+
+/// Returns 1 when a text is stored for the boolean directive, else 0.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_bool_text_has(option: *const c_char) -> i64 {
+    let option = cstr_to_string(option);
+    i64::from((*core::ptr::addr_of!(BOOL_TEXTS)).iter().any(|(name, _)| *name == option))
+}
+
+/// Returns the stored text of the boolean directive (empty when none), valid until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_bool_text_get(option: *const c_char) -> *const c_char {
+    static EMPTY: [c_char; 1] = [0];
+    let option = cstr_to_string(option);
+    match (*core::ptr::addr_of!(BOOL_TEXTS)).iter().find(|(name, _)| *name == option) {
+        Some((_, text)) => text.as_ptr(),
+        None => EMPTY.as_ptr(),
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Per-request state reset
 // ═══════════════════════════════════════════════════════════════════════════
@@ -983,6 +1031,7 @@ pub unsafe extern "C" fn elephc_web_session_reset() {
     core::ptr::write(core::ptr::addr_of_mut!(SID_BITS_PER_CHARACTER), 4);
     // v4 ini config layer: strings reset to None (getters re-init to defaults),
     // ints reset to their PHP defaults.
+    (*core::ptr::addr_of_mut!(BOOL_TEXTS)).clear();
     reset_cstr(core::ptr::addr_of_mut!(SESSION_REFERER_CHECK), None);
     core::ptr::write(core::ptr::addr_of_mut!(USE_COOKIES), 1);
     core::ptr::write(

@@ -25,7 +25,7 @@ autotests = false
 # libelephc_tz.a (DateTimeZone introspection: getLocation/getTransitions/
 # listAbbreviations), libelephc_image.a (GD/Exif/Imagick/Gmagick/Cairo),
 # libelephc_web.a (--web prefork HTTP server), libelephc_pcntl.a (process
-# control), libelephc_magician.a (optional eval runtime),
+# control), libelephc_proc.a (proc_open), libelephc_magician.a (optional eval runtime),
 # libelephc_reference.a (native reference coordination), libelephc_curl.a
 # (ext/curl bridge), libelephc_zip.a (libzip-backed ext/zip bridge), and
 # libelephc_intl.a (ICU-backed ext/intl bridge)
@@ -36,8 +36,8 @@ autotests = false
 # see crates/elephc-curl/build.rs for how its own gated tests opt into a real
 # link.
 [workspace]
-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
-default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
+members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-highlight", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-ini", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
+default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-highlight", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-ini", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
 resolver = "2"
 exclude = ["third_party/mysql-28.0.4"]
 
@@ -119,6 +119,23 @@ elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract" }
 elephc-reference = { path = "crates/elephc-reference" }
 inventory = "0.3"
 libc = "0.2"
+# SIMD newline search: the assembler split indexes every line of a 1.5 GB text before cutting it.
+# Already in the lock as a transitive dependency, so this pins no new version.
+memchr = "2"
+# Writes the user program's object files directly (`crate::linker::inhouse`): handing the system
+# assembler a 1 GB text listing was a quarter of a single-core Symfony build. Already in the lock
+# as a transitive dependency; only its writer features are enabled here.
+object = { version = "0.37", default-features = false, features = ["write_std", "macho", "elf"] }
+# The compiler keys almost everything on `String` and `(String, String, bool)`, and a sampled
+# profile of a Symfony `--web` build put SipHash at the top of the leaf frames in every window —
+# 4,164 samples against 617 for the hottest elephc frame beside it. `rustc_hash` is the hasher
+# rustc itself uses for exactly this workload: short, non-adversarial, internal keys. Already in
+# the lock as a transitive dependency, so this pins no new version. See `crate::fast_hash`.
+rustc-hash = "1.1"
+# XXH3 names each content-shared body from its text (`Emitter::emit_content_shared`): a quality
+# 64-bit hash, since two bodies with one name would share one implementation, and far faster than
+# the SipHash it replaced. Already in the lock as a transitive dependency.
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
 # Grows the stack on demand inside the recursive-descent parser so deeply
 # nested expressions never overflow small (2 MiB test-thread) stacks.
 stacker = "0.1"
@@ -158,6 +175,7 @@ elephc-pcntl = { path = "crates/elephc-pcntl" }
 # dependency, consistent with flate2/bzip2-rs above.
 indicatif = "0.17"
 console = "0.15"
+mimalloc = { version = "0.1.52", default-features = false }
 
 # build.rs generates the hosted-extension C header from crates/elephc-zend's
 # Rust ABI definitions (see crates/elephc-zend/abi_header.rs).
@@ -180,8 +198,10 @@ elephc-password = { path = "crates/elephc-password" }
 elephc-mbstring = { path = "crates/elephc-mbstring" }
 elephc-phar = { path = "crates/elephc-phar" }
 elephc-tz = { path = "crates/elephc-tz" }
+elephc-highlight = { path = "crates/elephc-highlight" }
 elephc-image = { path = "crates/elephc-image" }
 elephc-web = { path = "crates/elephc-web" }
+elephc-proc = { path = "crates/elephc-proc" }
 elephc-magician = { path = "crates/elephc-magician" }
 elephc-curl = { path = "crates/elephc-curl" }
 elephc-tidy = { path = "crates/elephc-tidy" }
@@ -209,6 +229,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["std", "ri
 rustls-pemfile = "2"
 
 [features]
+# Counting global allocator for `ELEPHC_MEM_STATS=1`: exact live-heap figures and clone-measured
+# structure sizes (`crate::mem_stats`). Off by default: the stock build pays nothing.
+mem-stats = []
 # Keeps the codegen test package and its PDO dev-dependency on the same libpq
 # backend profile. Without this relay, a later `cargo test` can rebuild and
 # replace the feature-built staticlib with the pure-Rust default archive.
@@ -278,6 +301,11 @@ opt-level = 1
 # build scripts and their dependencies (a one-time rebuild) shortens that serial step.
 [profile.dev.build-override]
 opt-level = 3
+
+# The compiler's own speed: a Symfony build spends minutes in it, across every crate at once.
+[profile.release]
+codegen-units = 1
+lto = "fat"
 
 [workspace.dependencies]
 elephc-sysv = { path = "crates/elephc-sysv" }

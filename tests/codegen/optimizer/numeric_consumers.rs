@@ -142,10 +142,21 @@ function sink(float $value): float { return $value; }
 $value = $argc * 4;
 if ($value !== 20) { echo sink(($argc & 3) * 16); }
 "#;
+    // The Throwable prelude every program carries calls the boxed strict-equality helper itself, so
+    // the identity is judged by the calls it ADDS over the same program without it.
+    let baseline_source = r#"<?php
+function sink(float $value): float { return $value; }
+$value = $argc * 4;
+echo sink(($argc & 3) * 16);
+"#;
     for target in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
         let assembly = super::checked_numeric_chain::emit_target_assembly(source, target);
-        assert!(!assembly.contains("__rt_mixed_strict_eq"), "{target}");
-        assert!(!assembly.contains("__rt_mixed_cast_float"), "{target}");
+        let baseline = super::checked_numeric_chain::emit_target_assembly(baseline_source, target);
+        for helper in ["__rt_mixed_strict_eq", "__rt_mixed_cast_float"] {
+            let calls = |text: &str| text.lines().filter(|line| line.contains(helper)
+                && (line.contains("call ") || line.contains("bl "))).count();
+            assert_eq!(calls(&assembly), calls(&baseline), "{target}: {helper}");
+        }
     }
 }
 

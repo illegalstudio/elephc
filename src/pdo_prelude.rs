@@ -85,7 +85,7 @@ fn program_uses_pdo_on_compiler_stack(program: &[Stmt]) -> bool {
 /// does not declare. Extern blocks parse into flat top-level `ExternFunctionDecl`
 /// statements, so a top-level name scan is sufficient.
 pub fn inject_bridge_externs(program: Program) -> Program {
-    use std::collections::HashSet;
+    use crate::fast_hash::FastSet as HashSet;
     let existing: HashSet<String> = program
         .iter()
         .filter_map(|stmt| match &stmt.kind {
@@ -842,7 +842,7 @@ function __elephc_pdo_impl_error_message(string $state, string $detail): string 
 
 class PDOException extends RuntimeException {
     // PHP surfaces the [SQLSTATE, driver-specific code, message] triple here;
-    // frameworks (Doctrine, Laravel) read $e->errorInfo[0] for the SQLSTATE. Typed
+    // userland database consumers read $e->errorInfo[0] for the SQLSTATE. Typed
     // `?array` (not left untyped): an untyped property fed both an array literal (SQL
     // errors) and an explicit null (unrecognized-driver connect failure) reads back as
     // a corrupted Mixed — `$e->errorInfo === null` returns the wrong answer, `[0]` will
@@ -867,10 +867,11 @@ class PDOException extends RuntimeException {
     //    The base integer slot still records errorInfo[1] for internal compatibility.
     public function __construct(string $message = "", int $code = 0, ?Throwable $previous = null) {
         // The built-in Exception constructor is a checker-synthesized method with
-        // no linkable symbol, so `parent::__construct()` cannot be called; the
-        // public `$message` property (see getMessage()) is assigned directly.
-        $this->message = $message;
-        $this->code = $code;
+        // no linkable symbol of its own; `parent::__construct()` is lowered onto the compact
+        // Throwable payload, which is the slot the inherited final getPrevious() reads. The
+        // redeclared public `$previous` is a separate slot (php's Exception::$previous is
+        // private), so assigning it alone left getPrevious() answering null.
+        parent::__construct($message, $code, $previous);
         $this->previous = $previous;
     }
 
@@ -1271,6 +1272,15 @@ class PDO {
     const SQLITE_OPEN_READONLY = 1;
     const SQLITE_OPEN_READWRITE = 2;
     const SQLITE_OPEN_CREATE = 4;
+    // PDO_PGSQL registers its pre-8.4 spellings on the base \PDO class too
+    // (doctrine/dbal's PDO\PgSQL\Driver reads PDO::PGSQL_ATTR_DISABLE_PREPARES);
+    // deprecated since 8.5 in favour of Pdo\Pgsql, both spellings stay live.
+    const PGSQL_ATTR_DISABLE_PREPARES = 1000;
+    const PGSQL_TRANSACTION_IDLE = 0;
+    const PGSQL_TRANSACTION_ACTIVE = 1;
+    const PGSQL_TRANSACTION_INTRANS = 2;
+    const PGSQL_TRANSACTION_INERROR = 3;
+    const PGSQL_TRANSACTION_UNKNOWN = 4;
     // -- elephc optional PDO_DBLIB aliases begin --
     const DBLIB_ATTR_CONNECTION_TIMEOUT = 1000;
     const DBLIB_ATTR_QUERY_TIMEOUT = 1001;
@@ -1960,18 +1970,18 @@ class PDO {
         }
         // Serialize the collected Pdo\Mysql::ATTR_SSL_* options into the packed
         // string the bridge parses (only the keys that were actually set are
-        // emitted; an all-unset config stays "" = no TLS). File paths do not
-        // contain ';'/'=' in practice, matching the rest of the bridge's DSN-style
-        // parsing.
+        // emitted; an all-unset config stays "" = no TLS). Paths are
+        // percent-escaped ('%', ';', '=') so a separator inside one survives the
+        // bridge's split; the bridge decodes each value.
         $_mySslConfig = "";
         if ($_mySslCa !== "") {
-            $_mySslConfig = $_mySslConfig . "ca=" . $_mySslCa . ";";
+            $_mySslConfig = $_mySslConfig . "ca=" . str_replace("=", "%3D", str_replace(";", "%3B", str_replace("%", "%25", $_mySslCa))) . ";";
         }
         if ($_mySslCert !== "") {
-            $_mySslConfig = $_mySslConfig . "cert=" . $_mySslCert . ";";
+            $_mySslConfig = $_mySslConfig . "cert=" . str_replace("=", "%3D", str_replace(";", "%3B", str_replace("%", "%25", $_mySslCert))) . ";";
         }
         if ($_mySslKey !== "") {
-            $_mySslConfig = $_mySslConfig . "key=" . $_mySslKey . ";";
+            $_mySslConfig = $_mySslConfig . "key=" . str_replace("=", "%3D", str_replace(";", "%3B", str_replace("%", "%25", $_mySslKey))) . ";";
         }
         if ($_mySslVerify != -1) {
             $_mySslConfig = $_mySslConfig . "verify=" . $_mySslVerify . ";";
@@ -2140,7 +2150,7 @@ class PDO {
         // WARNING writes to stderr and lets the caller return its failure value;
         // SILENT is quiet and the caller returns its failure value. The SQLSTATE
         // and native driver code are attached so callers can read $e->errorInfo
-        // (frameworks parse errorInfo[0] as the SQLSTATE).
+        // (database consumers parse errorInfo[0] as the SQLSTATE).
         if ($this->errMode == 0) {
             return;
         }
@@ -2148,7 +2158,7 @@ class PDO {
         $_native = elephc_pdo_errcode($this->conn);
         // php-src pdo_handle_error builds "SQLSTATE[%s]: %s: %d %s" (state,
         // description, native code, driver message); errorInfo keeps the raw
-        // [state, native, message] triple frameworks read via $e->errorInfo.
+        // [state, native, message] triple userland reads via $e->errorInfo.
         $_errorInfo = [$_sqlstate, $_native, $message];
         if (elephc_pdo_driver_name($this->conn) === "dblib") {
             $_errorInfo = $this->dblibErrorInfo($message);
@@ -3900,7 +3910,7 @@ class PDOStatement implements IteratorAggregate {
         $_native = elephc_pdo_stmt_errcode($this->stmt);
         // php-src pdo_handle_error builds "SQLSTATE[%s]: %s: %d %s" (state,
         // description, native code, driver message); errorInfo keeps the raw
-        // [state, native, message] triple frameworks read via $e->errorInfo.
+        // [state, native, message] triple userland reads via $e->errorInfo.
         $_errorInfo = [$_sqlstate, $_native, $message];
         if (elephc_pdo_driver_name($this->conn) === "dblib") {
             $_errorInfo = $this->dblibStatementErrorInfo($message);
@@ -7125,6 +7135,28 @@ fn configure_optional_drivers(
             "    // -- elephc optional PDO_CUBRID method begin --",
             "    // -- elephc optional PDO_CUBRID method end --",
         );
+    }
+
+    if php_version >= PhpVersion::Php85 {
+        for (legacy_name, namespaced_name) in [
+            ("PGSQL_ATTR_DISABLE_PREPARES", "ATTR_DISABLE_PREPARES"),
+            ("PGSQL_TRANSACTION_IDLE", ""),
+            ("PGSQL_TRANSACTION_ACTIVE", ""),
+            ("PGSQL_TRANSACTION_INTRANS", ""),
+            ("PGSQL_TRANSACTION_INERROR", ""),
+            ("PGSQL_TRANSACTION_UNKNOWN", ""),
+        ] {
+            let attribute = if namespaced_name.is_empty() {
+                "    #[\\Deprecated]\n".to_string()
+            } else {
+                format!("    #[\\Deprecated(\"use Pdo\\\\Pgsql::{namespaced_name} instead\")]\n")
+            };
+            *source = source.replacen(
+                &format!("    const {legacy_name} ="),
+                &format!("{attribute}    const {legacy_name} ="),
+                1,
+            );
+        }
     }
 
     let dblib_enabled = drivers.dblib;

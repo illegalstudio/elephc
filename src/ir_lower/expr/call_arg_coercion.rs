@@ -81,14 +81,38 @@ pub(super) fn lower_arg_with_signature(
     let value = lower_signature_argument(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         root_reference_value_view(ctx, value, arg.span);
+        define_by_ref_bound_variable(ctx, arg);
     }
     value
+}
+
+/// Binding a bare variable to a by-reference parameter defines it, as in php (`preg_match($p,
+/// $s, $m)` leaves `$m` set even when the callee never writes it).
+///
+/// Paths that pass the slot without any store or promotion (an array output handed over as its
+/// raw container) emitted nothing the builder could read as a definition, so a tracked
+/// variable's run-time flag stayed clear and the read after the call warned `Undefined
+/// variable` (Symfony Yaml's `Parser::doParse`, `self::preg_match(.., $values)`).
+fn define_by_ref_bound_variable(ctx: &mut LoweringContext<'_, '_>, arg: &Expr) {
+    let mut place = arg;
+    while let ExprKind::NamedArg { value, .. } = &place.kind {
+        place = value;
+    }
+    let ExprKind::Variable(name) = &place.kind else {
+        return;
+    };
+    if let Some(slot) = ctx.local_slots.get(name).copied() {
+        ctx.note_slot_initialized(slot);
+        crate::ir_lower::local_definedness::note_bound_by_reference(ctx, name);
+    }
 }
 
 /// Normalizes one argument while allowing recursive rewrites of addressable places.
 fn lower_signature_argument(
     ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
 ) -> crate::ir::ValueId {
+    // Taken first: only this argument's own binding may be deferred, never a nested call's.
+    let defer_binding = std::mem::take(&mut ctx.defer_arg_binding);
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && index < crate::types::call_args::regular_param_count(sig)
         && ctx.call_argument_evaluation_scopes.last().is_some_and(|scope|
@@ -228,6 +252,7 @@ fn lower_signature_argument(
     }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && property_argument_is_declared(ctx, place_arg)
+        && !typed_property_cell_is_the_argument(ctx, sig, index, place_arg)
     {
         // A property's slot stores the property's own representation, so the cell cannot be
         // shared with a `mixed` parameter. Evaluate the receiver once, hand the callee a
@@ -323,6 +348,12 @@ fn lower_signature_argument(
         }
         return value;
     }
+    if let Some(value) = lower_by_ref_property_arg_with_signature(ctx, sig, index, place_arg) {
+        return value;
+    }
+    if let Some(value) = lower_global_storage_ref_arg(ctx, sig, index, place_arg) {
+        return value;
+    }
     if let Some(value) = lower_by_ref_array_element_arg_with_signature(ctx, sig, index, place_arg) {
         return value;
     }
@@ -369,6 +400,7 @@ fn lower_signature_argument(
             }
         }
     }
+    note_by_ref_argument_param_slot(ctx, sig, index, place_arg);
     if let Some(lowered) = lower_tracked_callable_array_param(ctx, sig, index, place_arg) {
         return lowered.value;
     }
@@ -381,7 +413,115 @@ fn lower_signature_argument(
         None => lower_expr(ctx, arg),
     });
     record_pointer_reference_argument(ctx, sig, index, arg);
+    if defer_binding && binding_may_throw(ctx, sig, index, lowered) {
+        // php evaluates every argument first and binds them in the callee: the caller binds this
+        // one after the last argument (see `bind_deferred_arguments`).
+        ctx.pending_arg_binding = Some(lowered);
+        return lowered.value;
+    }
     coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, arg).value
+}
+
+/// Whether binding `value` to the declared by-value parameter `index` can raise a `TypeError`
+/// at run time: a declared parameter whose type differs from the value's own. A value that
+/// already has the parameter's type (every well-typed call) binds without a check.
+fn binding_may_throw(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+) -> bool {
+    let Some((_, param_ty)) = sig.params.get(index) else {
+        return false;
+    };
+    if sig.ref_params.get(index).copied().unwrap_or(false)
+        || !sig.declared_params.get(index).copied().unwrap_or(false)
+        || index >= crate::types::call_args::regular_param_count(sig)
+        || *param_ty == PhpType::Mixed
+    {
+        return false;
+    }
+    ctx.builder.value_php_type(value.value) != *param_ty
+}
+
+/// Lowers one by-value argument of a call whose later arguments run code: when its binding can
+/// throw, the binding is split off and returned with the evaluated (rooted) value, to be applied
+/// by [`bind_deferred_arguments`] once every argument has been evaluated.
+fn lower_arg_deferring_binding(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+    later_args_run_code: bool,
+) -> (crate::ir::ValueId, bool) {
+    let by_value = !sig.ref_params.get(index).copied().unwrap_or(false);
+    ctx.defer_arg_binding = by_value;
+    ctx.pending_arg_binding = None;
+    let value = lower_arg_with_signature_options(ctx, sig, index, arg, false);
+    ctx.defer_arg_binding = false;
+    match ctx.pending_arg_binding.take() {
+        Some(pending) => {
+            // The unbound value must survive the later arguments' evaluation and the code of
+            // the bindings applied before its own (a string result is not stable across them).
+            // A plain variable read stays alive in its own slot, and literal arguments after it
+            // run no code that could reassign it (7f0fa31c8d: such an argument pins nothing), so
+            // only a value another expression produced needs the root.
+            let mut place = arg;
+            while let ExprKind::NamedArg { value, .. } = &place.kind {
+                place = value;
+            }
+            if !later_args_run_code && matches!(place.kind, ExprKind::Variable(_)) {
+                return (pending.value, true);
+            }
+            // A later argument can overwrite a borrowed local without naming it (a reference
+            // or global alias, `use (&$x)`, `$$n`, `extract()`, an include), so every borrowed
+            // load is pinned whenever a later argument runs code. The pin retires with the
+            // call's owners, and a variable-less catch releases its exception at the end of
+            // its body, so a refusal does not delay the value's release.
+            let rooted = pin_evaluated_call_argument(ctx, pending, arg.span);
+            (rooted.value, true)
+        }
+        None => (value, false),
+    }
+}
+
+/// Binds the arguments whose binding was deferred, in parameter order, once every argument has
+/// been evaluated.
+fn bind_deferred_arguments(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    operands: &mut [crate::ir::ValueId],
+    deferred: &[bool],
+) {
+    for (index, is_deferred) in deferred.iter().enumerate() {
+        if !*is_deferred {
+            continue;
+        }
+        let lowered = lowered_value_from_id(ctx, operands[index]);
+        // php prints every argument in the callee's frame. Only the arguments the caller wrote
+        // appear: omitted defaults and the hidden tail do not.
+        let written = deferred.len();
+        ctx.binding_trace = (written > 1).then(|| (operands[..written].to_vec(), index));
+        let bound = coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, &args[index]);
+        ctx.binding_trace = None;
+        // A later binding's failure lists this bound value in the frame: keep it alive until
+        // the call (a converted string may borrow storage the conversion released).
+        // A plain variable that binding left as it was stays alive in its slot, and literals
+        // after it run no code that could reassign it (7f0fa31c8d), so it needs no root.
+        let mut place = &args[index];
+        while let ExprKind::NamedArg { value, .. } = &place.kind {
+            place = value;
+        }
+        let unchanged_variable = bound.value == operands[index]
+            && matches!(place.kind, ExprKind::Variable(_))
+            && arguments_run_no_code(&args[index + 1..]);
+        operands[index] = if written > 1 && index + 1 < written && !unchanged_variable {
+            root_evaluated_call_argument(ctx, bound, args[index].span).value
+        } else {
+            bound.value
+        };
+    }
 }
 
 /// Shares the checker's XML selection classification before any argument is evaluated.
@@ -407,12 +547,36 @@ pub(super) fn may_be_native_selection_reference_argument(ctx: &LoweringContext<'
         return may_be_native_selection_reference_argument(ctx, value);
     }
     if is_native_selection_reference_argument(ctx, arg) { return true; }
+    // An element or property handed to a callable resolved only at run time may bind by
+    // reference whatever its receiver is (`$bump($rows[0])` writes the element), so it asks the
+    // callable's passing mode; the reference edge binds the place.
+    if matches!(&arg.kind, ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }) {
+        return true;
+    }
     if !ctx.classes.contains_key("SimpleXMLElement") { return false; }
     let Some(receiver) = crate::types::param_binding::native_selection_reference_receiver(arg) else { return false; };
     let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, receiver);
+    // A receiver that is statically a PHP array (a bare `array` parameter included) is never a
+    // SimpleXML view: its elements are plain values, so no passing-mode query is needed.
+    if type_is_statically_array(&ty) { return false; }
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
         || singular_object_class(&ty).is_some_and(|(class, _)| class.is_empty() || ctx.interfaces.contains_key(class))
         || may_be_native_selection_reference_argument(ctx, receiver)
+}
+
+/// Whether `ty` can only hold PHP arrays (list or hash), allowing absent values.
+///
+/// A bare `array` declaration reaches lowering as a union of the two array storages, which the
+/// erased-receiver test would otherwise mistake for a possible SimpleXML family.
+fn type_is_statically_array(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => true,
+        PhpType::Union(members) => members.iter().any(type_is_statically_array)
+            && members.iter().all(|member| matches!(member, PhpType::Void | PhpType::Never)
+                || type_is_statically_array(member)),
+        _ => false,
+    }
 }
 
 /// Moves the selected view into a scoped reference cell so no old-value lease spans the call.
@@ -498,6 +662,24 @@ fn retype_local_for_pointer_reference(
         _ => return,
     };
     ctx.set_local_type(name, retyped);
+}
+
+/// Records a by-value parameter passed by reference, so the frame owns what the callee replaces.
+fn note_by_ref_argument_param_slot(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return;
+    }
+    let ExprKind::Variable(name) = &arg.kind else {
+        return;
+    };
+    if let Some(slot) = ctx.local_slots.get(name).copied() {
+        ctx.builder.note_by_ref_argument_param_slot(slot);
+    }
 }
 
 /// Captures a by-value runtime-parser argument while preserving by-reference places.
@@ -619,10 +801,45 @@ fn guard_boxed_object_reference_argument(
     if defer_reference_object_param_check(ctx, sig, index, arg) {
         return;
     }
+    // A plain scalar parameter (`int &$x`) given a `mixed` local, in a call that defers nothing:
+    // the value is checked, and converted in place, right here.
+    if let (Some(ReferenceParamCheck::Entry(declared)), ExprKind::Variable(name)) =
+        (reference_param_check(ctx, sig, index), &arg.kind)
+    {
+        if crate::ir_lower::expr::enum_argument_guards::reference_scalar_needs_entry_guard(&declared)
+            && name != "this"
+            && !crate::names::is_generated_local_name(name)
+            && !name.starts_with("__eir_")
+            && ctx.local_type(name).codegen_repr() == PhpType::Mixed
+        {
+            emit_reference_object_param_guard(ctx, sig, index, name, arg.span);
+            return;
+        }
+    }
     let declared_object = match sig.params.get(index).map(|(_, ty)| ty) {
         Some(PhpType::Object(class_name)) => Some(class_name.as_str()),
         Some(PhpType::Mixed) => match sig.param_type_exprs.get(index).and_then(Option::as_ref) {
-            Some(TypeExpr::Named(name)) if !name.as_str().eq_ignore_ascii_case("mixed") => {
+            // Only a CLASS name: `array &$x` widened to a boxed cell
+            // (`types::checker::ref_param_widening`) is still spelled `array`, and checking it
+            // with `instanceof array` refused every call ("Argument must be of type array").
+            Some(TypeExpr::Named(name))
+                if !matches!(
+                    name.as_str().to_ascii_lowercase().as_str(),
+                    "mixed"
+                        | "array"
+                        | "iterable"
+                        | "callable"
+                        | "string"
+                        | "int"
+                        | "float"
+                        | "bool"
+                        | "false"
+                        | "true"
+                        | "null"
+                        | "void"
+                        | "never"
+                ) =>
+            {
                 Some(name.as_str())
             }
             _ => None,
@@ -782,9 +999,13 @@ fn constructor_argument_owns_mixed_reference(ctx: &LoweringContext<'_, '_>, inde
 
 /// Materializes a proven callable array as the descriptor required by a Callable slot.
 ///
-/// A tracked PHP local remains an ordinary array, and its instance receiver was already captured
-/// into a hidden local at assignment. A literal crossing this boundary is consumed directly, so
-/// its receiver is evaluated exactly once while constructing the descriptor.
+/// The descriptor is normalized FROM THE ARRAY, so it keeps the array kind. A `callable`
+/// parameter holding `[$object, 'method']` is still that array in PHP: `is_array()` is true, it
+/// destructures and spreads into its two elements. This used to build a first-class callable
+/// for the target instead, which is a Closure: Symfony's `ControllerEvent::setController(callable
+/// $controller)` then took the `\ReflectionFunction` arm of its `match`, never reflected the
+/// controller's class, and every request died in argument resolution. The array is lowered once,
+/// so its receiver is still evaluated exactly once.
 pub(super) fn lower_tracked_callable_array_param(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -818,6 +1039,8 @@ pub(super) fn lower_tracked_callable_array_param(
             ..
         } => return None,
     };
+    // The descriptor built from a callable array keeps the array kind and is fresh (it retains
+    // its receiver): `lower_callable_array_value` hands it back owned.
     Some(lower_callable_array_value(ctx, &target, arg))
 }
 
@@ -827,13 +1050,19 @@ pub(super) fn lower_tracked_callable_array_param(
 /// A raw caller frame address has no `__rt_reference_cell_owner`, so promote the local before the
 /// call and pass a fresh `LoadRefCell` marker that resolves to the managed cell pointer. Array
 /// normalization runs first so the cell stores the final parameter-compatible representation.
+///
+/// A parameter some body binds a property to (`$this->p = &$param`) keeps the cell for the
+/// object's life, so it needs the same managed cell (`bind_property_to_param_ref_cell`).
 fn promote_reference_return_local_argument(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
     arg: &Expr,
 ) {
-    if !sig.by_ref_return || !sig.ref_params.get(index).copied().unwrap_or(false) {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return;
+    }
+    if !sig.by_ref_return && !ctx.property_bound_promotion_is_authorized(arg.span) {
         return;
     }
     let ExprKind::Variable(name) = &arg.kind else {
@@ -853,6 +1082,25 @@ fn root_reference_value_view(
     if !scope.rooted_reference_value_views.insert(value) { return; }
     let lowered = lowered_value_from_id(ctx, value);
     let _protected_view = root_evaluated_call_argument(ctx, lowered, span);
+}
+
+/// Returns whether evaluating `args` cannot run PHP code or release anything: every one is a literal.
+///
+/// An earlier argument is pinned in the unwind chain only so that evaluating a LATER argument cannot
+/// free it or leave it unreachable when that evaluation throws. Literals evaluate to constants, so a
+/// call such as `$o->set($o, "a", "12")` has nothing between its operands that could do either, and
+/// the pin (a retain, a slot store, a push, a pop and a release per argument) protected nothing.
+fn arguments_run_no_code(args: &[Expr]) -> bool {
+    args.iter().all(|arg| {
+        matches!(
+            arg.kind,
+            ExprKind::StringLiteral(_)
+                | ExprKind::IntLiteral(_)
+                | ExprKind::FloatLiteral(_)
+                | ExprKind::BoolLiteral(_)
+                | ExprKind::Null
+        )
+    })
 }
 
 /// Protects an incidental value view of an earlier reference place without replacing the place.
@@ -987,7 +1235,106 @@ fn defer_union_object_param_check(
 /// conversion is also explicit here because it allocates caller-owned storage whose lifetime
 /// depends on the call's return/argument alias contract; leaving that conversion hidden in ABI
 /// materialization would give EIR no value to transfer or release after the call.
+/// Converts a weak-mode string argument to an `int` parameter the way php does when the call
+/// runs, for a binding the checker recorded as `ThrowAccessKind::CallArgumentIntCoercion`: a
+/// numeric string binds, anything else throws php's `TypeError` naming the call site. The probe
+/// reads the string in place, so the throw path has nothing of its own to release.
+fn coerce_weak_int_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    arg: &Expr,
+) -> Option<LoweredValue> {
+    let scope = ctx.loop_storage_scope.clone();
+    let (prefix, internal_callee, callee_decl) =
+        match ctx.throw_access_sites.get(&(scope, arg.span)).map(|info| &info.kind) {
+            Some(crate::types::ThrowAccessKind::CallArgumentIntCoercion {
+                prefix,
+                internal_callee,
+                callee_decl,
+            }) => (prefix.clone(), *internal_callee, *callee_decl),
+            _ => return None,
+        };
+    let given = match ctx.builder.value_php_type(value.value).codegen_repr() {
+        PhpType::Float => "float",
+        _ => "string",
+    };
+    // php names no call site for a function it implements internally.
+    let message = if internal_callee {
+        format!("{}{} given", prefix, given)
+    } else {
+        let file = definite_argument_errors::call_site_file(ctx, arg.span);
+        format!("{}{} given, called in {} on line {}", prefix, given, file, arg.span.line)
+    };
+    // A user function's binding error is raised inside the callee: probe the string first, and
+    // on refusal call the callee-framed thunk. The accepting branch runs the ordinary conversion.
+    if let (Some(decl), "string", Some((callee_label, _))) =
+        (callee_decl, given, prefix.split_once("(): "))
+    {
+        let probe_data = ctx.intern_string("");
+        let accepted = ctx.emit_value(
+            Op::ArgumentStringToInt,
+            vec![value.value],
+            Some(Immediate::Data(probe_data)),
+            PhpType::Bool,
+            Op::ArgumentStringToInt.default_effects(),
+            Some(arg.span),
+        );
+        let refused_block = ctx.builder.create_named_block("bind.refused", Vec::new());
+        let accepted_block = ctx.builder.create_named_block("bind.accepted", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: accepted.value,
+            then_target: accepted_block,
+            then_args: Vec::new(),
+            else_target: refused_block,
+            else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(refused_block);
+        let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
+        // The thunk only borrows the box and throws: root it as a call-operand owner so the
+        // unwinder that carries the TypeError releases it and its persisted string copy.
+        let operand = if ctx.value_is_owning_temporary(boxed) {
+            let slot = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            store_value_into_temp(ctx, &slot, PhpType::Mixed, boxed, arg.span);
+            register_owned_call_operand(ctx, ctx.local_slots[&slot], arg.span);
+            ctx.load_local(&slot, Some(arg.span)).value
+        } else {
+            boxed.value
+        };
+        definite_argument_errors::call_binding_error_thunk(
+            ctx, arg.span, callee_label, &message, decl, &[operand],
+        );
+        ctx.builder.terminate(Terminator::Unreachable);
+        ctx.builder.position_at_end(accepted_block);
+    }
+    let data = ctx.intern_string(&message);
+    Some(ctx.emit_value(
+        Op::ArgumentStringToInt,
+        vec![value.value],
+        Some(Immediate::Data(data)),
+        PhpType::Int,
+        Op::ArgumentStringToInt.default_effects(),
+        Some(arg.span),
+    ))
+}
+
 pub(crate) fn coerce_scalar_arg_to_param_storage(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    arg: &Expr,
+) -> LoweredValue {
+    let start = ctx.builder.instruction_count();
+    let coerced = coerce_scalar_arg_to_param_storage_at_call(ctx, sig, index, value, arg);
+    // A user function converts its scalar arguments in its own receive opcode, so a warning the
+    // conversion raises names the declaration, not the call.
+    if sig.decl_line != 0 {
+        ctx.builder.attribute_string_conversions_to_line(start, sig.decl_line);
+    }
+    coerced
+}
+
+fn coerce_scalar_arg_to_param_storage_at_call(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
@@ -1000,6 +1347,36 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     // A `mixed` or `object|null` source is checked from a rooted copy first; the re-reading
     // guard below keeps the `Class|false` / `Class|null` unions it already covered.
     let by_reference = sig.ref_params.get(index).copied().unwrap_or(false);
+    // A literal null at an internal method's non-nullable scalar parameter binds as the type's
+    // zero after php's 8.1 deprecation, whatever the method (`new Exception(null)`).
+    if !by_reference
+        && sig.declared_params.get(index).copied().unwrap_or(false)
+        && matches!(arg.kind, ExprKind::Null)
+        && matches!(param_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+    {
+        if let Some(label) = internal_method_label(ctx) {
+            return bind_null_to_internal_scalar_param(ctx, sig, index, param_ty, &label, arg);
+        }
+    }
+    // A boxed value that may hold null at the same parameter splits on the tag: null takes the
+    // deprecation and the zero, every other value the ordinary conversion below.
+    if !by_reference
+        && sig.declared_params.get(index).copied().unwrap_or(false)
+        && matches!(param_ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+        && matches!(
+            ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar
+        )
+        && !INTERNAL_NULL_SPLIT.with(std::cell::Cell::get)
+    {
+        if let Some(label) = internal_method_label(ctx) {
+            return bind_boxed_null_to_internal_scalar_param(
+                ctx, sig, index, param_ty, &label, value, arg,
+            );
+        }
+    }
+    // The bare `object` type is spelled `Object("")`: `guard_union_object_param` tests object-ness
+    // for it instead of an instance of a class, and names the parameter in its TypeError.
     if !by_reference {
         if let Some(guarded) = guard_runtime_object_param(ctx, sig, index, value, arg) {
             return guarded;
@@ -1047,7 +1424,7 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     let value = guard_union_argument(ctx, sig, index, value, arg);
     let bindable = sig.declared_params.get(index).copied().unwrap_or(false)
         && !sig.ref_params.get(index).copied().unwrap_or(false);
-    let declared_param_ty = param_ty.clone();
+    let declared_param_ty = param_ty;
     let param_ty = declared_param_ty.codegen_repr();
     if value.ir_type == IrType::I64 && param_ty == PhpType::Float {
         return coerce_to_float(ctx, value, arg);
@@ -1058,18 +1435,81 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     {
         return super::declared_callables::normalize_declared_callable(ctx, value, arg.span);
     }
-    let source_ty = ctx.builder.value_php_type(value.value).codegen_repr();
+    let source_php_ty = ctx.builder.value_php_type(value.value).clone();
+    let source_ty = source_php_ty.codegen_repr();
+    if source_ty == PhpType::Iterable
+        && matches!(
+            sig.param_type_exprs.get(index).and_then(Option::as_ref),
+            Some(TypeExpr::Named(name)) if name.as_str().eq_ignore_ascii_case("array")
+        )
+    {
+        if let Some(checked) = reserved_helper_iterable_guard(ctx, value, index) {
+            return checked;
+        }
+    }
+    // The union's boxed storage (`Mixed`) is what the later boxing returns early with, so the
+    // class check has to come first.
+    let value = if bindable {
+        guard_object_class_union_param(ctx, value, declared_param_ty, sig, index, arg)
+    } else {
+        value
+    };
+    if bindable
+        && !ctx.php_strict_types
+        && is_nullable_string_param(declared_param_ty)
+        && matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
+    {
+        return coerce_gradual_nullable_string_param(
+            ctx,
+            value,
+            declared_param_ty,
+            Some(arg.span),
+        );
+    }
+    // A union of `Stringable` objects (and null) the checker bound through the declaration's
+    // string arm: each object converts as php's weak mode does, and null stays null.
+    if bindable && !ctx.php_strict_types {
+        let static_ty = argument_static_type(ctx, arg).unwrap_or_else(|| source_php_ty.clone());
+        if let Some(classes) =
+            crate::types::param_binding::object_union_string_binding_classes(declared_param_ty, &static_ty)
+        {
+            let binds_through_string = classes.iter().all(|class_name| {
+                !param_accepts_object_without_string_coercion(
+                    ctx,
+                    declared_param_ty,
+                    &PhpType::Object((*class_name).to_string()),
+                )
+            });
+            if binds_through_string {
+                return apply_scalar_param_cast(
+                    ctx,
+                    CastType::String,
+                    value,
+                    declared_param_ty,
+                    Some(arg.span),
+                );
+            }
+        }
+    }
     if param_ty == PhpType::Callable
         && !sig.ref_params.get(index).copied().unwrap_or(false)
         && matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
     {
-        return unbox_callable_param_storage(ctx, value, Some(arg.span));
+        // Only a parameter written `callable` refuses null: an untyped one the checker merely
+        // specialized to `callable` from another call site keeps php's untouched null.
+        let diagnostic = matches!(
+            sig.param_type_exprs.get(index).and_then(Option::as_ref),
+            Some(TypeExpr::Named(name)) if name.as_str().eq_ignore_ascii_case("callable")
+        )
+        .then(|| callable_param_type_error(ctx, sig, index, arg));
+        return unbox_callable_param_storage_with(ctx, value, Some(arg.span), diagnostic);
     }
     if param_ty == PhpType::Iterable
         && !sig.ref_params.get(index).copied().unwrap_or(false)
         && matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
     {
-        return unbox_iterable_param_storage(ctx, value, Some(arg.span));
+        let diagnostic = iterable_param_type_error(ctx, sig, index, arg);
+        return unbox_iterable_param_storage_with(ctx, value, Some(arg.span), Some(diagnostic));
     }
     let simple_xml_object = match &source_ty {
         PhpType::Object(class_name) => crate::ir_lower::expr::class_extends_class(
@@ -1087,12 +1527,1562 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         // refusal path, which the inet/explode diagnostics assert.
         return coerce_to_string(ctx, value, arg);
     }
-    if bindable {
-        if let Some(casted) = apply_declared_scalar_cast(ctx, &declared_param_ty, value, Some(arg.span)) {
-            return casted;
+    // A `callable` parameter's storage is a DESCRIPTOR, and an `[$object, 'method']` pair is a
+    // hash pointer: handing one straight over type-checks and then faults on the first call
+    // through it. `Op::NormalizeCallable` is the conversion the callable-array path already uses,
+    // and it owns its result, which the ordinary argument-ownership rules then release.
+    if param_ty == PhpType::Callable
+        && matches!(
+            &source_ty,
+            PhpType::Array(element)
+                if matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Str)
+        )
+    {
+        return ctx.emit_value(
+            Op::NormalizeCallable,
+            vec![value.value],
+            None,
+            PhpType::Callable,
+            Op::NormalizeCallable.default_effects(),
+            Some(arg.span),
+        );
+    }
+    // An INVOKABLE OBJECT is no descriptor either: handing it over as the callable's storage made
+    // the first call through the parameter jump into the object's first word.
+    if param_ty == PhpType::Callable
+        && !sig.ref_params.get(index).copied().unwrap_or(false)
+        && matches!(&source_ty, PhpType::Object(_))
+        && !source_ty.is_closure_object()
+    {
+        // A receiver typed by an interface, an abstract class, `object` or any class that does
+        // not itself declare `__invoke` has no single `__invoke` to bind: the callable is
+        // whatever the runtime class provides (an invokable implementer, a Closure) or nothing,
+        // which is php's `TypeError`. Boxing it hands it to the run-time resolver that already
+        // answers that for every boxed value, with the declared parameter's diagnostic.
+        // Doctrine's `new $filterClass($this->em)` reaches this through a candidate constructor
+        // that takes a `callable`.
+        if let PhpType::Object(class_name) = &source_ty {
+            if !object_class_declares_invoke(ctx, class_name) {
+                let diagnostic = matches!(
+                    sig.param_type_exprs.get(index).and_then(Option::as_ref),
+                    Some(TypeExpr::Named(name)) if name.as_str().eq_ignore_ascii_case("callable")
+                )
+                .then(|| callable_param_type_error(ctx, sig, index, arg));
+                // The BOX is a Mixed cell, whatever it wraps: typed with the receiver's class it
+                // reached the backend as an object operand, which resolves `__invoke` by the
+                // class record (an interface has none) instead of by the runtime class.
+                let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
+                return unbox_callable_param_storage_with(ctx, boxed, Some(arg.span), diagnostic);
+            }
+        }
+        return ctx.emit_owned_value(
+            Op::NormalizeCallable,
+            vec![value.value],
+            None,
+            PhpType::Callable,
+            Op::NormalizeCallable.default_effects(),
+            Some(arg.span),
+        );
+    }
+    // A null reaching a non-nullable `int` parameter is php's `TypeError` in weak mode too.
+    if bindable
+        && *declared_param_ty == PhpType::Int
+        && !sig.ref_params.get(index).copied().unwrap_or(false)
+        && matches!(
+            source_ty,
+            PhpType::TaggedScalar | PhpType::Mixed | PhpType::Union(_) | PhpType::Void
+        )
+    {
+        guard_null_for_int_param(ctx, value, sig, index, arg);
+    }
+    // A boxed value (a `mixed` or union local, a compact nullable) bound to a declared `int` or
+    // `float` parameter in coercive mode binds the way php does when the call runs: the runtime
+    // tag decides, and a non-numeric string, an array, an object or a null is the callee's
+    // `TypeError` instead of the silent cast the boxed value would otherwise get.
+    if bindable
+        && !ctx.php_strict_types
+        && numeric_scalar_target(declared_param_ty).is_some()
+        && matches!(
+            source_ty,
+            PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar
+        )
+        // A value the checker proved to be an int (a loop counter kept in a boxed slot) or a
+        // bool, or an int/float at a `float` parameter, needs no runtime verdict: it keeps the
+        // plain cast the optimizer passes see through.
+        && !matches!(
+            argument_static_type(ctx, arg).map(|ty| ty.codegen_repr()),
+            Some(PhpType::Int | PhpType::Bool)
+        )
+        && !(numeric_scalar_target(declared_param_ty).is_some_and(|(target, _)| target == PhpType::Float)
+            && matches!(argument_static_type(ctx, arg).map(|ty| ty.codegen_repr()), Some(PhpType::Float)))
+    {
+        let (target, nullable) = numeric_scalar_target(declared_param_ty)
+            .expect("the guard above selected a numeric scalar target");
+        if nullable {
+            return bind_nullable_boxed_value_to_scalar_param(
+                ctx, value, declared_param_ty, &target, sig, index, arg,
+            );
+        }
+        return bind_boxed_value_to_scalar_param(ctx, value, &target, declared_param_ty, sig, index, arg);
+    }
+    // A boxed value bound to a declared `bool` or scalar-union parameter (`int|string`,
+    // `float|string`, `int|float`, `int|bool`) in coercive mode binds the way php does when the
+    // call runs: the runtime tag picks the member, and a value no member takes is the callee's
+    // `TypeError` instead of the plain cast (or the tag-only check) the boxed value would get.
+    if bindable
+        && !ctx.php_strict_types
+        && matches!(source_ty, PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar)
+        && *declared_param_ty != source_php_ty
+    {
+        if let Some(target) = weak_union_param_target(declared_param_ty) {
+            return bind_boxed_value_to_weak_union_param(
+                ctx, value, target, declared_param_ty, sig, index, arg,
+            );
         }
     }
+    // An object that only the weak `string` arm of the declaration accepts (`Stringable` passed
+    // to `string|iterable`) must convert before boxing; boxing it first hands the callee the
+    // object under a union whose string member PHP would have selected.
+    let weak_string_object = matches!(source_ty, PhpType::Object(_))
+        && !param_accepts_object_without_string_coercion(ctx, declared_param_ty, &source_ty)
+        && crate::types::param_binding::scalar_param_cast(declared_param_ty, &source_php_ty)
+            .is_some();
+    // A weak-mode scalar the union only accepts through a scalar arm (`42` or `false` passed to
+    // `string|array|null`) converts the same way: php selects the union's sole string arm, so the
+    // callee must see `"42"` / `""`, not a boxed int or bool.
+    let weak_scalar_cast = !ctx.php_strict_types
+        && matches!(
+            source_ty,
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False
+        )
+        && crate::types::param_binding::scalar_param_cast(declared_param_ty, &source_php_ty)
+            .is_some();
+    // A `?int`-shaped value is only known at run time to be an int or a null. When the union
+    // takes the int only through its string arm (`string|array|null`), the null/scalar split
+    // converts the int arm to `"7"`, as php's weak mode does.
+    let weak_tagged_scalar = !ctx.php_strict_types
+        && source_ty == PhpType::TaggedScalar
+        && crate::types::param_binding::scalar_param_cast(declared_param_ty, &PhpType::Int)
+            == Some(crate::parser::ast::CastType::String);
+    if bindable && weak_tagged_scalar && !declared_type_admits_null(declared_param_ty) {
+        let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("");
+        return coerce_nullable_int_to_string_param(
+            ctx,
+            value,
+            &format!(
+                "Argument #{} (${}) must be of type {}, null given",
+                index + 1,
+                param_name,
+                declared_param_ty
+            ),
+            arg.span,
+        );
+    }
+    if bindable && weak_tagged_scalar {
+        return coerce_gradual_nullable_string_param(
+            ctx,
+            value,
+            declared_param_ty,
+            Some(arg.span),
+        );
+    }
+    if bindable
+        && param_ty == PhpType::Mixed
+        && source_ty != PhpType::Mixed
+        && !weak_string_object
+        && !weak_scalar_cast
+        && !weak_tagged_scalar
+    {
+        return ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
+    }
+    if param_ty == PhpType::Str
+        && matches!(source_ty, PhpType::Mixed | PhpType::TaggedScalar | PhpType::Union(_))
+    {
+        return coerce_to_string(ctx, value, arg);
+    }
+    if bindable && param_ty == PhpType::Int && source_ty == PhpType::Str {
+        if let Some(coerced) = coerce_weak_int_argument(ctx, value, arg) {
+            return coerced;
+        }
+    }
+    // A float bound to `int` or `?int` (`new TooManyLoginAttemptsAuthenticationException(
+    // ceil(...))` in Symfony's `LoginThrottlingListener`): converted like a string, then bound
+    // as the int it became.
+    if bindable
+        && source_ty == PhpType::Float
+        && (param_ty == PhpType::Int
+            || crate::types::param_binding::is_nullable_int(declared_param_ty))
+    {
+        if let Some(coerced) = coerce_weak_int_argument(ctx, value, arg) {
+            if param_ty == PhpType::Int {
+                return coerced;
+            }
+            return coerce_scalar_arg_to_param_storage(ctx, sig, index, coerced, arg);
+        }
+    }
+    if (bindable || matches!(source_ty, PhpType::Object(_)))
+        && !param_accepts_object_without_string_coercion(ctx, declared_param_ty, &source_ty)
+    {
+        if let Some(cast) =
+            crate::types::param_binding::scalar_param_cast(declared_param_ty, &source_php_ty)
+        {
+            return apply_scalar_param_cast(
+                ctx,
+                cast,
+                value,
+                declared_param_ty,
+                Some(arg.span),
+            );
+        }
+    }
+    if sig.ref_params.get(index).copied().unwrap_or(false) {
+        return value;
+    }
+    let value = if bindable {
+        guard_nominal_object_param(
+            ctx,
+            value,
+            declared_param_ty,
+            Some(arg.span),
+            Some((sig, index, arg)),
+        )
+    } else {
+        value
+    };
+    let value = if bindable {
+        guard_nullable_int_param(ctx, value, declared_param_ty, Some(arg.span))
+    } else {
+        value
+    };
+    let value = if bindable {
+        guard_gradual_union_param(ctx, value, declared_param_ty, Some(arg.span))
+    } else {
+        value
+    };
+    let source_ty = ctx.builder.value_php_type(value.value).codegen_repr();
+    // An UNDECLARED parameter whose inferred type is a container is still a boxed `mixed` cell in
+    // the callee's EIR contract (`eir_signature_with_php_param_contracts`), so a boxed argument is
+    // already in the shape the callee reads. Narrowing it to the inferred container type would
+    // demand an array of something php lets the function receive as anything: the recursive
+    // `dumpv($item)` of a walker over `preg_match_all()`'s matches threw "Value must be of type
+    // array, string given" for the first string element.
+    if !sig.declared_params.get(index).copied().unwrap_or(false)
+        && matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+        && matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
+    {
+        return value;
+    }
+    // A `false` parameter accepts only the exact false bool: the boxed argument crosses as is so
+    // the backend's false-parameter guard raises php's `TypeError`. The bool cast below would
+    // fold `0`, `""` and `[]` into `false` first.
+    if *declared_param_ty == PhpType::False && matches!(source_ty, PhpType::Mixed) {
+        return value;
+    }
+    // A builtin's `float` parameter reads a checked int|float arithmetic result natively and
+    // nothing in that result can raise a TypeError, so the boundary cast would only hide the
+    // operand shape the builtin-specific passes match (the boxed `sqrt($i + c)` range reducer).
+    let builtin_argument = ctx.builtin_arg_sig == Some(sig as *const FunctionSig as usize)
+        && !sig.declared_params.get(index).copied().unwrap_or(false);
+    // The PCNTL/POSIX lowerings run php's `int` parameter check on the boxed operand itself.
+    if builtin_argument && ctx.builtin_guards_raw_operands && param_ty == PhpType::Int {
+        return value;
+    }
+    if builtin_argument
+        && param_ty == PhpType::Float
+        && super::integer_destinations::checked_integer_tree(ctx, value.value)
+    {
+        return value;
+    }
+    // A builtin reads a typed scalar array natively: widening it to `array<mixed>` here would
+    // allocate a boxed copy per call and keep the array operand from being hoisted out of loops.
+    if builtin_argument
+        && matches!(&param_ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
+        && matches!(&source_ty, PhpType::Array(element)
+            if matches!(element.codegen_repr(), PhpType::Int | PhpType::Float))
+    {
+        return value;
+    }
+    let value = crate::ir_lower::expr::coerce_container_to_mixed_payload(
+        ctx,
+        value,
+        &source_ty,
+        &param_ty,
+        Some(arg.span),
+    );
+    crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+        ctx,
+        value,
+        &param_ty,
+        Some(arg.span),
+    )
+}
+
+/// Throws php's `TypeError` for an object that is none of the classes a declared union of
+/// several classes (`ConfigurationInterface|ConfigurationExtensionInterface`) names.
+///
+/// The checker admits an object whose static class could still be one of them
+/// (`object_argument_may_narrow_to`), and the single-class guard below cannot test two targets, so
+/// the call would otherwise run into the callee with an object it cannot use. Members the
+/// argument's own class already satisfies return before any probe is emitted, so the
+/// `instanceof` chain below can only be answered by the object itself (or proven false).
+///
+/// The message names the argument's STATIC class; php names the runtime one, which differs only
+/// when the static type is an interface or a base class.
+fn guard_object_class_union_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    // A value of unknown class (`mixed`, plain `object`, a boxed union) is probed too: php decides
+    // when the call runs, and the runtime class names the failure.
+    let (source_class, boxed_source) = match ctx.builder.value_php_type(value.value).codegen_repr() {
+        PhpType::Object(source_class) => (source_class.trim_start_matches('\\').to_string(), false),
+        PhpType::Mixed | PhpType::Union(_) => (String::new(), true),
+        _ => return value,
+    };
+    let PhpType::Union(members) = expected else {
+        return value;
+    };
+    if !members
+            .iter()
+            .all(|member| matches!(member, PhpType::Object(name) if !name.is_empty()) || *member == PhpType::Void)
+    {
+        return value;
+    }
+    let classes: Vec<String> = members
+        .iter()
+        .filter_map(|member| match member {
+            PhpType::Object(name) => Some(name.trim_start_matches('\\').to_string()),
+            _ => None,
+        })
+        .collect();
+    // A member the source's own class satisfies needs no probe; a single class is the nominal
+    // guard's.
+    if classes.len() < 2
+        || (!source_class.is_empty()
+            && classes.iter().any(|class| {
+                class.eq_ignore_ascii_case(&source_class)
+                    || nominal_class_implements_or_extends(ctx, &source_class, class)
+            }))
+    {
+        return value;
+    }
+    let span = Some(arg.span);
+    let nullable = members.contains(&PhpType::Void);
+    let initialized = ctx.initialized_slots_snapshot();
+    let accepted = ctx.builder.create_named_block("object.union.accepted", Vec::new());
+    let rejected = ctx.builder.create_named_block("object.union.rejected", Vec::new());
+    if nullable && boxed_source {
+        let is_null = ctx.emit_value(
+            Op::IsNull,
+            vec![value.value],
+            None,
+            PhpType::Bool,
+            Op::IsNull.default_effects(),
+            span,
+        );
+        let probe = ctx.builder.create_named_block("object.union.probe", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: is_null.value,
+            then_target: accepted,
+            then_args: Vec::new(),
+            else_target: probe,
+            else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(probe);
+    }
+    let answers: Vec<LoweredValue> = classes
+        .iter()
+        .map(|class| {
+            let data = ctx.intern_class_name(class);
+            ctx.emit_value(
+                Op::InstanceOf,
+                vec![value.value],
+                Some(Immediate::Data(data)),
+                PhpType::Bool,
+                Op::InstanceOf.default_effects(),
+                span,
+            )
+        })
+        .collect();
+    for (position, answer) in answers.iter().enumerate() {
+        let next = if position + 1 == answers.len() {
+            rejected
+        } else {
+            ctx.builder.create_named_block("object.union.next", Vec::new())
+        };
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: answer.value,
+            then_target: accepted,
+            then_args: Vec::new(),
+            else_target: next,
+            else_args: Vec::new(),
+        });
+        if next != rejected {
+            ctx.builder.position_at_end(next);
+        }
+    }
+    ctx.builder.position_at_end(rejected);
+    ctx.restore_initialized_slots(initialized.clone());
+    if let (Some(decl), Some(callable)) = (argument_declaration_span(ctx, arg), ctx.call_description.clone()) {
+        if !call_description_is_internal_method(ctx) {
+            throw_runtime_class_binding_error(ctx, value, expected, &callable, sig, index, arg, decl);
+            ctx.builder.position_at_end(accepted);
+            ctx.restore_initialized_slots(initialized);
+            return value;
+        }
+    }
+    if ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let callable = ctx.call_description.as_deref().unwrap_or("call");
+    let message = format!(
+        "{}(): Argument #{} (${}) must be of type {}, {} given{}",
+        callable,
+        index + 1,
+        param_name,
+        crate::types::diagnostic_names::php_type_name(expected),
+        source_class,
+        called_in_clause(ctx, arg.span.line),
+    );
+    let exception = lower_expr(
+        ctx,
+        &Expr::new(
+            ExprKind::NewObject {
+                class_name: Name::unqualified("TypeError"),
+                args: vec![Expr::new(ExprKind::StringLiteral(message), arg.span)],
+            },
+            arg.span,
+        ),
+    );
+    ctx.builder.terminate(Terminator::Throw { value: exception.value });
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
     value
+}
+
+/// Whether the call being lowered is a method of a class php implements internally, whose
+/// argument errors carry no `, called in FILE on line N` clause.
+fn call_description_is_internal_method(ctx: &LoweringContext<'_, '_>) -> bool {
+    let Some(callable) = ctx.call_description.as_deref() else {
+        return false;
+    };
+    match callable.split_once("::") {
+        Some((class, _)) => ctx
+            .classes
+            .get(class.trim_start_matches('\\'))
+            .is_some_and(|info| info.is_internal),
+        // An internal function supplied as injected PHP (`curl_exec()`) is no user callee either.
+        None => super::scalar_param_guards::is_prelude_function(callable),
+    }
+}
+
+/// The `, called in FILE on line N` clause of a runtime binding `TypeError`, or nothing when the
+/// callee is one php implements internally (an internal method, or a prelude-provided function
+/// such as `curl_exec()`): php names no call site for those.
+fn called_in_clause(ctx: &LoweringContext<'_, '_>, line: u32) -> String {
+    if call_description_is_internal_method(ctx) {
+        return String::new();
+    }
+    format!(", called in {} on line {}", ctx.source_path().unwrap_or("unknown"), line)
+}
+
+/// Whether class or interface `source` is `target`, extends it or implements it.
+pub(super) fn nominal_class_implements_or_extends(
+    ctx: &LoweringContext<'_, '_>,
+    source: &str,
+    target: &str,
+) -> bool {
+    fn interface_extends(
+        ctx: &LoweringContext<'_, '_>,
+        interface: &str,
+        target: &str,
+        depth: usize,
+    ) -> bool {
+        if interface.eq_ignore_ascii_case(target) {
+            return true;
+        }
+        depth < 32
+            && ctx.interfaces.get(interface).is_some_and(|info| {
+                info.parents.iter().any(|parent| interface_extends(ctx, parent, target, depth + 1))
+            })
+    }
+    let mut current = Some(source.to_string());
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case(target) {
+            return true;
+        }
+        let Some(info) = ctx.classes.get(name.as_str()) else {
+            return interface_extends(ctx, &name, target, 0);
+        };
+        if info
+            .interfaces
+            .iter()
+            .any(|interface| interface_extends(ctx, interface, target, 0))
+        {
+            return true;
+        }
+        current = info.parent.clone();
+    }
+    false
+}
+
+/// Checks the active tag of a boxed gradual value against a declared scalar/array union.
+fn guard_gradual_union_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    span: Option<crate::span::Span>,
+) -> LoweredValue {
+    let source_type = ctx.builder.value_php_type(value.value).clone();
+    if !crate::types::param_binding::gradual_union_requires_runtime_param_guard(
+        expected,
+        &source_type,
+    ) {
+        return value;
+    }
+    let type_name = ctx.intern_string(&expected.to_string());
+    ctx.emit_value(
+        Op::RuntimeCall,
+        vec![value.value],
+        Some(Immediate::ParameterType {
+            name: type_name,
+            strict_types: ctx.php_strict_types,
+        }),
+        expected.clone(),
+        effects_lookup::runtime_effects(),
+        span,
+    )
+}
+
+/// Returns whether a declared union is exactly PHP's nullable-string parameter type.
+fn is_nullable_string_param(ty: &PhpType) -> bool {
+    let PhpType::Union(members) = ty else {
+        return false;
+    };
+    members.len() == 2
+        && members.iter().any(|member| matches!(member, PhpType::Str))
+        && members.iter().any(|member| matches!(member, PhpType::Void))
+}
+
+/// Applies weak scalar string conversion to a boxed nullable-string argument after a runtime
+/// guard has rejected values PHP cannot bind to this declaration.
+fn coerce_gradual_nullable_string_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    declared_param_ty: &PhpType,
+    span: Option<crate::span::Span>,
+) -> LoweredValue {
+    let guarded = guard_gradual_union_param(ctx, value, declared_param_ty, span);
+    apply_nullable_string_param_cast(ctx, guarded, declared_param_ty, span)
+}
+
+/// Returns whether a declared parameter type takes PHP null.
+fn declared_type_admits_null(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Void | PhpType::Mixed => true,
+        PhpType::Union(members) => members.iter().any(declared_type_admits_null),
+        _ => false,
+    }
+}
+
+/// Binds a compact `?int` to a parameter that takes it only through a non-nullable `string` arm.
+///
+/// php's weak mode converts the int and throws a `TypeError` for the null, so the split has one
+/// continuing edge: the null edge releases an owning source and throws, the other converts.
+fn coerce_nullable_int_to_string_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    null_message: &str,
+    span: crate::span::Span,
+) -> LoweredValue {
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        Some(span),
+    );
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let null_block = ctx.builder.create_named_block("param_cast.null", Vec::new());
+    let scalar_block = ctx.builder.create_named_block("param_cast.scalar", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null_block,
+        then_args: Vec::new(),
+        else_target: scalar_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(null_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+    let error = lower_expr(
+        ctx,
+        &Expr::new(
+            ExprKind::NewObject {
+                class_name: crate::names::Name::unqualified("TypeError"),
+                args: vec![Expr::new(ExprKind::StringLiteral(null_message.to_string()), span)],
+            },
+            span,
+        ),
+    );
+    ctx.builder.terminate(Terminator::Throw { value: error.value });
+
+    ctx.builder.position_at_end(scalar_block);
+    ctx.restore_initialized_slots(split_initialized);
+    coerce_to_string_at_span(ctx, value, Some(span))
+}
+
+/// The builtin a reserved `__elephc_<builtin>[_<suffix>]` helper stands in for, with the name php
+/// gives its parameter at `index`: the longest underscore prefix of the helper's name that is a
+/// builtin in the shared contract.
+fn reserved_helper_builtin(callable: &str, index: usize) -> Option<(String, Option<String>)> {
+    let rest = callable.strip_prefix("__elephc_")?;
+    let mut end = rest.len();
+    loop {
+        let candidate = &rest[..end];
+        if let Some(contract) = elephc_builtin_contract::lookup(candidate) {
+            let param = contract.params.get(index).map(|param| param.name.to_string());
+            return Some((contract.name.to_string(), param));
+        }
+        end = rest[..end].rfind('_')?;
+    }
+}
+
+/// Binds an `iterable` value to a reserved helper's `array` parameter the way php binds it to the
+/// builtin the helper stands in for: an array converts, a Traversable raises php's `TypeError`
+/// with the builtin's own message. `None` when the callee is not such a helper.
+fn reserved_helper_iterable_guard(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    index: usize,
+) -> Option<LoweredValue> {
+    let (builtin, param) = ctx
+        .call_description
+        .as_deref()
+        .and_then(|callable| reserved_helper_builtin(callable, index))?;
+    let context = match param {
+        Some(param) => format!("{builtin}(): Argument #{} (${param})", index + 1),
+        None => format!("{builtin}(): Argument #{}", index + 1),
+    };
+    let context_data = ctx.intern_string(&context);
+    let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, None);
+    let checked = ctx.emit_value(
+        Op::MixedToHash,
+        vec![boxed.value],
+        Some(Immediate::Data(context_data)),
+        PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) },
+        Op::MixedToHash.default_effects(),
+        None,
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, boxed, None);
+    Some(checked)
+}
+
+/// The message immediate of an argument binding op: `<prefix>\u{1}<tail>`, plus the callee's
+/// declaration file and line when the checker recorded one for this argument.
+fn argument_binding_message(
+    ctx: &mut LoweringContext<'_, '_>,
+    declared_param_ty: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> String {
+    let mut param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let mut callable = ctx.call_description.clone().unwrap_or_else(|| "call".to_string());
+    // A reserved `__elephc_*` helper stands in for a builtin (`__elephc_array_reverse_gradual`
+    // for `array_reverse()`): php's error names the builtin and its parameter, and there is no
+    // userland call site to report.
+    let helper_builtin = reserved_helper_builtin(&callable, index)
+        .and_then(|(builtin, param)| param.map(|param| (builtin, param)));
+    if let Some((builtin, param)) = &helper_builtin {
+        callable = builtin.clone();
+        param_name = param.as_str();
+    }
+    let tail = if helper_builtin.is_some() {
+        String::new()
+    } else {
+        called_in_clause(ctx, arg.span.line)
+    };
+    let type_word = crate::types::diagnostic_names::php_type_name(declared_param_ty);
+    let message = format!(
+        "{}(): Argument #{} (${}) must be of type {}, \u{1}{}",
+        callable,
+        index + 1,
+        param_name,
+        type_word,
+        tail
+    );
+    // php binds the argument inside the callee, so a deprecation the binding prints names the
+    // callee's declaration line: the op publishes that site around its arms.
+    let declaration = argument_declaration_span(ctx, arg);
+    let mut message = message;
+    if let Some(decl) = declaration {
+        let file = definite_argument_errors::call_site_file(ctx, decl);
+        message.push('\u{1}');
+        message.push_str(&file);
+        message.push('\u{1}');
+        message.push_str(&decl.line.to_string());
+    }
+    message
+}
+
+/// The declared type a boxed argument binds through `Op::ArgumentMixedToUnion`, spelled as the
+/// union of its members (`bool` is the one-member union), or `None` when the declaration is not a
+/// bool or a union of scalars, `null` and arrays.
+fn weak_union_param_target(declared: &PhpType) -> Option<PhpType> {
+    match declared {
+        PhpType::Bool => Some(PhpType::Union(vec![PhpType::Bool])),
+        PhpType::Union(members)
+            if declared.codegen_repr() == PhpType::Mixed
+                && !members.is_empty()
+                && members.iter().all(|member| {
+                    matches!(
+                        member,
+                        PhpType::Int
+                            | PhpType::Float
+                            | PhpType::Str
+                            | PhpType::Bool
+                            | PhpType::False
+                            | PhpType::Void
+                            | PhpType::Array(_)
+                            | PhpType::AssocArray { .. }
+                    )
+                }) =>
+        {
+            Some(declared.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Binds a boxed value to a declared `bool` or scalar-union parameter with php's coercive-mode
+/// rules (`Op::ArgumentMixedToUnion`): the runtime tag picks the union member the way php does, and
+/// a value no member takes is the callee's `TypeError`, naming the callee, the parameter and the
+/// call site. The op hands back a fresh owned box; a `bool` parameter unboxes it.
+fn bind_boxed_value_to_weak_union_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    target: PhpType,
+    declared_param_ty: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let boxed = if matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::TaggedScalar
+    ) {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
+    } else {
+        value
+    };
+    let mut message = argument_binding_message(ctx, declared_param_ty, sig, index, arg);
+    let trace_operands = attach_callee_frame_thunk(ctx, &mut message, arg);
+    let data = ctx.intern_string(&message);
+    let mut op_operands = vec![boxed.value];
+    op_operands.extend(trace_operands);
+    let bound = ctx.emit_owned_value(
+        Op::ArgumentMixedToUnion,
+        op_operands,
+        Some(Immediate::Data(data)),
+        target,
+        Op::ArgumentMixedToUnion.default_effects(),
+        span,
+    );
+    // The op only reads the box: a fresh box (a call result, a boxed compact nullable) is the
+    // call's temporary and retires here.
+    if ctx.value_is_owning_temporary(boxed) {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, span);
+    }
+    if boxed.value != value.value && ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    if *declared_param_ty != PhpType::Bool {
+        return bound;
+    }
+    // The narrowing retires the owned box itself.
+    crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+        ctx,
+        bound,
+        &PhpType::Bool,
+        span,
+    )
+}
+
+/// php binds the argument inside the callee, so a refusal raises from the callee's frame: names
+/// the callee-framed thunk (and, for a deferred binding, the failing index) at the end of an
+/// argument-binding op's message immediate, and returns the call's other arguments, boxed, for
+/// the op to carry after the failing operand so the frame lists them all.
+fn attach_callee_frame_thunk(
+    ctx: &mut LoweringContext<'_, '_>,
+    message: &mut String,
+    arg: &Expr,
+) -> Vec<crate::ir::ValueId> {
+    let mut trace_operands: Vec<crate::ir::ValueId> = Vec::new();
+    let Some(decl) = argument_declaration_span(ctx, arg) else {
+        return trace_operands;
+    };
+    let mut parts = message.split('\u{1}');
+    let prefix = parts.next().unwrap_or("").to_string();
+    let tail = parts.next().unwrap_or("").to_string();
+    let Some((callee_label, _)) = prefix.split_once("(): ") else {
+        return trace_operands;
+    };
+    let thunk = definite_argument_errors::register_runtime_type_binding_thunk(
+        ctx, callee_label, &prefix, &tail, decl,
+    );
+    message.push('\u{1}');
+    message.push_str(&thunk);
+    if let Some((all, failing)) = ctx.binding_trace.clone() {
+        message.push('\u{1}');
+        message.push_str(&failing.to_string());
+        for (position, other) in all.iter().enumerate() {
+            if position == failing {
+                continue;
+            }
+            // Carried as they are: codegen boxes them on the refusal path only, so a call whose
+            // arguments bind pays nothing for the trace (no box, no owner record, no release).
+            trace_operands.push(*other);
+        }
+    }
+    trace_operands
+}
+
+/// Binds a boxed value to a declared `int` or `float` parameter with php's coercive-mode rules
+/// (`Op::ArgumentMixedToInt` / `Op::ArgumentMixedToFloat`), naming the callee, the parameter and
+/// the call site in the `TypeError` the way the null guard does.
+fn bind_boxed_value_to_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    target: &PhpType,
+    declared_param_ty: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    // A compact nullable scalar is not a heap box, and the op unboxes what it is given.
+    let boxed = if matches!(
+        ctx.builder.value_php_type(value.value).codegen_repr(),
+        PhpType::TaggedScalar
+    ) {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
+    } else {
+        value
+    };
+    let mut message = argument_binding_message(ctx, declared_param_ty, sig, index, arg);
+    let trace_operands = attach_callee_frame_thunk(ctx, &mut message, arg);
+    let data = ctx.intern_string(&message);
+    let (op, result_type) = if *target == PhpType::Int {
+        (Op::ArgumentMixedToInt, PhpType::Int)
+    } else {
+        (Op::ArgumentMixedToFloat, PhpType::Float)
+    };
+    let mut op_operands = vec![boxed.value];
+    op_operands.extend(trace_operands);
+    let bound = ctx.emit_value(
+        op,
+        op_operands,
+        Some(Immediate::Data(data)),
+        result_type,
+        op.default_effects(),
+        span,
+    );
+    // The op only reads the box: a fresh box (a call result, a boxed compact nullable) is the
+    // call's temporary and retires here, as the plain cast it replaces consumed it.
+    if ctx.value_is_owning_temporary(boxed) {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, span);
+    }
+    if boxed.value != value.value && ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    bound
+}
+
+/// The `int` or `float` a declared parameter type binds, and whether it also admits null
+/// (`?int`, `?float`, `int|null`). `None` for every other declared type.
+fn numeric_scalar_target(declared: &PhpType) -> Option<(PhpType, bool)> {
+    match declared {
+        PhpType::Int | PhpType::Float => Some((declared.clone(), false)),
+        PhpType::Union(members) if members.len() == 2 && members.contains(&PhpType::Void) => {
+            members
+                .iter()
+                .find(|member| matches!(member, PhpType::Int | PhpType::Float))
+                .map(|member| (member.clone(), true))
+        }
+        _ => None,
+    }
+}
+
+/// Binds a boxed value to a nullable `int`/`float` parameter: null stays null, every other value
+/// binds through the same run-time verdict as the non-nullable parameter, and the merge hands the
+/// callee its compact nullable storage (never the box, which the callee would read as a number).
+fn bind_nullable_boxed_value_to_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    declared_param_ty: &PhpType,
+    target: &PhpType,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let source_span = arg.span;
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        span,
+    );
+    let temp_name = ctx.declare_owned_hidden_temp(declared_param_ty.clone());
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let null_block = ctx.builder.create_named_block("nullable_param.null", Vec::new());
+    let scalar_block = ctx.builder.create_named_block("nullable_param.scalar", Vec::new());
+    let merge_block = ctx.builder.create_named_block("nullable_param.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null_block,
+        then_args: Vec::new(),
+        else_target: scalar_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(null_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let null_value = ctx.emit_value(
+        Op::ConstNull,
+        Vec::new(),
+        None,
+        PhpType::Void,
+        Op::ConstNull.default_effects(),
+        span,
+    );
+    store_value_into_temp(ctx, &temp_name, declared_param_ty.clone(), null_value, source_span);
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let null_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(scalar_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let bound = bind_boxed_value_to_scalar_param(ctx, value, target, declared_param_ty, sig, index, arg);
+    store_value_into_temp(ctx, &temp_name, declared_param_ty.clone(), bound, source_span);
+    let scalar_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(merge_block);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
+        &split_initialized,
+        null_initialized,
+        true,
+        scalar_initialized,
+        true,
+    ));
+    take_owned_temp(ctx, &temp_name, source_span)
+}
+
+/// php's `Class::method` label of the internal method being called (the declaring class, as php
+/// names it in a binding diagnostic), or `None` when the call is not to an internal method.
+fn internal_method_label(ctx: &LoweringContext<'_, '_>) -> Option<String> {
+    let description = ctx.call_description.as_deref()?;
+    let (class, method) = description.split_once("::")?;
+    let class = class.trim_start_matches('\\');
+    let info = ctx.classes.get(class)?;
+    let key = crate::names::php_symbol_key(method);
+    let declaring = info
+        .method_declaring_classes
+        .get(&key)
+        .map(|name| name.trim_start_matches('\\').to_string())
+        .unwrap_or_else(|| class.to_string());
+    ctx.classes
+        .get(declaring.as_str())
+        .is_some_and(|declaring_info| declaring_info.is_internal)
+        .then(|| format!("{}::{}", declaring, method))
+}
+
+thread_local! {
+    /// Set while the non-null arm of [`bind_boxed_null_to_internal_scalar_param`] re-enters the
+    /// ordinary parameter coercion, so that arm does not split on null a second time.
+    static INTERNAL_NULL_SPLIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Binds a boxed value to an internal method's non-nullable scalar parameter: a null takes php's
+/// 8.1 deprecation and the type's zero (as a literal null does), any other value the ordinary
+/// coercion of that parameter.
+fn bind_boxed_null_to_internal_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    param_ty: &PhpType,
+    label: &str,
+    value: LoweredValue,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let source_span = arg.span;
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        span,
+    );
+    let temp_name = ctx.declare_owned_hidden_temp(param_ty.clone());
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let null_block = ctx.builder.create_named_block("internal_param.null", Vec::new());
+    let scalar_block = ctx.builder.create_named_block("internal_param.scalar", Vec::new());
+    let merge_block = ctx.builder.create_named_block("internal_param.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null_block,
+        then_args: Vec::new(),
+        else_target: scalar_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(null_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let zero = bind_null_to_internal_scalar_param(ctx, sig, index, param_ty, label, arg);
+    store_value_into_temp(ctx, &temp_name, param_ty.clone(), zero, source_span);
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let null_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(scalar_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    INTERNAL_NULL_SPLIT.with(|flag| flag.set(true));
+    let bound = coerce_scalar_arg_to_param_storage(ctx, sig, index, value, arg);
+    INTERNAL_NULL_SPLIT.with(|flag| flag.set(false));
+    store_value_into_temp(ctx, &temp_name, param_ty.clone(), bound, source_span);
+    let scalar_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(merge_block);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
+        &split_initialized,
+        null_initialized,
+        true,
+        scalar_initialized,
+        true,
+    ));
+    take_owned_temp(ctx, &temp_name, source_span)
+}
+
+/// Binds a literal null to an internal method's non-nullable scalar parameter: php's
+/// `Passing null to parameter #N ($x) of type T is deprecated`, then the type's zero value.
+fn bind_null_to_internal_scalar_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    param_ty: &PhpType,
+    label: &str,
+    arg: &Expr,
+) -> LoweredValue {
+    let span = Some(arg.span);
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let message = format!(
+        "Deprecated: {}(): Passing null to parameter #{} (${}) of type {} is deprecated\n",
+        label,
+        index + 1,
+        param_name,
+        crate::types::diagnostic_names::php_type_name(param_ty)
+    );
+    let data = ctx.intern_string(&message);
+    ctx.emit_void(
+        Op::Warn,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        Op::Warn.default_effects(),
+        span,
+    );
+    match param_ty {
+        PhpType::Int => ctx.emit_value(
+            Op::ConstI64, Vec::new(), Some(Immediate::I64(0)), PhpType::Int,
+            Op::ConstI64.default_effects(), span,
+        ),
+        PhpType::Float => ctx.emit_value(
+            Op::ConstF64, Vec::new(), Some(Immediate::F64(0.0)), PhpType::Float,
+            Op::ConstF64.default_effects(), span,
+        ),
+        PhpType::Bool => ctx.emit_value(
+            Op::ConstBool, Vec::new(), Some(Immediate::Bool(false)), PhpType::Bool,
+            Op::ConstBool.default_effects(), span,
+        ),
+        _ => {
+            let empty = ctx.intern_string("");
+            ctx.emit_value(
+                Op::ConstStr, Vec::new(), Some(Immediate::Data(empty)), PhpType::Str,
+                Op::ConstStr.default_effects(), span,
+            )
+        }
+    }
+}
+
+/// Checks a compact nullable integer before passing it to a declared `int` parameter.
+fn guard_nullable_int_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    span: Option<crate::span::Span>,
+) -> LoweredValue {
+    let source_type = ctx.builder.value_php_type(value.value).codegen_repr();
+    if !crate::types::param_binding::nullable_int_requires_runtime_param_guard(
+        expected,
+        &source_type,
+    ) {
+        return value;
+    }
+    ctx.emit_value(
+        Op::RuntimeCall,
+        vec![value.value],
+        None,
+        PhpType::Int,
+        effects_lookup::runtime_effects(),
+        span,
+    )
+}
+
+/// Throws php's `TypeError` for a null reaching a non-nullable `int` parameter, naming the
+/// function, the parameter and the call site (`f(): Argument #1 ($x) must be of type int, null
+/// given, called in /app.php on line 4`), and continues in the block where the value is not null.
+fn guard_null_for_int_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) {
+    let span = Some(arg.span);
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        span,
+    );
+    let rejected = ctx.builder.create_named_block("int.arg.null", Vec::new());
+    let accepted = ctx.builder.create_named_block("int.arg.accepted", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: rejected,
+        then_args: Vec::new(),
+        else_target: accepted,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(rejected);
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let callable = ctx.call_description.as_deref().unwrap_or("call");
+    let message = format!(
+        "{}(): Argument #{} (${}) must be of type int, null given{}",
+        callable,
+        index + 1,
+        param_name,
+        called_in_clause(ctx, arg.span.line),
+    );
+    // php binds inside the callee: a user function's refusal is raised from its own frame.
+    if let (Some(decl), Some((callee_label, _))) =
+        (argument_declaration_span(ctx, arg), message.split_once("(): "))
+    {
+        let callee_label = callee_label.to_string();
+        let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, span);
+        definite_argument_errors::call_binding_error_thunk(
+            ctx, arg.span, &callee_label, &message, decl, &[boxed.value],
+        );
+        ctx.builder.terminate(Terminator::Unreachable);
+        ctx.builder.position_at_end(accepted);
+        return;
+    }
+    let exception = lower_expr(
+        ctx,
+        &Expr::new(
+            ExprKind::NewObject {
+                class_name: Name::unqualified("TypeError"),
+                args: vec![Expr::new(ExprKind::StringLiteral(message), arg.span)],
+            },
+            arg.span,
+        ),
+    );
+    ctx.builder.terminate(Terminator::Throw { value: exception.value });
+    ctx.builder.position_at_end(accepted);
+}
+
+/// Whether `value` is, through ownership-only forwarding, a `Mixed` cell this lowering boxed
+/// around a statically typed value.
+///
+/// The positional argument step already boxes a typed source for a union parameter (the checker
+/// proved its type, and php's weak mode converts a float or bool bound to `string|int`), so the
+/// runtime tag guard of the reordered pass must only see values whose tag is not known statically.
+fn value_is_box_of_static_value(
+    ctx: &LoweringContext<'_, '_>,
+    mut value: crate::ir::ValueId,
+) -> bool {
+    while let Some(producer) = ctx.builder.value_defining_instruction(value) {
+        match producer.op {
+            Op::MixedBox => return true,
+            Op::Acquire | Op::Borrow | Op::Move => match producer.operands.first() {
+                Some(&source) => value = source,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether `value` is a Mixed cell that boxes a literal `null` (a defaulted `= null` argument).
+fn value_is_boxed_literal_null(ctx: &LoweringContext<'_, '_>, value: crate::ir::ValueId) -> bool {
+    let Some(boxed) = ctx.builder.value_defining_instruction(value) else {
+        return false;
+    };
+    boxed.op == Op::MixedBox
+        && boxed.operands.first().is_some_and(|&inner| {
+            ctx.builder
+                .value_defining_instruction(inner)
+                .is_some_and(|inner| inner.op == Op::ConstNull)
+        })
+}
+
+/// What `guard_nominal_object_param` emits for one operand: the class the runtime check names and
+/// whether the operand is a gradual (boxed) value whose box the guard narrows.
+struct NominalGuardPlan {
+    /// Class the emitted `NominalObject` check compares against.
+    target_name: String,
+    /// True when the operand is a boxed `Mixed`/union value rather than a statically typed object.
+    gradual_source: bool,
+}
+
+/// Decides whether a declared object parameter gets a runtime nominal guard for `value`.
+///
+/// Both the guard itself and `operand_needs_param_coercion` ask this one question, so an operand the
+/// guard lets through unchanged (an object whose class the checker already knows is accepted, a
+/// literal `null` for a nullable parameter) is never published in the unwind chain for a guard that
+/// will not be emitted.
+fn plan_nominal_object_guard(
+    ctx: &LoweringContext<'_, '_>,
+    value: crate::ir::ValueId,
+    expected: &PhpType,
+) -> Option<NominalGuardPlan> {
+    let source_php_type = ctx.builder.value_php_type(value).clone();
+    let source_type = source_php_type.codegen_repr();
+    // A literal `null` (a defaulted `?Throwable $previous = null`) is admitted by a nullable
+    // object parameter by construction: no class check, and no box to carry one.
+    if matches!(expected, PhpType::Union(members) if members.contains(&PhpType::Void))
+        && (source_php_type == PhpType::Void || value_is_boxed_literal_null(ctx, value))
+    {
+        return None;
+    }
+    // A union naming several classes still has ONE that a value of this argument's own class
+    // could be; see `nominal_object_boundary_target_for_source`. That target is resolved BEFORE
+    // the `needs_nominal_guard` test, because the two `*_requires_runtime_nominal_guard`
+    // predicates both ask `nominal_object_boundary_target`, which turns such a union away — the
+    // guard would have been skipped entirely and a class PHP rejects would have crossed silently.
+    let narrowed_target = crate::types::param_binding::nominal_object_boundary_target_for_source(
+        expected,
+        &source_php_type,
+        &|candidate, source| nominal_boundary_classes_are_related(ctx, candidate, source),
+    );
+    let gradual_source =
+        crate::types::param_binding::gradual_object_requires_runtime_nominal_guard(
+            expected,
+            &source_type,
+        )
+        || (narrowed_target.is_some()
+            && matches!(source_type, PhpType::Mixed | PhpType::Union(_)));
+    let needs_nominal_guard = gradual_source
+        || narrowed_target.is_some()
+        || crate::types::param_binding::object_requires_runtime_nominal_guard(
+            expected,
+            &source_type,
+        );
+    if !needs_nominal_guard
+        || param_accepts_object_without_string_coercion(ctx, expected, &source_type)
+        || (!gradual_source && instantiation_widening_already_admitted(ctx, expected, &source_type))
+    {
+        return None;
+    }
+    let target_name = crate::types::param_binding::nominal_object_boundary_target(expected)
+        .or(narrowed_target)?;
+    Some(NominalGuardPlan { target_name, gradual_source })
+}
+
+/// Probes a user function's class-typed argument and raises php's binding `TypeError` from the
+/// callee's frame when it is refused (`f(): Argument #1 ($x) must be of type B, C given, called
+/// in F on line L`). Does nothing without the callee's declaration, for an internal method, or
+/// for a statically known class (the guard op alone answers those).
+fn precheck_nominal_object_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    target_name: &str,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) {
+    let Some(decl) = argument_declaration_span(ctx, arg) else {
+        return;
+    };
+    // Only a single class (nullable or not): a union of classes answers through its own guard.
+    let single_class = match expected {
+        PhpType::Object(_) => true,
+        PhpType::Union(members) => {
+            members.len() == 2
+                && members.iter().filter(|member| matches!(member, PhpType::Object(_))).count() == 1
+                && members.contains(&PhpType::Void)
+        }
+        _ => false,
+    };
+    if !single_class
+        || call_description_is_internal_method(ctx)
+        || !matches!(
+            ctx.builder.value_type(value.value),
+            IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union | IrHeapKind::Object)
+        )
+    {
+        return;
+    }
+    let Some(callable) = ctx.call_description.clone() else {
+        return;
+    };
+    let span = Some(arg.span);
+    let nullable = matches!(expected, PhpType::Union(members) if members.contains(&PhpType::Void));
+    let boxed_source = !matches!(ctx.builder.value_type(value.value), IrType::Heap(IrHeapKind::Object));
+    let class_data = ctx.intern_class_name(target_name);
+    let initialized = ctx.initialized_slots_snapshot();
+    let accepted = ctx.builder.create_named_block("object.param.accepted", Vec::new());
+    let rejected = ctx.builder.create_named_block("object.param.rejected", Vec::new());
+    if nullable && boxed_source {
+        let is_null = ctx.emit_value(
+            Op::IsNull,
+            vec![value.value],
+            None,
+            PhpType::Bool,
+            Op::IsNull.default_effects(),
+            span,
+        );
+        let probe = ctx.builder.create_named_block("object.param.probe", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: is_null.value,
+            then_target: accepted,
+            then_args: Vec::new(),
+            else_target: probe,
+            else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(probe);
+    }
+    let is_instance = ctx.emit_value(
+        Op::InstanceOf,
+        vec![value.value],
+        Some(Immediate::Data(class_data)),
+        PhpType::Bool,
+        Op::InstanceOf.default_effects(),
+        span,
+    );
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_instance.value,
+        then_target: accepted,
+        then_args: Vec::new(),
+        else_target: rejected,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(rejected);
+    ctx.restore_initialized_slots(initialized.clone());
+    throw_runtime_class_binding_error(ctx, value, expected, &callable, sig, index, arg, decl);
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
+}
+
+/// Raises, from the callee's frame, php's binding `TypeError` for a class-typed parameter whose
+/// argument failed its run-time class probe (`f(): Argument #1 ($x) must be of type B, C given,
+/// called in F on line L`); the runtime type word names the value that was refused.
+fn throw_runtime_class_binding_error(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    callable: &str,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+    decl: Span,
+) {
+    let span = Some(arg.span);
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str()).unwrap_or("arg");
+    let source = ctx.source_path().unwrap_or("unknown").to_string();
+    let prefix = format!(
+        "{}(): Argument #{} (${}) must be of type {}, ",
+        callable,
+        index + 1,
+        param_name,
+        crate::types::diagnostic_names::php_type_name(expected)
+    );
+    let tail = format!(", called in {} on line {}", source, arg.span.line);
+    let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, span);
+    if boxed.value != value.value && ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let operand = definite_argument_errors::root_thunk_operand(ctx, boxed, arg.span);
+    let thunk = definite_argument_errors::register_runtime_type_binding_thunk(
+        ctx, callable, &prefix, &tail, decl,
+    );
+    definite_argument_errors::call_registered_binding_error_thunk(ctx, arg.span, &thunk, &[operand]);
+    ctx.builder.terminate(Terminator::Unreachable);
+}
+
+/// Inserts the runtime class guard required by a declared object parameter.
+///
+/// The checker only admits this path for by-value source declarations. Nullable target storage
+/// is boxed again after the object check so the callee still receives its declared union ABI.
+fn guard_nominal_object_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    expected: &PhpType,
+    span: Option<crate::span::Span>,
+    binding: Option<(&FunctionSig, usize, &Expr)>,
+) -> LoweredValue {
+    let Some(plan) = plan_nominal_object_guard(ctx, value.value, expected) else {
+        return value;
+    };
+    let NominalGuardPlan { target_name, gradual_source } = plan;
+    // php raises the refusal inside the callee, naming the function and the parameter: a user
+    // function's argument is probed first, and a rejected one reaches the callee-framed thunk.
+    if let Some((sig, index, arg)) = binding {
+        precheck_nominal_object_param(ctx, value, expected, &target_name, sig, index, arg);
+    }
+    let target_data = ctx.intern_class_name(&target_name);
+    let guarded_type = if gradual_source {
+        expected.clone()
+    } else {
+        PhpType::Object(target_name.clone())
+    };
+    let guarded = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![value.value],
+        Some(Immediate::NominalObject {
+            target: target_data,
+            boundary: crate::ir::NominalObjectBoundary::Parameter,
+        }),
+        guarded_type,
+        effects_lookup::runtime_effects(),
+        span,
+    );
+    // A guard that narrows an owned Mixed argument (a property read, a call result) to a concrete
+    // object hands back an independently retained payload, so the argument's own box has no
+    // consumer left and is retired here; a guard that FORWARDS the cell keeps it live.
+    if gradual_source
+        && !matches!(
+            ctx.builder.value_php_type(guarded.value).codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)
+        )
+        && ctx.value_is_owning_temporary(value)
+    {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    if !gradual_source && expected.codegen_repr() == PhpType::Mixed {
+        ctx.box_value_as_mixed(guarded, expected.clone(), span)
+    } else {
+        guarded
+    }
+}
+
+/// Returns whether a statically typed instantiation (`Box<Dog>`) reaches a parameter naming
+/// another instantiation of the same template (`Box<Animal>`) because the checker admitted the
+/// widening under a `+T` / `-T` variance marker.
+///
+/// The checker already refused every pairing its variance rule rejects, and monomorphised
+/// instantiations are distinct, unrelated classes at runtime, so the nominal guard would throw
+/// on exactly the programs the checker accepted. The source's ancestors are walked too, so a
+/// `class DogBox extends Box<Dog>` argument is covered.
+fn instantiation_widening_already_admitted(
+    ctx: &LoweringContext<'_, '_>,
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    let Some(target) = crate::types::param_binding::nominal_object_boundary_target(expected) else {
+        return false;
+    };
+    let target = target.trim_start_matches('\\');
+    let Some((target_base, _)) = target.split_once('<') else {
+        return false;
+    };
+    let PhpType::Object(actual_name) = actual else {
+        return false;
+    };
+    let mut current = Some(actual_name.trim_start_matches('\\').to_string());
+    while let Some(name) = current {
+        if let Some((base, _)) = name.split_once('<') {
+            if base.eq_ignore_ascii_case(target_base) {
+                return true;
+            }
+        }
+        current = ctx
+            .classes
+            .get(name.as_str())
+            .and_then(|class_info| class_info.parent.clone());
+    }
+    false
+}
+
+/// Returns whether an object argument already satisfies a declared parameter without selecting
+/// a weakly coercive `string` arm.
+///
+/// PHP resolves a union by identity before coercion: an object implementing `IteratorAggregate`
+/// remains an object for `string|iterable`, even when it also implements `Stringable`. This
+/// mirrors the checker's object/iterable/callable acceptance so lowering only consumes the
+/// checker's weak-string proof when no non-string member already accepts the object.
+pub(in crate::ir_lower) fn param_accepts_object_without_string_coercion(
+    ctx: &LoweringContext<'_, '_>,
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    let PhpType::Object(actual_name) = actual else {
+        return false;
+    };
+    match expected {
+        PhpType::Mixed => true,
+        // An object that is not `Stringable` can never take the union's `string` arm, so php binds
+        // it to a class-like member -- one its static type need not name: a value typed by one
+        // interface is routinely an instance of another. Symfony narrows `$user` to
+        // `UserInterface` and passes it to `getPasswordHasher(string|PasswordAuthenticatedUser
+        // Interface|...)`; the `string` arm cast the entity, and every demo login died on "Object
+        // of class App\Entity\User could not be converted to string".
+        PhpType::Union(members)
+            if members.iter().any(|member| matches!(member, PhpType::Object(_)))
+                && !object_name_satisfies_interface_for_ir(ctx, actual_name, "Stringable") =>
+        {
+            true
+        }
+        PhpType::Union(members) => members
+            .iter()
+            .any(|member| param_accepts_object_without_string_coercion(ctx, member, actual)),
+        PhpType::Object(expected_name) => {
+            expected_name.is_empty()
+                || class_extends_class(ctx, actual_name, expected_name)
+                || object_name_satisfies_interface_for_ir(ctx, actual_name, expected_name)
+        }
+        PhpType::Iterable => {
+            object_name_satisfies_interface_for_ir(ctx, actual_name, "Traversable")
+                || object_name_satisfies_interface_for_ir(ctx, actual_name, "Iterator")
+                || object_name_satisfies_interface_for_ir(ctx, actual_name, "IteratorAggregate")
+        }
+        PhpType::Callable => actual.is_closure_object(),
+        _ => false,
+    }
 }
 
 /// Checks a `mixed` or `object|null` argument against a class-like parameter it reaches
@@ -1114,6 +3104,9 @@ fn guard_runtime_object_param(
     arg: &Expr,
 ) -> Option<LoweredValue> {
     let (_, param_ty) = sig.params.get(index)?;
+    // A parameter without a declaration has no type for PHP to refuse: its class-like type is
+    // only what the program was inferred to pass, so no site builds a TypeError for it.
+    if !sig.declared_params.get(index).copied().unwrap_or(false) { return None; }
     let boundary = runtime_object_param_boundary(ctx, param_ty, value.value, arg)?;
     // The re-reading guard tests `instanceof`, which a closure passes for a bare `object`
     // parameter; this one keeps closures out of that raw object storage.
@@ -1150,9 +3143,38 @@ fn emit_object_param_guard(
     let param_ty = &sig.params[index].1;
     let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
     let release = ctx.value_needs_release_after_use(value);
-    let value = crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
-        ctx, value, boundary, prefix, &suffix, release, span,
-    );
+    // php binds the argument inside the callee: a user function's refusal is raised from a
+    // callee-framed thunk (its frame lists the call's arguments), as the other binding
+    // refusals are; an internal callee has no such frame.
+    let callee_decl = (!call_description_is_internal_method(ctx))
+        .then(|| argument_declaration_span_at(ctx, span))
+        .flatten();
+    let value = if let Some(decl) = callee_decl {
+        let (text, text_suffix) = param_error_text(ctx, sig, index, param_ty, span);
+        let callee_label = text.split_once("(): ").map(|(label, _)| label.to_string());
+        match callee_label {
+            Some(callee_label) => crate::ir_lower::object_boundary_checks::guard_runtime_object_value_with(
+                ctx, value, boundary, span, |ctx, rejected| {
+                    let operand = definite_argument_errors::root_thunk_operand(ctx, rejected, span);
+                    let thunk = definite_argument_errors::register_runtime_type_binding_thunk(
+                        ctx, &callee_label, &text,
+                        text_suffix.strip_prefix(" given").unwrap_or(&text_suffix), decl,
+                    );
+                    definite_argument_errors::call_registered_binding_error_thunk(
+                        ctx, span, &thunk, &[operand],
+                    );
+                    ctx.builder.terminate(Terminator::Unreachable);
+                },
+            ),
+            None => crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
+                ctx, value, boundary, prefix, &suffix, release, span,
+            ),
+        }
+    } else {
+        crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
+            ctx, value, boundary, prefix, &suffix, release, span,
+        )
+    };
     if !matches!(param_ty, PhpType::Object(_)) || callee_reflects_boxed_object(ctx) {
         return value;
     }
@@ -1177,13 +3199,12 @@ fn param_error_text(
 ) -> (String, String) {
     let param_name = &sig.params[index].0;
     let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
-    let source = ctx.source_path().unwrap_or("unknown").to_string();
     let prefix = format!(
         "{callable}(): Argument #{} (${param_name}) must be of type {}, ",
         index + 1,
         crate::types::diagnostic_names::php_type_name(declared),
     );
-    (prefix, format!(" given, called in {source} on line {}", span.line))
+    (prefix, format!(" given{}", called_in_clause(ctx, span.line)))
 }
 
 /// The check a caller runs for a `mixed` local bound to a by-reference parameter.
@@ -1228,7 +3249,11 @@ fn reference_param_check(
     if let Some(boundary) = crate::types::object_boundary::declared_object_boundary(&declared) {
         return Some(ReferenceParamCheck::Object(declared, boundary));
     }
-    crate::ir_lower::expr::reference_parameter_needs_entry_guard(&declared)
+    (crate::ir_lower::expr::reference_parameter_needs_entry_guard(&declared)
+        // A builtin's by-reference scalar is an output (`similar_text(.., float &$percent)`):
+        // php checks only a parameter whose source declaration spells a type.
+        || (crate::ir_lower::expr::enum_argument_guards::reference_scalar_needs_entry_guard(&declared)
+            && sig.param_type_exprs.get(index).is_some_and(Option::is_some)))
         .then_some(ReferenceParamCheck::Entry(declared))
 }
 
@@ -1260,6 +3285,27 @@ fn defer_reference_object_param_check(
     })
 }
 
+/// Checks a `mixed` variable bound to a plain scalar by-reference parameter that the caller
+/// converts through a typed temporary: php's `TypeError` for a value the declaration refuses,
+/// with the `, called in` suffix. The temporary's own cast performs the conversion.
+pub(super) fn check_scalar_reference_local(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, local: &str, span: Span,
+) {
+    if crate::names::is_generated_local_name(local) || local.starts_with("__eir_") || local == "this" {
+        return;
+    }
+    if ctx.local_type(local).codegen_repr() != PhpType::Mixed {
+        return;
+    }
+    let Some(ReferenceParamCheck::Entry(declared)) = reference_param_check(ctx, sig, index) else {
+        return;
+    };
+    if !crate::ir_lower::expr::enum_argument_guards::reference_scalar_needs_entry_guard(&declared) {
+        return;
+    }
+    super::scalar_param_guards::guard_reference_scalar_local(ctx, sig, index, &declared, local, span);
+}
+
 /// Checks the current value of `local`, bound to by-reference parameter `index`, against the
 /// parameter's declaration. The callee entry keeps its own check for other callers.
 fn emit_reference_object_param_guard(
@@ -1268,12 +3314,21 @@ fn emit_reference_object_param_guard(
     let (declared, boundary) = match reference_param_check(ctx, sig, index) {
         Some(ReferenceParamCheck::Object(declared, boundary)) => (declared, boundary),
         Some(ReferenceParamCheck::Entry(declared)) => {
-            let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
-            let source = ctx.source_path().unwrap_or("unknown").to_string();
-            crate::ir_lower::expr::guard_reference_argument_value(
-                ctx, &callable, index + 1, &sig.params[index].0, local, &declared,
-                &format!(", called in {source} on line {}", span.line),
-            );
+            if crate::ir_lower::expr::enum_argument_guards::reference_scalar_needs_entry_guard(&declared) {
+                super::scalar_param_guards::guard_reference_scalar_local(
+                    ctx, sig, index, &declared, local, span,
+                );
+                crate::ir_lower::expr::enum_argument_guards::coerce_reference_scalar_in_place(
+                    ctx, &declared, local, Span::synthetic(),
+                );
+            } else {
+                let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
+                let source = ctx.source_path().unwrap_or("unknown").to_string();
+                crate::ir_lower::expr::guard_reference_argument_value(
+                    ctx, &callable, index + 1, &sig.params[index].0, local, &declared,
+                    &format!(", called in {source} on line {}", span.line),
+                );
+            }
             return;
         }
         None => return,
@@ -1510,12 +3565,8 @@ fn apply_declared_scalar_cast(
     // literal is already an exact member of a `string|false` union and must not be cast.
     let source = ctx.builder.value_php_type(value.value);
     let cast = crate::types::param_binding::scalar_param_cast(declared, &source)?;
-    let casted = apply_scalar_param_cast(ctx, cast, value, span);
-    if declared.codegen_repr() == PhpType::Mixed {
-        Some(coerce_value_for_temp(ctx, casted, &PhpType::Mixed, span.unwrap_or_else(crate::span::Span::dummy)))
-    } else {
-        Some(casted)
-    }
+    // `apply_scalar_param_cast` boxes the converted scalar back into a `Mixed` union slot.
+    Some(apply_scalar_param_cast(ctx, cast, value, declared, span))
 }
 
 /// Extracts a statically checked array whose source storage is a boxed Mixed cell.
@@ -1604,31 +3655,138 @@ pub(super) fn unbox_callable_param_storage(
     value: LoweredValue,
     span: Option<crate::span::Span>,
 ) -> LoweredValue {
+    unbox_callable_param_storage_with(ctx, value, span, None)
+}
+
+/// [`unbox_callable_param_storage`] for a parameter DECLARED `callable`: `diagnostic` is php's
+/// whole `TypeError` text around the runtime type word (`prefix\0suffix`), so null, a scalar or
+/// an unresolvable name or pair throws it instead of passing through or faulting.
+pub(super) fn unbox_callable_param_storage_with(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Option<crate::span::Span>,
+    diagnostic: Option<String>,
+) -> LoweredValue {
+    // NORMALIZED, not merely unboxed: a boxed value may hold any callable spelling (`"strlen"`,
+    // `[$o, 'm']`, a closure) or no callable at all. A bare unbox read `null` or `42` as a
+    // descriptor pointer and the callee's first call through it segfaulted;
+    // `NormalizeCallable` resolves the spellings and refuses the rest.
+    let immediate = diagnostic.map(|text| Immediate::Data(ctx.intern_string(&text)));
     let result = ctx.emit_owned_value(
-        Op::MixedUnbox,
+        Op::NormalizeCallable,
         vec![value.value],
-        None,
+        immediate,
         PhpType::Callable,
-        Op::mixed_unbox_effects(&PhpType::Callable),
+        Op::NormalizeCallable.default_effects(),
         span,
     );
     release_coerced_source_if_owned(ctx, value, span);
     result
 }
 
-/// Extracts a checked iterable's raw array, hash or Traversable pointer from a Mixed cell.
-/// The layout-neutral unbox acquires its payload before retiring the cell's source lease.
-fn unbox_iterable_param_storage(
+/// [`unbox_iterable_param_storage`] carrying php's `TypeError` text for a wrong runtime type.
+///
+/// `diagnostic` is the `prefix\0suffix` the codegen guard wraps around the runtime type word;
+/// without it the guard raises its generic `Value must be of type iterable` text.
+fn unbox_iterable_param_storage_with(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,
+    diagnostic: Option<String>,
 ) -> LoweredValue {
+    let immediate = diagnostic.map(|text| Immediate::Data(ctx.intern_string(&text)));
     let result = ctx.emit_owned_value(
-        Op::MixedUnbox, vec![value.value], None, PhpType::Iterable,
+        Op::MixedUnbox, vec![value.value], immediate, PhpType::Iterable,
         Op::mixed_unbox_effects(&PhpType::Iterable), span,
     );
     release_coerced_source_if_owned(ctx, value, span);
     result
+}
+
+/// Builds php's `TypeError` text for a non-iterable value reaching a declared `iterable`
+/// parameter, as `prefix\0suffix` around the runtime type word: php 8.2+ spells the type
+/// `Traversable|array` and names the function, the parameter and the call site
+/// (`total(): Argument #1 ($values) must be of type Traversable|array, int given, called in
+/// /app.php on line 9`).
+fn iterable_param_type_error(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> String {
+    let param_name = sig
+        .params
+        .get(index)
+        .map(|(name, _)| name.as_str())
+        .unwrap_or("arg");
+    let callable = ctx.call_description.as_deref().unwrap_or("call");
+    let source = ctx.source_path().unwrap_or("unknown");
+    format!(
+        "{}(): Argument #{} (${}) must be of type Traversable|array, \0 given, called in {} on line {}",
+        callable,
+        index + 1,
+        param_name,
+        source,
+        arg.span.line
+    )
+}
+
+/// Builds php's `TypeError` text for a non-iterable value reaching the `iterable` parameter of a
+/// BUILTIN (`iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, int
+/// given`): an internal function names no call site. A user function keeps the generic guard.
+fn builtin_iterable_param_type_error(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+) -> Option<String> {
+    let callable = ctx.call_description.as_deref()?;
+    let key = crate::names::php_symbol_key(callable.trim_start_matches('\\'));
+    if ctx.functions.contains_key(callable) || crate::builtins::registry::lookup(&key).is_none() {
+        return None;
+    }
+    let param_name = sig.params.get(index).map(|(name, _)| name.as_str())?;
+    Some(format!(
+        "{}(): Argument #{} (${}) must be of type Traversable|array, \0 given",
+        key,
+        index + 1,
+        param_name
+    ))
+}
+
+/// Returns whether a class named by a value's static type declares (or inherits) `__invoke`.
+///
+/// Only then does the receiver have ONE invoke target the backend can bind at compile time. An
+/// interface has no class record at all, and an abstract base or `object` may hold any subclass.
+fn object_class_declares_invoke(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    ctx.classes
+        .get(class_name.trim_start_matches('\\'))
+        .is_some_and(|info| info.methods.contains_key("__invoke"))
+}
+
+/// Builds php's `TypeError` text for a value no `callable` parameter accepts, as
+/// `prefix\0suffix` around the runtime type word (`apply(): Argument #1 ($f) must be of type
+/// callable, null given, called in /app.php on line 9`).
+fn callable_param_type_error(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> String {
+    let param_name = sig
+        .params
+        .get(index)
+        .map(|(name, _)| name.as_str())
+        .unwrap_or("arg");
+    let callable = ctx.call_description.as_deref().unwrap_or("call");
+    let source = ctx.source_path().unwrap_or("unknown");
+    format!(
+        "{}(): Argument #{} (${}) must be of type callable, \0 given, called in {} on line {}",
+        callable,
+        index + 1,
+        param_name,
+        source,
+        arg.span.line
+    )
 }
 
 /// Returns the rejected alternative's PHP spelling when a union is exactly
@@ -1775,7 +3933,44 @@ fn emit_object_param_check(
         param_name,
         if bare_object { "object" } else { class_name }
     );
-    let suffix = format!(" given, called in {} on line {}", source, arg.span.line);
+    // php names no call site for a method it implements internally
+    // (`ReflectionClass::isInstance(5)`).
+    let internal_callee = call_description_is_internal_method(ctx);
+    let suffix = if internal_callee {
+        " given".to_string()
+    } else {
+        format!(" given, called in {} on line {}", source, arg.span.line)
+    };
+    // php binds inside the callee: a user function's refusal is raised from its own frame, over
+    // the rejected value (rooted so the unwinder releases it).
+    if let (false, Some(decl), Some((callee_label, _))) = (
+        internal_callee,
+        argument_declaration_span(ctx, arg),
+        prefix.split_once("(): "),
+    ) {
+        let callee_label = callee_label.to_string();
+        let operand = definite_argument_errors::root_thunk_operand(ctx, value, arg.span);
+        match given {
+            Some(word) => {
+                let message = format!("{prefix}{word}{suffix}");
+                definite_argument_errors::call_binding_error_thunk(
+                    ctx, arg.span, &callee_label, &message, decl, &[operand],
+                );
+            }
+            None => {
+                let thunk = definite_argument_errors::register_runtime_type_binding_thunk(
+                    ctx, &callee_label, &prefix, suffix.strip_prefix(" given").unwrap_or(&suffix), decl,
+                );
+                definite_argument_errors::call_registered_binding_error_thunk(
+                    ctx, arg.span, &thunk, &[operand],
+                );
+            }
+        }
+        ctx.builder.terminate(Terminator::Unreachable);
+    } else {
+    if ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
     let given = match given {
         Some(text) => Expr::new(ExprKind::StringLiteral(text.to_string()), arg.span),
         None => super::enum_argument_guards::runtime_debug_type(arg, arg.span),
@@ -1810,6 +4005,7 @@ fn emit_object_param_check(
     ctx.builder.terminate(Terminator::Throw {
         value: exception.value,
     });
+    }
     ctx.builder.position_at_end(accepted);
     value
 }
@@ -1823,11 +4019,7 @@ fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
     let Some(description) = ctx.call_description.as_deref() else {
         return false;
     };
-    if ctx
-        .extern_functions
-        .keys()
-        .any(|name| name.eq_ignore_ascii_case(description.trim_start_matches('\\')))
-    {
+    if crate::ir_lower::module_index::is_extern_function(ctx, description.trim_start_matches('\\')) {
         return true;
     }
     description
@@ -1989,15 +4181,26 @@ fn guard_union_argument(
         ctx.source_path().unwrap_or("unknown"),
         arg.span.line
     );
-    // The message names the value's runtime type, not a statically guessed union member.
-    crate::ir_lower::object_boundary_checks::throw_object_boundary_error(
-        ctx,
-        value,
-        prefix,
-        &suffix,
-        true,
-        arg.span,
-    );
+    // php binds the argument inside the callee: a user function's refusal is raised from a
+    // callee-framed thunk whose frame lists the call's arguments; an internal callee has no
+    // such frame, so the caller throws.
+    let callee_decl = (!call_description_is_internal_method(ctx))
+        .then(|| argument_declaration_span_at(ctx, arg.span))
+        .flatten();
+    if let Some(decl) = callee_decl {
+        let callable = callable.to_string();
+        throw_runtime_class_binding_error(ctx, value, &declared, &callable, sig, index, arg, decl);
+    } else {
+        // The message names the value's runtime type, not a statically guessed union member.
+        crate::ir_lower::object_boundary_checks::throw_object_boundary_error(
+            ctx,
+            value,
+            prefix,
+            &suffix,
+            true,
+            arg.span,
+        );
+    }
     // The boundary helper emits the catchable `ThrowException` op; the rejected path still
     // needs a block terminator after it so the EIR verifier accepts the unreachable tail.
     if !ctx.builder.insertion_block_is_terminated() {
@@ -2167,30 +4370,145 @@ fn strict_member_predicate(
 /// Applies a declared-parameter scalar binding to an already-lowered argument value.
 ///
 /// The conversion is the one elephc emits for the equivalent explicit cast, which is why the
-/// binding is expressed as a `CastType`: `(string)` and `(bool)` are total over the scalar
-/// sources `crate::types::param_binding` admits, so no runtime failure path is needed here.
-fn apply_scalar_param_cast(
+/// binding is expressed as a `CastType`: scalar inputs use the same total `(string)` / `(bool)`
+/// conversions, while objects reach `(string)` only after checker proof of `Stringable`.
+/// When PHP selects a scalar member of a union, the converted value is boxed back into the
+/// union's `Mixed` ABI storage before the callee receives it.
+pub(crate) fn apply_scalar_param_cast(
     ctx: &mut LoweringContext<'_, '_>,
     cast: CastType,
     value: LoweredValue,
+    declared_param_ty: &PhpType,
     span: Option<crate::span::Span>,
 ) -> LoweredValue {
-    match cast {
+    if cast == CastType::String
+        && value_is_nullable(ctx, value.value)
+        && php_type_accepts_null(declared_param_ty)
+    {
+        return apply_nullable_string_param_cast(ctx, value, declared_param_ty, span);
+    }
+    let converted = match cast {
         CastType::String => coerce_to_string_at_span(ctx, value, span),
         CastType::Bool => lower_truthy_bool(ctx, value, span),
         CastType::Int => coerce_to_int_at_span(ctx, value, span),
         CastType::Float => coerce_to_float_at_span(ctx, value, span),
         // Array/object casts are never reported by the parameter-binding classifier.
         CastType::Array | CastType::Object => value,
+    };
+    if declared_param_ty.codegen_repr() == PhpType::Mixed
+        && ctx
+            .builder
+            .value_php_type(converted.value)
+            .codegen_repr()
+            != PhpType::Mixed
+    {
+        ctx.box_value_as_mixed(converted, declared_param_ty.clone(), span)
+    } else {
+        converted
     }
 }
 
-/// Normalizes reordered call operands to their declared scalar parameter storage.
+/// Preserves PHP null while coercing every non-null scalar member to a string union arm.
+///
+/// The source has already been evaluated once. Each control-flow edge consumes that same value:
+/// the null edge stores a boxed null and releases an owning source cell, while the non-null edge
+/// uses the ordinary string coercer and its existing ownership cleanup.
+fn apply_nullable_string_param_cast(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    declared_param_ty: &PhpType,
+    span: Option<crate::span::Span>,
+) -> LoweredValue {
+    let source_span = span.unwrap_or_else(crate::span::Span::dummy);
+    let is_null = ctx.emit_value(
+        Op::IsNull,
+        vec![value.value],
+        None,
+        PhpType::Bool,
+        Op::IsNull.default_effects(),
+        span,
+    );
+    let temp_name = ctx.declare_owned_hidden_temp(declared_param_ty.clone());
+    let split_initialized = ctx.initialized_slots_snapshot();
+    let null_block = ctx
+        .builder
+        .create_named_block("param_cast.null", Vec::new());
+    let scalar_block = ctx
+        .builder
+        .create_named_block("param_cast.scalar", Vec::new());
+    let merge_block = ctx
+        .builder
+        .create_named_block("param_cast.merge", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null_block,
+        then_args: Vec::new(),
+        else_target: scalar_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(null_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let null_value = ctx.emit_value(
+        Op::ConstNull,
+        Vec::new(),
+        None,
+        PhpType::Void,
+        Op::ConstNull.default_effects(),
+        span,
+    );
+    store_value_into_temp(
+        ctx,
+        &temp_name,
+        declared_param_ty.clone(),
+        null_value,
+        source_span,
+    );
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    let null_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(scalar_block);
+    ctx.restore_initialized_slots(split_initialized.clone());
+    let converted = coerce_to_string_at_span(ctx, value, span);
+    store_value_into_temp(
+        ctx,
+        &temp_name,
+        declared_param_ty.clone(),
+        converted,
+        source_span,
+    );
+    let scalar_initialized = ctx.initialized_slots_snapshot();
+    branch_to(ctx, merge_block);
+
+    ctx.builder.position_at_end(merge_block);
+    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
+        &split_initialized,
+        null_initialized,
+        true,
+        scalar_initialized,
+        true,
+    ));
+    take_owned_temp(ctx, &temp_name, source_span)
+}
+
+/// Returns whether a declared parameter union admits PHP null without coercion.
+fn php_type_accepts_null(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Mixed | PhpType::Void => true,
+        PhpType::Union(members) => members.iter().any(php_type_accepts_null),
+        _ => false,
+    }
+}
+
+/// Normalizes reordered call operands to their declared parameter storage.
 ///
 /// Named and spread arguments are evaluated in source order and then reordered, so their
-/// int-to-float and Mixed-to-string conversions happen here in parameter order. By-reference
-/// parameters and the variadic tail remain untouched. String conversions become owned EIR
-/// values so normal alias-aware call cleanup can transfer or release them safely.
+/// int-to-float, boxed-scalar, and checked heap narrowing happen here in parameter order.
+/// By-reference parameters and the variadic tail remain untouched. Allocating conversions become
+/// owned EIR values so normal alias-aware call cleanup can transfer or release them safely.
 pub(super) fn coerce_operands_to_params(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -2245,6 +4563,11 @@ pub(super) fn coerce_boxed_operands_to_params(
             continue;
         }
         let value = lowered_value_from_id(ctx, operands[index]);
+        // The ordered pass may already have converted the operand to the declared class (a
+        // statically known object keeps its raw representation): only a box needs unboxing.
+        if !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) {
+            continue;
+        }
         let unboxed = ctx.emit_owned_value(Op::MixedUnbox, vec![value.value], None, param_ty.clone(),
             Op::mixed_unbox_effects(&param_ty), Some(span));
         release_coerced_source_if_owned(ctx, value, Some(span));
@@ -2361,10 +4684,15 @@ pub(super) fn coerce_operands_to_params_with_checks(
             }
             continue;
         }
-        let Some((_, param_ty)) = sig.params.get(index) else {
+        let Some((_, declared_param_ty)) = sig.params.get(index) else {
             continue;
         };
         let value = operands[index];
+        // A refusal raised from the callee's frame lists every argument the call passed.
+        let outer_trace = ctx.binding_trace.take();
+        if limit >= 1 {
+            ctx.binding_trace = Some((operands[..limit].to_vec(), index));
+        }
         let guarded = guard_union_argument(
             ctx,
             sig,
@@ -2375,12 +4703,19 @@ pub(super) fn coerce_operands_to_params_with_checks(
             },
             &Expr::new(ExprKind::Null, guard_span),
         );
+        ctx.binding_trace = outer_trace;
         operands[index] = guarded.value;
         let value = guarded.value;
         if let Some(check) = object_checks.iter().find(|check| check.index == index
             && (!check.callable || check_callables))
         {
+            // A refusal raised from the callee's frame lists every argument the call passed.
+            let outer_trace = ctx.binding_trace.take();
+            if limit > 1 && !check.callable {
+                ctx.binding_trace = Some((operands[..limit].to_vec(), index));
+            }
             operands[index] = run_deferred_param_check(ctx, sig, check, value);
+            ctx.binding_trace = outer_trace;
             if !check.callable {
                 continue;
             }
@@ -2388,15 +4723,22 @@ pub(super) fn coerce_operands_to_params_with_checks(
         if let Some(source) = needs_guard[index] {
             emit_property_type_guards_before(ctx, index);
             let lowered = lowered_value_from_id(ctx, value);
-            if let Some(converted) = super::scalar_param_guards::guard_scalar_param(
+            // A refusal raised from the callee's frame lists every argument the call passed.
+            let outer_trace = ctx.binding_trace.take();
+            if limit >= 1 {
+                ctx.binding_trace = Some((operands[..limit].to_vec(), index));
+            }
+            let guarded_scalar = super::scalar_param_guards::guard_scalar_param(
                 ctx, sig, index, lowered, source, guard_span, false, &[],
-            ) {
+            );
+            ctx.binding_trace = outer_trace;
+            if let Some(converted) = guarded_scalar {
                 // The guard already produced the `int`/`float` PHP binds; the published box
                 // retires with the call's operands.
                 operands[index] = converted.value;
                 continue;
             }
-            if deferred_positional[index] && param_ty.codegen_repr() == PhpType::Str {
+            if deferred_positional[index] && declared_param_ty.codegen_repr() == PhpType::Str {
                 // The same conversion argument lowering would have made, from the published
                 // (borrowed) box, so it releases nothing. It carries the call's span: a
                 // conversion that can warn publishes its span as the current line, and a
@@ -2420,10 +4762,108 @@ pub(super) fn coerce_operands_to_params_with_checks(
                 continue;
             }
         }
-        let operand_ty = ctx.builder.value_php_type(value).codegen_repr();
-        let declared_param_ty = param_ty.clone();
+        let value = if sig.declared_params.get(index).copied().unwrap_or(false) {
+            guard_nominal_object_param(ctx, LoweredValue {
+                value,
+                ir_type: ctx.builder.value_type(value),
+            }, declared_param_ty, None, None)
+        } else {
+            LoweredValue {
+                value,
+                ir_type: ctx.builder.value_type(value),
+            }
+        };
+        let value = if sig.declared_params.get(index).copied().unwrap_or(false) {
+            guard_nullable_int_param(ctx, value, declared_param_ty, None)
+        } else {
+            value
+        };
+        let value = if sig.declared_params.get(index).copied().unwrap_or(false)
+            && !value_is_box_of_static_value(ctx, value.value)
+        {
+            guard_gradual_union_param(ctx, value, declared_param_ty, None)
+        } else {
+            value
+        };
+        if sig.declared_params.get(index).copied().unwrap_or(false)
+            && !ctx.php_strict_types
+            && is_nullable_string_param(declared_param_ty)
+            && ctx.builder.value_php_type(value.value) != *declared_param_ty
+            && matches!(
+                ctx.builder.value_php_type(value.value).codegen_repr(),
+                PhpType::Mixed | PhpType::Union(_)
+            )
+        {
+            operands[index] = coerce_gradual_nullable_string_param(
+                ctx,
+                value,
+                declared_param_ty,
+                None,
+            )
+            .value;
+            continue;
+        }
+        operands[index] = value.value;
+        let value = value.value;
+        let operand_php_ty = ctx.builder.value_php_type(value).clone();
+        let operand_ty = operand_php_ty.codegen_repr();
         let param_ty = declared_param_ty.codegen_repr();
-        if param_ty == PhpType::Float && matches!(operand_ty, PhpType::Int | PhpType::Bool) {
+        // Same ordering rule as the positional path: a `Stringable` object bound to the weak
+        // `string` arm converts first (the final else-if arm), instead of being boxed as itself.
+        let weak_string_object = matches!(operand_ty, PhpType::Object(_))
+            && !param_accepts_object_without_string_coercion(ctx, declared_param_ty, &operand_ty)
+            && crate::types::param_binding::scalar_param_cast(declared_param_ty, &operand_php_ty)
+                .is_some();
+        if sig.declared_params.get(index).copied().unwrap_or(false)
+            && param_ty == PhpType::Mixed
+            && operand_ty != PhpType::Mixed
+            && !weak_string_object
+        {
+            let lowered = LoweredValue {
+                value,
+                ir_type: ctx.builder.value_type(value),
+            };
+            operands[index] = ctx
+                .box_value_as_mixed(lowered, PhpType::Mixed, None)
+                .value;
+        } else if matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+            && operand_ty == PhpType::Iterable
+        {
+            // `iterable` is `array|Traversable` and carries a representation the array helpers
+            // cannot walk. Materialising it here is what makes the binding SOUND: re-typing the
+            // value instead -- which is what a narrowing rule would do -- hands the callee
+            // something it reads as fixed-size slots, and it segfaults. Keys are preserved, which
+            // is both `iterator_to_array()`'s default and what php does when the value is already
+            // an array.
+            //
+            // A reserved helper stands in for a builtin, whose array parameter php does NOT
+            // widen: a Traversable raises php's `TypeError`. The checked conversion is the same
+            // boundary a boxed operand takes, with the builtin's own message.
+            let iterable = LoweredValue { value, ir_type: crate::ir_lower::context::value_ir_type(&PhpType::Iterable) };
+            if let Some(checked) = reserved_helper_iterable_guard(ctx, iterable, index) {
+                operands[index] = checked.value;
+            } else {
+            operands[index] = ctx
+                .emit_value(
+                    Op::RuntimeCall,
+                    vec![value],
+                    Some(Immediate::RuntimeCall(
+                        crate::ir::RuntimeCallTarget::Function(
+                            crate::ir::RuntimeFnId::IteratorToArray,
+                        ),
+                    )),
+                    PhpType::AssocArray {
+                        key: Box::new(PhpType::Mixed),
+                        value: Box::new(PhpType::Mixed),
+                    },
+                    crate::ir::RuntimeFnId::IteratorToArray.effects(),
+                    None,
+                )
+                .value;
+            }
+        } else if param_ty == PhpType::Float
+            && matches!(operand_ty, PhpType::Int | PhpType::Bool)
+        {
             let lowered = LoweredValue {
                 value,
                 ir_type: IrType::I64,
@@ -2432,7 +4872,10 @@ pub(super) fn coerce_operands_to_params_with_checks(
             operands[index] =
                 root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
         } else if param_ty == PhpType::Str
-            && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
+            && matches!(
+                operand_ty,
+                PhpType::Mixed | PhpType::TaggedScalar | PhpType::Union(_)
+            )
         {
             let lowered = LoweredValue {
                 value,
@@ -2456,7 +4899,8 @@ pub(super) fn coerce_operands_to_params_with_checks(
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
         {
             let lowered = LoweredValue { value, ir_type: ctx.builder.value_type(value) };
-            let coerced = unbox_iterable_param_storage(ctx, lowered, None);
+            let diagnostic = builtin_iterable_param_type_error(ctx, sig, index);
+            let coerced = unbox_iterable_param_storage_with(ctx, lowered, None, diagnostic);
             operands[index] =
                 root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
         } else if matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
@@ -2489,7 +4933,14 @@ pub(super) fn coerce_operands_to_params_with_checks(
             );
             operands[index] =
                 root_evaluated_call_argument(ctx, converted, Span::dummy()).value;
-        } else if sig.declared_params.get(index).copied().unwrap_or(false) {
+        } else if (sig.declared_params.get(index).copied().unwrap_or(false)
+            || matches!(operand_ty, PhpType::Object(_)))
+            && !param_accepts_object_without_string_coercion(
+                ctx,
+                declared_param_ty,
+                &operand_ty,
+            )
+        {
             // Same declared-parameter scalar binding the positional path applies, run here in
             // parameter order because named and spread arguments are lowered in source order
             // and only reordered afterwards.
@@ -2497,11 +4948,47 @@ pub(super) fn coerce_operands_to_params_with_checks(
                 value,
                 ir_type: ctx.builder.value_type(value),
             };
-            if let Some(coerced) = apply_declared_scalar_cast(ctx, &declared_param_ty, lowered, None) {
+            if let Some(coerced) = apply_declared_scalar_cast(ctx, declared_param_ty, lowered, None) {
                 operands[index] =
                     root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
             }
         }
+        let lowered = LoweredValue {
+            value: operands[index],
+            ir_type: ctx.builder.value_type(operands[index]),
+        };
+        let source_ty = ctx.builder.value_php_type(lowered.value).codegen_repr();
+        // An UNDECLARED parameter whose inferred type is a container is still a boxed `mixed`
+        // cell in the callee's EIR contract (`eir_signature_with_php_param_contracts`), so a
+        // boxed argument is already in the shape the callee reads. Narrowing it to the inferred
+        // container type would demand an array of something php lets the function receive as
+        // anything: the recursive `dumpv($item)` of a walker over `preg_match_all()`'s matches
+        // threw "Value must be of type array, string given" for the first string element.
+        if !sig.declared_params.get(index).copied().unwrap_or(false)
+            && matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+            && matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
+        {
+            continue;
+        }
+        // A `false` parameter keeps a boxed argument boxed so the backend's false-parameter
+        // guard throws php's `TypeError`; the bool cast would fold `0`, `""` and `[]` to false.
+        if *declared_param_ty == PhpType::False && matches!(source_ty, PhpType::Mixed) {
+            continue;
+        }
+        let lowered = crate::ir_lower::expr::coerce_container_to_mixed_payload(
+            ctx,
+            lowered,
+            &source_ty,
+            &param_ty,
+            None,
+        );
+        operands[index] = crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+            ctx,
+            lowered,
+            &param_ty,
+            None,
+        )
+        .value;
     }
     operands
 }
@@ -2540,12 +5027,30 @@ fn operand_needs_param_coercion(
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         return false;
     }
-    let Some((_, param_ty)) = sig.params.get(index) else {
+    let Some((_, declared_param_ty)) = sig.params.get(index) else {
         return false;
     };
+    let declared = sig.declared_params.get(index).copied().unwrap_or(false);
     let operand_ty = ctx.builder.value_php_type(operands[index]).codegen_repr();
-    let param_ty = param_ty.codegen_repr();
+    let param_ty = declared_param_ty.codegen_repr();
+    // The declared-parameter guards of the loop above can throw too: the nominal class check of
+    // an object parameter, exactly when `guard_nominal_object_param` will emit one (an operand of a
+    // class the checker already knows is accepted needs no protection), the nullable-int check, and the
+    // nullable-string coercion of a gradual operand.
+    if declared
+        && (plan_nominal_object_guard(ctx, operands[index], declared_param_ty).is_some()
+            || crate::types::param_binding::nullable_int_requires_runtime_param_guard(
+                declared_param_ty,
+                &operand_ty,
+            )
+            || (is_nullable_string_param(declared_param_ty)
+                && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))))
+    {
+        return true;
+    }
     (param_ty == PhpType::Float && matches!(operand_ty, PhpType::Int | PhpType::Bool))
+        || (matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+            && operand_ty == PhpType::Iterable)
         || (param_ty == PhpType::Str
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_)))
         || (param_ty == PhpType::Callable
@@ -2555,12 +5060,58 @@ fn operand_needs_param_coercion(
         || (matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_)))
         || packed_argument_param_storage(ctx, sig, index, operands[index]).is_some()
-        || (sig.declared_params.get(index).copied().unwrap_or(false)
+        || (declared
             && crate::types::param_binding::scalar_param_cast(
-                sig.params.get(index).map(|(_, ty)| ty).unwrap_or(&param_ty),
-                &operand_ty,
+                declared_param_ty,
+                &ctx.builder.value_php_type(operands[index]),
             )
             .is_some())
+}
+
+/// Passes a program-global variable to a by-reference `mixed` parameter as its shared cell.
+///
+/// A top-level variable that some function declares `global` lives in program-global storage,
+/// not in a frame slot, so the ordinary by-reference path had no address to hand over: the
+/// callee received a copy and its writes were lost. `sort($a)` lowered through the
+/// `__elephc_sort_mixed(&$array)` prelude left `$a` unsorted with no diagnostic. A hidden local
+/// bound to the global's shared reference cell (as `global $a` binds one in a function) gives
+/// the call that address. Superglobals keep their own path.
+fn lower_global_storage_ref_arg(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> Option<crate::ir::ValueId> {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return None;
+    }
+    let (_, param_ty) = sig.params.get(index)?;
+    if param_ty.codegen_repr() != PhpType::Mixed {
+        return None;
+    }
+    let ExprKind::Variable(name) = &arg.kind else {
+        return None;
+    };
+    if crate::superglobals::is_superglobal(name) {
+        if ctx.web {
+            // A `--web` superglobal's cell holds the bare hash, not the box a `mixed &$x`
+            // parameter reads: `lower_by_ref_call_through_temps` passes it through a temporary.
+            return None;
+        }
+        // A superglobal has no frame slot either: the argument was a copy of its storage, so
+        // `f($_GET)` and `rsort($_GET)` (through `__elephc_rsort_mixed(mixed &$array)`) wrote to
+        // the copy and `$_GET` kept its old value. Bind a hidden local to the superglobal's
+        // shared cell, as `$x = &$_GET` does.
+        let temp = crate::names::generated_local_name(&format!("superglobal_ref_arg_{name}"));
+        ctx.bind_superglobal_ref_alias(&temp, name, Some(arg.span));
+        return Some(ctx.load_local(&temp, Some(arg.span)).value);
+    }
+    if !ctx.local_uses_global_storage(name) {
+        return None;
+    }
+    let temp = crate::names::generated_local_name(&format!("global_ref_arg_{name}"));
+    ctx.bind_superglobal_ref_alias(&temp, name, Some(arg.span));
+    Some(ctx.load_local(&temp, Some(arg.span)).value)
 }
 
 /// Returns the hash a packed list operand is rebuilt into for a declared by-value hash
@@ -2686,7 +5237,9 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
             return Some(convert_packed_local_for_reference(ctx, sig, index, arg, name, storage_ty));
         }
     }
-    if !by_ref_array_arg_needs_mixed_storage(ctx, name, param_ty) {
+    if !sig.declared_params.get(index).copied().unwrap_or(false)
+        || !by_ref_array_arg_needs_mixed_storage(ctx, name, param_ty)
+    {
         return None;
     }
     let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
@@ -2702,6 +5255,146 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
     ctx.store_call_normalized_local(name, converted, array_ty, Some(arg.span));
     promote_reference_return_local_argument(ctx, sig, index, arg);
     Some(ctx.load_local(name, Some(arg.span)).value)
+}
+
+/// Returns the class whose reference-promoted slot `$object->property` names, deciding from the
+/// static receiver alone (no IR is emitted before the decision).
+pub(super) fn reference_property_place_class(
+    ctx: &LoweringContext<'_, '_>,
+    place: &Expr,
+) -> Option<String> {
+    let ExprKind::PropertyAccess { object, property } = &place.kind else {
+        return None;
+    };
+    let class = match &object.kind {
+        ExprKind::This => ctx.current_class.clone()?,
+        ExprKind::Variable(name) if ctx.local_slots.contains_key(name) => {
+            match ctx.local_type(name).codegen_repr() {
+                PhpType::Object(class) => class,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let class = class.trim_start_matches('\\').to_string();
+    ctx.classes
+        .get(class.as_str())
+        .is_some_and(|info| info.reference_properties.contains(property))
+        .then_some(class)
+}
+
+/// Whether a reference-promoted property can hand a by-reference parameter its own cell.
+///
+/// A cell holding a boxed Mixed cannot serve a parameter that writes a raw value: `bool &$x` stored
+/// a bare 1 where `Symfony\\Component\\VarDumper\\Caster\\LinkStub::$inVendor` kept a box, and the next
+/// read jumped through it. That parameter takes the read and write-back path, which converts.
+pub(super) fn property_cell_serves_param(
+    ctx: &LoweringContext<'_, '_>,
+    place: &Expr,
+    param_ty: &PhpType,
+) -> bool {
+    if reference_property_place_class(ctx, place).is_none() {
+        return false;
+    }
+    let boxed = |ty: PhpType| matches!(ty, PhpType::Mixed | PhpType::Union(_));
+    // A scalar-typed property bound to a scalar parameter keeps main's shape, a typed reference
+    // cell (`promote_local_property_ref_cell`) written back through the typed property store: php
+    // gives the reference the property's type source, so `int &$x` with `$x = "abc"` throws the
+    // `TypeError`, which the property's own untyped cell cannot enforce. Only a callee that KEEPS
+    // the reference (`__construct(private int &$total)`, recorded by the checker as a
+    // property-bound site) needs the shared cell.
+    if !boxed(param_ty.codegen_repr())
+        && super::ref_place_args::static_place_type(ctx, place).is_some_and(|ty| {
+            matches!(
+                ty.codegen_repr(),
+                PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False
+            )
+        })
+        && !ctx.property_bound_promotion_is_authorized(place.span)
+    {
+        return false;
+    }
+    boxed(param_ty.codegen_repr())
+        || !super::ref_place_args::static_place_type(ctx, place)
+            .is_some_and(|ty| boxed(ty.codegen_repr()))
+}
+
+/// Whether a reference-promoted TYPED property of exactly the parameter's declared type is
+/// handed over as its own cell instead of a temporary read and written back.
+///
+/// The temporary is only right while the callee drops the reference when it returns. A callee that
+/// KEEPS it (`$this->d = &$p`, `static $keep = &$p`) holds the temporary, and the write-back that
+/// follows the call undoes every later write through it: `new Holder($owner->items)` left the
+/// owner's array untouched by `Holder::push()`. The same cell the untyped path binds
+/// (`lower_by_ref_property_arg_with_signature`) serves an array or scalar parameter whose type is
+/// the property's own, since neither side then reinterprets the slot.
+fn typed_property_cell_is_the_argument(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    place_arg: &Expr,
+) -> bool {
+    if !sig.declared_params.get(index).copied().unwrap_or(false) {
+        return false;
+    }
+    let Some((_, param_ty)) = sig.params.get(index) else { return false; };
+    let mut param_ty = param_ty.clone();
+    // `?int &$x` over an `int` property: the scalar cell is the same raw word, and only the
+    // callee's null test differs. Symfony's `SessionBagProxy::__construct(?int &$usageIndex)` keeps
+    // a reference to `Session::$usageIndex`, which `AbstractSessionListener` reads back.
+    if let PhpType::Union(members) = &param_ty {
+        let mut inner = members.iter().filter(|member| !matches!(member, PhpType::Void | PhpType::Never));
+        if let (Some(only), None) = (inner.next(), inner.next()) {
+            if members.len() == 2
+                && matches!(only, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+            {
+                param_ty = only.clone();
+            }
+        }
+    }
+    // `array` is declared as the union of the two array layouts.
+    let array_like = |ty: &PhpType| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+    let plain = match &param_ty {
+        PhpType::Union(members) => !members.is_empty() && members.iter().all(array_like),
+        ty => array_like(ty) || matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool),
+    };
+    if !plain {
+        return false;
+    }
+    property_cell_serves_param(ctx, place_arg, &param_ty)
+        && super::ref_place_args::static_place_type(ctx, place_arg)
+            .is_some_and(|ty| ty == param_ty)
+}
+
+/// Lowers `$object->property` as a by-reference argument bound to the property's own cell.
+///
+/// php binds the parameter to the property's slot, so `new Svc($this->p)` with
+/// `__construct(array &$p) { $this->p = &$p; }` leaves both objects sharing one array, and a
+/// write through the parameter is a write to the property. The checker promotes such a property
+/// to a reference property (`promote_by_ref_property_args`); the argument is then lowered as
+/// `$alias = &$object->property; f($alias)`, the alias form whose cell handling the reference
+/// suite already pins. Copying the value into a hidden local instead gave the callee a
+/// reference to that temporary -- Symfony's `ServicesConfigurator` read `null` back through it.
+fn lower_by_ref_property_arg_with_signature(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> Option<crate::ir::ValueId> {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return None;
+    }
+    if !property_cell_serves_param(ctx, arg, &sig.params.get(index)?.1) {
+        return None;
+    }
+    // One alias per source position: two property arguments of one call must not share a slot.
+    let alias = crate::names::generated_local_name(&format!(
+        "by_ref_property_arg_{}_{}_{index}",
+        arg.span.line, arg.span.col
+    ));
+    crate::ir_lower::expr::property_access::lower_ref_assign_property(ctx, &alias, arg, arg.span);
+    let variable = Expr::new(ExprKind::Variable(alias), arg.span);
+    Some(lower_arg_with_signature(ctx, sig, index, &variable))
 }
 
 /// Converts a typed list local, in place, to the layout a declared by-reference container
@@ -2735,14 +5428,9 @@ fn convert_packed_local_for_reference(
     }
     let local = ctx.load_local(name, Some(arg.span));
     if matches!(storage_ty.codegen_repr(), PhpType::AssocArray { .. }) {
-        let hash = ctx.emit_value(
-            Op::ArrayToHash,
-            vec![local.value],
-            None,
-            storage_ty.clone(),
-            Op::ArrayToHash.default_effects(),
-            Some(arg.span),
-        );
+        // The conversion MOVES the slot's reference: the retyping store below releases nothing,
+        // so a plain `ArrayToHash` over a slot load left the caller's list leaked.
+        let hash = ctx.emit_local_array_to_hash_move(name, local, storage_ty.clone(), arg.span);
         // The callee reaches the hash through this slot's address, so the slot has to keep
         // holding the raw container pointer. A plain re-typing store would widen the frame
         // slot to a boxed cell instead, and the callee would then read the box as the table.
@@ -2798,68 +5486,48 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
             && value.codegen_repr() != PhpType::Mixed
             && !ctx.is_ref_bound_local(array_name)
         {
-            // Same as the indexed branch below: the callee can store any value through this
-            // entry, so widen the hash's entries to boxed Mixed cells first. Binding the concrete
-            // entry left the local typed `int` while the callee stored an object in it, and every
-            // later typed read decoded that object pointer as an integer.
+            // The callee stores a boxed value through this entry's cell, so the hash's value type
+            // becomes `mixed` first, as the list branch below widens its slots. Left typed, a later
+            // `$map["k"]` read the box `append(array &$v)` published as a raw `array<int>`, and
+            // `implode()` printed its slot pointers. Binding the concrete entry also left the
+            // local typed `int` while the callee stored an object in it.
             let parent = ctx.load_local(array_name, Some(array.span));
             let owned =
                 crate::ir_lower::ownership::acquire_if_refcounted(ctx, parent, Some(arg.span));
-            let boxed_ty = PhpType::AssocArray { key: key.clone(), value: Box::new(PhpType::Mixed) };
+            let widened_ty = PhpType::AssocArray {
+                key: key.clone(),
+                value: Box::new(PhpType::Mixed),
+            };
             let converted = ctx.emit_value(
                 Op::HashToMixed,
                 vec![owned.value],
                 None,
-                boxed_ty.clone(),
+                widened_ty.clone(),
                 Op::HashToMixed.default_effects(),
                 Some(arg.span),
             );
-            ctx.store_call_argument_local(array_name, converted, boxed_ty, Some(arg.span));
+            ctx.store_call_argument_local(array_name, converted, widened_ty, Some(arg.span));
         }
-        let hash_value = ctx.load_local(array_name, Some(array.span));
-        let element_index = lower_expr(ctx, element_index);
-        let cell = ctx.emit_value(
-            Op::LoadArrayElemRefCell,
-            vec![hash_value.value, element_index.value],
-            None,
-            PhpType::Pointer(None),
-            Op::LoadArrayElemRefCell.default_effects(),
-            Some(arg.span),
-        );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        return Some(managed_element_ref_cell_arg(
+            ctx, array_name, array.span, element_index, param_ty, arg.span,
+        ));
     }
     if matches!(local_ty, PhpType::Mixed | PhpType::Union(_)) {
         // A declared PHP array reads back as one boxed value, so neither concrete branch above
         // matches even though the element is a managed cell just the same. Leasing it here is
         // what puts the cell in the call's unwind ledger: without that, a later argument whose
         // evaluation throws left the cell unreleased.
-        let array_value = ctx.load_local(array_name, Some(array.span));
-        let element_index = lower_expr(ctx, element_index);
-        let cell = ctx.emit_value(
-            Op::LoadArrayElemRefCell,
-            vec![array_value.value, element_index.value],
-            None,
-            PhpType::Pointer(None),
-            Op::LoadArrayElemRefCell.default_effects(),
-            Some(arg.span),
-        );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        return Some(managed_element_ref_cell_arg(
+            ctx, array_name, array.span, element_index, param_ty, arg.span,
+        ));
     }
     let PhpType::Array(elem_ty) = local_ty else {
         return None;
     };
     if elem_ty.codegen_repr() == PhpType::Mixed {
-        let array_value = ctx.load_local(array_name, Some(array.span));
-        let element_index = lower_expr(ctx, element_index);
-        let cell = ctx.emit_value(
-            Op::LoadArrayElemRefCell,
-            vec![array_value.value, element_index.value],
-            None,
-            PhpType::Pointer(None),
-            Op::LoadArrayElemRefCell.default_effects(),
-            Some(arg.span),
-        );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        return Some(managed_element_ref_cell_arg(
+            ctx, array_name, array.span, element_index, param_ty, arg.span,
+        ));
     }
     if param_ty.codegen_repr() == PhpType::Mixed && elem_ty.codegen_repr() != PhpType::Mixed {
         // The callee replaces a Mixed pointer through this element's actual slot, not a
@@ -2883,17 +5551,9 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         // `array<mixed>` element. Handing out a bare interior address instead left the FIRST of
         // two aliases of one element pointing at a slot the second argument then replaced with a
         // reference cell, so the callee read that cell pointer as the element's value.
-        let array_value = ctx.load_local(array_name, Some(array.span));
-        let element_index = lower_expr(ctx, element_index);
-        let cell = ctx.emit_value(
-            Op::LoadArrayElemRefCell,
-            vec![array_value.value, element_index.value],
-            None,
-            PhpType::Pointer(None),
-            Op::LoadArrayElemRefCell.default_effects(),
-            Some(arg.span),
-        );
-        return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
+        return Some(managed_element_ref_cell_arg(
+            ctx, array_name, array.span, element_index, param_ty, arg.span,
+        ));
     }
     let array_value = ctx.load_local(array_name, Some(array.span));
     let element_index = lower_expr(ctx, element_index);
@@ -2914,7 +5574,53 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
     Some(value)
 }
 
-/// Returns true when a local array must be converted before a by-reference call.
+/// Binds a local container's element as a leased managed reference cell for a by-reference call.
+///
+/// The key is evaluated before the container is fetched, as PHP orders a write: a key expression
+/// that grows the container would otherwise leave a stale pointer to bind into. The cell op
+/// copies a string key into the container, so an owned key temporary (`$m[next_key()]`) is
+/// released here -- it leaked one string per call.
+fn managed_element_ref_cell_arg(
+    ctx: &mut LoweringContext<'_, '_>,
+    array_name: &str,
+    array_span: Span,
+    element_index: &Expr,
+    param_ty: &PhpType,
+    arg_span: Span,
+) -> crate::ir::ValueId {
+    let element_index = lower_expr(ctx, element_index);
+    let container = ctx.load_local(array_name, Some(array_span));
+    let cell = ctx.emit_value(
+        Op::LoadArrayElemRefCell,
+        vec![container.value, element_index.value],
+        None,
+        PhpType::Pointer(None),
+        Op::LoadArrayElemRefCell.default_effects(),
+        Some(arg_span),
+    );
+    crate::ir_lower::stmt::release_persisted_string_operand(ctx, element_index, arg_span);
+    let leased = lease_managed_call_argument_ref_cell(ctx, cell, arg_span);
+    if matches!(param_ty.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar) {
+        return leased.value;
+    }
+    // The cell's payload is a boxed Mixed, and a typed parameter writes a raw value: `int &$p`
+    // stored 7 over the box pointer, and the next read of the element jumped through it.
+    ctx.emit_value(
+        Op::RefCellMixedPayload,
+        vec![leased.value],
+        None,
+        PhpType::Pointer(None),
+        Op::RefCellMixedPayload.default_effects(),
+        Some(arg_span),
+    )
+    .value
+}
+
+/// Returns true when a local array's concrete slots differ from a generic array parameter.
+///
+/// Callers must additionally establish that the parameter is source-declared. Internal
+/// operations have typed mutation strategies and must retain the concrete representation their
+/// backend selected rather than inheriting this declared-parameter normalization.
 pub(super) fn by_ref_array_arg_needs_mixed_storage(
     ctx: &LoweringContext<'_, '_>,
     name: &str,
@@ -2941,6 +5647,18 @@ pub(super) fn lower_args_with_signature(
     lower_args_with_signature_options(ctx, sig, args, false, false)
 }
 
+/// Lowers a USER callable's arguments, packing spreads that land in its variadic tail into the
+/// tail array (`f($fixed, $extra, ...$rest)`).
+///
+/// Builtins keep [`lower_args_with_signature`]: their registry runtime signatures take the source
+/// arguments one operand each and expand a spread themselves (`array_merge_recursive([], ...$r)`).
+pub(super) fn lower_user_args_with_signature(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+) -> Vec<crate::ir::ValueId> {
+    lower_args_with_signature_options_for_capture(ctx, sig, args, false, false, None, true)
+}
 
 /// Lowers arguments while preserving omission of trailing default-only parameter slots.
 pub(super) fn lower_args_with_signature_trimming_trailing_defaults(
@@ -2960,11 +5678,15 @@ pub(super) fn lower_args_with_signature_options(
     capture_values: bool,
 ) -> Vec<crate::ir::ValueId> {
     lower_args_with_signature_options_for_capture(
-        ctx, sig, args, trim_trailing_defaults, capture_values, None,
+        ctx, sig, args, trim_trailing_defaults, capture_values, None, false,
     )
 }
 
 /// Promotes one runtime-parser output when its argument is evaluated in source order.
+///
+/// A signature that carries only the count-only hidden argc (no variadic) receives the static
+/// number of arguments the call passes after its regular operands, or `-1` (unknown) when a
+/// spread or a named argument makes the count dynamic.
 pub(super) fn lower_args_with_signature_options_for_capture(
     ctx: &mut LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
@@ -2972,6 +5694,37 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     trim_trailing_defaults: bool,
     capture_values: bool,
     capture_output_index: Option<(usize, PhpType)>,
+    pack_tail_spreads: bool,
+) -> Vec<crate::ir::ValueId> {
+    let mut operands = lower_args_with_signature_planned(
+        ctx, sig, args, trim_trailing_defaults, capture_values, capture_output_index,
+        pack_tail_spreads,
+    );
+    if let Some(sig) = sig {
+        // A planner that already filled every declared slot (named arguments, run-time spreads)
+        // spliced the argc parameter's own default, the unknown count.
+        if crate::func_args::sig_carries_count_only_argc(sig)
+            && !trim_trailing_defaults
+            && operands.len() < sig.params.len()
+        {
+            let dynamic = args.iter().any(is_spread_arg)
+                || crate::types::call_args::has_named_args(args);
+            let count = if dynamic { -1 } else { args.len() as i64 };
+            operands.push(emit_i64_at_span(ctx, count, crate::span::Span::dummy()).value);
+        }
+    }
+    operands
+}
+
+/// Plans the regular operands of a call; the count-only argc is appended by the caller.
+fn lower_args_with_signature_planned(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    trim_trailing_defaults: bool,
+    capture_values: bool,
+    capture_output_index: Option<(usize, PhpType)>,
+    pack_tail_spreads: bool,
 ) -> Vec<crate::ir::ValueId> {
     let unrecorded_sources = std::mem::take(&mut ctx.scalar_guards_unrecorded);
     let Some(sig) = sig else {
@@ -2982,6 +5735,8 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     // A sorted list stored as an int-keyed hash unpacks its values, as the packed list did.
     let spread_bound = super::int_keyed_hash_adapters::spread_values_for_signature(ctx, sig, args);
     let args = spread_bound.as_deref().unwrap_or(args);
+    let traversable_bound = materialize_traversable_spreads(ctx, args);
+    let args = traversable_bound.as_deref().unwrap_or(args);
     if crate::func_args::sig_collects_surplus_args(sig) {
         if let Some(operands) = dynamic_spreads::lower_boxed_spread_args(ctx, sig, args, "", false) {
             return operands;
@@ -3013,7 +5768,17 @@ pub(super) fn lower_args_with_signature_options_for_capture(
         let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
         return coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), false);
     }
-    if args.iter().any(is_spread_arg) {
+    let regular_param_count = crate::types::call_args::regular_param_count(sig);
+    // Spreads that all land in the variadic tail, after every regular parameter has a plain
+    // argument, are packed into the tail array below; any other spread keeps the generic path.
+    let spreads_only_in_variadic_tail = pack_tail_spreads
+        && sig.variadic.is_some()
+        && args.len() > regular_param_count
+        && args
+            .iter()
+            .enumerate()
+            .all(|(index, arg)| !is_spread_arg(arg) || index >= regular_param_count);
+    if args.iter().any(is_spread_arg) && !spreads_only_in_variadic_tail {
         if capture_values {
             return args.iter().enumerate().map(|(index, arg)| {
                 if is_spread_arg(arg) {
@@ -3026,7 +5791,6 @@ pub(super) fn lower_args_with_signature_options_for_capture(
         }
         return lower_runtime_spread_args(ctx, sig, args, unrecorded_sources);
     }
-    let regular_param_count = crate::types::call_args::regular_param_count(sig);
     let fixed_arg_count = if sig.variadic.is_some() {
         args.len().min(regular_param_count)
     } else {
@@ -3172,52 +5936,69 @@ fn lower_positional_operands(
     fixed_arg_count: usize,
 ) -> Vec<crate::ir::ValueId> {
     if sig.variadic.is_none() && fixed_arg_count >= regular_param_count {
-        let operands = args
-            .iter()
-            .enumerate()
-            .map(|(index, arg)| {
-                let previous = capture_output_index.as_ref().filter(|(output, _)| *output == index)
-                    .and_then(|(_, ty)| if capture_values {
-                        promote_captured_reference_argument(ctx, arg); None
-                    } else { prepare_captured_output_argument(ctx, arg, ty) });
-                let value = lower_arg_with_signature_options(ctx, sig, index, arg, capture_values);
-                if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
-                if !capture_values && index + 1 < args.len() {
-                    root_prior_argument_preserving_reference_place(
-                        ctx, sig, index, arg, value,
-                    )
-                } else {
-                    value
-                }
-            })
-            .collect();
-        return operands;
-    }
-    let mut operands: Vec<crate::ir::ValueId> = args[..fixed_arg_count]
-        .iter()
-        .enumerate()
-        .map(|(index, arg)| {
+        let mut deferred = vec![false; args.len()];
+        let mut operands: Vec<crate::ir::ValueId> = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
             let previous = capture_output_index.as_ref().filter(|(output, _)| *output == index)
                 .and_then(|(_, ty)| if capture_values {
                     promote_captured_reference_argument(ctx, arg); None
                 } else { prepare_captured_output_argument(ctx, arg, ty) });
-            let value = lower_arg_with_signature_options(ctx, sig, index, arg, capture_values);
+            let later_run_code = !capture_values
+                && index + 1 < args.len()
+                && !arguments_run_no_code(&args[index + 1..]);
+            // Bindings run in parameter order: once one is deferred, every later one follows it.
+            // The frame php raises a binding error from lists every argument: with more than one,
+            // each is bound once all of them are evaluated.
+            let defer_wanted = !capture_values && args.len() > 1;
+            let (value, was_deferred) = if defer_wanted && previous.is_none() {
+                lower_arg_deferring_binding(ctx, sig, index, arg, later_run_code)
+            } else {
+                (lower_arg_with_signature_options(ctx, sig, index, arg, capture_values), false)
+            };
+            deferred[index] = was_deferred;
             if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
-            // Omitted defaults execute after every caller expression, including the last one.
-            let deferred_default = !trim_trailing_defaults
-                && omitted_default_can_throw(sig, fixed_arg_count, regular_param_count);
-            if !capture_values && (index + 1 < args.len() || deferred_default) {
-                root_prior_argument_preserving_reference_place(
-                    ctx, sig, index, arg, value,
-                )
+            operands.push(if was_deferred {
+                value
+            } else if later_run_code {
+                root_prior_argument_preserving_reference_place(ctx, sig, index, arg, value)
             } else {
                 value
-            }
-        })
-        .collect();
+            });
+        }
+        bind_deferred_arguments(ctx, sig, args, &mut operands, &deferred);
+        return operands;
+    }
+    let mut deferred = vec![false; fixed_arg_count];
+    let mut operands: Vec<crate::ir::ValueId> = Vec::with_capacity(fixed_arg_count);
+    for (index, arg) in args[..fixed_arg_count].iter().enumerate() {
+        let previous = capture_output_index.as_ref().filter(|(output, _)| *output == index)
+            .and_then(|(_, ty)| if capture_values {
+                promote_captured_reference_argument(ctx, arg); None
+            } else { prepare_captured_output_argument(ctx, arg, ty) });
+        // Omitted defaults execute after every caller expression, including the last one.
+        let deferred_default = !trim_trailing_defaults
+            && omitted_default_can_throw(sig, fixed_arg_count, regular_param_count);
+        let later_args_run_code = index + 1 < args.len() && !arguments_run_no_code(&args[index + 1..]);
+        let defer_wanted = !capture_values && args.len() > 1;
+        let (value, was_deferred) = if defer_wanted && previous.is_none() {
+            lower_arg_deferring_binding(ctx, sig, index, arg, later_args_run_code || deferred_default)
+        } else {
+            (lower_arg_with_signature_options(ctx, sig, index, arg, capture_values), false)
+        };
+        deferred[index] = was_deferred;
+        if let Some((name, ty)) = previous { ctx.set_local_logical_type(&name, ty); }
+        operands.push(if was_deferred {
+            value
+        } else if !capture_values && (later_args_run_code || deferred_default) {
+            root_prior_argument_preserving_reference_place(ctx, sig, index, arg, value)
+        } else {
+            value
+        });
+    }
     // Omitted defaults (and the then empty variadic tail) are lowered by the caller once the
     // supplied parameters were checked: PHP binds those first.
     if !trim_trailing_defaults && fixed_arg_count < regular_param_count {
+        bind_deferred_arguments(ctx, sig, args, &mut operands, &deferred);
         return operands;
     }
     if sig.variadic.is_some() {
@@ -3229,8 +6010,17 @@ fn lower_positional_operands(
         if crate::func_args::sig_has_hidden_argc_param(sig) {
             operands.push(emit_i64_at_span(ctx, args.len() as i64, crate::span::Span::dummy()).value);
         }
-        operands.push(lower_variadic_tail_array(ctx, sig, tail, args.len()).value);
+        let tail_array = lower_variadic_tail_array(ctx, sig, tail, args.len());
+        // A deferred binding refusal throws between this array's creation and the call that
+        // would take it: root the fresh array first so the unwinder releases it.
+        let tail_array = if !capture_values && deferred.iter().any(|was_deferred| *was_deferred) {
+            root_evaluated_call_argument(ctx, tail_array, Span::dummy())
+        } else {
+            tail_array
+        };
+        operands.push(tail_array.value);
     }
+    bind_deferred_arguments(ctx, sig, args, &mut operands, &deferred);
     operands
 }
 
@@ -3418,7 +6208,7 @@ pub(super) fn emit_property_type_guard(
 /// Declared properties, `mixed`/union storage, and an untyped property with a recorded
 /// call-boundary type guard all need that temporary; an untyped property without a guard keeps
 /// its ordinary storage path.
-fn property_argument_is_declared(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
+pub(super) fn property_argument_is_declared(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
     let ExprKind::PropertyAccess { object, property } = &arg.kind else {
         return false;
     };
@@ -3488,4 +6278,55 @@ fn lower_runtime_spread_args(
     let mut operands = coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), false);
     operands.extend(rest);
     operands
+}
+
+/// Returns whether two class names name the same class or one descends from the other.
+///
+/// PHP has single inheritance, so two unrelated classes can never describe one value. An interface
+/// on either side answers true: a class may implement any number of them, so relatedness cannot be
+/// ruled out and the union stays ambiguous (which turns the caller's guard selection away).
+fn nominal_boundary_classes_are_related(
+    ctx: &LoweringContext<'_, '_>,
+    candidate: &str,
+    source: &str,
+) -> bool {
+    if candidate.eq_ignore_ascii_case(source) {
+        return true;
+    }
+    if !ctx.classes.contains_key(candidate) || !ctx.classes.contains_key(source) {
+        return true;
+    }
+    class_descends_from(ctx, candidate, source) || class_descends_from(ctx, source, candidate)
+}
+
+/// Walks the parent chain of `class_name` looking for `ancestor`.
+fn class_descends_from(ctx: &LoweringContext<'_, '_>, class_name: &str, ancestor: &str) -> bool {
+    let mut current = Some(class_name.to_string());
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case(ancestor) {
+            return true;
+        }
+        current = ctx
+            .classes
+            .get(name.as_str())
+            .and_then(|class_info| class_info.parent.clone());
+    }
+    false
+}
+
+/// The callee's declaration span the checker recorded for this argument's binding, if any.
+fn argument_declaration_span(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> Option<Span> {
+    argument_declaration_span_at(ctx, arg.span)
+}
+
+/// [`argument_declaration_span`] for a caller that holds the argument's span, not its node.
+pub(super) fn argument_declaration_span_at(ctx: &LoweringContext<'_, '_>, span: Span) -> Option<Span> {
+    match ctx
+        .throw_access_sites
+        .get(&(ctx.loop_storage_scope.clone(), span))
+        .map(|info| &info.kind)
+    {
+        Some(crate::types::ThrowAccessKind::CallArgumentDeclaration { decl }) => Some(*decl),
+        _ => None,
+    }
 }

@@ -67,6 +67,7 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
     abi::emit_call_label(ctx.emitter, "__rt_user_filter_close_fd");
+    abi::emit_call_label(ctx.emitter, "__rt_data_uri_forget_fd");               // drop the URL a data: stream stored for stream_get_meta_data()
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "x0", "x9", "x10");
@@ -168,6 +169,9 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
         }
     }
+    // -- the stream context remembered for this descriptor goes with it (8-byte slot per fd) --
+    abi::emit_symbol_address(ctx.emitter, base, "_stream_fd_context");
+    ctx.emitter.instruction(if arm { "str xzr, [x9, x0, lsl #3]" } else { "mov QWORD PTR [r9 + rax * 8], 0" }); // retire the context the opener recorded for this descriptor
 }
 
 /// Publishes an assembly-only callback so implicit close never enters PHP through a Rust frame.

@@ -728,7 +728,10 @@ echo ([$formatter, choose_runtime_literal_method("WRAP")])(suffix: "?");
     let (user_asm, _runtime_asm, _required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
     assert!(
-        user_asm.contains("runtime callable-array literal mixed selector")
+        // The literal may reach the selector through a temporary, which reads it as an ordinary
+        // `array<mixed>`; either selector dispatches through the descriptor invoker.
+        (user_asm.contains("runtime callable-array literal mixed selector")
+            || user_asm.contains("runtime callable-array mixed selector"))
             && user_asm.contains("callable_invoker"),
         "runtime-selected literal instance callable arrays should route through descriptor invokers:\n{}",
         user_asm
@@ -753,6 +756,90 @@ echo ([choose_runtime_literal_string(RuntimeLiteralLabeler::class), choose_runti
 "#,
     );
     assert_eq!(out, "id:9");
+}
+
+/// Verifies a literal static callable array can be invoked without grouping parentheses.
+#[test]
+fn test_literal_callable_array_static_method_direct_call() {
+    let out = compile_and_run(
+        r#"<?php
+final class LiteralSubscriber {
+    public static function getSubscribedEvents(): array {
+        return ["event" => "ready"];
+    }
+}
+$subscriber = LiteralSubscriber::class;
+$events = [$subscriber, "getSubscribedEvents"]();
+echo $events["event"];
+"#,
+    );
+    assert_eq!(out, "ready");
+}
+
+/// Verifies first-class callable syntax normalizes an object-method callable array value.
+#[test]
+fn test_first_class_callable_from_runtime_array_value() {
+    let out = compile_and_run(
+        r#"<?php
+final class ArrayCallableReceiver {
+    public function render(string $value): string { return "<" . $value . ">"; }
+}
+$listener = [new ArrayCallableReceiver(), "render"];
+$copy = $listener(...);
+echo $copy("ready");
+"#,
+    );
+    assert_eq!(out, "<ready>");
+}
+
+/// Verifies callable normalization dispatches to an invokable runtime subclass.
+#[test]
+fn test_first_class_callable_from_non_invokable_base_typed_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class CallableBase {}
+final class CallableChild extends CallableBase {
+    public function __invoke(string $value): string { return "child:" . $value; }
+}
+function copyCallable(CallableBase $value): callable {
+    if (is_callable($value)) {
+        return $value(...);
+    }
+    return static fn (string $arg): string => "fallback:" . $arg;
+}
+echo copyCallable(new CallableChild())("ready");
+"#,
+    );
+    assert_eq!(out, "child:ready");
+}
+
+/// Verifies an object universe without an invokable candidate fails at runtime, not compilation.
+#[test]
+fn test_first_class_callable_from_non_invokable_object_is_runtime_fatal() {
+    let out = compile_and_run_capture(
+        r#"<?php
+final class PlainCallableCandidate {}
+$value = new PlainCallableCandidate();
+$copy = $value(...);
+echo "unreachable";
+"#,
+    );
+    assert!(!out.success, "non-invokable callable creation must fail");
+    assert_eq!(out.stdout, "");
+}
+
+/// Verifies a runtime string callback can select the standard object class-name operation.
+#[test]
+fn test_array_map_runtime_get_class_callback() {
+    let out = compile_and_run(
+        r#"<?php
+final class RuntimeClassNameA {}
+final class RuntimeClassNameB {}
+$callback = "get_class";
+echo implode("|", array_map($callback, [new RuntimeClassNameA(), new RuntimeClassNameB()]));
+"#,
+    );
+    assert_eq!(out, "RuntimeClassNameA|RuntimeClassNameB");
 }
 
 /// Verifies runtime-selected literal instance callable arrays preserve by-reference arguments.
@@ -1088,6 +1175,129 @@ fn test_fcc_variable_function_target_direct_call() {
 function triple(int $n): int { return $n * 3; }
 $cb = triple(...);
 echo $cb(14);
+"#,
+    );
+    assert_eq!(out, "42");
+}
+
+/// Verifies that first-class callable syntax can copy an existing callable descriptor.
+#[test]
+fn test_first_class_callable_from_callable_variable() {
+    let out = compile_and_run(
+        r#"<?php
+function triple_copy(int $n): int { return $n * 3; }
+$original = triple_copy(...);
+$copy = $original(...);
+echo $copy(14);
+"#,
+    );
+    assert_eq!(out, "42");
+}
+
+/// Verifies first-class callable syntax applies to a CALL RESULT, not just a name or a variable:
+/// `$obj->method()(...)` and `f()(...)` take the Closure out of whatever the call returned.
+/// Symfony's `ErrorListener::onControllerArguments()` reaches `ReflectionFunction` through
+/// `$event->getController()(...)`, which used to fail to parse with "Unexpected token: RParen".
+/// PHP outputs "8|15".
+#[test]
+fn test_first_class_callable_from_call_result() {
+    let out = compile_and_run(
+        r#"<?php
+class Holder {
+    public function get(): callable { return static fn (int $n): int => $n * 2; }
+}
+function factory(): callable { return static fn (int $n): int => $n * 3; }
+
+$holder = new Holder();
+$fromMethod = $holder->get()(...);
+$fromFunction = factory()(...);
+echo $fromMethod(4), "|", $fromFunction(5);
+"#,
+    );
+    assert_eq!(out, "8|15");
+}
+
+/// Verifies a callable-typed constructor parameter can copy an incoming closure descriptor.
+#[test]
+fn test_first_class_callable_from_callable_parameter_closure() {
+    let out = compile_and_run(
+        r#"<?php
+final class CallableParameterCopy {
+    private \Closure $copy;
+
+    public function __construct(callable $source) {
+        $this->copy = $source(...);
+    }
+
+    public function run(): string {
+        $copy = $this->copy;
+        return $copy();
+    }
+}
+
+$copy = new CallableParameterCopy(static fn (): string => "ready");
+echo $copy->run();
+"#,
+    );
+    assert_eq!(out, "ready");
+}
+
+/// Verifies a runtime builtin name accepts arguments forwarded from a mixed variadic parameter.
+#[test]
+fn test_dynamic_string_builtin_from_mixed_variadic_forwarding() {
+    let out = compile_and_run(
+        r#"<?php
+function invoke_runtime_builtin(string $name, mixed ...$args): mixed {
+    return $name(...$args);
+}
+
+$created = invoke_runtime_builtin("mkdir", "runtime-dir", 0777, true);
+invoke_runtime_builtin("file_put_contents", "runtime-dir/source.txt", "payload");
+$content = invoke_runtime_builtin("file_get_contents", "runtime-dir/source.txt");
+$perms = invoke_runtime_builtin("fileperms", "runtime-dir/source.txt");
+$touched = invoke_runtime_builtin("touch", "runtime-dir/source.txt");
+$chmod = invoke_runtime_builtin("chmod", "runtime-dir/source.txt", 0644);
+$renamed = invoke_runtime_builtin("rename", "runtime-dir/source.txt", "runtime-dir/renamed.txt");
+$handle = invoke_runtime_builtin("fopen", "runtime-dir/renamed.txt", "r");
+$closed = invoke_runtime_builtin("fclose", $handle);
+$unlinked = invoke_runtime_builtin("unlink", "runtime-dir/renamed.txt");
+$removed = invoke_runtime_builtin("rmdir", "runtime-dir");
+$temporary = invoke_runtime_builtin("tempnam", sys_get_temp_dir(), "elephc-callable-");
+$temporaryRemoved = invoke_runtime_builtin("unlink", $temporary);
+
+echo $created
+    && "payload" === $content
+    && is_int($perms)
+    && $touched
+    && $chmod
+    && $renamed
+    && is_resource($handle)
+    && $closed
+    && $unlinked
+    && $removed
+    && is_string($temporary)
+    && $temporaryRemoved
+    ? "ready"
+    : "bad";
+"#,
+    );
+    assert_eq!(out, "ready");
+}
+
+/// Verifies that `$this(...)` dispatches `__invoke` supplied by a runtime subclass.
+#[test]
+fn test_first_class_callable_this_uses_runtime_subclass_invoke() {
+    let out = compile_and_run(
+        r#"<?php
+class CallableBase {
+    public function closure(): callable { return $this(...); }
+}
+class CallableChild extends CallableBase {
+    public function __invoke(int $n): int { return $n + 2; }
+}
+$instance = new CallableChild();
+$callback = $instance->closure();
+echo $callback(40);
 "#,
     );
     assert_eq!(out, "42");
@@ -1737,6 +1947,81 @@ echo dispatch(["Handler", "greet"]);
     assert_eq!(out.stdout, "I:idS:id");
 }
 
+/// Verifies linear composite tables resolve instance, static, and invokable callbacks.
+#[test]
+fn test_open_mixed_callable_shapes_use_linear_composite_lookup() {
+    let mut source = "<?php\n".to_string();
+    for index in 0..10 {
+        source.push_str(&format!(
+            "class Lookup{index} {{\n\
+             public function run(string $id): string {{ return \"I{index}:\" . $id; }}\n\
+             public static function stat(string $id): string {{ return \"S{index}:\" . $id; }}\n\
+             public function __invoke(string $id): string {{ return \"V{index}:\" . $id; }}\n\
+             }}\n"
+        ));
+    }
+    source.push_str(
+        r#"
+function dispatch_lookup(mixed $callback): string {
+    return (string)call_user_func($callback, "id");
+}
+$receiver = new Lookup9();
+echo dispatch_lookup([$receiver, "RUN"]);
+echo "|";
+echo dispatch_lookup(["\\LOOKUP8", "STAT"]);
+echo "|";
+echo dispatch_lookup(new Lookup7());
+"#,
+    );
+    let out = compile_and_run_capture(&source);
+    assert!(
+        out.success,
+        "composite callable lookup failed: stdout={:?} stderr={:?}",
+        out.stdout,
+        out.stderr
+    );
+    assert_eq!(out.stdout, "I9:id|S8:id|V7:id");
+}
+
+/// Verifies an invokable universe above 256 entries executes through the hash resolver.
+#[test]
+fn test_open_mixed_invokable_shape_uses_hashed_composite_lookup() {
+    let mut source = r#"<?php
+class HashLookupBase {
+    public function __invoke(string $id): string { return "H:" . $id; }
+}
+"#
+    .to_string();
+    for index in 0..257 {
+        source.push_str(&format!(
+            "class HashLookup{index} extends HashLookupBase {{}}\n"
+        ));
+    }
+    source.push_str("function make_hash_lookup(int $index): mixed {\n");
+    for index in 0..256 {
+        source.push_str(&format!(
+            "if ($index === {index}) {{ return new HashLookup{index}(); }}\n"
+        ));
+    }
+    source.push_str("return new HashLookup256();\n}\n");
+    source.push_str(
+        r#"
+function dispatch_hash_lookup(mixed $callback): string {
+    return (string)call_user_func($callback, "id");
+}
+echo dispatch_hash_lookup(make_hash_lookup($argc));
+"#,
+    );
+    let out = compile_and_run_capture(&source);
+    assert!(
+        out.success,
+        "hashed invokable lookup failed: stdout={:?} stderr={:?}",
+        out.stdout,
+        out.stderr
+    );
+    assert_eq!(out.stdout, "H:id");
+}
+
 /// Regression: a boxed callable array shorter than two elements must take a
 /// catchable TypeError path before reading receiver/method slots out of bounds.
 #[test]
@@ -2086,6 +2371,54 @@ echo call_user_func($f, [1, 2, 3]) + 1;
     assert_eq!(out, "int(3)\n4");
 }
 
+/// Regression: a dynamic static call whose class expression is a property read leaves the
+/// property's string intact. `$class->name::getSubscribedServices()` desugars to a callable
+/// array whose receiver sat in a hidden temporary WITHOUT its own reference, so the frame's
+/// cleanup freed the property's string -- Symfony's `ReflectionClassResource` then read freed
+/// memory as the reflected class name on every `cache:clear`.
+#[test]
+fn test_dynamic_static_call_on_a_property_keeps_the_property_string() {
+    let out = compile_and_run(
+        r#"<?php
+final class Holder { public string $name; public function __construct(string $n) { $this->name = $n; } }
+final class Greeter { public static function hello(): string { return 'hi'; } }
+function viaProperty(Holder $h): string { return $h->name::hello(); }
+$h = new Holder(str_repeat('Greeter', 1));
+echo viaProperty($h), viaProperty($h), "|";
+str_repeat('x', 64);
+echo $h->name;
+"#,
+    );
+    assert_eq!(out, "hihi|Greeter");
+}
+
+/// `Name::{expr}(args)` names a static method at run time (Carbon's
+/// `static::{'shouldOverflow'.$unit}()`), and the PHP 8.3 `Name::{expr}` reads a class constant;
+/// both used to be parse errors.
+#[test]
+fn test_braced_dynamic_static_member_names() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class BraceA {
+    const FOO = 'foo-a';
+    public static function shouldOverflowYears(): bool { return true; }
+    public static function hello(string $who): string { return static::class . " hi " . $who; }
+    public function check(string $unit): bool { $u = ucfirst($unit) . 's'; return static::{'shouldOverflow' . $u}(); }
+    public function greet(): string { return static::{'hel' . 'lo'}('x'); }
+    public function constant(): string { return static::{'F' . 'OO'}; }
+}
+class BraceB extends BraceA { const FOO = 'foo-b'; }
+var_dump((new BraceA)->check('year'));
+echo (new BraceB)->greet(), "|", (new BraceB)->constant(), "|", BraceA::{'hello'}('y'), "|";
+$c = 'FOO';
+echo BraceB::{$c}, "\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "bool(true)\nBraceB hi x|foo-b|BraceA hi y|foo-b\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 
 /// Verifies a spread of a STRING-KEYED array binds by name through a dynamic CONSTRUCTOR
 /// (issue #685).
@@ -2182,4 +2515,107 @@ echo "\n";
 "#,
     );
     assert_eq!(out, "x/2/3|41|x/s/z|\n");
+}
+
+/// Runs the unresolvable-callback fixture, with its trailing line replaced by `fragment`.
+fn run_invalid_callbacks(fragment: &str) -> String {
+    let source = include_str!("invalid_callbacks.php").replace("EVAL_LINE", fragment);
+    compile_and_run(&source)
+}
+
+/// Every boxed callable that names no invokable target raises php's catchable error, never a
+/// fatal exit, through `call_user_func`, `call_user_func_array`, `array_map` and a direct `$f()`:
+/// a short, long, nested or non-string-method array, an unknown class or method, an abstract
+/// method, a non-object first element, a class-string naming an instance method, an unknown
+/// function name and a non-callable scalar.
+///
+/// Oracle: `php -n` printed `invalid_callbacks.expected.txt` for the same program. A callback a
+/// builtin validates is a `TypeError` worded `<builtin>(): Argument #N ($callback) must be a
+/// valid callback, <reason>`; a direct call is an `Error` with the capitalised reason.
+#[test]
+fn test_unresolvable_boxed_callables_raise_php_catchable_errors() {
+    assert_eq!(run_invalid_callbacks(""), include_str!("invalid_callbacks.expected.txt"));
+}
+
+/// `strlen(...)` held as an opaque callable refuses a wrong argument count like php: an
+/// `ArgumentCountError` "strlen() expects exactly 1 argument, N given" for a missing argument and,
+/// because it is an internal function, for a surplus one, through `call_user_func`,
+/// `call_user_func_array`, `array_map`, `usort` (a `mixed` callback) and `$f()`, from outside and
+/// from a class scope. Oracle: `php -n` printed `internal_arity.expected.txt`.
+#[test]
+fn test_internal_function_callable_refuses_a_wrong_argument_count_like_php() {
+    let source = include_str!("internal_arity.php").replace("EVAL_LINE", "");
+    assert_eq!(compile_and_run(&source), include_str!("internal_arity.expected.txt"));
+}
+
+/// The same program with the eval bridge linked.
+#[test]
+fn test_internal_function_callable_refuses_a_wrong_argument_count_with_eval_linked() {
+    let source = include_str!("internal_arity.php")
+        .replace("EVAL_LINE", "$code = $argc > 9 ? 'return 1;' : ''; eval($code);");
+    assert_eq!(compile_and_run(&source), include_str!("internal_arity.expected.txt"));
+}
+
+/// The same matrix in a program that links the eval bridge, where the module-wide callback
+/// normalizer (not the scope-aware dispatcher) serves the unrestricted sites.
+#[test]
+fn test_unresolvable_boxed_callables_raise_php_catchable_errors_with_eval_linked() {
+    let out = run_invalid_callbacks("$code = $argc > 9 ? 'return 1;' : ''; eval($code);");
+    assert_eq!(out, include_str!("invalid_callbacks.expected.txt"));
+}
+
+/// A private or protected method named by an opaque callable (`[$h, 'priv']`, `['H', 'spriv']`,
+/// `'H::sprot'`) from the global scope is refused with php's visibility wording through every
+/// route: `cannot access private method H::spriv()` for a validating builtin and
+/// `Call to private method H::spriv() from global scope` for `$f()`. Oracle: `php -n` printed
+/// `callable_visibility.expected.txt`.
+#[test]
+fn test_inaccessible_boxed_callables_name_their_visibility_like_php() {
+    let source = include_str!("callable_visibility.php").replace("EVAL_LINE", "");
+    assert_eq!(compile_and_run(&source), include_str!("callable_visibility.expected.txt"));
+}
+
+/// The same matrix with the eval bridge linked, where the module-wide callback normalizer and
+/// the eval fallbacks sit in front of the dispatchers.
+#[test]
+fn test_inaccessible_boxed_callables_name_their_visibility_with_eval_linked() {
+    let source = include_str!("callable_visibility.php")
+        .replace("EVAL_LINE", "$code = $argc > 9 ? 'return 1;' : ''; eval($code);");
+    assert_eq!(compile_and_run(&source), include_str!("callable_visibility.expected.txt"));
+}
+
+/// `unset($h->item->value)` on a property declared with an interface type (`Root`) works on the
+/// object's real class, also after the property was rewritten between its `instanceof` guard and
+/// the unset (the guard then names no class): no "class that could not be loaded" fatal.
+/// Oracle: `php -n` printed `unset_interface_receiver.expected.txt`.
+#[test]
+fn test_unset_on_an_interface_typed_property_receiver_uses_the_runtime_class() {
+    assert_eq!(
+        compile_and_run(include_str!("unset_interface_receiver.php")),
+        include_str!("unset_interface_receiver.expected.txt")
+    );
+}
+
+/// `iterator_apply()` with an opaque (`mixed`) callback resolves it when the call runs: a valid
+/// name applies, a missing function or a non-callable raises php's `TypeError` with its reason.
+/// Oracle: `php -n` printed `iterator_apply_mixed.expected.txt`.
+#[test]
+fn test_iterator_apply_accepts_a_mixed_callback_and_rejects_invalid_ones_like_php() {
+    assert_eq!(
+        compile_and_run(include_str!("iterator_apply_mixed.php")),
+        include_str!("iterator_apply_mixed.expected.txt")
+    );
+}
+
+/// The same matrix in a program that never asks a class about its methods by name, which keeps
+/// the closed world small and so gets the helper's light form: an unknown class, an abstract
+/// method and a non-static method called statically must read exactly as in the full form.
+/// Oracle: the same `php -n` output.
+#[test]
+fn test_unresolvable_boxed_callables_keep_php_reasons_without_class_introspection() {
+    let source = include_str!("invalid_callbacks.php")
+        .replace("if ($argc > 99) { var_dump(method_exists(\"H\", \"greet\")); }", "")
+        .replace("EVAL_LINE", "");
+    assert!(!source.contains("method_exists"));
+    assert_eq!(compile_and_run(&source), include_str!("invalid_callbacks.expected.txt"));
 }

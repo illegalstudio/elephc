@@ -205,11 +205,27 @@ fn sort_and_publish(
     ctx.store_local(&failed_slot, no, PhpType::Bool, Some(expr.span));
     let yes = lower_bool_literal(ctx, true, expr);
     ctx.store_local(&guard.started, yes, PhpType::Bool, Some(expr.span));
-    let array = ctx.load_local(work, Some(expr.span));
-    let callback = ctx.load_local(descriptor, Some(expr.span));
-    // The existing raw sorter COW-separates this rooted working slot. No
-    // callback can observe its payload through the original receiver.
-    emit_builtin_call_value(ctx, "usort", vec![array.value, callback.value], PhpType::Bool, expr.span, None);
+    // The zend_sort helper sorts this rooted working slot in place (by reference). No callback
+    // can observe its payload through the original receiver.
+    let work_arg = Expr::new(ExprKind::Variable(work.to_string()), expr.span);
+    let callback_arg = Expr::new(ExprKind::Variable(descriptor.to_string()), expr.span);
+    // The helper takes the descriptor as an ordinary `callable` argument: a static binding on
+    // the slot would make the argument lowering treat it as a direct call target instead.
+    ctx.clear_static_callable_locals();
+    let sorted = lower_function_call(
+        ctx,
+        &Name::unqualified(crate::array_gradual_prelude::ZS_SORTED_NAME),
+        &[work_arg, callback_arg],
+        expr,
+    );
+    // The helper answers a boxed array; the working slot holds the raw `array<mixed>`.
+    let sorted_ty = PhpType::Array(Box::new(PhpType::Mixed));
+    let unboxed = ctx.emit_owned_value(
+        Op::MixedUnbox, vec![sorted.value], None, sorted_ty.clone(),
+        Op::mixed_unbox_effects(&sorted_ty), Some(expr.span),
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, sorted, Some(expr.span));
+    ctx.store_local(work, unboxed, sorted_ty, Some(expr.span));
     handler_op(ctx, Op::TryPopHandler, guard.handler, expr.span);
     branch(ctx, finalize);
 

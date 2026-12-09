@@ -43,7 +43,7 @@ pub(crate) enum Invalidation {
 impl Invalidation {
     /// The empty invalidation: no local can be written.
     pub(crate) fn none() -> Self {
-        Invalidation::Names(HashSet::new())
+        Invalidation::Names(HashSet::default())
     }
 
     /// Unions another invalidation into this one; `All` absorbs everything.
@@ -83,13 +83,14 @@ impl Invalidation {
 /// extraction and call handling cannot drift between two implementations.
 pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
     match &expr.kind {
+        ExprKind::DynamicStaticPropertyAccess { property, .. } => expr_invalidation(property),
         ExprKind::Runtime(_) => Invalidation::All,
         // Building a reference element exposes the variable to writes made through the array
         // entry for the rest of its life, so no constant fact may survive this point.
         ExprKind::Reference(inner) => match &inner.kind {
             ExprKind::Variable(name) => {
                 super::stmt::mark_reference_volatile(name);
-                Invalidation::Names(HashSet::from([name.clone()]))
+                Invalidation::Names([name.clone()].into_iter().collect())
             }
             _ => expr_invalidation(inner),
         },
@@ -113,6 +114,7 @@ pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
         | ExprKind::ClassConstant { .. }
         | ExprKind::ScopedConstantAccess { .. } => Invalidation::none(),
         ExprKind::ObjectClassName { object } => expr_invalidation(object),
+        ExprKind::DynamicScopedConstantAccess { receiver, .. } => expr_invalidation(receiver),
         // Creating a closure executes nothing, but its by-ref captures alias
         // the outer variables from this point on: any existing fact for them
         // must die here (the volatility ledger only blocks *future* facts).
@@ -141,6 +143,9 @@ pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::BufferNew { len: inner, .. }
         | ExprKind::NamedArg { value: inner, .. } => expr_invalidation(inner),
+        // A reference-capable array element can retain access to request-global
+        // storage after this expression, so no propagated local fact is safe.
+        ExprKind::ArrayReference(_) => Invalidation::All,
         ExprKind::Clone(inner) => expr_invalidation(inner).union(top_level_globals_guard(
             Effect::PURE
                 .with_side_effects()
@@ -250,7 +255,7 @@ pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
         | ExprKind::PostIncrement(name)
         | ExprKind::PreDecrement(name)
         | ExprKind::PostDecrement(name) => {
-            Invalidation::Names(HashSet::from([name.clone()]))
+            Invalidation::Names(HashSet::from_iter([name.clone()]))
         }
         ExprKind::FunctionCall { name, args } if name == "unset" => {
             args.iter().fold(Invalidation::none(), |acc, arg| {
@@ -258,7 +263,10 @@ pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
             })
         }
         ExprKind::FunctionCall { name, .. }
-            if php_symbol_key(name.as_str().trim_start_matches('\\')) == "eval" =>
+            if matches!(
+                php_symbol_key(name.as_str().trim_start_matches('\\')).as_str(),
+                "eval" | "extract"
+            ) =>
         {
             Invalidation::All
         }
@@ -509,7 +517,7 @@ fn top_level_globals_guard(effect: Effect) -> Invalidation {
 /// mutate heap state), `All` for unrecognized shapes.
 fn unset_target_invalidation(arg: &Expr) -> Invalidation {
     match &arg.kind {
-        ExprKind::Variable(name) => Invalidation::Names(HashSet::from([name.clone()])),
+        ExprKind::Variable(name) => Invalidation::Names(HashSet::from_iter([name.clone()])),
         ExprKind::ArrayAccess { array, index } => {
             let mut inv = expr_invalidation(index);
             match lvalue_root(arg) {
@@ -536,7 +544,7 @@ fn unset_target_invalidation(arg: &Expr) -> Invalidation {
 /// target shapes are unknowable.
 fn assignment_target_invalidation(target: &Expr) -> Invalidation {
     match &target.kind {
-        ExprKind::Variable(name) => Invalidation::Names(HashSet::from([name.clone()])),
+        ExprKind::Variable(name) => Invalidation::Names(HashSet::from_iter([name.clone()])),
         ExprKind::ArrayAccess { array, index } => {
             let mut inv = expr_invalidation(index);
             match lvalue_root(target) {
@@ -584,6 +592,8 @@ pub(crate) fn foreach_invalidation(
 /// precision as `expr_invalidation`.
 pub(crate) fn stmt_invalidation(stmt: &Stmt) -> Invalidation {
     match &stmt.kind {
+        StmtKind::DynamicStaticPropertyWrite { .. }
+        | StmtKind::StaticPropertyElementRefAssign { .. } => Invalidation::All,
         StmtKind::Synthetic(stmts) | StmtKind::NamespaceBlock { body: stmts, .. } => {
             block_invalidation(stmts)
         }
@@ -609,6 +619,7 @@ pub(crate) fn stmt_invalidation(stmt: &Stmt) -> Invalidation {
         | StmtKind::ExternClassDecl { .. }
         | StmtKind::ExternGlobalDecl { .. }
         | StmtKind::FunctionVariantGroup { .. } => Invalidation::none(),
+        StmtKind::ClassLikeActivate { .. } => Invalidation::All,
         StmtKind::Assign { name, value } | StmtKind::TypedAssign { name, value, .. } => {
             let mut inv = expr_invalidation(value);
             inv.add(name);
@@ -765,6 +776,7 @@ pub(crate) fn stmt_invalidation(stmt: &Stmt) -> Invalidation {
             inv
         }
         StmtKind::PropertyAssign { object, value, .. }
+        | StmtKind::PropertyRefAssign { object, source: value, .. }
         | StmtKind::PropertyArrayPush { object, value, .. } => {
             expr_invalidation(object).union(expr_invalidation(value))
         }

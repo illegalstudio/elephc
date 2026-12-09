@@ -29,13 +29,34 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
                     return Err(EvalStatus::RuntimeFatal);
                 }
                 let spread = eval_expr(arg.value(), context, caller_scope, values)?;
+                // A Traversable operand unpacks as the array its iteration yields (Doctrine's
+                // `new Transformations(...Inflectible::getPlural())` relies on it).
+                let traversed = match values.type_tag(spread) {
+                    Ok(tag) if tag == EVAL_TAG_OBJECT => {
+                        match super::array_literals::eval_spread_traversable_array(
+                            spread, context, values,
+                        ) {
+                            Ok(array) => Some(array),
+                            Err(status) => {
+                                let _ = release_expr_result(spread, context, values);
+                                return Err(status);
+                            }
+                        }
+                    }
+                    Ok(_) => None,
+                    Err(status) => {
+                        let _ = release_expr_result(spread, context, values);
+                        return Err(status);
+                    }
+                };
+                let source = traversed.unwrap_or(spread);
                 let unpacked = (|| {
-                    if !values.is_array_like(spread)? {
+                    if !values.is_array_like(source)? {
                         return Err(EvalStatus::RuntimeFatal);
                     }
                     let first_unpacked = evaluated_args.len();
                     append_unpacked_call_arg_values(
-                        spread, &mut evaluated_args, &mut saw_named, context, values,
+                        source, &mut evaluated_args, &mut saw_named, context, values,
                     )?;
                     for argument in &mut evaluated_args[first_unpacked..] {
                         if argument.value.is_borrowed() {
@@ -44,8 +65,10 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
                     }
                     Ok(())
                 })();
+                let released_array =
+                    traversed.map_or(Ok(()), |array| eval_release_value(context, values, array));
                 let released = release_expr_result(spread, context, values);
-                unpacked.and(released)?;
+                unpacked.and(released_array).and(released)?;
                 continue;
             }
 
@@ -115,7 +138,23 @@ fn eval_source_call_argument(
             }
         }
     }
-    eval_call_arg_value_with_mode(argument.value(), modes.by_reference(argument.name(), position), context, scope, values)
+    let by_reference = modes.by_reference(argument.name(), position);
+    let (value, target) = eval_call_arg_value_with_mode(argument.value(), by_reference, context, scope, values)?;
+    // `function g(&$n) { settype($n, "string"); }`: the resolved target names the CALLER's
+    // variable, so the builtin's write skipped the local `$n` and the call's own write-back put
+    // the stale local value over it. A builtin keeps the local variable as its target; the write
+    // then follows the recorded reference and rebinds the local entry in one step.
+    if modes.is_direct_builtin() {
+        if let EvalExpr::LoadVar(name) = argument.value() {
+            if scope.reference_target(name).is_some() {
+                return Ok((value, Some(EvalReferenceTarget::Variable {
+                    scope: crate::scope::EvalScopeRef::new(scope),
+                    name: name.clone(),
+                })));
+            }
+        }
+    }
+    Ok((value, target))
 }
 
 /// Resolves a reference receiver once and retires metadata belonging only to an intermediate hop.
@@ -154,12 +193,10 @@ pub(super) fn capture_abandoned_reference_owners(
     target: Option<&mut EvalReferenceTarget>, owners: &mut Vec<RuntimeCellHandle>,
 ) {
     match target {
-        Some(EvalReferenceTarget::ArrayElement { index, .. }) => {
-            if !index.is_borrowed() { owners.push(*index); *index = index.borrowed(); }
-        }
-        Some(EvalReferenceTarget::NestedArrayElement { array_target, index }) => {
+        // Array element keys are normalized `EvalArrayReferenceKey` values, owning no cell.
+        Some(EvalReferenceTarget::ArrayElement { .. }) => {}
+        Some(EvalReferenceTarget::NestedArrayElement { array_target, .. }) => {
             capture_abandoned_reference_owners(Some(array_target.as_mut()), owners);
-            if !index.is_borrowed() { owners.push(*index); *index = index.borrowed(); }
         }
         target => capture_argument_receiver_owners(target, owners),
     }

@@ -86,6 +86,9 @@ pub enum NameKind {
     FullyQualified,
 }
 
+/// Compiler-private call name used after the resolver preserves a runtime include.
+pub const DYNAMIC_INCLUDE_FUNCTION: &str = "__elephc_dynamic_include";
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// PHP name with resolution context stored alongside its text parts.
 ///
@@ -359,6 +362,39 @@ pub fn is_generated_local_name(name: &str) -> bool {
 /// every EIR producer and every backend exact-name lookup shares, so they cannot drift apart.
 pub const CALLED_CLASS_ID_LOCAL: &str = "__elephc_called_class_id#gen";
 
+/// Storage name of the hidden capture that carries a closure's RUNTIME-bound scope.
+///
+/// `Closure::bind()` / `bindTo()` accept a scope that is only a string or object at run time, and
+/// the compiled body cannot be cloned per class. A closure whose body addresses properties by a
+/// runtime name therefore captures one extra `Int`: `0` means "no runtime scope was bound, use the
+/// lexical one", any other value is the bound class id plus one. `__rt_closure_set_scope` writes it
+/// into a freshly bound descriptor and the property-access gate in
+/// `crate::codegen::lower_inst::objects::closure_scope_gate` reads it. Always the LAST capture, and
+/// marked generated so `get_defined_vars()` and eval scope synchronization never see it.
+///
+/// Spelled as a literal like [`CALLED_CLASS_ID_LOCAL`]; the unit test below pins the spelling, and
+/// `__rt_closure_set_scope` matches the name's bytes, so the two must change together.
+pub const CLOSURE_SCOPE_LOCAL: &str = "__elephc_closure_scope#gen";
+
+/// Name prefix of the shared outlined property-write helpers (`crate::ir_lower::erased_writes`).
+pub const ERASED_WRITE_HELPER_PREFIX: &str = "__eir_erased_write@";
+
+/// Hidden `Int` local of an outlined property-write helper holding the call site its caller
+/// published (`_php_site`) when the helper was entered.
+///
+/// The helper's own instructions carry compiler-built spans and so publish nothing; a diagnostic
+/// they raise names the published site. User code the helper runs in between (`__get`, an
+/// `offsetSet()`, an error handler) publishes its own lines, so the helper puts the saved site
+/// back before each instruction that can warn or enter user code. Marked generated like the
+/// other hidden locals.
+pub const ERASED_WRITE_SITE_LOCAL: &str = "__elephc_erased_write_site#gen";
+
+/// Hidden `Int` parameter of an outlined property-write helper of a program that can run eval: the
+/// caller's class id plus one (zero for the helper's own scope), read ONLY where a calling scope
+/// is handed to the interpreter (`emit_effective_scope_name`). Everything compiled resolves from
+/// the helper's lexical scope, which is shared by every scope that sees the name alike.
+pub const ERASED_WRITE_SCOPE_LOCAL: &str = "__elephc_erased_write_scope#gen";
+
 /// Storage name of the eval scope handle threaded into a scope-aware AOT eval fragment.
 ///
 /// A literal `eval()` whose fragment writes a caller variable is lowered as its own EIR function
@@ -394,6 +430,17 @@ pub fn synthetic_place_local_name(index: usize) -> String {
 /// for `php_symbol_key` lookups against the symbol table.
 pub fn php_symbol_key(name: &str) -> String {
     name.to_ascii_lowercase()
+}
+
+/// Whether `name` starts with `__elephc` in any case: the compiler's internal helper classes.
+///
+/// `php_symbol_key(name).starts_with("__elephc")`, without lowercasing the whole name into a
+/// fresh string: six registries asked it of every class, each allocating.
+pub fn has_internal_elephc_prefix(name: &str) -> bool {
+    const PREFIX: &[u8] = b"__elephc";
+    name.as_bytes()
+        .get(..PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
 }
 
 /// Returns an assembly-safe mangled form of a fully-qualified name.
@@ -804,8 +851,8 @@ mod mangle_tests {
             "_N_", "A\\b", "a\\b", "aéb", "a_é", "é", "x_init", "init", "prop", "local", "1",
             "12", "价格", "a价", "_x5f_", "\\_",
         ];
-        let mut seen: std::collections::HashMap<String, (&str, &str)> =
-            std::collections::HashMap::new();
+        let mut seen: crate::fast_hash::FastMap<String, (&str, &str)> =
+            crate::fast_hash::FastMap::default();
         for left in names {
             for right in names {
                 let symbol = join_php_symbol("_k", &[left, right]);
@@ -821,8 +868,8 @@ mod mangle_tests {
     #[test]
     fn joiner_is_injective_over_adversarial_name_triples() {
         let names = ["a", "b", "a_b", "_", "_u_", "aéb", "a\\b", "1", "12"];
-        let mut seen: std::collections::HashMap<String, (&str, &str, &str)> =
-            std::collections::HashMap::new();
+        let mut seen: crate::fast_hash::FastMap<String, (&str, &str, &str)> =
+            crate::fast_hash::FastMap::default();
         for first in names {
             for second in names {
                 for third in names {
@@ -877,6 +924,24 @@ pub fn internal_generated_function_name(kind: &str, parts: &[u64]) -> String {
 pub fn function_symbol(name: &str) -> String {
     format!("_fn_{}", mangle_fqn(name))
 }
+
+/// The PHP prelude function `__rt_diag_warning` calls to offer an engine-raised diagnostic to a
+/// `set_error_handler()` callback.
+///
+/// Named here rather than spelled at each use because three unrelated places have to agree on
+/// it: the prelude that DECLARES it, `ir_lower` which decides the runtime feature bit from
+/// whether it survived pruning, and the runtime emitter that calls `function_symbol` on it.
+pub const DIAG_RENDER_FUNCTION: &str = "__elephc_diag_render";
+
+/// The nullary PHP prelude function every process-exit site calls to run the
+/// `register_shutdown_function()` queue.
+///
+/// Named here for the same reason as [`DIAG_RENDER_FUNCTION`]: three unrelated places have to
+/// agree on it — `error_handling_prelude` which DECLARES it, `codegen::lower_inst::builtins::
+/// system::lower_exit` and `codegen::frame::emit_main_epilogue` which call `function_symbol` on
+/// it, and `codegen::context` which decides from the surviving function list whether the call
+/// has a target at all.
+pub const SHUTDOWN_RUN_FUNCTION: &str = "__elephc_shutdown_run";
 
 /// Names the EIR validator called before a generator allocates its lazy coroutine.
 pub fn generator_parameter_guard_name(name: &str) -> String {
@@ -1036,13 +1101,45 @@ pub fn enum_case_symbol(enum_name: &str, case_name: &str) -> String {
     join_php_symbol("_enum_case", &[enum_name, case_name])
 }
 
+/// Returns the request-active binding cell for one compiled class-like symbol.
+///
+/// The kind is part of the cell identity because PHP maintains distinct class,
+/// interface, trait and enum namespaces. This is storage identity only: the
+/// zero-initialized cell does not make the declaration active.
+pub fn classlike_activation_symbol(
+    kind: crate::syntax::parser::ast::ClassLikeKind,
+    name: &str,
+) -> String {
+    let kind = match kind {
+        crate::syntax::parser::ast::ClassLikeKind::Class => "class",
+        crate::syntax::parser::ast::ClassLikeKind::Interface => "interface",
+        crate::syntax::parser::ast::ClassLikeKind::Trait => "trait",
+        crate::syntax::parser::ast::ClassLikeKind::Enum => "enum",
+        crate::syntax::parser::ast::ClassLikeKind::Function => "function",
+    };
+    let name = php_symbol_key(name.trim_start_matches('\\'));
+    join_php_symbol("_classlike_active", &[kind, &name])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         generated_local_name, is_generated_local_name, synthetic_place_local_name,
-        CALLED_CLASS_ID_LOCAL, EVAL_AOT_SCOPE_LOCAL, GENERATED_LOCAL_MARKER,
+        CALLED_CLASS_ID_LOCAL, CLOSURE_SCOPE_LOCAL, EVAL_AOT_SCOPE_LOCAL, GENERATED_LOCAL_MARKER,
         SYNTHETIC_PLACE_LOCAL_STEM,
     };
+
+    /// The allocation-free prefix test answers what lowercasing the whole name answered.
+    #[test]
+    fn internal_prefix_matches_the_folded_test() {
+        for name in ["__elephc", "__ELEPHC_helper", "__Elephc\\X", "__eleph", "", "App\\__elephc", "__élephc"] {
+            assert_eq!(
+                super::has_internal_elephc_prefix(name),
+                super::php_symbol_key(name).starts_with("__elephc"),
+                "{name}"
+            );
+        }
+    }
 
     /// Only names carrying the unforgeable marker segment count as compiler-generated.
     #[test]
@@ -1081,7 +1178,13 @@ mod tests {
             generated_local_name("__elephc_called_class_id")
         );
         assert_eq!(EVAL_AOT_SCOPE_LOCAL, generated_local_name("__eir_eval_scope"));
-        for name in [CALLED_CLASS_ID_LOCAL, EVAL_AOT_SCOPE_LOCAL] {
+        assert_eq!(
+            CLOSURE_SCOPE_LOCAL,
+            generated_local_name("__elephc_closure_scope")
+        );
+        // `__rt_closure_set_scope` matches this exact 26-byte spelling.
+        assert_eq!(CLOSURE_SCOPE_LOCAL.len(), 26);
+        for name in [CALLED_CLASS_ID_LOCAL, EVAL_AOT_SCOPE_LOCAL, CLOSURE_SCOPE_LOCAL] {
             assert!(is_generated_local_name(name), "{name}");
         }
         // The unmarked spellings are what PHP source could write, and they stay visible.

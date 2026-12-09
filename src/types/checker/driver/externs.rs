@@ -8,10 +8,9 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::errors::CompileError;
-use crate::names::php_symbol_key;
 use crate::parser::ast::{Program, StmtKind, TypeExpr};
 use crate::types::{
     align_up, ctype_field_layout, ctype_to_abi_type, ctype_to_php_type, packed_type_layout,
@@ -124,22 +123,24 @@ impl Checker {
     /// names (every class in the class map, builtin injections included, plus every enum) are what
     /// catches an extern or packed class that reuses an ordinary class name.
     pub(super) fn has_class_decl_folded(&self, name: &str) -> bool {
-        let key = php_symbol_key(name);
+        // Three whole-table scans, asked per declaration: the folded form allocated a
+        // lowercased `String` for every registered class each time. `eq_ignore_ascii_case`
+        // is the same predicate.
         self.classes
             .keys()
-            .any(|existing| php_symbol_key(existing) == key)
+            .any(|existing| existing.eq_ignore_ascii_case(name))
             || self
                 .declared_classes
                 .iter()
-                .any(|existing| php_symbol_key(existing) == key)
+                .any(|existing| existing.eq_ignore_ascii_case(name))
             || self
                 .extern_classes
                 .keys()
-                .any(|existing| php_symbol_key(existing) == key)
+                .any(|existing| existing.eq_ignore_ascii_case(name))
             || self
                 .packed_classes
                 .keys()
-                .any(|existing| php_symbol_key(existing) == key)
+                .any(|existing| existing.eq_ignore_ascii_case(name))
     }
 
     /// Validates and registers an extern function declaration if no prior declaration exists.
@@ -183,7 +184,7 @@ impl Checker {
             errors.extend(error.flatten());
             return;
         }
-        let sig = FunctionSig {
+        let sig = FunctionSig { decl_line: 0,
             params: php_params.clone(),
             param_type_exprs: vec![None; php_params.len()],
             param_attributes: Vec::new(),
@@ -241,7 +242,7 @@ impl Checker {
         let mut extern_fields = Vec::new();
         let mut offset = 0usize;
         let mut struct_align = 1usize;
-        let mut seen_fields = std::collections::HashSet::new();
+        let mut seen_fields = crate::fast_hash::FastSet::default();
         let mut class_has_errors = false;
         for f in fields {
             if let Err(error) = self.validate_extern_field_decl(name, f, span) {
@@ -315,7 +316,7 @@ impl Checker {
         let mut packed_fields = Vec::new();
         let mut offset = 0usize;
         let mut class_align = 1usize;
-        let mut seen_fields = std::collections::HashSet::new();
+        let mut seen_fields = crate::fast_hash::FastSet::default();
         let mut class_has_errors = false;
         for field in fields {
             if !seen_fields.insert(field.name.clone()) {
@@ -341,10 +342,16 @@ impl Checker {
             };
             let Some((size, align)) = packed_type_layout(&storage_type, &self.packed_classes)
             else {
-                errors.push(CompileError::new(
+                // An unknown name resolves to a class type, as in php, so a misspelled width
+                // (`I32`, `uint8_t`) lands here and still gets its spelling hint.
+                let error = CompileError::new(
                     field.span,
                     "Packed class fields must use POD scalars, pointers, or packed classes",
-                ));
+                );
+                errors.extend(
+                    self.width_position_type_error(&field.type_expr, field.span, error)
+                        .flatten(),
+                );
                 class_has_errors = true;
                 continue;
             };

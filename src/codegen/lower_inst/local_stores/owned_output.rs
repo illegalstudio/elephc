@@ -43,7 +43,7 @@ pub(in crate::codegen) fn publish_current_owned_output(
         if payload == PhpType::Mixed && ty != PhpType::Mixed {
             crate::codegen::emit_box_current_owned_value_as_mixed(ctx.emitter, produced_type);
         } else {
-            coerce_ref_cell_store_value(ctx, &ty, &payload)?;
+            coerce_ref_cell_store_value(ctx, None, &ty, &payload)?;
         }
         publish_current_ref_cell_value(ctx, slot, &payload, RefCellStorePrevious::RetireAcquired)?;
         if let Some(done) = &done { abi::emit_jump(ctx.emitter, done); }

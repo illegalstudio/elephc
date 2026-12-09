@@ -2307,7 +2307,7 @@ try {
 /// Verifies invalid dynamic `instanceof` targets raise an uncaught runtime `Error`.
 #[test]
 fn ir_backend_raises_error_on_invalid_dynamic_instanceof_target() {
-    let run = compile_ir_backend_and_run_with_managed_pcre2(
+    let run = compile_ir_backend_and_run_with_fixture(
         "invalid_dynamic_instanceof_target",
         r#"<?php
 class User {}
@@ -2315,7 +2315,10 @@ $user = new User();
 $target = 42;
 echo ($user instanceof $target) ? "T" : "F";
 "#,
+        // php displays the report on stdout (display_errors=1).
+        &["--ini", "display_errors=1"],
         &[],
+        true,
     );
     assert!(
         !run.status.success(),
@@ -4133,7 +4136,14 @@ fn ir_backend_handles_isset_builtin() {
 /// The catchable side lives in `error_class_hierarchy_tests`.
 #[test]
 fn ir_backend_handles_intdiv_division_by_zero() {
-    let run = compile_ir_backend_and_run("intdiv_zero", "<?php echo intdiv(1, 0);", &[]);
+    // php displays the report on stdout (display_errors=1), so this fixture opts out of the
+    // harness's stderr default.
+    let run = compile_ir_backend_and_run_with_compile_args(
+        "intdiv_zero",
+        "<?php echo intdiv(1, 0);",
+        &["--ini", "display_errors=1"],
+        &[],
+    );
     assert!(
         !run.status.success(),
         "IR backend intdiv zero fixture unexpectedly succeeded"
@@ -5288,10 +5298,25 @@ $direct = [1];
 echo $direct;
 echo "done";
 "#;
-    assert_eq!(
-        compile_and_run_ir_backend("iterable_echo", source),
-        "Array|Array|\nWarning: Array to string conversion\nArraydone"
-    );
+    // php -n prints "Array to string conversion" on stdout for every echo of an array, the two
+    // inside `show()` (line 3) included, each behind a newline and followed by its location.
+    let run = compile_ir_backend_and_run("iterable_echo", source, &[]);
+    assert!(run.status.success(), "iterable echo fixture failed");
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    let mut program = String::new();
+    let mut lines = Vec::new();
+    let mut rest = stdout.as_str();
+    while let Some(position) = rest.find("\nWarning: Array to string conversion in ") {
+        program.push_str(&rest[..position]);
+        let tail = &rest[position + 1..];
+        let end = tail.find('\n').unwrap_or(tail.len());
+        let line = tail[..end].rsplit(" on line ").next().unwrap();
+        lines.push(line.parse::<u32>().expect("warning names its line"));
+        rest = &tail[(end + 1).min(tail.len())..];
+    }
+    program.push_str(rest);
+    assert_eq!(program, "Array|Array|Arraydone", "{stdout}");
+    assert_eq!(lines, [3, 3, 10], "{stdout}");
 }
 
 /// Verifies `gettype()` reports iterable array/hash payloads as PHP arrays.
@@ -5772,13 +5797,39 @@ echo (spl_object_hash($a) !== spl_object_hash($b)) ? "unique" : "same";
     );
 }
 
+/// Verifies a RecursiveIteratorIterator over a plain iterator throws php's InvalidArgumentException.
+///
+/// `php -n` 8.5.10 prints `InvalidArgumentException: An instance of RecursiveIterator or
+/// IteratorAggregate creating it is required` for `new RecursiveIteratorIterator(new
+/// ArrayIterator([]))`; the constructor's `RecursiveIterator` parameter type used to raise a
+/// generic TypeError instead.
+#[test]
+fn ir_backend_recursive_iterator_iterator_rejects_a_plain_iterator() {
+    let source = r#"<?php
+try {
+    new RecursiveIteratorIterator(new ArrayIterator([]));
+    echo "accepted";
+} catch (Throwable $e) {
+    echo get_class($e), ":", $e->getMessage();
+}
+"#;
+    assert_eq!(
+        compile_and_run_ir_backend("recursive_iterator_iterator_plain_iterator", source),
+        "InvalidArgumentException:An instance of RecursiveIterator or IteratorAggregate creating it is required"
+    );
+}
+
 /// Verifies SPL autoload stubs and registry helpers lower through the EIR backend.
 #[test]
 fn ir_backend_handles_spl_autoload_helpers() {
     let source = r#"<?php
 echo spl_autoload_register() ? "reg" : "bad";
 echo ":";
-echo spl_autoload_unregister("missing") ? "unreg" : "bad";
+try {
+    echo spl_autoload_unregister("missing") ? "unreg" : "bad";
+} catch (TypeError $e) {
+    echo get_class($e);
+}
 echo ":";
 spl_autoload_call("MissingClass");
 spl_autoload("OtherClass");
@@ -5796,7 +5847,7 @@ echo count(spl_classes()) > 10 ? "classes" : "empty";
 "#;
     assert_eq!(
         compile_and_run_ir_backend("spl_autoload_helpers", source),
-        "reg:unreg:noop:0:.inc,.php:.inc,.php:.php,.inc:classes"
+        "reg:TypeError:noop:1:.inc,.php:.php,.inc:.php,.inc:classes"
     );
 }
 
@@ -5882,11 +5933,15 @@ echo "after";
         &[],
     );
     assert!(missing.status.success(), "IR backend missing-file fixture failed");
-    assert_eq!(
-        display_diagnostics::normalize_stdout(String::from_utf8(missing.stdout).expect("stdout should be utf8")),
-        "\nWarning: file_get_contents(): Failed to open stream\nafter"
+    // php -n words it "Warning: file_get_contents(missing.txt): Failed to open stream: No such
+    // file or directory in %s on line 1" and displays it on stdout behind a newline.
+    let stdout = String::from_utf8(missing.stdout).expect("stdout should be utf8");
+    assert!(
+        stdout.starts_with(
+            "\nWarning: file_get_contents(missing.txt): Failed to open stream: No such file or directory in "
+        ) && stdout.ends_with(" on line 1\nafter"),
+        "expected file_get_contents warning on stdout, got stdout={stdout:?}"
     );
-    // php CLI displays the warning on stdout; the compiled program writes no log copy.
     assert!(
         missing.stderr.is_empty(),
         "display copy belongs on stdout, got stderr={:?}",
@@ -6813,14 +6868,13 @@ fn ir_backend_requires_include_before_function_variant_dispatch() {
         !run.status.success(),
         "IR backend unloaded function-variant fixture unexpectedly succeeded"
     );
-    assert_eq!(
-        display_diagnostics::normalize_stdout(String::from_utf8(run.stdout).expect("fatal stdout should be utf8")),
-        ""
-    );
-    let stderr = String::from_utf8(run.stderr).expect("fatal stderr should be utf8");
+    // php displays an uncaught error on STDOUT (`php -n` 8.5.10), with its stack trace and tail.
+    let stdout = String::from_utf8(run.stdout).expect("fatal stdout should be utf8");
     assert!(
-        stderr.contains("Fatal error: Call to undefined function double()"),
-        "unexpected fatal stderr: {stderr}"
+        stdout.starts_with("\nFatal error: Uncaught Error: Call to undefined function double() in ")
+            && stdout.contains("main.php:1\nStack trace:\n#0 {main}\n  thrown in ")
+            && stdout.ends_with("main.php on line 1\n"),
+        "unexpected fatal stdout: {stdout}"
     );
 }
 

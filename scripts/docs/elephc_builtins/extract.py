@@ -552,142 +552,236 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # ``src/builtins/parity_tests.rs``'s ``injected_prelude_programs``, and its
 # ``prelude_contracts_match_their_injected_signatures`` proves each contract is declared
 # by exactly one of them.
-
-PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
-    "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
-    "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
+PRELUDE_SOURCES: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
+    "sysvmsg": (
+        (("sysv_prelude/surface.php", "System V IPC"),),
+        "crates/elephc-builtin-contract/src/catalog_sysv.rs",
+    ),
+    "sysvsem": (
+        (("sysv_prelude/surface.php", "System V IPC"),),
+        "crates/elephc-builtin-contract/src/catalog_sysv.rs",
+    ),
+    "sysvshm": (
+        (("sysv_prelude/surface.php", "System V IPC"),),
+        "crates/elephc-builtin-contract/src/catalog_sysv.rs",
+    ),
+    "tokenizer": (
+        (("tokenizer_prelude.rs", "tokenizer"),),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "curl": (
-        "curl_prelude.rs",
-        "curl",
+        (("curl_prelude.rs", "curl"),),
         "crates/elephc-builtin-contract/src/catalog_curl.rs",
     ),
     # The ext/hash contracts the hash prelude provides, keyed by module (`PhpModule::Hash`)
     # ahead of their area: the file-reading ones are `Area::Io`, the rest `Area::String`.
     # Its functions are built in `hash_prelude/build/functions.rs`.
     "hash": (
-        "hash_prelude/build/functions.rs",
-        "hash",
+        (("hash_prelude/build/functions.rs", "hash"),),
         "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
+    # The hash_* contracts (`Area::String`), plus the string surfaces the backend-gap
+    # prelude provides (`levenshtein`). One area, several unrelated preludes: the label is per
+    # file precisely so the second one is not described as the first.
     "string": (
-        "hash_prelude/build/functions.rs",
-        "hash",
+        (
+            ("hash_prelude/build/functions.rs", "hash"),
+            ("backend_gap_prelude.rs", "backend-gap"),
+            ("parse_str_prelude.rs", "parse_str"),
+            ("strtok_prelude.rs", "strtok"),
+            ("hash_pbkdf2_prelude.rs", "hash_pbkdf2"),
+            ("version_compare_prelude.rs", "version_compare"),
+        ),
         "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
     # Prelude-provided contracts seeded from the built prelude declarations live in
     # catalog_data.rs; each area maps to the prelude (or preludes) declaring it.
-    "image": ("image_prelude.rs", "image", "crates/elephc-builtin-contract/src/catalog_data.rs"),
+    # `array_first` / `array_last` / `array_find_key` / `array_change_key_case`, and the
+    # user-comparator set family (`array_udiff_assoc` and its siblings).
+    "array": (
+        (
+            ("array_edge_prelude.rs", "array-edge"),
+            ("array_ucompare_prelude.rs", "array-ucompare"),
+        ),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "image": (
+        (("image_prelude.rs", "image"),),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    # Two preludes serve this area. `error_handling_prelude.rs` holds PHP's error/exception
+    # surface (`error_reporting`, the handler stacks, `trigger_error`), which used to sit
+    # inline in `web_prelude/build.rs` and is NOT a `--web` surface: the same declarations are
+    # injected pay-for-use into a plain CLI build. The label travels with the file so the page
+    # for `set_error_handler()` does not call it "the web prelude" any more.
     "web": (
-        ("web_prelude/build.rs", "shared_ini_prelude.rs"),
-        "web",
+        (
+            ("web_prelude/build.rs", "web"),
+            ("error_handling_prelude.rs", "error-handling"),
+            ("shared_ini_prelude.rs", "web"),
+        ),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
     "pgsql": (
-        (
-            "pgsql_prelude/advanced_async.php", "pgsql_prelude/advanced_copy.php",
-            "pgsql_prelude/advanced_lob.php", "pgsql_prelude/fetch_object.php",
-            "pgsql_prelude/build.rs", "pgsql_prelude/relational.rs",
-            "pgsql_prelude/relational_dml.rs", "pgsql_prelude/metadata.rs",
+        tuple(
+            (file, "pgsql")
+            for file in (
+                "pgsql_prelude/advanced_async.php", "pgsql_prelude/advanced_copy.php",
+                "pgsql_prelude/advanced_lob.php", "pgsql_prelude/fetch_object.php",
+                "pgsql_prelude/build.rs", "pgsql_prelude/relational.rs",
+                "pgsql_prelude/relational_dml.rs", "pgsql_prelude/metadata.rs",
+            )
         ),
-        "pgsql",
         "crates/elephc-builtin-contract/src/catalog_pgsql.rs",
     ),
     "mysqli": (
-        ("mysqli_prelude/build/procedural.rs", "mysqli_prelude/build/exception.rs"),
-        "mysqli",
+        (
+            ("mysqli_prelude/build/procedural.rs", "mysqli"),
+            ("mysqli_prelude/build/exception.rs", "mysqli"),
+        ),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
-    "pdo": ("pdo_prelude/build.rs", "PDO", "crates/elephc-builtin-contract/src/catalog_data.rs"),
-    "date": ("tz_prelude.rs", "tz", "crates/elephc-builtin-contract/src/catalog_data.rs"),
+    "pdo": (
+        (("pdo_prelude/build.rs", "PDO"),),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "date": (
+        (("tz_prelude.rs", "tz"),),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "types": (
-        "var_export_prelude.rs",
-        "var_export",
+        (("var_export_prelude.rs", "var_export"),),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
-    "system": (
-        "version_prelude.rs",
-        "version",
+    # `var_export` renders to OUTPUT or to a string, so its contract sits in `Area::Io` while the
+    # prelude that provides it is the same one `types` names.
+    # The fileinfo functions are declared in `catalog_surfaces.rs`, so their home names that
+    # signature file as its optional third element.
+    "io": (
+        (
+            (
+                "fileinfo_prelude/build.rs",
+                "fileinfo",
+                "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+            ),
+            ("var_export_prelude.rs", "var_export"),
+        ),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
     # `preg_grep` (`PhpModule::Pcre`), keyed by module ahead of its `system` area.
-    "pcre": ("pcre_prelude.rs", "PCRE", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     # The PHP-visible by-reference sodium mutators are ordinary prelude functions so
     # both AOT and eval use the shared reference-call machinery.
     "sodium": (
-        "sodium_prelude/mutators.rs",
-        "sodium",
+        (("sodium_prelude/mutators.rs", "sodium"),),
         "crates/elephc-builtin-contract/src/catalog_sodium.rs",
     ),
     # The core password provider is declared by the core password prelude.
     "password": (
-        "password_prelude.rs",
-        "password",
+        (("password_prelude.rs", "password"),),
         "crates/elephc-builtin-contract/src/catalog_password.rs",
     ),
-    "random": (
-        "random_prelude.rs",
-        "random",
+    # `preg_filter` is `PhpModule::Pcre` too: the module key wins over its `system` area, and the
+    # function lives in `preg_array_prelude.rs` with its signature in `catalog_surfaces.rs`.
+    "pcre": (
+        (
+            ("pcre_prelude.rs", "PCRE"),
+            (
+                "preg_array_prelude.rs",
+                "preg-array",
+                "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+            ),
+        ),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    "random": (
+        (("random_prelude.rs", "random"),),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    # `preg_filter` is declared in `catalog_surfaces.rs`, not in the area's `catalog_data.rs`, so
+    # its home names its own signature file as an optional third element.
+    "system": (
+        (
+            ("version_prelude.rs", "version"),
+            ("parse_ini_prelude.rs", "parse_ini"),
+            (
+                "proc_prelude.rs",
+                "proc",
+                "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+            ),
+            (
+                "preg_array_prelude.rs",
+                "preg-array",
+                "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+            ),
+        ),
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    # `get_class_vars()` is built per program from its own class declarations.
+    "callables": (
+        (
+            ("preg_array_prelude.rs", "preg-array"),
+            ("class_vars_prelude.rs", "class-vars"),
+        ),
+        "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
+    ),
     "opcache": (
-        "opcache_prelude/build.rs",
-        "OPcache",
+        (("opcache_prelude/build.rs", "OPcache"),),
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
     # The Intl procedural surface is built from the `functions.rs` spec table and
     # injected as synthetic PHP functions; its contracts live in their own module.
     "intl": (
-        "intl/functions.rs",
-        "Intl",
+        (("intl/functions.rs", "Intl"),),
         "crates/elephc-builtin-contract/src/catalog_intl.rs",
     ),
     # The xml surface keeps its own catalog module; the built prelude splits the parser
     # (`xml_*`) and writer (`xmlwriter_*`) declarations across two generated files.
     "xml": (
-        ("xml_prelude/build/parser.rs", "xml_prelude/build/writer.rs", "simplexml_prelude/generated.rs"),
-        "xml",
+        (
+            ("xml_prelude/build/parser.rs", "xml"),
+            ("xml_prelude/build/writer.rs", "xml"),
+            ("simplexml_prelude/generated.rs", "xml"),
+        ),
+        "crates/elephc-builtin-contract/src/catalog_xml.rs",
+    ),
+    # The libxml error state lives in the DOM prelude's `Libxml` part; the contracts sit in the
+    # xml catalog file but carry `PhpModule::Libxml`, which selects this entry.
+    "libxml": (
+        (("dom_html_prelude/libxml.rs", "libxml"),),
         "crates/elephc-builtin-contract/src/catalog_xml.rs",
     ),
     # The tidy surface is built AST; the extractor's builder pattern finds
     # `function("tidy_*")` in the generated functions module.
     "tidy": (
-        "tidy_prelude/build/functions.rs",
-        "tidy",
+        (("tidy_prelude/build/functions.rs", "tidy"),),
         "crates/elephc-builtin-contract/src/catalog_tidy.rs",
     ),
     # The filter surface is built AST across the public/input/surface declaration modules.
     "filter": (
         (
-            "filter_prelude/public.rs",
-            "filter_prelude/input.rs",
-            "filter_prelude/surface.rs",
+            ("filter_prelude/public.rs", "filter"),
+            ("filter_prelude/input.rs", "filter"),
+            ("filter_prelude/surface.rs", "filter"),
         ),
-        "filter",
         "crates/elephc-builtin-contract/src/catalog_filter.rs",
     ),
     # The deprecated procedural zip API is built AST over the ZipArchive prelude.
     "zip": (
-        "zip_prelude/build.rs",
-        "zip",
+        (("zip_prelude/build.rs", "zip"),),
         "crates/elephc-builtin-contract/src/catalog_zip.rs",
     ),
     # The ftp surface is built AST; the single-command functions and the transfer
     # functions live in two generated modules.
     "ftp": (
         (
-            "ftp_prelude/build/functions.rs",
-            "ftp_prelude/build/transfer_functions.rs",
+            ("ftp_prelude/build/functions.rs", "ftp"),
+            ("ftp_prelude/build/transfer_functions.rs", "ftp"),
         ),
-        "ftp",
         "crates/elephc-builtin-contract/src/catalog_ftp.rs",
     ),
     # The readline surface is built AST over the pure-Rust `elephc_readline` bridge.
     "readline": (
-        "readline_prelude/build/functions.rs",
-        "readline",
+        (("readline_prelude/build/functions.rs", "readline"),),
         "crates/elephc-builtin-contract/src/catalog_readline.rs",
     ),
 }
@@ -696,7 +790,11 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 # ``Area``. Both locale functions are `Area::String` (like the hash prelude) but live in
 # their own synthetic-AST prelude, so a per-name override keeps the page link truthful.
 PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
-    "ftok": PRELUDE_SOURCES["sysvmsg"],
+    "ftok": (
+        "sysv_prelude/surface.php",
+        "System V IPC",
+        "crates/elephc-builtin-contract/src/catalog_sysv.rs",
+    ),
     "pack": (
         "pack_prelude.rs",
         "pack",
@@ -745,6 +843,10 @@ def find_prelude_declaration(source: str, canonical: str):
       prelude's embedded source. ``curl_prelude.rs`` is the last one shaped this way
       (see its injector for why, and the ROADMAP entry for the conversion).
 
+    A prelude that builds a FAMILY from a table (``array_ucompare_prelude.rs``: one
+    ``("array_diff_uassoc", ...)`` row per function, each fed to ``function(name)``) is
+    anchored on the function's table row, the one line that names it.
+
     Both patterns reject a longer identifier ending in the name, so
     ``__elephc_curl_easy_body`` cannot answer for ``curl_easy_body``. Returns the match, or
     ``None`` when neither form declares it — which the caller turns into a loud failure
@@ -763,7 +865,10 @@ def find_prelude_declaration(source: str, canonical: str):
     )
     if intl is not None:
         return intl
-    return re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
+    php = re.search(rf"^function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE)
+    if php is not None:
+        return php
+    return re.search(rf"^\s*\(\s*\"{re.escape(canonical)}\"\s*,", source, re.MULTILINE)
 
 
 def find_pgsql_builder(source: str, candidate: str, name: str):
@@ -819,8 +924,12 @@ def resolve_non_registry_lowering(
         try:
             source_entry = PRELUDE_SOURCE_BY_NAME.get(canonical)
             if source_entry is None:
-                source_entry = PRELUDE_SOURCES[module if module in PRELUDE_SOURCES else area]
-            source, label, sig_file = source_entry
+                homes, sig_file = PRELUDE_SOURCES[module if module in PRELUDE_SOURCES else area]
+            else:
+                # A per-name override carries one label for one file or a tuple of files.
+                source, label, sig_file = source_entry
+                files = (source,) if isinstance(source, str) else source
+                homes = tuple((file, label) for file in files)
         except KeyError:
             raise ValueError(
                 f"prelude-provided builtin {canonical!r} is in contract area {area!r}, which "
@@ -829,15 +938,17 @@ def resolve_non_registry_lowering(
                 f"pointing at the wrong file with the wrong prose."
             ) from None
         lowering.sig_file = sig_file
-        sources = (source,) if isinstance(source, str) else source
-        prelude, match = None, None
+        prelude, label, match = None, None, None
         codegen_function = canonical
-        for candidate in sources:
+        for candidate, candidate_label, *candidate_sig_file in homes:
             prelude = repo / "src" / candidate
             match = find_prelude_declaration(read(prelude), canonical)
             if match is None and module == "pgsql" and candidate.endswith(".rs"):
                 match = find_pgsql_builder(read(prelude), candidate, canonical)
             if match is not None:
+                label = candidate_label
+                if candidate_sig_file:
+                    lowering.sig_file = candidate_sig_file[0]
                 break
         if match is None and module == "pgsql" and deprecated:
             # Legacy spellings clone the canonical declaration. The same contract
@@ -845,11 +956,12 @@ def resolve_non_registry_lowering(
             if re.fullmatch(r"use pg_\w+\(\) instead", deprecated):
                 prelude = repo / "src/pgsql_prelude/build.rs"
                 codegen_function = "add_aliases"
+                label = "pgsql"
                 match = re.search(r"^fn add_aliases\(", read(prelude), re.MULTILINE)
-        source = "/".join(sources) if match is None else str(prelude.relative_to(repo / "src"))
         if match is None:
+            listed = "/".join(home[0] for home in homes)
             raise ValueError(
-                f"prelude-provided builtin {canonical!r} is not declared by src/{source}. "
+                f"prelude-provided builtin {canonical!r} is not declared by src/{listed}. "
                 f"Its contract area {area!r} maps there, so either the contract's area or "
                 f"PRELUDE_SOURCES is wrong; a fallback would ship a page linking to "
                 f"a prelude that does not implement it."

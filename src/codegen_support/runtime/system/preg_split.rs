@@ -120,7 +120,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x2, [sp, #{}]", subject_len_off));        // load elephc subject length
     emitter.instruction("bl __rt_cstr2");                                       // materialize a null-terminated subject copy
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_cstr_off));       // save subject C string
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    super::preg_error_state::emit_load_saved_subject_len(emitter, subject_len_off);                 // the subject end is its byte length, never the first NUL
     emitter.instruction(&format!("str x0, [sp, #{}]", subject_end_off));        // save the subject end offset for every exec range
 
     // -- initialize positions --
@@ -551,8 +551,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", subject_len_off)); // reload elephc subject length before C-string conversion
     emitter.instruction("call __rt_cstr2");                                     // materialize a null-terminated subject copy
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_cstr_off)); // save subject C string pointer
-    emitter.instruction("mov rdi, rax");                                        // pass the subject C string to strlen
-    emitter.bl_c("strlen");                                                     // retain the established C-string subject boundary
+    super::preg_error_state::emit_load_saved_subject_len(emitter, subject_len_off);                 // the subject end is its byte length, never the first NUL
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", subject_end_off)); // save the subject end offset for every exec range
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_ptr_off)); // reload original elephc subject pointer
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", current_elephc_off)); // the next piece starts at the subject start

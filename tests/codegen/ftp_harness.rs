@@ -19,7 +19,6 @@
 //!   and elephc's runtime does not; `php_display` restores that separator without
 //!   changing any diagnostic text.
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -107,7 +106,7 @@ pub(super) fn run_ftp_program(
         compile_source_to_asm_with_defines_repr_and_php_version(
             &source,
             &dir,
-            &HashSet::new(),
+            &Default::default(),
             8_388_608,
             false,
             false,

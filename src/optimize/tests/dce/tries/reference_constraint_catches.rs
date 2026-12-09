@@ -18,9 +18,9 @@ fn assert_reference_catches(source: &str) {
         let optimizer = PostTypecheckOptimizer::new(&program);
         for phase in ["prune", "normalize", "dce"] {
             program = match phase {
-                "prune" => optimizer.prune(program, HashSet::new()),
-                "normalize" => optimizer.normalize(program, HashSet::new()),
-                _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new()),
+                "prune" => optimizer.prune(program, HashSet::default()),
+                "normalize" => optimizer.normalize(program, HashSet::default()),
+                _ => optimizer.eliminate_dead_code(program, HashSet::default(), HashSet::default()),
             };
             let mut checked = 0;
             for stmt in &program {

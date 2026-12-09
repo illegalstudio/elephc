@@ -9,6 +9,129 @@
 
 use super::*;
 
+/// A PHP standard-input URL reads through EOF, including data beyond concat scratch.
+#[test]
+fn file_get_contents_stdin_reads_pipe_through_eof() {
+    let source = r#"<?php
+$path = 'php://stdin';
+$value = file_get_contents($path);
+$noise = str_repeat('q', 8192);
+echo strlen($value), ':', ($value === str_repeat('x', 131073) ? 'same' : 'changed');
+echo ':', strlen($noise), ':', strlen(stream_get_contents(STDIN));
+"#;
+    assert_eq!(compile_and_run_with_stdin(source, &"x".repeat(131073)), "131073:same:8192:0");
+}
+
+/// Bounded reads consume only their window and close only the duplicate descriptor.
+#[test]
+fn file_get_contents_stdin_length_preserves_remaining_input() {
+    let source = r#"<?php
+var_dump(file_get_contents('php://stdin', false, null, 0, 2));
+var_dump(stream_get_contents(STDIN));
+var_dump(file_get_contents('PHP://STDIN'));
+"#;
+    assert_eq!(compile_and_run_with_stdin(source, "abcdefg"),
+        "string(2) \"ab\"\nstring(5) \"cdefg\"\nstring(0) \"\"\n");
+}
+
+/// Case folding applies to URL letters, never to punctuation or control bytes.
+#[test]
+fn file_get_contents_stdin_rejects_control_byte_separators() {
+    let source = r#"<?php
+foreach (["php".chr(26)."//stdin", "php:".chr(15)."/stdin", "php:/".chr(15)."stdin"] as $name) {
+    var_dump(@file_get_contents($name));
+}
+var_dump(file_get_contents('php://stdin'));
+"#;
+    assert_eq!(compile_and_run_with_stdin(source, "payload"),
+        "bool(false)\nbool(false)\nbool(false)\nstring(7) \"payload\"\n");
+}
+
+/// A zero cap leaves stdin untouched; an empty stream returns a string rather than false.
+#[test]
+fn file_get_contents_stdin_zero_length_and_empty_input() {
+    let source = r#"<?php
+var_dump(file_get_contents('php://stdin', false, null, 0, 0));
+var_dump(file_get_contents('php://stdin'));
+var_dump(stream_get_contents(STDIN));
+"#;
+    assert_eq!(compile_and_run_with_stdin(source, "abc"),
+        "string(0) \"\"\nstring(3) \"abc\"\nstring(0) \"\"\n");
+    assert_eq!(compile_and_run_with_stdin(source, ""),
+        "string(0) \"\"\nstring(0) \"\"\nstring(0) \"\"\n");
+}
+
+/// A pipe cannot seek; failure must occur before any bytes are consumed.
+#[test]
+fn file_get_contents_stdin_pipe_seek_failure_preserves_input() {
+    let source = r#"<?php
+var_dump(@file_get_contents('php://stdin', false, null, 2));
+var_dump(@file_get_contents('php://stdin', false, null, -2));
+var_dump(stream_get_contents(STDIN));
+"#;
+    assert_eq!(compile_and_run_with_stdin(source, "abcdefg"),
+        "bool(false)\nbool(false)\nstring(7) \"abcdefg\"\n");
+}
+
+/// An unseekable stdin reports php-src's two seek warnings with the requested position.
+///
+/// The linux-x86_64 helper passed the concat right operand in `rcx`/`r8` while `__rt_concat`
+/// reads `rdi`/`rsi`, so the "Failed to seek to position N in the stream" text was built from
+/// stale registers.
+#[test]
+fn file_get_contents_stdin_pipe_seek_failure_warning_text() {
+    let source = r#"<?php
+var_dump(file_get_contents('php://stdin', false, null, 5));
+var_dump(stream_get_contents(STDIN));
+"#;
+    let (stdout, stderr) = compile_and_run_with_stdin_capture(source, "abcdefg");
+    assert_eq!(stdout, "bool(false)\nstring(7) \"abcdefg\"\n");
+    assert!(
+        stderr.contains("Warning: file_get_contents(): Stream does not support seeking"),
+        "expected the unseekable-stream warning, got stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("Warning: file_get_contents(): Failed to seek to position 5 in the stream"),
+        "expected the failed-seek warning, got stderr={stderr}"
+    );
+}
+
+/// Dynamic eval must read the same process stdin as native code.
+#[test]
+fn file_get_contents_stdin_opaque_eval_preserves_input() {
+    let source = "<?php eval(readline());";
+    let input = "var_dump(file_get_contents('php://stdin', false, null, 0, 2)); var_dump(stream_get_contents(STDIN));\nabcdefg";
+    assert_eq!(compile_and_run_with_stdin(source, input),
+        "string(2) \"ab\"\nstring(5) \"cdefg\"\n");
+}
+
+/// A redirected regular stdin can seek, and duplicated handles share its cursor.
+#[test]
+fn file_get_contents_stdin_redirected_file_seeks() {
+    let source = r#"<?php
+var_dump(file_get_contents('php://stdin', false, null, -2));
+var_dump(file_get_contents('php://stdin', false, null, 2, 3));
+var_dump(stream_get_contents(STDIN));
+"#;
+    assert_eq!(compile_and_run_with_seekable_stdin(source, "abcdefg"),
+        "string(2) \"fg\"\nstring(3) \"cde\"\nstring(2) \"fg\"\n");
+}
+
+/// Validation and a failed duplicate cannot consume or close a valid standard descriptor.
+#[test]
+fn file_get_contents_stdin_validation_and_closed_descriptor() {
+    let source = r#"<?php
+try { file_get_contents('php://stdin', false, null, 0, -1); }
+catch (ValueError $error) { echo 'caught', "\n"; }
+var_dump(stream_get_contents(STDIN));
+fclose(STDIN);
+var_dump(@file_get_contents('php://stdin'));
+echo 'after', "\n";
+"#;
+    assert_eq!(compile_and_run_with_stdin(source, "abc"),
+        "caught\nstring(3) \"abc\"\nbool(false)\nafter\n");
+}
+
 /// Verifies STDIN constant evaluates to the expected resource display string.
 #[test]
 fn test_stdin_constant() {
@@ -84,7 +207,7 @@ echo $f === false ? "false" : "resource";
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, "false");
     assert!(
-        out.stderr.contains("Warning: fopen()"),
+        out.stderr.contains("Warning: fopen(no_such_file.txt): Failed to open stream: No such file or directory"),
         "expected fopen warning, got stderr={}",
         out.stderr
     );
@@ -188,6 +311,26 @@ unlink("rw.txt");
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Verifies fread accepts an int-or-null tagged array lookup after narrowing its runtime int arm.
+#[test]
+fn test_fread_accepts_tagged_scalar_length_from_array_lookup() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$lengths = ["wanted" => 2];
+$key = $argc > 0 ? "wanted" : "missing";
+$f = fopen("tagged-fread.txt", "w");
+fwrite($f, "abcd");
+fclose($f);
+$f = fopen("tagged-fread.txt", "r");
+echo fread($f, $lengths[$key]);
+fclose($f);
+unlink("tagged-fread.txt");
+"#,
+    );
+    assert_eq!(out, "ab");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Verifies fgets() reads one line from STDIN when piped input is provided.
 #[test]
 fn test_fgets_returns_false_at_eof() {
@@ -280,6 +423,34 @@ unlink("guarded.txt");
 "#,
     );
     assert_eq!(out, "safe");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies `file_put_contents()` concatenates array payload pieces before writing.
+#[test]
+fn test_file_put_contents_array_payload() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+file_put_contents("array-payload.txt", ["ab", 12, "cd"]);
+echo file_get_contents("array-payload.txt");
+unlink("array-payload.txt");
+"#,
+    );
+    assert_eq!(out, "ab12cd");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies `file_put_contents()` accepts its optional flags and context parameters by name.
+#[test]
+fn test_file_put_contents_optional_named_parameters() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+file_put_contents(filename: "optional-write.txt", data: "ok", flags: 0, context: null);
+echo file_get_contents("optional-write.txt");
+unlink("optional-write.txt");
+"#,
+    );
+    assert_eq!(out, "ok");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -547,6 +718,99 @@ echo is_resource(null) ? "y" : "n";
 fn test_get_resource_type_returns_stream() {
     let out = compile_and_run("<?php echo get_resource_type(STDOUT);");
     assert_eq!(out, "stream");
+}
+
+/// Verifies `get_debug_type()` names a resource the way PHP does, including after a close.
+///
+/// PHP never answers the bare word `resource` here: an open handle is `resource (stream)`
+/// and a closed one is `resource (closed)` — measured on PHP 8.5.6 for `fopen`/`fclose` and
+/// for `opendir`/`closedir` alike. The name is NOT the `get_resource_type()` label, which
+/// says `Unknown` for the same closed handle.
+#[test]
+fn test_get_debug_type_names_open_and_closed_resources() {
+    let out = compile_and_run(
+        r#"<?php
+echo get_debug_type(STDOUT) . "|";
+$f = fopen("php://memory", "r+");
+echo get_debug_type($f) . "|";
+fclose($f);
+echo get_debug_type($f);
+"#,
+    );
+    assert_eq!(out, "resource (stream)|resource (stream)|resource (closed)");
+}
+
+/// Verifies `get_debug_type()` names a resource reached through a boxed Mixed value.
+///
+/// An array element is a boxed cell, so this exercises the runtime tag-9 arm rather than
+/// the unboxed `Resource` one; both must reach the same runtime name resolver.
+#[test]
+fn test_get_debug_type_names_a_boxed_resource_element() {
+    let out = compile_and_run(
+        r#"<?php
+$m = ["r" => fopen("php://memory", "r+"), "n" => 1];
+echo get_debug_type($m["r"]) . "|";
+$d = opendir(".");
+echo get_debug_type($d) . "|";
+closedir($d);
+echo get_debug_type($d);
+"#,
+    );
+    assert_eq!(out, "resource (stream)|resource (stream)|resource (closed)");
+}
+
+/// Verifies `get_debug_type()` shows a context and a filter by their display type, unboxed and
+/// boxed: `php -n` prints `resource (stream-context)|resource (stream filter)|...` for both.
+#[test]
+fn test_get_debug_type_names_stream_contexts_and_filters() {
+    let out = compile_and_run(
+        r#"<?php
+$c = stream_context_create();
+$f = fopen("php://memory", "r+");
+$sf = stream_filter_append($f, "string.rot13");
+echo get_debug_type($c), "|", get_debug_type($sf), "|", get_debug_type($f), "|";
+$m = ["s" => $sf, "f" => $f];
+echo get_debug_type($m["s"]), "|", get_debug_type($m["f"]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "resource (stream-context)|resource (stream filter)|resource (stream)|resource (stream filter)|resource (stream)"
+    );
+}
+
+/// Verifies a resource stored in an array keeps its resource identity: it is not turned into the
+/// integer payload (the default context's payload read back as `int(4611686018427387903)`), and
+/// the dumpers render it the way `php -n` does (ids normalized: php counts them differently).
+#[test]
+fn test_resources_stored_in_arrays_stay_resources() {
+    let out = compile_and_run(
+        r#"<?php
+$c = stream_context_create();
+$f = fopen("php://memory", "r+");
+$list = [$c, $f];
+$map = ["c" => $c];
+$push = [];
+$push[] = $c;
+echo gettype($list[0]), "|", gettype($list[1]), "|", gettype($map["c"]), "|", gettype($push[0]), "|";
+var_dump(is_resource($list[0]), is_resource($map["c"]));
+echo preg_replace('/\d+/', 'N', print_r($list, true)), "\n";
+ob_start();
+var_dump($list);
+var_dump($map);
+echo preg_replace('/\d+/', 'N', ob_get_clean());
+var_export($list);
+echo "\n";
+$path = sys_get_temp_dir() . "/elephc_ctx_in_array_" . getmypid() . ".txt";
+file_put_contents($path, "hi");
+echo file_get_contents($path, false, $map["c"]), "\n";
+unlink($path);
+"#,
+    );
+    assert_eq!(
+        out,
+        "resource|resource|resource|resource|bool(true)\nbool(true)\nArray\n(\n    [N] => Resource id #N\n    [N] => Resource id #N\n)\n\narray(N) {\n  [N]=>\n  resource(N) of type (stream-context)\n  [N]=>\n  resource(N) of type (stream)\n}\narray(N) {\n  [\"c\"]=>\n  resource(N) of type (stream-context)\n}\narray (\n  0 => NULL,\n  1 => NULL,\n)\nhi\n"
+    );
 }
 
 /// Verifies compiled PHP keeps stream and stream-filter resources distinct.
@@ -1661,6 +1925,38 @@ fn test_fopen_php_stdout_writes_to_stdout() {
 fn test_fopen_php_output_is_stdout_alias() {
     let out = compile_and_run(r#"<?php $h = fopen("php://output", "w"); fwrite($h, "aliased");"#);
     assert_eq!(out, "aliased");
+}
+
+/// Verifies a `php://` URL held in a variable opens like a literal one, on a DUPLICATE of the
+/// standard descriptor so releasing the stream leaves stdout open. Symfony's `AbstractDumper`
+/// opens `static::$defaultOutput`, which only a literal used to reach.
+#[test]
+fn test_fopen_php_stream_urls_from_runtime_strings() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["php://stdout", "php://output", "php://stderr", "php://memory", "php://temp", "php://temp/maxmemory:64"] as $url) {
+    foreach (["w", "wb", "a"] as $mode) {
+        $h = fopen($url, $mode);
+        echo is_resource($h) ? "y" : "n";
+    }
+}
+echo "\n";
+class Dumper {
+    protected static $defaultOutput = "php://output";
+    private $out;
+    public function __construct() { $this->out = fopen(static::$defaultOutput, "wb"); }
+    public function write($s) { fwrite($this->out, $s); }
+}
+(new Dumper)->write("first\n");
+(new Dumper)->write("second\n");
+$m = "php://memory";
+$h = fopen($m, "w+");
+fwrite($h, "mem");
+rewind($h);
+echo fread($h, 10), "\n";
+"#,
+    );
+    assert_eq!(out, "yyyyyyyyyyyyyyyyyy\nfirst\nsecond\nmem\n");
 }
 
 /// Verifies compiled PHP output for fopen php stream yields resource.
@@ -2802,7 +3098,8 @@ echo $p["a.txt"]->getContent();
         path.display()
     );
 
-    let strict = compile_and_run_capture(&source);
+    // php prints the uncaught report on stdout; the default harness keeps it on stderr.
+    let strict = compile_and_run_capture_php_stdout(&source);
     let relaxed = compile_and_run_capture_with_env(
         &source,
         &[("ELEPHC_PHAR_REQUIRE_HASH", std::ffi::OsStr::new("0"))],
@@ -4519,11 +4816,17 @@ fn spawn_http_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u1
 /// back as the response body so tests can assert on the exact wire format
 /// (method, path, headers, AND body) the elephc-built request produced.
 fn spawn_http_echo_server() -> (std::thread::JoinHandle<()>, u16) {
+    spawn_http_echo_server_for(1)
+}
+
+/// `spawn_http_echo_server` serving `connections` requests one after the other.
+fn spawn_http_echo_server_for(connections: usize) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::{Read, Write};
     let listener =
         std::net::TcpListener::bind(("127.0.0.1", 0)).expect("http test: bind port");
     let port = listener.local_addr().expect("http test: local addr").port();
     let handle = std::thread::spawn(move || {
+      for _ in 0..connections {
         let (mut sock, _) = listener.accept().expect("http test: accept");
         let mut req = Vec::new();
         let mut byte = [0u8; 1];
@@ -4559,6 +4862,7 @@ fn spawn_http_echo_server() -> (std::thread::JoinHandle<()>, u16) {
         );
         sock.write_all(header.as_bytes()).unwrap();
         sock.write_all(&req).unwrap();
+      }
     });
     (handle, port)
 }
@@ -5667,14 +5971,202 @@ fclose($m);
 fn test_stream_socket_enable_crypto_client_cert_bad_path_fails() {
     let out = compile_and_run(
         r#"<?php
-$ctx = stream_context_create(['ssl' => ['local_cert' => '/nonexistent/elephc-cc.pem', 'local_pk' => '/nonexistent/elephc-cc-key.pem']]);
-$m = fopen("php://memory", "r+");
+$ctx = stream_context_create(['ssl' => [
+    'local_cert' => '/nonexistent/elephc-cc.pem',
+    'local_pk' => '/nonexistent/elephc-cc-key.pem',
+]]);
+$m = fopen("php://memory", "r+", false, $ctx);
 $r = stream_socket_enable_crypto($m, true);
 echo $r === false ? "no" : "yes";
 fclose($m);
 "#,
     );
     assert_eq!(out, "no");
+}
+
+/// The two-argument `stream_context_set_option()` merges into the context's options instead of
+/// replacing them, and `stream_context_get_params()` answers `["options" => ...]`.
+/// Expected output is `php -n` 8.5.6.
+#[test]
+fn test_stream_context_set_option_merges_and_get_params_reports_options() {
+    let source = r#"<?php
+$c = stream_context_create(['http' => ['method' => 'PUT', 'header' => 'A: 1']]);
+@stream_context_set_option($c, ['http' => ['method' => 'POST'], 'ssl' => ['verify_peer' => false]]);
+echo json_encode(stream_context_get_options($c)), "|";
+echo json_encode(stream_context_get_params($c)), "|";
+$d = stream_context_create();
+echo json_encode(stream_context_get_params($d)), "|";
+@stream_context_set_option($d, ['http' => ['method' => 'GET']]);
+echo json_encode(stream_context_get_params($d));
+"#;
+    for out in [compile_and_run(source), without_ir_opt(|| compile_and_run(source))] {
+        assert_eq!(
+            out,
+            r#"{"http":{"method":"POST","header":"A: 1"},"ssl":{"verify_peer":false}}|{"options":{"http":{"method":"POST","header":"A: 1"},"ssl":{"verify_peer":false}}}|{"options":[]}|{"options":{"http":{"method":"GET"}}}"#
+        );
+    }
+}
+
+/// `stream_context_get_params()` returns the `notification` value the context was given, the
+/// closure itself or a callable string, next to `options`. Expected output is `php -n` 8.5.6 (`var_dump`).
+#[test]
+fn test_stream_context_get_params_returns_the_notification_value() {
+    let source = r#"<?php
+function note($code) {}
+$f = function ($code) {};
+$a = stream_context_create(['http' => ['method' => 'GET']], ['notification' => $f]);
+$p = stream_context_get_params($a);
+var_dump(array_keys($p), $p['notification'] === $f, $p['options']);
+$b = stream_context_create([], ['notification' => 'note']);
+$p = stream_context_get_params($b);
+var_dump($p['notification']);
+$c = stream_context_create();
+stream_context_set_params($c, ['notification' => $f]);
+$p = stream_context_get_params($c);
+var_dump($p['notification'] === $f, count($p));
+"#;
+    let expected = "array(2) {\n  [0]=>\n  string(12) \"notification\"\n  [1]=>\n  string(7) \"options\"\n}\nbool(true)\narray(1) {\n  [\"http\"]=>\n  array(1) {\n    [\"method\"]=>\n    string(3) \"GET\"\n  }\n}\nstring(4) \"note\"\nbool(true)\nint(2)\n";
+    for out in [compile_and_run(source), without_ir_opt(|| compile_and_run(source))] {
+        assert_eq!(out, expected);
+    }
+}
+
+/// The filesystem builtins take their `$context` as an operand and run with it active, instead of
+/// a helper that drops it; the default context stays untouched. Output is `php -n` 8.5.6.
+#[test]
+fn test_filesystem_builtins_accept_a_context_operand() {
+    let source = r#"<?php
+$d = sys_get_temp_dir() . '/elephc_ctx6_' . getmypid();
+mkdir($d);
+$ctx = stream_context_create(['http' => ['method' => 'POST']]);
+$f = "$d/a.txt";
+file_put_contents($f, "one\ntwo\n");
+echo json_encode(file($f, FILE_IGNORE_NEW_LINES, $ctx)), '|';
+echo readfile($f, false, $ctx), '|';
+var_dump(rename($f, "$d/b.txt", $ctx));
+$h = opendir($d, $ctx);
+echo is_resource($h) ? 'dir' : 'no', '|';
+closedir($h);
+var_dump(unlink("$d/b.txt", $ctx));
+var_dump(rmdir($d, $ctx));
+echo json_encode(stream_context_get_options(stream_context_get_default()));
+"#;
+    for out in [compile_and_run(source), without_ir_opt(|| compile_and_run(source))] {
+        assert_eq!(out, "[\"one\",\"two\"]|one\ntwo\n8|bool(true)\ndir|bool(true)\nbool(true)\n[]");
+    }
+}
+
+/// php allocates its default stream context lazily, at the first opener without a context, and it
+/// takes the next resource id then: a context created first is 4 and the next plain fopen 6; a
+/// plain fopen first is 5. Output is `php -n` 8.5.6.
+#[test]
+fn test_default_stream_context_takes_its_resource_id_at_first_use() {
+    let context_first = r#"<?php
+$c = stream_context_create();
+echo get_resource_id($c), "\n";
+$f = fopen(__FILE__, 'r');
+echo get_resource_id($f), "\n";
+$d = stream_context_get_default();
+echo get_resource_id($d), "\n";
+$g = fopen(__FILE__, 'r', false, $c);
+echo get_resource_id($g), "\n";
+$c2 = stream_context_create();
+echo get_resource_id($c2), "\n";
+$h = opendir('.');
+echo get_resource_id($h), "\n";
+var_dump($d);
+"#;
+    assert_eq!(
+        compile_and_run(context_first),
+        "4\n6\n5\n7\n8\n9\nresource(5) of type (stream-context)\n"
+    );
+    let plain_first = r#"<?php
+$f = fopen(__FILE__, 'r');
+echo get_resource_id($f), "\n";
+$c = stream_context_create();
+echo get_resource_id($c), "\n";
+$d = stream_context_get_default();
+echo get_resource_id($d), "\n";
+$t = tmpfile();
+echo get_resource_id($t), "\n";
+"#;
+    assert_eq!(compile_and_run(plain_first), "5\n6\n4\n7\n");
+    let tmpfile_first = r#"<?php
+$t = tmpfile();
+echo get_resource_id($t), "\n";
+$f = fopen(__FILE__, 'r');
+echo get_resource_id($f), "\n";
+$c = stream_context_create();
+echo get_resource_id($c), "\n";
+"#;
+    assert_eq!(compile_and_run(tmpfile_first), "4\n6\n7\n");
+}
+
+/// A builtin that opens a stream of its own and closes it before returning still takes a resource
+/// id in php, so the next resource the program opens is that many ids later; a failed open takes
+/// none. Output is `php -n` 8.5.6.
+#[test]
+fn test_internal_openers_consume_the_resource_ids_php_numbers_them() {
+    let source = r#"<?php
+$tmp = sys_get_temp_dir() . '/elephc_transient_ids.txt';
+file_put_contents($tmp, "a=1\nb=2\n");
+function nextid() { $h = fopen('php://memory', 'r'); return get_resource_id($h); }
+$b = nextid(); $x = file_get_contents(__FILE__); echo "file_get_contents ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = @file_get_contents('/nonexistent/x'); echo "gfc miss ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = file(__FILE__); echo "file ", nextid() - $b - 1, "\n";
+$b = nextid(); ob_start(); readfile(__FILE__); ob_end_clean(); echo "readfile ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = file_put_contents($tmp, 'x'); echo "file_put_contents ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = copy(__FILE__, $tmp . '.c'); echo "copy ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = md5_file(__FILE__); echo "md5_file ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = sha1_file(__FILE__); echo "sha1_file ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = scandir('.'); echo "scandir ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = is_file(__FILE__); $y = filesize(__FILE__); echo "stat ", nextid() - $b - 1, "\n";
+$b = nextid(); $x = glob('*'); echo "glob ", nextid() - $b - 1, "\n";
+unlink($tmp); unlink($tmp . '.c');
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "file_get_contents 1\ngfc miss 0\nfile 1\nreadfile 1\nfile_put_contents 1\ncopy 2\nmd5_file 1\nsha1_file 1\nscandir 1\nstat 0\nglob 0\n"
+    );
+}
+
+/// `get_resources()` lists a user context and a `tmpfile()` handle, in id order with the lazily
+/// bound default context where php numbered it. Output is `php -n` 8.5.6.
+#[test]
+fn test_get_resources_lists_user_contexts_tmpfile_and_the_default_context_in_id_order() {
+    let source = r#"<?php
+$c = stream_context_create(['http' => ['method' => 'GET']]);
+$t = tmpfile();
+$f = fopen('php://memory', 'r');
+foreach (get_resources() as $id => $r) {
+    echo $id, " ", get_resource_type($r), "\n";
+}
+echo get_resource_id($c), " ", get_resource_id($t), " ", get_resource_id($f), "\n";
+echo count(get_resources('stream-context')), "\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "1 stream\n2 stream\n3 stream\n4 stream-context\n5 stream\n6 stream-context\n7 stream\n4 5 7\n2\n"
+    );
+}
+
+/// A socket stream keeps the context it was opened with: `stream_context_get_options($stream)`
+/// answers with it, a stream opened without one answers `[]`. Output is `php -n` 8.5.6.
+#[test]
+fn test_socket_stream_remembers_its_context() {
+    let source = r#"<?php
+$srv = stream_socket_server("tcp://127.0.0.1:0", $e, $m);
+$addr = stream_socket_get_name($srv, false);
+$ctx = stream_context_create(['ssl' => ['verify_peer' => false], 'socket' => ['tcp_nodelay' => true]]);
+$f = stream_socket_client("tcp://$addr", $en, $es, 5, STREAM_CLIENT_CONNECT, $ctx);
+echo json_encode(stream_context_get_options($f)), '|';
+$g = stream_socket_client("tcp://$addr");
+echo json_encode(stream_context_get_options($g)), '|';
+echo json_encode(stream_context_get_options($srv));
+"#;
+    for out in [compile_and_run(source), without_ir_opt(|| compile_and_run(source))] {
+        assert_eq!(out, r#"{"ssl":{"verify_peer":false},"socket":{"tcp_nodelay":true}}|[]|[]"#);
+    }
 }
 
 /// Verifies compiled PHP output for stream context create returns resource.
@@ -6255,10 +6747,10 @@ fclose($f);
 /// Verifies compiled PHP output for fopen silent fail for registered user wrapper.
 #[test]
 fn test_fopen_silent_fail_for_registered_user_wrapper() {
-    // Phase 10 dispatch v1: __rt_fopen recognises paths whose scheme matches
-    // a registered user wrapper. When the wrapper class does not implement
-    // `stream_open`, the runtime fails silently (no "Failed to open stream"
-    // warning) instead of attempting to open the literal path.
+    // __rt_fopen recognises paths whose scheme matches a registered user
+    // wrapper. When the wrapper class does not implement `stream_open`, php -n
+    // warns `Failed to open stream: "CustomWrapper::stream_open" is not implemented` and returns
+    // false instead of attempting to open the literal path.
     let out = compile_and_run_capture(
         r#"<?php
 class CustomWrapper {}
@@ -6269,8 +6761,8 @@ echo $f === false ? "false" : "open";
     );
     assert_eq!(out.stdout, "false");
     assert!(
-        !out.stderr.contains("Failed to open"),
-        "registered user wrapper should not produce the failed-to-open warning, got stderr: {:?}",
+        out.stderr.contains("Warning: fopen(custom://anywhere): Failed to open stream: \"CustomWrapper::stream_open\" is not implemented"),
+        "php -n warns for a wrapper without stream_open, got stderr: {:?}",
         out.stderr,
     );
 }
@@ -7115,6 +7607,32 @@ echo chmod("nm://f", 0644) ? "1" : "0";
     assert_eq!(out, "100");
 }
 
+/// An UNDECLARED `$values` of `stream_metadata()` is any value, as php's prototype says: the
+/// runtime hands over the boxed touch array or the chmod mode, and `count($values)` type-checks.
+/// The parameter kept the checker's `int` seed and psysh's `ProtocolWrapper` failed to compile.
+#[test]
+fn test_stream_metadata_untyped_values_parameter_is_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+class UntypedMetaW {
+    public $context;
+    public function stream_metadata(string $path, int $option, $values): bool {
+        if ($option === STREAM_META_TOUCH) {
+            echo "touch ", \count($values), ":", implode(",", $values), "\n";
+            return true;
+        }
+        echo "option ", $option, " ", gettype($values), " ", $values, "\n";
+        return false;
+    }
+}
+stream_wrapper_register("um", UntypedMetaW::class);
+var_dump(touch("um://f", 5, 6));
+var_dump(chmod("um://f", 0644));
+"#,
+    );
+    assert_eq!(out, "touch 2:5,6\nbool(true)\noption 6 integer 420\nbool(false)\n");
+}
+
 /// Verifies unlink()/mkdir()/rmdir() on a registered userspace-wrapper scheme
 /// dispatch into the wrapper's matching path method, and that a wrapper without
 /// the method (or a non-wrapper path) does not take the wrapper branch.
@@ -7314,8 +7832,8 @@ echo "ok";
 #[test]
 fn test_fopen_user_wrapper_stream_open_false_returns_false() {
     // Phase 10 step 3: when the wrapper class's stream_open returns false,
-    // fopen() reports failure (PHP `false`) without emitting the standard
-    // "Failed to open stream" warning.
+    // fopen() reports failure (PHP `false`) with php's `Failed to open stream:
+    // "MyW::stream_open" call failed` warning.
     let out = compile_and_run_capture(
         r#"<?php
 class MyW {
@@ -7330,8 +7848,8 @@ echo $f === false ? "false" : "open";
     );
     assert_eq!(out.stdout, "false");
     assert!(
-        !out.stderr.contains("Failed to open"),
-        "wrapper stream_open returning false should not emit the failed-to-open warning, got stderr: {:?}",
+        out.stderr.contains("Warning: fopen(my://anywhere): Failed to open stream: \"MyW::stream_open\" call failed"),
+        "php -n warns when stream_open returns false, got stderr: {:?}",
         out.stderr,
     );
 }
@@ -8361,15 +8879,10 @@ echo "ok";
     assert_eq!(out, "ok");
 }
 
-/// A stream-context `notification` closure must fire STREAM_NOTIFY_FAILURE
-/// (code 9) when an `http://` connection is refused. Connecting to
-/// 127.0.0.1:1 (a closed port) is refused immediately, so `__rt_http_open`
-/// reaches its failure path and invokes the captured callback through its
-/// descriptor invoker (the offset-56 invoker contract). This is the
-/// deterministic, network-free end-to-end test for the whole capture →
-/// global → fire-shim → invoker → closure-body path. CONNECT (2) and
-/// COMPLETED (8) are validated against a live server during development; they
-/// share the same shim and differ only by the milestone code immediate.
+/// A refused `http://` connection (127.0.0.1:1, a closed port) fires no notification: php -n
+/// 8.5.6 prints only `closed` for this program, STREAM_NOTIFY_FAILURE is reported after a
+/// connection, never for a connect error. The callbacks of the other tests below stay silent for
+/// the same reason; the live-server test above shows them firing (CONNECT 2, COMPLETED 8).
 #[test]
 fn test_stream_notification_callback_fires_failure_on_refused_connection() {
     let out = compile_and_run(
@@ -8377,11 +8890,11 @@ fn test_stream_notification_callback_fires_failure_on_refused_connection() {
 $ctx = stream_context_create([], ['notification' => function($code, $sev, $msg, $mc, $bt, $bm) {
     echo "N" . $code . ";";
 }]);
-$f = fopen('http://127.0.0.1:1/', 'r');
+$f = fopen('http://127.0.0.1:1/', 'r', false, $ctx);
 echo $f === false ? "closed" : "open";
 "#,
     );
-    assert_eq!(out, "N9;closed");
+    assert_eq!(out, "closed");
 }
 
 /// v1 captures only a literal closure / first-class-callable `notification`
@@ -8394,7 +8907,7 @@ fn test_stream_notification_string_callback_not_fired_in_v1() {
         r#"<?php
 function my_notify($code) { echo "S" . $code; }
 $ctx = stream_context_create([], ['notification' => 'my_notify']);
-$f = fopen('http://127.0.0.1:1/', 'r');
+$f = fopen('http://127.0.0.1:1/', 'r', false, $ctx);
 echo $f === false ? "ok" : "bad";
 "#,
     );
@@ -8411,7 +8924,7 @@ fn test_stream_notification_callback_cleared_by_later_context() {
         r#"<?php
 $a = stream_context_create([], ['notification' => function($code) { echo "A" . $code; }]);
 $b = stream_context_create([], ['other' => 1]);
-$f = fopen('http://127.0.0.1:1/', 'r');
+$f = fopen('http://127.0.0.1:1/', 'r', false, $b);
 echo $f === false ? "ok" : "bad";
 "#,
     );
@@ -8426,28 +8939,148 @@ fn test_stream_notification_callback_via_set_params() {
         r#"<?php
 $ctx = stream_context_create([]);
 stream_context_set_params($ctx, ['notification' => function($code) { echo "P" . $code . ";"; }]);
-$f = fopen('http://127.0.0.1:1/', 'r');
+$f = fopen('http://127.0.0.1:1/', 'r', false, $ctx);
 echo $f === false ? "closed" : "open";
 "#,
     );
-    assert_eq!(out, "P9;closed");
+    assert_eq!(out, "closed");
 }
 
 /// Named source order evaluates and roots the params hash before the context expression.
-/// Callback discovery must follow the staged ownership values back to that literal hash.
+/// The callback reaches the context whatever the argument order; the call itself answers `true`
+/// (php 8.5.6: `var_dump(stream_context_set_params(params: [...], context: $c))` is `bool(true)`).
 #[test]
 fn test_stream_notification_callback_survives_wrapped_named_params() {
     let out = compile_and_run(
         r#"<?php
-$ctx = stream_context_set_params(
+$ctx = stream_context_create();
+$set = stream_context_set_params(
     params: ['notification' => function($code) { echo "W" . $code . ";"; }],
-    context: stream_context_create()
+    context: $ctx
 );
-$f = fopen('http://127.0.0.1:1/', 'r');
+$f = fopen('http://127.0.0.1:1/', 'r', false, $ctx);
 echo $f === false ? "closed" : "open";
 "#,
     );
-    assert_eq!(out, "W9;closed");
+    assert_eq!(out, "closed");
+}
+
+/// Every `stream_context_create()` is a distinct resource with its own options: two contexts used
+/// alternately drive the request line of two different `http://` opens, `stream_context_set_option()`
+/// after creation changes only that context, `stream_context_get_options()` answers per context,
+/// a plain open uses the default context, and `stream_context_set_default()` changes only that one.
+/// Expected output is `php -n` against the same echo server (php 8.5.6).
+#[test]
+fn test_stream_contexts_keep_their_own_options_and_are_used_alternately() {
+    let (_server, port) = spawn_http_echo_server_for(16);
+    let source = r#"<?php
+const URL = "http://127.0.0.1:PHP_TEST_PORT/p";
+$a = stream_context_create(['http' => ['method' => 'POST']]);
+$b = stream_context_create(['http' => ['method' => 'PUT']]);
+function verb($c) {
+    $f = $c === null ? fopen(URL, 'r') : fopen(URL, 'r', false, $c);
+    $r = stream_get_contents($f);
+    fclose($f);
+    return strtok($r, ' ');
+}
+echo verb($a), '|', verb($b), '|', verb($a), '|', verb(null), "|";
+stream_context_set_option($a, 'http', 'method', 'DELETE');
+echo verb($a), '|', verb($b), '|';
+echo json_encode(stream_context_get_options($a)), '|', json_encode(stream_context_get_options($b)), '|';
+stream_context_set_default(['http' => ['method' => 'PATCH']]);
+echo verb(null), '|', verb($a), "|";
+echo json_encode(stream_context_get_options(stream_context_get_default())), "|";
+echo get_resource_type($a), '|', $a == $b ? 'same' : 'distinct';
+"#
+    .replace("PHP_TEST_PORT", &port.to_string());
+    for out in [compile_and_run(&source), without_ir_opt(|| compile_and_run(&source))] {
+        // php -n: POST|PUT|POST|GET|DELETE|PUT|{"http":{"method":"DELETE"}}|{"http":{"method":"PUT"}}|PATCH|DELETE|{"http":{"method":"PATCH"}}|stream-context|distinct
+        assert_eq!(
+            out,
+            "POST|PUT|POST|GET|DELETE|PUT|{\"http\":{\"method\":\"DELETE\"}}|{\"http\":{\"method\":\"PUT\"}}|PATCH|DELETE|{\"http\":{\"method\":\"PATCH\"}}|stream-context|distinct"
+        );
+    }
+}
+
+/// An `http://` URL only known at run time opens like a literal one, with and without a context.
+/// Expected output is `php -n` against the same echo server (php 8.5.6): `GET /p|POST /q|GET /p`.
+#[test]
+fn test_fopen_http_url_held_in_a_variable_opens_like_a_literal() {
+    let (_server, port) = spawn_http_echo_server_for(6);
+    let source = r#"<?php
+$base = "http://127.0.0.1:PHP_TEST_PORT/" . ($argc > 0 ? "p" : "x");
+$other = "HTTP://127.0.0.1:PHP_TEST_PORT/" . ($argc > 0 ? "q" : "x");
+$post = stream_context_create(['http' => ['method' => 'POST']]);
+$f = fopen($base, 'r');
+echo substr(stream_get_contents($f), 0, 6), '|';
+fclose($f);
+$f = fopen($other, 'r', false, $post);
+echo substr(stream_get_contents($f), 0, 7), '|';
+fclose($f);
+$f = fopen($base, 'rb');
+echo substr(stream_get_contents($f), 0, 6);
+fclose($f);
+"#
+    .replace("PHP_TEST_PORT", &port.to_string());
+    for out in [compile_and_run(&source), without_ir_opt(|| compile_and_run(&source))] {
+        assert_eq!(out, "GET /p|POST /q|GET /p");
+    }
+}
+
+/// A `notification` callable reaches a context at run time, through `stream_context_set_params()`
+/// of a callable held in a variable or through the `stream_context_create()` params, and fires only
+/// for opens given that context: the default context has none. Only the CONNECT (2) and COMPLETED
+/// (8) milestones are printed, the two both runtimes report; php also reports 5 and 7.
+/// Expected output is `php -n` against the same echo server (php 8.5.6): `N2;N8;|O2;O8;||`.
+#[test]
+fn test_stream_context_notification_is_per_context_and_set_at_run_time() {
+    let (_server, port) = spawn_http_echo_server_for(6);
+    let source = r#"<?php
+const URL = "http://127.0.0.1:PHP_TEST_PORT/p";
+$cb = function ($code) { if ($code == 2 || $code == 8) { echo "N", $code, ";"; } };
+$ctx = stream_context_create();
+$other = stream_context_create([], ['notification' => function ($code) { if ($code == 2 || $code == 8) { echo "O", $code, ";"; } }]);
+stream_context_set_params($ctx, ['notification' => $cb]);
+foreach ([$ctx, $other, null] as $c) {
+    $f = $c === null ? fopen(URL, 'r') : fopen(URL, 'r', false, $c);
+    stream_get_contents($f);
+    fclose($f);
+    echo "|";
+}
+"#
+    .replace("PHP_TEST_PORT", &port.to_string());
+    for out in [compile_and_run(&source), without_ir_opt(|| compile_and_run(&source))] {
+        assert_eq!(out, "N2;N8;|O2;O8;||");
+    }
+}
+
+/// A context frees its record, options and notification callback when its last owner drops:
+/// created and dropped in a function, replaced by reassignment, and released by `unset()`.
+#[test]
+fn test_stream_context_releases_its_state_on_drop_heap_debug_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function make() {
+    $c = stream_context_create(
+        ['http' => ['method' => 'POST', 'header' => 'X-A: 1'], 'ssl' => ['verify_peer' => false]],
+        ['notification' => function ($code) { echo $code; }]
+    );
+    stream_context_set_option($c, 'http', 'content', 'abc');
+    return count(stream_context_get_options($c));
+}
+echo make(), make(), '|';
+$d = stream_context_create(['http' => ['method' => 'PUT']]);
+$d = stream_context_create(['http' => ['method' => 'GET']]);
+echo json_encode(stream_context_get_options($d)), '|';
+unset($d);
+$e = stream_context_create();
+stream_context_set_params($e, ['notification' => function ($code) { echo $code; }]);
+echo 'done';
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "22|{\"http\":{\"method\":\"GET\"}}|done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// A userspace wrapper whose `stream_cast()` (vtable slot 10) returns a real
@@ -8816,6 +9449,9 @@ fn test_stream_context_set_option_nested_hash_retain_does_not_leak() {
             .lines()
             .find(|line| line.starts_with("HEAP DEBUG: leak summary:"))
             .unwrap_or_else(|| panic!("no heap-debug leak summary in:\n{stderr}"));
+        if summary.ends_with("clean") {
+            return (0, 0);
+        }
         let field = |name: &str| -> u64 {
             summary
                 .split_whitespace()
@@ -8836,6 +9472,25 @@ fn test_stream_context_set_option_nested_hash_retain_does_not_leak() {
         live_set(&single.stderr),
         live_set(&repeated.stderr),
         "repeated stream_context_set_option() calls grew the live heap"
+    );
+}
+
+/// `Phar::running()` outside a phar archive is the empty string, with or without the scheme.
+/// A builtin class's STATIC method body was discovered by the EIR scan but looked up as an
+/// instance method, so the discovery loop re-lowered it forever (psysh's `info()` helper).
+#[test]
+fn test_phar_running_outside_an_archive_is_empty() {
+    let out = compile_and_run(
+        r#"<?php
+function info(): array {
+    return ['phar' => \Phar::running(false), 'phar-full' => \Phar::running()];
+}
+var_dump(info());
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(2) {\n  [\"phar\"]=>\n  string(0) \"\"\n  [\"phar-full\"]=>\n  string(0) \"\"\n}\n"
     );
 }
 
@@ -8955,4 +9610,338 @@ echo file_get_contents("fgccontent://x"), "|";
 "#,
     );
     assert_eq!(out, "wrapper-content|");
+}
+
+/// A user wrapper whose `stream_open` returns false, or that has none, fails like php:
+/// `<fn>(<url>): Failed to open stream: "<Class>::stream_open" call failed` / `is not
+/// implemented`, at the caller's line, from both `fopen()` and `file_get_contents()`.
+#[test]
+fn test_user_wrapper_open_failure_names_class_reason_and_call_line() {
+    let out = compile_and_run_capture_php_stdout(
+        r#"<?php
+class RefusingWrapper { public $context; function stream_open($p, $m, $o, &$op) { return false; } }
+class BareWrapper { public $context; }
+stream_wrapper_register("refusing", "RefusingWrapper");
+stream_wrapper_register("bare", "BareWrapper");
+var_dump(file_get_contents("refusing://x"));
+var_dump(fopen("refusing://x", "r"));
+var_dump(file_get_contents("bare://x"));
+var_dump(fopen("bare://x", "r"));
+"#,
+    );
+    // The location is "<file> on line N"; keep only the line, the file is a temp path.
+    let normalized: Vec<String> = out
+        .stdout
+        .lines()
+        .map(|line| match (line.find(" in "), line.rfind(" on line ")) {
+            (Some(file_at), Some(line_at)) if file_at < line_at => {
+                format!("{} on line {}", &line[..file_at], &line[line_at + 9..])
+            }
+            _ => line.to_string(),
+        })
+        .collect();
+    let expected = [
+        "",
+        "Warning: file_get_contents(refusing://x): Failed to open stream: \"RefusingWrapper::stream_open\" call failed on line 6",
+        "bool(false)",
+        "",
+        "Warning: fopen(refusing://x): Failed to open stream: \"RefusingWrapper::stream_open\" call failed on line 7",
+        "bool(false)",
+        "",
+        "Warning: file_get_contents(bare://x): Failed to open stream: \"BareWrapper::stream_open\" is not implemented on line 8",
+        "bool(false)",
+        "",
+        "Warning: fopen(bare://x): Failed to open stream: \"BareWrapper::stream_open\" is not implemented on line 9",
+        "bool(false)",
+    ];
+    assert_eq!(normalized, expected);
+}
+
+/// A plain path that cannot be opened fails like php, with the path and strerror's reason, from
+/// `fopen()`, `file_get_contents()` and `file()` alike.
+#[test]
+fn test_plain_open_failure_names_path_and_strerror_reason() {
+    let out = compile_and_run_capture_php_stdout(
+        r#"<?php
+var_dump(fopen("/elephc-no-such-dir/x", "r"));
+var_dump(file_get_contents("/elephc-no-such-dir/x"));
+var_dump(file("/elephc-no-such-dir/x"));
+var_dump(fopen("/etc/hosts", "x"));
+var_dump(fopen("/etc", "w"));
+"#,
+    );
+    let normalized: Vec<String> = out
+        .stdout
+        .lines()
+        .map(|line| match (line.find(" in "), line.rfind(" on line ")) {
+            (Some(file_at), Some(line_at)) if file_at < line_at => {
+                format!("{} on line {}", &line[..file_at], &line[line_at + 9..])
+            }
+            _ => line.to_string(),
+        })
+        .collect();
+    let expected = [
+        "",
+        "Warning: fopen(/elephc-no-such-dir/x): Failed to open stream: No such file or directory on line 2",
+        "bool(false)",
+        "",
+        "Warning: file_get_contents(/elephc-no-such-dir/x): Failed to open stream: No such file or directory on line 3",
+        "bool(false)",
+        "",
+        "Warning: file(/elephc-no-such-dir/x): Failed to open stream: No such file or directory on line 4",
+        "bool(false)",
+        "",
+        "Warning: fopen(/etc/hosts): Failed to open stream: File exists on line 5",
+        "bool(false)",
+        "",
+        "Warning: fopen(/etc): Failed to open stream: Is a directory on line 6",
+        "bool(false)",
+    ];
+    assert_eq!(normalized, expected);
+}
+
+/// The `data:` wrapper also feeds `file()`, `readfile()` and `copy()` like php -n, names the
+/// calling function in the warning, and only matches the lowercase scheme: `Data:,x` is a plain
+/// missing file while `Data://,x` finds the wrapper and gets "operation failed".
+#[test]
+fn test_data_uri_wrapper_reaches_file_readfile_and_copy_like_php() {
+    let out = compile_and_run_capture_php_stdout(
+        r#"<?php
+var_dump(file("data:,a%0Ab%0Ac"));
+var_dump(readfile("data:,hi"));
+var_dump(copy("data:,copied", "/tmp/elephc_data_copy.txt"), file_get_contents("/tmp/elephc_data_copy.txt"));
+var_dump(readfile("data:text/plain;base64,@@@"));
+var_dump(file("data:text/plain;base64,@@@"));
+var_dump(copy("data:text/plain;base64,@@@", "/tmp/elephc_data_copy2.txt"));
+var_dump(file_get_contents("Data:,x"), file("DATA:,x"));
+var_dump(file_get_contents("Data://,x"));
+"#,
+    );
+    let normalized: String = out
+        .stdout
+        .lines()
+        .map(|line| match line.rfind(" in ") {
+            Some(at) if line.starts_with("Warning:") => format!("{} on line N", &line[..at]),
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected = r#"array(3) {
+  [0]=>
+  string(2) "a
+"
+  [1]=>
+  string(2) "b
+"
+  [2]=>
+  string(1) "c"
+}
+hiint(2)
+bool(true)
+string(6) "copied"
+
+Warning: readfile(data:text/plain;base64,@@@): Failed to open stream: rfc2397: unable to decode on line N
+bool(false)
+
+Warning: file(data:text/plain;base64,@@@): Failed to open stream: rfc2397: unable to decode on line N
+bool(false)
+
+Warning: copy(data:text/plain;base64,@@@): Failed to open stream: rfc2397: unable to decode on line N
+bool(false)
+
+Warning: file_get_contents(Data:,x): Failed to open stream: No such file or directory on line N
+
+Warning: file(DATA:,x): Failed to open stream: No such file or directory on line N
+bool(false)
+bool(false)
+
+Warning: file_get_contents(Data://,x): Failed to open stream: operation failed on line N
+bool(false)"#;
+    assert_eq!(normalized, expected);
+}
+
+/// RFC 2397 `data:` URLs read through `file_get_contents()` and `fopen()` like php -n: with or
+/// without `//`, plain (urldecoded, `+` is a space) or base64, with a media type and parameters,
+/// and php's `rfc2397: ...` reason for every malformed form. Literal and run-time URLs agree.
+#[test]
+fn test_data_uri_wrapper_follows_rfc2397_like_php() {
+    let out = compile_and_run_capture_php_stdout(
+        r#"<?php
+$urls = [
+    "data:,hello%20world",
+    "data://text/plain;base64,SGVsbG8gV29ybGQ=",
+    "data:text/plain;charset=utf-8;base64,SGk=",
+    "data:text/plain,a+b%41",
+    "data:text/plain;a=b;c=d,SGk=",
+    "data:;base64,",
+    "data:text/plain;base64,@@@",
+    "data:text/plain",
+    "data:text/plain;x,y",
+    "data:badmedia,abc",
+    "data:text/plain;base64;,abc",
+];
+foreach ($urls as $u) {
+    var_dump(file_get_contents($u));
+    $f = fopen($u, "r");
+    var_dump($f === false ? false : stream_get_contents($f));
+}
+var_dump(file_get_contents("data:,literal"));
+var_dump(file_get_contents("data:;base64,SGk="));
+var_dump(fread(fopen("data://text/plain,abc", "r"), 10));
+"#,
+    );
+    let normalized: String = out
+        .stdout
+        .lines()
+        .map(|line| match line.rfind(" in ") {
+            Some(at) if line.starts_with("Warning:") => format!("{} on line N", &line[..at]),
+            _ => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let expected = r#"string(11) "hello world"
+string(11) "hello world"
+string(11) "Hello World"
+string(11) "Hello World"
+string(2) "Hi"
+string(2) "Hi"
+string(4) "a bA"
+string(4) "a bA"
+string(4) "SGk="
+string(4) "SGk="
+string(0) ""
+string(0) ""
+
+Warning: file_get_contents(data:text/plain;base64,@@@): Failed to open stream: rfc2397: unable to decode on line N
+bool(false)
+
+Warning: fopen(data:text/plain;base64,@@@): Failed to open stream: rfc2397: unable to decode on line N
+bool(false)
+
+Warning: file_get_contents(data:text/plain): Failed to open stream: rfc2397: no comma in URL on line N
+bool(false)
+
+Warning: fopen(data:text/plain): Failed to open stream: rfc2397: no comma in URL on line N
+bool(false)
+
+Warning: file_get_contents(data:text/plain;x,y): Failed to open stream: rfc2397: illegal parameter on line N
+bool(false)
+
+Warning: fopen(data:text/plain;x,y): Failed to open stream: rfc2397: illegal parameter on line N
+bool(false)
+
+Warning: file_get_contents(data:badmedia,abc): Failed to open stream: rfc2397: illegal media type on line N
+bool(false)
+
+Warning: fopen(data:badmedia,abc): Failed to open stream: rfc2397: illegal media type on line N
+bool(false)
+
+Warning: file_get_contents(data:text/plain;base64;,abc): Failed to open stream: rfc2397: illegal parameter on line N
+bool(false)
+
+Warning: fopen(data:text/plain;base64;,abc): Failed to open stream: rfc2397: illegal parameter on line N
+bool(false)
+string(7) "literal"
+string(2) "Hi"
+string(3) "abc""#;
+    assert_eq!(normalized, expected);
+}
+
+/// A user wrapper whose `stream_open` returns false fails with php's
+/// `"<Class>::stream_open" call failed`, and the same wrapper behind `php://filter` fails in the
+/// filter wrapper (`operation failed`, reported once for the whole URL). Expected output is
+/// `php -n` 8.5.10.
+#[test]
+fn test_user_wrapper_open_failure_wording_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+class W { public $context; function stream_open($p, $m, $o, &$op) { trigger_error("w warn", E_USER_WARNING); return false; } }
+stream_wrapper_register("fw", "W");
+set_error_handler(function($n, $m) { echo "H:$m\n"; return true; });
+var_dump(fopen("fw://x", "r"));
+var_dump(fopen("php://filter/resource=fw://x", "r"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "H:w warn\nH:fopen(fw://x): Failed to open stream: \"W::stream_open\" call failed\nbool(false)\nH:w warn\nH:fopen(php://filter/resource=fw://x): Failed to open stream: operation failed\nbool(false)\n"
+    );
+}
+
+/// php's `data:` wrapper opens a hidden inner stream, so each `data:` fopen consumes two
+/// resource ids; plain streams after it follow. Ids are from `php -n` 8.5.10 (5, 7, 9, 10).
+#[test]
+fn test_data_uri_fopen_takes_two_resource_ids_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+$a = fopen("data:text/plain;base64,SGVsbG8=", "r");
+$b = fopen("data:,hi", "r");
+$c = fopen("php://memory", "r+");
+$d = fopen(__FILE__, "r");
+echo (int)$a, ",", (int)$b, ",", (int)$c, ",", (int)$d, "\n";
+"#,
+    );
+    assert_eq!(out, "5,7,9,10\n");
+}
+
+/// `stream_get_meta_data()` on a `data:` stream lists the media type, every `;name=value`
+/// parameter and `base64` in URL order, then the RFC2397 stream facts, as `php -n` 8.5.10 prints;
+/// closing the stream forgets the URL, so a reused descriptor reports an ordinary file.
+#[test]
+fn test_data_uri_stream_get_meta_data_matches_php() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["data:text/plain;charset=utf-8;base64,SGVsbG8=", "data:,hi", "data://text/plain;foo=bar;x=y,hello", "data:;base64,SGk=", "data:text/html,<b>"] as $u) {
+  $f = fopen($u, "r");
+  echo json_encode(stream_get_meta_data($f)), "\n";
+  fread($f, 1);
+  echo json_encode(stream_get_meta_data($f)), "\n";
+  fclose($f);
+}
+$g = fopen(__FILE__, "r");
+$m = stream_get_meta_data($g);
+echo $m["wrapper_type"], "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "{\"mediatype\":\"text\\/plain\",\"charset\":\"utf-8\",\"base64\":true,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:text\\/plain;charset=utf-8;base64,SGVsbG8=\"}\n",
+            "{\"mediatype\":\"text\\/plain\",\"charset\":\"utf-8\",\"base64\":true,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:text\\/plain;charset=utf-8;base64,SGVsbG8=\"}\n",
+            "{\"base64\":false,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:,hi\"}\n",
+            "{\"base64\":false,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:,hi\"}\n",
+            "{\"mediatype\":\"text\\/plain\",\"foo\":\"bar\",\"x\":\"y\",\"base64\":false,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:\\/\\/text\\/plain;foo=bar;x=y,hello\"}\n",
+            "{\"mediatype\":\"text\\/plain\",\"foo\":\"bar\",\"x\":\"y\",\"base64\":false,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:\\/\\/text\\/plain;foo=bar;x=y,hello\"}\n",
+            "{\"base64\":true,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:;base64,SGk=\"}\n",
+            "{\"base64\":true,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:;base64,SGk=\"}\n",
+            "{\"mediatype\":\"text\\/html\",\"base64\":false,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:text\\/html,<b>\"}\n",
+            "{\"mediatype\":\"text\\/html\",\"base64\":false,\"wrapper_type\":\"RFC2397\",\"stream_type\":\"RFC2397\",\"mode\":\"r\",\"unread_bytes\":0,\"seekable\":true,\"uri\":\"data:text\\/html,<b>\"}\n",
+            "plainfile\n",
+        )
+    );
+}
+
+/// An unregistered `scheme://` warns "Unable to find the wrapper" and then fails as a plain file,
+/// for each opener, with the wording `php -n` 8.5.10 prints (and eval shares).
+#[test]
+fn test_unknown_wrapper_scheme_warns_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function($n, $m) { echo "H:$m\n"; return true; });
+var_dump(fopen("nosuch-wrapper://x", "r"));
+var_dump(file_get_contents("nosuch-wrapper://x"));
+var_dump(file("nosuch-wrapper://x"));
+var_dump(fopen("/nonexistent-elephc/x.txt", "r"));
+"#,
+    );
+    let wrapper = |f: &str| {
+        format!("H:{f}(): Unable to find the wrapper \"nosuch-wrapper\" - did you forget to enable it when you configured PHP?\nH:{f}(nosuch-wrapper://x): Failed to open stream: No such file or directory\nbool(false)\n")
+    };
+    let expected = format!(
+        "{}{}{}H:fopen(/nonexistent-elephc/x.txt): Failed to open stream: No such file or directory\nbool(false)\n",
+        wrapper("fopen"),
+        wrapper("file_get_contents"),
+        wrapper("file")
+    );
+    assert_eq!(out, expected);
 }

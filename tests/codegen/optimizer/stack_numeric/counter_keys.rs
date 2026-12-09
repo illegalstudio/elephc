@@ -54,6 +54,9 @@ fn test_stack_numeric_counter_keys_bound_allocations() {
 /// Inline `?int` ordering, float counter keys and a negative counter key keep PHP's results.
 #[test]
 fn test_stack_numeric_counter_keys_preserve_php_semantics() {
+    // The probe reads a missing key and uses float keys on purpose. php -n prints both
+    // diagnostics on stdout (`Warning: Undefined array key 3` at line 6, one `Deprecated:
+    // Implicit conversion from float` per float key at line 15), and so must elephc.
     let source = r#"<?php
 function cmpNullable(int $n): string {
     $arr = [5, 1, 9];
@@ -81,9 +84,26 @@ function shiftRight(int $n): string {
 }
 echo cmpNullable($argc + 3), "\n", floatKeys($argc + 2), "\n", shiftRight($argc + 3), "\n";
 "#;
-    let expected = "gFtr|lftR|gFtr|lfTR|\n40,30,20,10,\n{\"0\":0,\"1\":0,\"2\":10,\"3\":20,\"-1\":99}\n";
+    let diagnostic = |message: &str, line: u32| format!("\n{message} in DIR/main.php on line {line}\n");
+    let deprecated = |float: &str| diagnostic(
+        &format!("Deprecated: Implicit conversion from float {float} to int loses precision"), 15);
+    // php -n's stdout, with the temporary directory replaced by DIR.
+    let expected = format!(
+        "{}gFtr|lftR|gFtr|lfTR|\n{}{}{}{}40,30,20,10,\n{{\"0\":0,\"1\":0,\"2\":10,\"3\":20,\"-1\":99}}\n",
+        diagnostic("Warning: Undefined array key 3", 6),
+        deprecated("3.5"), deprecated("2.5"), deprecated("1.5"), deprecated("0.5"),
+    );
     for optimized in [false, true] {
-        assert_eq!(run(source, optimized).0, expected);
+        let stdout = run(source, optimized).0;
+        // Each diagnostic names `<tmp dir>/main.php`: keep only the file name.
+        let normalized = stdout.lines().map(|line| match line.find(" in /") {
+            Some(start) if line.contains("/main.php on line") => {
+                let end = line.rfind("/main.php").unwrap();
+                format!("{} in DIR{}", &line[..start], &line[end..])
+            }
+            _ => line.to_string(),
+        }).collect::<Vec<_>>().join("\n") + "\n";
+        assert_eq!(normalized, expected);
     }
 }
 

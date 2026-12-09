@@ -23,6 +23,8 @@ mod magic_methods;
 mod method_call_runtime;
 #[path = "objects/method_call_review.rs"]
 mod method_call_review;
+#[path = "objects/erased_write_helpers.rs"]
+mod erased_write_helpers;
 #[path = "objects/mixed_magic_hash.rs"]
 mod mixed_magic_hash;
 #[path = "objects/cloning.rs"]
@@ -55,6 +57,10 @@ mod nested_arrays;
 mod nullable_dispatch;
 #[path = "objects/mixed_sourced_typed_param_limitation.rs"]
 mod mixed_sourced_typed_param_limitation;
+#[path = "objects/private_property_shadowing.rs"]
+mod private_property_shadowing;
 
 #[path = "objects/computed_incdec.rs"]
 mod computed_incdec;
+#[path = "objects/bitwise_strings_with_native_casts.rs"]
+mod bitwise_strings_with_native_casts;

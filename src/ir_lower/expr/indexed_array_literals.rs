@@ -26,6 +26,9 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
         let array_ty = array_literal_type_for_ir(ctx, items, expr);
         return lower_array_literal_without_spread(ctx, items, expr, array_ty);
     }
+    if let Some(routed) = super::compat_preludes::routed_spread_items(ctx, items) {
+        return lower_array_literal(ctx, &routed, expr);
+    }
     // Validate boxed spreads as they are evaluated, before later element side effects.
     // Root owned items across subsequent evaluation and allocate the destination only once
     // every spread has a valid concrete container layout.
@@ -44,7 +47,7 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
                 };
                 if matches!(
                     ctx.builder.value_php_type(source.value).codegen_repr(),
-                    PhpType::AssocArray { .. } | PhpType::Mixed
+                    PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_) | PhpType::Mixed
                 ) {
                     any_assoc_spread = true;
                 }
@@ -52,7 +55,7 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
                 lowered.push(SpreadItem::Spread(source));
             }
             _ => {
-                let value = lower_expr(ctx, item);
+                let value = lower_array_reference_or_value(ctx, item);
                 let value = retype_pointer_literal_value(ctx, value, pointer_elem.as_ref(), item.span);
                 let value = root_array_literal_item(ctx, value, item.span, &mut roots);
                 lowered.push(SpreadItem::Element(value));
@@ -92,14 +95,52 @@ pub(super) fn lower_boxed_array_spread_source(
     span: Span,
 ) -> LoweredValue {
     let (source, owner) = root_owned_call_operand(ctx, source, span);
+    // A boxed value may hold a `Traversable`, which the runtime unpack below cannot read: the
+    // helper turns it into an array and hands an array back as it is (`crate::spread_prelude`).
+    let helper = crate::spread_prelude::SPREAD_SOURCE_NAME;
+    let mut collector_owner = None;
+    let (unpacked, helper_owner) = if let Some(collects) =
+        ctx.functions.get(helper).map(|sig| sig.variadic.is_some())
+    {
+        let mut operands = vec![source.value];
+        // A program with `eval` gives every function the hidden `func_get_args()` collector.
+        if collects {
+            let empty = ctx.emit_value(
+                Op::ArrayNew,
+                Vec::new(),
+                Some(Immediate::Capacity(0)),
+                PhpType::Array(Box::new(PhpType::Mixed)),
+                Op::ArrayNew.default_effects(),
+                Some(span),
+            );
+            let (empty, owner) = root_owned_call_operand(ctx, empty, span);
+            operands.push(empty.value);
+            collector_owner = owner;
+        }
+        let data = ctx.intern_function_name(helper);
+        let array = ctx.emit_value(
+            Op::Call,
+            operands,
+            Some(Immediate::Data(data)),
+            PhpType::Mixed,
+            effects_lookup::user_call_effects(helper),
+            Some(span),
+        );
+        root_owned_call_operand(ctx, array, span)
+    } else {
+        (source, None)
+    };
     let result = ctx.emit_value(
         Op::RuntimeCall,
-        vec![source.value],
+        vec![unpacked.value],
         Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ArrayUnpackToHash)),
         PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) },
         effects_lookup::runtime_effects(),
         Some(span),
     );
+    for slot in [helper_owner, collector_owner].into_iter().flatten() {
+        retire_owned_call_operand(ctx, slot, span);
+    }
     if let Some(slot) = owner {
         retire_owned_call_operand(ctx, slot, span);
     }
@@ -257,16 +298,21 @@ pub(super) fn lower_array_literal_without_spread(
         Op::ArrayNew.default_effects(),
         Some(expr.span),
     );
-    let owner = crate::ir_lower::function::contains_deferred_error(expr)
-        .then(|| publish_constructed_container(ctx, array, expr.span));
+    // The literal is the only owner of the elements already pushed, so an element expression
+    // that throws (`[1, bad()]`) would strand it. Publish it in an unwind-visible slot for the
+    // construction when any element can throw; plain literals keep the direct SSA form.
+    let owner = (crate::ir_lower::function::contains_deferred_error(expr)
+        || items.iter().any(crate::optimize::expr_may_throw))
+    .then(|| publish_constructed_container(ctx, array, expr.span));
     for item in items {
-        let value = lower_expr(ctx, item);
+        let value = lower_array_reference_or_value(ctx, item);
         let value = coerce_array_literal_element_to_storage_type(ctx, value, elem_ty.as_ref(), item);
-        let array = owner.map(|slot| load_published_container(ctx, slot, result_ty.clone(), item.span))
+        let target = owner
+            .map(|slot| load_published_container(ctx, slot, result_ty.clone(), item.span))
             .unwrap_or(array);
         ctx.emit_void(
             Op::ArrayPush,
-            vec![array.value, value.value],
+            vec![target.value, value.value],
             None,
             Op::ArrayPush.default_effects(),
             Some(item.span),
@@ -317,7 +363,15 @@ pub(super) fn lower_array_literal_as_indexed_from_lowered(
     lowered: &[SpreadItem],
     expr: &Expr,
 ) -> LoweredValue {
-    let array_ty = array_literal_type_for_ir(ctx, items, expr);
+    // The static prediction looks at the spread's CHECKED type, while this path was chosen from the
+    // LOWERED sources, which are all list-shaped. doctrine/dbal's
+    // `[$first, ...array_values($others)]` over an `array` parameter predicts an associative
+    // result for `array_values()` and lowers it to a list, so a predicted hash would be filled by
+    // `array_push` (an `OperandTypeMismatch`) and refuse the whole class.
+    let array_ty = match array_literal_type_for_ir(ctx, items, expr) {
+        PhpType::AssocArray { value, .. } => PhpType::Array(Box::new(value.codegen_repr())),
+        other => other,
+    };
     let elem_ty = indexed_array_literal_element_type(&array_ty);
     let array = ctx.emit_value(
         Op::ArrayNew,
@@ -399,6 +453,9 @@ pub(super) fn lower_mixed_array_literal(
     entries: &[ArrayEntry],
     expr: &Expr,
 ) -> LoweredValue {
+    if let Some(routed) = super::compat_preludes::routed_spread_entries(ctx, entries) {
+        return lower_mixed_array_literal(ctx, &routed, expr);
+    }
     let hash_ty = assoc_array_literal_type_from_entries(ctx, entries, expr);
     let value_ty = match hash_ty.codegen_repr() {
         PhpType::AssocArray { value, .. } => value.codegen_repr(),
@@ -460,6 +517,7 @@ pub(super) fn lower_mixed_array_literal(
                     Op::HashSetValue.default_effects(),
                     Some(span),
                 );
+                super::assoc_array_literals::release_string_after_hash_insert(ctx, value, span);
                 if let Some(source) = reference_source {
                     crate::ir_lower::expr::assoc_array_literals::bind_reference_literal_entry(
                         ctx, hash.value, key.value, source, value_span,
@@ -467,6 +525,8 @@ pub(super) fn lower_mixed_array_literal(
                 }
                 if let Some(owner) = key_owner {
                     retire_owned_call_operand(ctx, owner, span);
+                } else {
+                    super::assoc_array_literals::release_key_after_hash_insert(ctx, key, span);
                 }
             }
             ArrayEntry::Reference(_) | ArrayEntry::KeyReference(_, _) => {
@@ -555,19 +615,25 @@ pub(super) fn assoc_array_literal_type_from_entries(
 }
 
 /// Lowers a single already-lowered spread operand into a hash destination, handling both
-/// associative and indexed source storage. Associative sources flatten directly through
-/// `__rt_hash_spread`; indexed sources are first promoted to hash storage so the same
-/// reindexing path applies.
+/// associative and indexed source storage. PHP array mutators can reindex an associative
+/// runtime value without changing the caller's static array contract, so every array operand
+/// passes through `ArrayToHash`; codegen reuses an actual hash or promotes an indexed value
+/// according to its runtime heap kind.
 pub(super) fn lower_hash_spread_into_hash_from_value(
     ctx: &mut LoweringContext<'_, '_>,
     hash: LoweredValue,
     source: LoweredValue,
     span: crate::span::Span,
 ) {
-    let source_is_hash = matches!(
-        ctx.builder.value_php_type(source.value).codegen_repr(),
-        PhpType::AssocArray { .. }
-    );
+    let source_ty = ctx.builder.value_php_type(source.value).codegen_repr();
+    // A `mixed` source (an untyped method's result: `[...$parser->getWarnings(), ...$this->w]`)
+    // has no static array layout for `ArrayToHash` to convert, so it goes through the runtime
+    // iterator like any other value whose shape is only known when it arrives.
+    if matches!(source_ty, PhpType::Iterable | PhpType::Object(_) | PhpType::Mixed) {
+        lower_iterable_spread_into_hash(ctx, hash, source, span);
+        return;
+    }
+    let source_is_hash = matches!(source_ty, PhpType::AssocArray { .. });
     let spread_source = if source_is_hash {
         source
     } else {
@@ -627,8 +693,110 @@ pub(super) fn lower_hash_spread_into_hash_from_value(
     }
 }
 
+/// Materializes an iterable into keyed hash storage before applying PHP array-unpack semantics.
+fn lower_iterable_spread_into_hash(
+    ctx: &mut LoweringContext<'_, '_>,
+    hash: LoweredValue,
+    source: LoweredValue,
+    span: crate::span::Span,
+) {
+    let materialized = ctx.emit_value(
+        Op::HashNew,
+        Vec::new(),
+        Some(Immediate::Capacity(0)),
+        PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
+        Op::HashNew.default_effects(),
+        Some(span),
+    );
+    // `IterStart` carries its state slot and optional `getIterator()` owner in its immediate;
+    // a bare instruction fails EIR validation (`MissingImmediate { expected: "iter_start
+    // metadata" }`) for `[...$iterable]`.
+    let (iterator, iterator_owner, _) = ctx.emit_iter_start(source, false, span);
+    let header = ctx
+        .builder
+        .create_named_block("iterable.spread.next", Vec::new());
+    let body = ctx
+        .builder
+        .create_named_block("iterable.spread.body", Vec::new());
+    let exit = ctx
+        .builder
+        .create_named_block("iterable.spread.exit", Vec::new());
+    ctx.builder.terminate(Terminator::Br {
+        target: header,
+        args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(header);
+    let has_next = ctx.emit_value(
+        Op::IterNext,
+        vec![iterator.value],
+        None,
+        PhpType::Bool,
+        Op::IterNext.default_effects(),
+        Some(span),
+    );
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: has_next.value,
+        then_target: body,
+        then_args: Vec::new(),
+        else_target: exit,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(body);
+    let key = ctx.emit_value(
+        Op::IterCurrentKey,
+        vec![iterator.value],
+        None,
+        PhpType::Mixed,
+        Op::IterCurrentKey.default_effects(),
+        Some(span),
+    );
+    let value = ctx.emit_value(
+        Op::IterCurrentValue,
+        vec![iterator.value],
+        None,
+        PhpType::Mixed,
+        Op::IterCurrentValue.default_effects(),
+        Some(span),
+    );
+    ctx.emit_void(
+        Op::HashSet,
+        vec![materialized.value, key.value, value.value],
+        None,
+        Op::HashSet.default_effects(),
+        Some(span),
+    );
+    // The hash keeps its own key (an integer or a string copy), so the iterator's boxed key is
+    // done with: three leaked boxes per spread of a sorted mixed array.
+    crate::ir_lower::ownership::release_if_owned(ctx, key, Some(span));
+    ctx.builder.terminate(Terminator::Br {
+        target: header,
+        args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(exit);
+    ctx.emit_void(
+        Op::HashSpread,
+        vec![hash.value, materialized.value],
+        None,
+        Op::HashSpread.default_effects(),
+        Some(span),
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, materialized, Some(span));
+    if let Some(slot) = iterator_owner {
+        ctx.retire_iter_start_owner(slot, span);
+    }
+    if ctx.value_is_owning_temporary(source) {
+        crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
+    }
+}
+
 /// Lowers an indexed-array spread by appending each source element to the destination.
-pub(super) fn lower_indexed_array_spread_into_array(
+pub(crate) fn lower_indexed_array_spread_into_array(
     ctx: &mut LoweringContext<'_, '_>,
     array: LoweredValue,
     source: LoweredValue,
@@ -636,9 +804,14 @@ pub(super) fn lower_indexed_array_spread_into_array(
     span: crate::span::Span,
 ) {
     let source_elem_ty = match ctx.builder.value_php_type(source.value).codegen_repr() {
-        PhpType::Array(elem_ty) => elem_ty.codegen_repr(),
+        // An empty literal (`$w = [];`) has no element type yet; nothing is read from it, but the
+        // read still needs a pushable one.
+        PhpType::Array(elem_ty) if !matches!(elem_ty.codegen_repr(), PhpType::Void | PhpType::Never) => {
+            elem_ty.codegen_repr()
+        }
         _ => PhpType::Mixed,
     };
+    let source = narrow_gradual_indexed_spread_source(ctx, source, span, Some("array_values"));
     let len = ctx.emit_value(
         Op::ArrayLen,
         vec![source.value],
@@ -680,6 +853,27 @@ pub(super) fn lower_indexed_array_spread_into_array(
         Op::ArrayGet.default_effects(),
         Some(span),
     );
+    // A variadic tail's container type is the callee's, not the source's: `f($s, ...$ints)` into
+    // a `mixed` tail must box each int (it pushed the raw word, which read back as an empty
+    // string). An array literal's container type is derived from the source, so this is a no-op
+    // there.
+    let value = match container_elem_ty {
+        Some(elem) => {
+            let value = crate::ir_lower::gradual_coercions::coerce_gradual_value_to_boundary(
+                ctx,
+                value,
+                elem,
+                Some(span),
+            );
+            super::variadic_args::coerce_variadic_tail_value(
+                ctx,
+                value,
+                &PhpType::Array(Box::new(elem.clone())),
+                span,
+            )
+        }
+        None => value,
+    };
     ctx.emit_void(
         Op::ArrayPush,
         vec![array.value, value.value],
@@ -704,6 +898,215 @@ pub(super) fn lower_indexed_array_spread_into_array(
     if ctx.value_is_owning_temporary(source) {
         crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
     }
+}
+
+/// Reads an `iterable` or object spread source as the array of the values it yields.
+///
+/// `iterator_to_array($source, $keep_keys)` accepts an array as well as a Traversable, so one call
+/// covers every runtime shape of an `iterable`. A call's spread keeps the keys (its string keys
+/// name parameters); an array literal's spread wants the plain list.
+pub(super) fn iterable_spread_source_to_array(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    keep_keys: bool,
+    span: crate::span::Span,
+) -> LoweredValue {
+    let keep_keys = ctx.emit_value(
+        Op::ConstBool,
+        Vec::new(),
+        Some(Immediate::Bool(keep_keys)),
+        PhpType::Bool,
+        Op::ConstBool.default_effects(),
+        Some(span),
+    );
+    let list = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![source.value, keep_keys.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+            crate::ir::RuntimeFnId::IteratorToArray,
+        ))),
+        PhpType::Array(Box::new(PhpType::Mixed)),
+        crate::ir::RuntimeFnId::IteratorToArray.effects(),
+        Some(span),
+    );
+    if ctx.value_is_owning_temporary(source) {
+        crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
+    }
+    list
+}
+
+/// Unboxes a gradual spread source after checking that its active runtime value is indexed-array storage.
+pub(super) fn narrow_gradual_indexed_spread_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    span: crate::span::Span,
+    renumber: Option<&'static str>,
+) -> LoweredValue {
+    let source_ty = ctx.builder.value_php_type(source.value).codegen_repr();
+    // A Traversable (a generator, an `iterable` return) unpacks the values it yields, in order:
+    // `iterator_to_array($source, false)` is that list. Doctrine's inflector spreads generators
+    // into variadic constructors (`new Patterns(...Uninflected::getSingular())`); the spread loop
+    // read the object as an array and the lowering was refused.
+    if matches!(source_ty, PhpType::Object(_) | PhpType::Iterable) {
+        return iterable_spread_source_to_array(ctx, source, false, span);
+    }
+    // A hash spreads its values in order (string keys only matter in a call's named spread, which
+    // does not come here). The indexed loop below reads slots, so the hash is listed first:
+    // Doctrine DBAL's `[$first, ...array_values($others)]` over a variadic reached it typed as a
+    // hash and the lowering was refused, which cost the Symfony demo a second compile.
+    let hash_value = match &source_ty {
+        PhpType::AssocArray { value, .. } => Some(value.as_ref().clone()),
+        PhpType::Array(element)
+            if ctx.builder.value_type(source.value) == IrType::Heap(crate::ir::IrHeapKind::Hash) =>
+        {
+            Some(element.as_ref().clone())
+        }
+        // A static `array<T>` can hold hash storage a sparse integer write promoted at run time
+        // (`$a = [1, 2]; $a[7] = 3;`); the array-literal spread reads slots by index, so it takes
+        // the values list, which `array_values` builds from either storage.
+        PhpType::Array(element)
+            if renumber.is_some()
+                && !matches!(element.codegen_repr(), PhpType::Void | PhpType::Never) =>
+        {
+            Some(element.as_ref().clone())
+        }
+        _ => None,
+    };
+    if let Some(value) = hash_value {
+        let value = Box::new(value);
+        let list = ctx.emit_value(
+            Op::RuntimeCall,
+            vec![source.value],
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+                crate::ir::RuntimeFnId::ArrayValues,
+            ))),
+            PhpType::Array(value),
+            crate::ir::RuntimeFnId::ArrayValues.effects(),
+            Some(span),
+        );
+        if ctx.value_is_owning_temporary(source) {
+            crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
+        }
+        return list;
+    }
+    if !matches!(source_ty, PhpType::Mixed | PhpType::Union(_)) {
+        return source;
+    }
+    // Replace a callable descriptor with a boxed array FIRST, then unbox exactly as before.
+    //
+    // A `callable` slot holds a DESCRIPTOR, not the `[$object, 'method']` array the caller wrote,
+    // so `...$callable` had nothing to unpack. `__rt_mixed_spread_array` is Mixed -> Mixed and
+    // touches ONLY that shape, which is what keeps `MixedUnbox` in charge of everything it always
+    // did: the tag guard, PHP's "Only arrays and Traversables can be unpacked" message, and the
+    // invoker clone it makes for an `array<mixed>` result. Replacing the unbox outright dropped
+    // that clone and broke a gradual spread into a dynamic method call.
+    let materialized = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![source.value],
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::MixedSpreadArray),
+        )),
+        PhpType::Mixed,
+        crate::ir::RuntimeFnId::MixedSpreadArray.effects(),
+        Some(span),
+    );
+    let narrowed = ctx.emit_value(
+        Op::MixedUnbox,
+        vec![materialized.value],
+        Some(Immediate::I64(4)),
+        PhpType::Array(Box::new(PhpType::Mixed)),
+        Op::MixedUnbox.default_effects(),
+        Some(span),
+    );
+    // The helper answers an owned cell (a retained input, or the array it built for a callable
+    // descriptor); the unbox above took what it needs, so the lease ends here.
+    // A call's spread keeps the cell until the shape check below has chosen its renumbering.
+    if renumber.is_some() {
+        crate::ir_lower::ownership::release_if_owned(ctx, materialized, Some(span));
+    }
+    if ctx.value_is_owning_temporary(source) {
+        crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
+    }
+    // A declared `array` can hold HASH storage under `array<mixed>`: an int-keyed hash
+    // (`[5 => 1, 9 => 2]`), or a list a by-reference walk promoted (`f(...$refs)` into
+    // `&...$vars`). The positional reader below slices it as a packed list and crashed. php
+    // renumbers the integer keys of an unpack. An array literal's slot reader takes
+    // `array_values` (a literal unpack has no names); a call's spread takes `array_merge`, which
+    // renumbers the integer keys and keeps the string keys its named-parameter probes read.
+    // The builtin call retires `narrowed`, its owning temporary operand, itself.
+    let Some(renumber) = renumber else {
+        return renumber_runtime_hash_spread(ctx, narrowed, materialized, span);
+    };
+    super::function_calls::emit_builtin_call_value(
+        ctx,
+        renumber,
+        vec![narrowed.value],
+        PhpType::Array(Box::new(PhpType::Mixed)),
+        span,
+        None,
+    )
+}
+
+/// Makes a call's positional spread bind by iteration order whatever storage the array holds.
+///
+/// A declared or inferred `array` can hold hash storage at run time while its static type stays a
+/// list (`array_filter(['', 'x', 'y'])` keeps keys 1 and 2; an `unset` promotes a list). The
+/// positional reader asks for slot `i`, which such a hash answers by KEY, so `f(...$args)` bound
+/// nothing to `$a`. php renumbers the integer keys of an unpack and keeps the string keys the
+/// named-parameter probes read, which `array_merge` does. A list answers `array_is_list` in one
+/// kind check and keeps its storage untouched; only the other shapes pay the merge.
+fn renumber_runtime_hash_spread(
+    ctx: &mut LoweringContext<'_, '_>,
+    narrowed: LoweredValue,
+    materialized: LoweredValue,
+    span: crate::span::Span,
+) -> LoweredValue {
+    let is_list = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![materialized.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+            crate::ir::RuntimeFnId::ArrayIsList,
+        ))),
+        PhpType::Bool,
+        crate::ir::RuntimeFnId::ArrayIsList.effects(),
+        Some(span),
+    );
+    let temp_type = PhpType::Array(Box::new(PhpType::Mixed));
+    let temp = ctx.declare_hidden_temp(temp_type.clone());
+    let keep = ctx.builder.create_named_block("call.spread.list", Vec::new());
+    let merge_hash = ctx.builder.create_named_block("call.spread.renumber", Vec::new());
+    let join = ctx.builder.create_named_block("call.spread.bound", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_list.value,
+        then_target: keep,
+        then_args: Vec::new(),
+        else_target: merge_hash,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(keep);
+    super::merge_temps::store_value_into_temp(ctx, &temp, temp_type.clone(), narrowed, span);
+    crate::ir_lower::ownership::release_if_owned(ctx, materialized, Some(span));
+    ctx.builder.terminate(Terminator::Br { target: join, args: Vec::new() });
+    ctx.builder.position_at_end(merge_hash);
+    // The original cell still carries the storage's own tag, which the Mixed `array_merge`
+    // dispatches on; the narrowed pointer alone cannot tell it a hash sits behind `array<mixed>`.
+    crate::ir_lower::ownership::release_if_owned(ctx, narrowed, Some(span));
+    // The source-level call carries the compat renumbering a bare builtin operand does not.
+    let cell = ctx.declare_hidden_temp(PhpType::Mixed);
+    super::merge_temps::store_value_into_temp(ctx, &cell, PhpType::Mixed, materialized, span);
+    let merge = Expr::new(
+        ExprKind::FunctionCall {
+            name: crate::names::Name::unqualified("array_merge"),
+            args: vec![Expr::new(ExprKind::Variable(cell), span)],
+        },
+        span,
+    );
+    let merged = lower_expr(ctx, &merge);
+    super::merge_temps::store_value_into_temp(ctx, &temp, temp_type.clone(), merged, span);
+    ctx.builder.terminate(Terminator::Br { target: join, args: Vec::new() });
+    ctx.builder.position_at_end(join);
+    let name = Expr::new(ExprKind::Variable(temp), span);
+    lower_expr(ctx, &name)
 }
 
 /// Emits an integer constant at a specific source span.
@@ -895,7 +1298,7 @@ pub(super) fn is_null_only_literal(expr: &Expr) -> bool {
 }
 
 /// Returns the source of a mixed-literal spread entry, which holds the `ExprKind::Spread` node.
-fn spread_entry_source(entry: &Expr) -> &Expr {
+pub(super) fn spread_entry_source(entry: &Expr) -> &Expr {
     match &entry.kind {
         ExprKind::Spread(source) => source,
         _ => entry,
@@ -1039,6 +1442,11 @@ pub(super) fn array_literal_element_type_for_ir(
 /// boxed `mixed` cell, which carries the tag and reads back as the int or the null it holds,
 /// the way `[$c ? $n : null]` was built before the merge kept its tag word (#1944).
 pub(in crate::ir_lower) fn box_tagged_scalar_element(element: PhpType) -> PhpType {
+    // A resource's storage representation is a bare integer, which a table would stamp with the
+    // integer tag and read back as `int(N)`: the boxed cell is what carries the resource tag.
+    if matches!(element, PhpType::Resource(_)) {
+        return PhpType::Mixed;
+    }
     // Other kinds cannot become tagged scalars. Inspect them without cloning nested metadata.
     if matches!(element, PhpType::TaggedScalar | PhpType::Union(_))
         && element.codegen_repr() == PhpType::TaggedScalar {
@@ -1061,6 +1469,13 @@ fn array_literal_element_type_for_ir_unboxed(
         // the hash storage stays dynamic regardless of the aliased place's declared type.
         ExprKind::Reference(_) => PhpType::Mixed,
         ExprKind::Null | ExprKind::Throw(_) => PhpType::Mixed,
+        ExprKind::ArrayReference(_) => PhpType::Mixed,
+        // `$o->$name` lowers to a boxed `Mixed` read whatever the class declares: the syntactic
+        // fallback typed it `int`, so `[0 => $o->$p]` stamped its hash `array<int, int>` and read
+        // the stored box back as an integer (symfony/property-access's `readProperty()`).
+        ExprKind::DynamicPropertyAccess { .. } | ExprKind::NullsafeDynamicPropertyAccess { .. } => {
+            PhpType::Mixed
+        }
         ExprKind::Cast {
             target: CastType::Array,
             expr: inner,
@@ -1122,20 +1537,27 @@ fn array_literal_element_type_for_ir_unboxed(
                 .map(materializable_array_element_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
         }
-        ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
-            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
-        ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
-            ctx,
-            object,
-            property,
-        )
-        .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
+        // An index or property read the lowering cannot RESOLVE is unknown, and unknown is
+        // `Mixed` — the representation that holds whatever arrives. The syntactic pre-pass answers
+        // `Int` for anything it does not recognise, which as a storage stamp makes the backend read
+        // a boxed pointer as an integer. Symfony's twig-bridge built
+        // `[$view->vars['id'], $view->vars['name']]` over a `FormView` absent from the closed world
+        // and got `array<int>` over elements the same IR typed `mixed`.
+        ExprKind::ArrayAccess { array, .. } => {
+            array_access_expr_value_type_for_ir(ctx, array).unwrap_or(PhpType::Mixed)
+        }
+        ExprKind::PropertyAccess { object, property } => {
+            property_access_expr_type_for_ir(ctx, object, property)
+                .map(ir_array_storage_type)
+                .unwrap_or(PhpType::Mixed)
+        }
         // A static buffer or pointer slot holds a raw word the syntactic `int` would cast.
         ExprKind::StaticPropertyAccess { receiver, property } => {
             static_property_word_type(ctx, receiver, property, item)
                 .map(ir_array_storage_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
         }
+        ExprKind::ErrorSuppress(inner) => array_literal_element_type_for_ir(ctx, inner),
         // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
         // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the
         // literal with an integer element and cast away (or release) the returned string or
@@ -1279,7 +1701,7 @@ pub(super) fn builtin_call_result_type_for_ir(
     if span.line == 0 {
         return None;
     }
-    let checked = ctx.builtin_call_types.get(&span).cloned()?;
+    let checked = ctx.builtin_call_type_at(span).cloned()?;
     // A pointer result (`ptr_null()`, or `array_pop` of pointers, unboxed to its word after the
     // call) is stored as the pointer word, not boxed into a `mixed` slot; a buffer handle from
     // `array_pop` of buffers is stored as its word the same way.

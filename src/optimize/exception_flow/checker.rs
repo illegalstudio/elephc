@@ -12,11 +12,17 @@
 
 use super::*;
 
+thread_local! {
+    /// [`CheckerExceptionAnalysis`] builds on this thread, so the complexity gates can pin them to
+    /// the number of checker passes instead of the program size.
+    pub(crate) static BUILD_COUNT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Immutable callable summaries reused throughout a checker run.
 pub(crate) struct CheckerExceptionAnalysis {
     effects: CallableEffectAnalysis,
     analysis: ExceptionFlowAnalysis,
-    signatures: ByRefSignatures,
+    signatures: Rc<ByRefSignatures>,
 }
 
 /// Exact classes and constrained unknown domains crossing one control-flow edge.
@@ -24,6 +30,11 @@ pub(crate) struct CheckerExceptionAnalysis {
 pub(crate) struct CheckerThrownTypes(ThrownTypes);
 
 impl CheckerExceptionAnalysis {
+    /// Counts the callable summaries (effects and thrown types) that differ from `other`.
+    pub(crate) fn differing_summaries(&self, other: &Self) -> usize {
+        self.effects.differing_summaries(&other.effects) + self.analysis.differing_summaries(&other.analysis)
+    }
+
     /// Reports the comparison's own throws after a switch label has been evaluated.
     pub(crate) fn switch_comparison_throws(&self, subject: &Expr, pattern: &Expr) -> CheckerThrownTypes {
         CheckerThrownTypes(if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern) {
@@ -33,14 +44,21 @@ impl CheckerExceptionAnalysis {
 
     /// Computes AST summaries with registered nominal parents before body checking.
     pub(crate) fn new(program: &Program, registered_parents: &[(String, String)]) -> Self {
+        BUILD_COUNT.with(|count| count.set(count.get() + 1));
+        crate::optimize::without_guard_query_log(|| Self::build(program, registered_parents))
+    }
+
+    /// Builds the summaries; the guard query log is suspended by the caller.
+    fn build(program: &Program, registered_parents: &[(String, String)]) -> Self {
         let effects = CallableEffectAnalysis::from_program(program);
         let analysis = with_callable_effect_analysis(&effects, ||
             ExceptionFlowAnalysis::from_program_with_registered_parents(program, None, registered_parents));
-        Self { effects, analysis, signatures: collect_by_ref_signatures(program) }
+        Self { effects, analysis, signatures: Rc::new(collect_by_ref_signatures(program)) }
     }
 
     /// Reports throws from this operation after its operands have already been evaluated.
     pub(crate) fn operation_throws(&self, expr: &Expr, class: Option<&str>) -> CheckerThrownTypes {
+        crate::optimize::note_analysis_query();
         // Process termination skips finally. Exceptions from an exit argument are recorded
         // separately when that argument is evaluated.
         if Self::is_process_exit(expr) {
@@ -51,7 +69,7 @@ impl CheckerExceptionAnalysis {
             parent_name: self.analysis.hierarchy.parents.get(&php_symbol_key(name)).cloned(),
         });
         CheckerThrownTypes(with_callable_effect_analysis(&self.effects, ||
-            self.analysis.expr_throws_at_boundary(expr, &HashMap::new(), context.as_ref(), false)))
+            self.analysis.expr_throws_at_boundary(expr, &HashMap::default(), context.as_ref(), false)))
     }
 
     /// Recognizes process exits whose argument effects were recorded separately.
@@ -65,6 +83,7 @@ impl CheckerExceptionAnalysis {
 
     /// Reports callbacks and cleanup owned by a statement, excluding evaluated operands.
     pub(crate) fn statement_throws(&self, stmt: &Stmt, class: Option<&str>, retired_type: Option<&PhpType>, reference_write: Option<bool>) -> CheckerThrownTypes {
+        crate::optimize::note_analysis_query();
         if matches!(&stmt.kind, StmtKind::ExprStmt(expr) if Self::is_process_exit(expr)) {
             return CheckerThrownTypes(ThrownTypes::default());
         }
@@ -73,26 +92,31 @@ impl CheckerExceptionAnalysis {
             parent_name: self.analysis.hierarchy.parents.get(&php_symbol_key(name)).cloned(),
         });
         CheckerThrownTypes(with_callable_effect_analysis(&self.effects, ||
-            self.analysis.stmt_throws_at_boundary(stmt, &HashMap::new(), context.as_ref(), false, retired_type, reference_write)))
+            self.analysis.stmt_throws_at_boundary(stmt, &HashMap::default(), context.as_ref(), false, retired_type, reference_write)))
     }
 
     /// Reports destruction of a binding's old value before an implicit replacement.
     pub(crate) fn retirement_throws(&self, retired_type: &PhpType) -> CheckerThrownTypes {
+        crate::optimize::note_analysis_query();
         CheckerThrownTypes(self.analysis.type_destruction_throws(retired_type))
     }
 
     /// Creates an isolated query with loop-wide upper bounds for local retirement.
     pub(crate) fn catch_query(&self, types: crate::types::TypeEnv) -> CheckerCatchAnalysis<'_> {
-        let mut analysis = self.analysis.clone();
-        analysis.checker_retirement_types = Some(Rc::new(types));
-        CheckerCatchAnalysis { effects: &self.effects, analysis }
+        crate::optimize::note_analysis_query();
+        CheckerCatchAnalysis {
+            effects: &self.effects,
+            analysis: &self.analysis,
+            retirement_types: Rc::new(types),
+        }
     }
 
     /// Batches caller writes under shared signatures, including named and spread references.
     pub(crate) fn caller_writes(&self, expressions: &[&Expr], function_scope: bool) -> Option<HashSet<String>> {
+        crate::optimize::note_analysis_query();
         let collect = || with_callable_effect_analysis(&self.effects, ||
-            with_by_ref_signatures(self.signatures.clone(), || {
-                let mut written = HashSet::new();
+            with_by_ref_signatures(Rc::clone(&self.signatures), || {
+                let mut written = HashSet::default();
                 for expr in expressions {
                     // Deletion cannot introduce a destructible value. Nested operand calls
                     // are collected separately and retain their own invalidations.
@@ -122,7 +146,8 @@ impl CheckerExceptionAnalysis {
 /// A frame-local exception query whose retirement bounds never affect shared summaries.
 pub(crate) struct CheckerCatchAnalysis<'a> {
     effects: &'a CallableEffectAnalysis,
-    analysis: ExceptionFlowAnalysis,
+    analysis: &'a ExceptionFlowAnalysis,
+    retirement_types: Rc<crate::types::TypeEnv>,
 }
 
 impl CheckerCatchAnalysis<'_> {
@@ -134,19 +159,36 @@ impl CheckerCatchAnalysis<'_> {
             class_name: name.to_string(),
             parent_name: self.analysis.hierarchy.parents.get(&php_symbol_key(name)).cloned(),
         });
-        with_callable_effect_analysis(self.effects, || {
-            let thrown = self.analysis.block_throws(body, &HashMap::new(), context.as_ref());
+        let types = Some(Rc::clone(&self.retirement_types));
+        with_callable_effect_analysis(self.effects, || self.analysis.with_retirement_types(types, || {
+            let thrown = self.analysis.block_throws(body, &HashMap::default(), context.as_ref());
             let (routes, _) = self.analysis.route_catches(thrown, catches, context.as_ref());
             routes.into_iter().map(|route| !route.incoming.is_empty()).collect()
-        })
+        }))
     }
 }
 
 impl ExceptionFlowAnalysis {
+    /// Returns the local upper bounds installed for the running query, if any.
+    pub(super) fn retirement_types(&self) -> Option<Rc<crate::types::TypeEnv>> {
+        self.checker_retirement_types.borrow().clone()
+    }
+
+    /// Runs `query` under `types`, restoring the bounds of the enclosing query afterwards.
+    pub(super) fn with_retirement_types<R>(
+        &self, types: Option<Rc<crate::types::TypeEnv>>, query: impl FnOnce() -> R,
+    ) -> R {
+        let previous = self.checker_retirement_types.replace(types);
+        let result = query();
+        self.checker_retirement_types.replace(previous);
+        result
+    }
+
     /// Uses a proven local upper bound, retaining unknown cleanup for other target shapes.
     pub(super) fn local_retirement_throws(&self, target: &Expr) -> ThrownTypes {
+        let types = self.retirement_types();
         let ty = match &target.kind {
-            ExprKind::Variable(name) => self.checker_retirement_types.as_ref()
+            ExprKind::Variable(name) => types.as_ref()
                 .and_then(|types| types.get(name)),
             _ => None,
         };
@@ -176,7 +218,7 @@ impl CheckerThrownTypes {
     pub(crate) fn with_scalar_guard_sites(
         self,
         expr: &Expr,
-        sites: &std::collections::HashSet<crate::span::Span>,
+        sites: &crate::fast_hash::FastSet<crate::span::Span>,
     ) -> Self {
         if crate::optimize::binding_decisions::call_args_hit_scalar_guard_sites(
             super::call_args(expr), sites,
@@ -201,7 +243,7 @@ impl CheckerThrownTypes {
     pub(crate) fn with_typed_local_store_site(
         self,
         stmt: &Stmt,
-        sites: &std::collections::HashSet<crate::span::Span>,
+        sites: &crate::fast_hash::FastSet<crate::span::Span>,
     ) -> Self {
         match &stmt.kind {
             StmtKind::Assign { value, .. } | StmtKind::TypedAssign { value, .. }

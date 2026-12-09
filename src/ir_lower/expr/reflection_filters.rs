@@ -107,10 +107,8 @@ pub(super) fn reflection_class_property_names_for_filter(
     let contract = elephc_builtin_contract::lookup_class(class_name);
     Some(
         class_info
-            .properties
+            .reflection_properties
             .iter()
-            .chain(class_info.static_properties.iter())
-            .map(|(name, _)| name)
             .filter(|name| {
                 (!name.starts_with("__elephc_")
                     || !crate::uri_prelude::is_internal_uri_class(class_name))
@@ -172,12 +170,10 @@ pub(super) fn reflection_class_method_names_for_filter(
                 .cloned()
         })
         .collect();
-    for name in ordered.iter().chain(
-        class_info
-            .methods
-            .keys()
-            .chain(class_info.static_methods.keys()),
-    ) {
+    // Then php's order of what the declarations carry (enum cases, imported trait members), and
+    // the signature-only methods sorted so the list is stable.
+    let declared_order = reflection_class_method_order(class_info);
+    for name in ordered.iter().chain(declared_order.iter()) {
         // Compiler-owned helpers are not part of the PHP surface, and php-src's internal URI
         // classes hide their native destructor and clone handler from reflection.
         let uri_internal = crate::uri_prelude::is_internal_uri_class(class_name);
@@ -205,6 +201,34 @@ pub(super) fn reflection_class_method_names_for_filter(
         }
     }
     Some(names)
+}
+
+/// Lists a class's methods in `getMethods()` order and declared case.
+///
+/// `ClassInfo::reflection_methods` carries php's order; a method only the signature maps know
+/// (an interface contract an abstract class leaves open) follows it, sorted so the list is stable.
+pub(crate) fn reflection_class_method_order(class_info: &crate::types::ClassInfo) -> Vec<String> {
+    let mut seen = crate::fast_hash::FastSet::default();
+    let mut names = Vec::new();
+    for name in &class_info.reflection_methods {
+        let key = php_symbol_key(name);
+        let known = class_info.methods.contains_key(&key)
+            || class_info.static_methods.contains_key(&key);
+        if known && seen.insert(key) {
+            names.push(name.clone());
+        }
+    }
+    let mut remaining = class_info
+        .methods
+        .keys()
+        .chain(class_info.static_methods.keys())
+        .filter(|name| !seen.contains(&php_symbol_key(name)))
+        .cloned()
+        .collect::<Vec<_>>();
+    remaining.sort();
+    remaining.dedup();
+    names.extend(remaining);
+    names
 }
 
 /// Returns the optional `ReflectionClass::getProperties()` modifier filter.
@@ -322,7 +346,7 @@ pub(super) fn reflection_method_filter_modifiers(
             visibility,
             false,
             class_info.final_methods.contains(&method_key),
-            !class_info.method_impl_classes.contains_key(&method_key),
+            class_info.abstract_methods.contains(&method_key),
         ));
     }
     if class_info.static_methods.contains_key(&method_key) {
@@ -334,9 +358,7 @@ pub(super) fn reflection_method_filter_modifiers(
             visibility,
             true,
             class_info.final_static_methods.contains(&method_key),
-            !class_info
-                .static_method_impl_classes
-                .contains_key(&method_key),
+            class_info.abstract_static_methods.contains(&method_key),
         ));
     }
     None

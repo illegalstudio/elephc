@@ -109,6 +109,15 @@ fn unset_receiver_declared_property_type(
     if nullable {
         return None;
     }
+    // `$this` of a closure that `Closure::bind()` may rebind is runtime-shaped (a boxed `mixed`),
+    // not an object of the lexical class: the slot fetch below needs a concrete receiver, and the
+    // lexical class's layout is wrong for another bound object. That receiver keeps the generic
+    // property path, which resolves the slot from the runtime class.
+    if matches!(object.kind, ExprKind::This)
+        && !matches!(ctx.local_type("this").codegen_repr(), PhpType::Object(_))
+    {
+        return None;
+    }
     let class_info = ctx.classes.get(class_name.as_str())?;
     if !property_is_accessible_for_ir(ctx, &class_name, class_info, property) {
         return None;
@@ -154,12 +163,10 @@ pub(super) fn unset_array_access_static_php_array_receiver<'e>(
 /// Explains why `unset()` of a property ARRAY ELEMENT has no lowering, for the shapes that are
 /// refused on purpose rather than simply not implemented.
 ///
-/// Both refusals name the declared `array` type as the fix, because that is the representation
-/// that can hold the key hole `unset()` leaves:
-///
-/// - a packed indexed `array<T>` object property (an untyped property whose default is a list)
-///   would have to become a hash, which retypes a slot every method of the class reads;
-/// - an untyped static array property has no separated-cell write path to remove through.
+/// The refusal names the declared `array` type as the fix, because that is the representation
+/// that can hold the key hole `unset()` leaves: a packed indexed `array<T>` object property (an
+/// untyped property whose default is a list) would have to become a hash, which retypes a slot
+/// every method of the class reads.
 ///
 /// Recorded as a source diagnostic so the user sees the line, not the backend's generic
 /// unsupported-shape message.
@@ -183,22 +190,12 @@ pub(super) fn unset_property_element_refusal(ctx: &LoweringContext<'_, '_>, arg:
                  [...];`), whose storage can hold sparse keys"
             ))
         }
-        ExprKind::StaticPropertyAccess { receiver, property } => {
-            let property_ty = crate::ir_lower::stmt::static_property_type(ctx, receiver, property)?;
-            if property_ty.is_php_array()
-                || !matches!(
-                    property_ty.codegen_repr(),
-                    PhpType::Array(_) | PhpType::AssocArray { .. }
-                )
-            {
-                return None;
-            }
-            Some(format!(
-                "Unsupported unset(): an element of static property `${property}` can be removed \
-                 only when the property is declared `array` (for example `public static array \
-                 ${property} = [...];`)"
-            ))
-        }
+        // An untyped static property is no source refusal. A HASH is removed from by
+        // `lower_unset_gradual_static_property_element`, which stores the hash back (Laravel's
+        // `Queue\Worker::popUsing()`: `unset(static::$popCallbacks[$workerName])`). A packed list
+        // still has no lowering, but it is left to the backend's unsupported-shape error, which
+        // hands a vendor class file to the runtime autoloader instead of failing the whole build
+        // as a source diagnostic does (Laravel's `HasTimestamps::$ignoreTimestampsOn`).
         _ => None,
     }
 }

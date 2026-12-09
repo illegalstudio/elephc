@@ -11,7 +11,13 @@
 use super::*;
 
 /// Emits a scoped optional reference getter for object-owned Mixed native cells.
-pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSection, slots: &[EvalPropertySlot]) {
+///
+/// `scope_sets` numbers the FULL slot list the scope subroutines were emitted from, so it is
+/// passed unfiltered even though only the eligible slots are dispatched.
+pub(super) fn emit(
+    module: &Module, emitter: &mut Emitter, data: &mut DataSection, slots: &[EvalPropertySlot],
+    scope_sets: &BTreeMap<Vec<String>, usize>,
+) {
     let slots = slots.iter().filter(|slot| eligible(module, slot)).cloned().collect::<Vec<_>>();
     let fail = "__elephc_eval_property_reference_fail";
     let done = "__elephc_eval_property_reference_done";
@@ -33,7 +39,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             emitter.instruction(&format!("b.ne {fail}"));                       // decline unsupported receiver shapes
             emitter.instruction("str x1, [sp, #16]");                           // preserve the physical object for the selected body
             emitter.instruction("ldr x9, [x1]");                                // dispatch by the receiver's actual class identifier
-            emit_aarch64_property_dispatch(module, emitter, data, &slots, "reference", fail);
+            emit_aarch64_property_dispatch_scoped(module, emitter, data, &slots, scope_sets, "reference", fail);
         }
         Arch::X86_64 => {
             emitter.instruction("push rbp");                                    // preserve the C caller and align nested calls
@@ -51,7 +57,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             emitter.instruction(&format!("jne {fail}"));                        // decline unsupported receiver shapes
             emitter.instruction("mov QWORD PTR [rbp - 24], rdi");               // preserve the physical object for the selected body
             emitter.instruction("mov r11, QWORD PTR [rdi]");                    // dispatch by the receiver's actual class identifier
-            emit_x86_64_property_dispatch(module, emitter, data, &slots, "reference", fail);
+            emit_x86_64_property_dispatch_scoped(module, emitter, data, &slots, scope_sets, "reference", fail);
         }
     }
     abi::emit_jump(emitter, fail);
@@ -139,7 +145,7 @@ mod tests {
             assert!(!module.class_infos["RawBorrowedExport"].owned_reference_properties.contains("borrowed"));
             assert_eq!(slots.iter().filter(|slot| eligible(&module, slot)).count(), 3);
             let mut emitter = Emitter::new(target);
-            emit(&module, &mut emitter, &mut DataSection::new(), &slots);
+            emit(&module, &mut emitter, &mut DataSection::new(), &slots, &super::super::index_scope_sets(&slots));
             let assembly = emitter.output();
             assert_eq!(assembly.matches("__rt_reference_cell_promote_mixed").count(), 3);
             assert!(!assembly.contains("__rt_mixed_clone"), "{name}: reference export must preserve its current child");

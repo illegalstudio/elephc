@@ -19,7 +19,7 @@
 //!   that it cannot evaluate it. The enum's own constants (`self::X`) are not built yet at this
 //!   point.
 
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::optimize::fold_constant_expression;
 use crate::parser::ast::{ArrayEntry, BinOp, Expr, ExprKind};

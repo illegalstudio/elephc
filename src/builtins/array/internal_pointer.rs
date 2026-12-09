@@ -8,8 +8,8 @@
 //! Key details:
 //! - This module declares no builtin of its own; it only holds the validation the six
 //!   home files share, so each of them keeps exactly one `builtin!` declaration.
-//! - The receiver-shape rule lives here rather than in EIR lowering so the diagnostic is
-//!   a normal type-check error with a source span, next to the argument-type diagnostic.
+//! - Read-only calls accept any array expression. By-reference seek calls accept writable
+//!   places and call results, while rejecting non-referenceable values such as literals.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -18,19 +18,14 @@ use crate::types::PhpType;
 
 /// Validates one internal-array-pointer call and returns its result type.
 ///
-/// Two rules are enforced, in the order PHP itself would notice them:
-///
-/// 1. The receiver must be a **plain variable or a temporary call result**. elephc stores
-///    the internal pointer in a hidden cursor slot beside the array local rather than inside
-///    the array header, so a property or array element has nowhere to keep a cursor the
-///    caller can observe. Accepting those silently would hand back a cursor detached from
-///    the value the program actually names, so they are a named compile error instead. A
-///    temporary result (a call, `match`, or ternary) has no caller-visible pointer after the
-///    expression, so lowering materializes it into a hidden local and the cursor is sound.
-/// 2. The receiver must be array-typed. `Mixed` is allowed because heterogeneous arrays
-///    are `Mixed` at compile time; the runtime helpers report `false`/`null` when a Mixed
-///    payload turns out not to be a container. Objects follow php-src's deprecated object
-///    path: the call returns `false` without inspecting a cursor, so they are typed `Bool`.
+/// The receiver must be array-typed. `Mixed` is allowed because heterogeneous arrays are
+/// `Mixed` at compile time; the runtime helpers report `false`/`null` when a Mixed payload
+/// turns out not to be a container. Objects follow php-src's deprecated object path: the call
+/// returns `false` without inspecting a cursor, so they are typed `Bool`. The four seek
+/// operations additionally require either a writable place or a temporary result (a call,
+/// `match`, or ternary): a temporary has no caller-visible pointer after the expression, so
+/// lowering materializes it into a hidden local and the cursor is sound. `key()` and
+/// `current()` accept ordinary array expressions because they do not move the pointer.
 ///
 /// The registry's `check_arity` has already enforced the single-argument arity, so
 /// `cx.args[0]` is present whenever this runs.
@@ -38,17 +33,19 @@ pub fn check_array_pointer_call(
     cx: &mut BuiltinCheckCtx,
     name: &str,
 ) -> Result<PhpType, CompileError> {
-    if !matches!(&cx.args[0].kind, ExprKind::Variable(_))
+    if matches!(name, "next" | "prev" | "reset" | "end")
+        && !matches!(
+            cx.args[0].kind,
+            ExprKind::Variable(_)
+                | ExprKind::PropertyAccess { .. }
+                | ExprKind::StaticPropertyAccess { .. }
+                | ExprKind::ArrayAccess { .. }
+        )
         && !is_temporary_array_receiver(&cx.args[0].kind)
     {
         return Err(CompileError::new(
-            cx.span,
-            &format!(
-                "{}() argument must be an array variable or a temporary call result: elephc \
-                 keeps the internal array pointer in a hidden slot beside the variable, so \
-                 properties and array elements have no pointer to move",
-                name,
-            ),
+            cx.args[0].span,
+            &format!("{} parameter $array must be passed a variable", name),
         ));
     }
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
@@ -60,15 +57,7 @@ pub fn check_array_pointer_call(
             return Ok(PhpType::Bool);
         }
     }
-    let contains_array = |ty: &PhpType| match ty {
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed => true,
-        PhpType::Union(members) => members.iter().any(|member| matches!(
-            member,
-            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed
-        )),
-        _ => false,
-    };
-    if !ty.is_php_array() && !contains_array(&ty) {
+    if !ty.is_php_array() && !may_hold_runtime_array(&ty) {
         return Err(CompileError::new(
             cx.span,
             &format!("{}() argument must be array", name),
@@ -87,6 +76,19 @@ fn is_ffi_object(name: &str) -> bool {
     name.eq_ignore_ascii_case("FFI")
         || name.eq_ignore_ascii_case("FFI\\CData")
         || name.eq_ignore_ascii_case("FFI\\CType")
+}
+
+/// Returns whether a gradual value can carry an array accepted by the pointer runtime.
+fn may_hold_runtime_array(ty: &PhpType) -> bool {
+    match ty {
+        // `Never` is the bottom element type a callback's dummy argument takes when the array it
+        // walks has no precise element type (`array_map('current', $rows)`): it stands for
+        // whatever the array holds, and the runtime helpers answer `false`/`null` for a payload
+        // that is not a container.
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Never => true,
+        PhpType::Union(members) => members.iter().any(may_hold_runtime_array),
+        _ => false,
+    }
 }
 
 /// Returns whether an expression produces a temporary array whose pointer is unobservable

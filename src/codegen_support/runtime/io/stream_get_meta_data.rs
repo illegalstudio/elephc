@@ -101,7 +101,26 @@ pub fn emit_stream_get_meta_data(emitter: &mut Emitter, user_stream_wrapper: boo
     }
 
     emitter.label("__rt_sgmd_regular");
+    // -- a data: stream reports the metadata its stored URL parses to (RFC 2397) --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the descriptor
+    emitter.instruction("cmp x0, #256");                                        // the URL table covers 256 descriptors
+    emitter.instruction("b.hs __rt_sgmd_not_data");                             // higher ones are never data: streams
+    abi::emit_symbol_address(emitter, "x9", "_data_uri_urls");
+    emitter.instruction("add x9, x9, x0, lsl #4");                              // entry = base + fd * 16
+    emitter.instruction("ldp x1, x2, [x9]");                                    // the stored URL
+    emitter.instruction("cbz x1, __rt_sgmd_not_data");                          // none stored: an ordinary stream
+    emitter.instruction("stp x1, x2, [sp, #16]");                               // keep the URL across the hash allocation
+    emitter.instruction("mov x0, #16");                                         // initial capacity
+    emitter.instruction("mov x1, #7");                                          // value type = mixed
+    emitter.instruction("bl __rt_hash_new");                                    // x0 = the metadata hash
+    emitter.instruction("ldp x1, x2, [sp, #16]");                               // the stored URL
+    emitter.instruction("bl __rt_data_uri_meta");                               // fill every data: key; x0 = hash
+    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #96");                                     // release the metadata frame
+    emitter.instruction("ret");                                                 // return the data: metadata hash
+    emitter.label("__rt_sgmd_not_data");
     // -- seekability: lseek(fd, 0, SEEK_CUR) --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the stream descriptor
     emitter.instruction("mov x1, #0");                                          // offset 0
     emitter.instruction("mov x2, #1");                                          // SEEK_CUR
     emitter.syscall(199);
@@ -334,6 +353,30 @@ fn emit_stream_get_meta_data_linux_x86_64(emitter: &mut Emitter, user_stream_wra
     }
 
     emitter.label("__rt_sgmd_regular_x86");
+    // -- a data: stream reports the metadata its stored URL parses to (RFC 2397) --
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the descriptor
+    emitter.instruction("cmp rax, 256");                                        // the URL table covers 256 descriptors
+    emitter.instruction("jae __rt_sgmd_not_data_x86");                          // higher ones are never data: streams
+    abi::emit_symbol_address(emitter, "r10", "_data_uri_urls");
+    emitter.instruction("shl rax, 4");                                          // entry offset = fd * 16
+    emitter.instruction("mov rsi, QWORD PTR [r10 + rax]");                      // the stored URL pointer
+    emitter.instruction("test rsi, rsi");                                       // anything stored?
+    emitter.instruction("jz __rt_sgmd_not_data_x86");                           // no: an ordinary stream
+    emitter.instruction("mov rdx, QWORD PTR [r10 + rax + 8]");                  // the stored URL length
+    emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // keep the URL across the hash allocation
+    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // and its length
+    emitter.instruction("mov rdi, 16");                                         // initial capacity
+    emitter.instruction("mov rsi, 7");                                          // value type = mixed
+    emitter.instruction("call __rt_hash_new");                                  // rax = the metadata hash
+    emitter.instruction("mov rdi, rax");                                        // the hash
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // the stored URL
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // its length
+    emitter.instruction("call __rt_data_uri_meta");                             // fill every data: key; rax = hash
+    emitter.instruction("add rsp, 96");                                         // release the metadata spill slots
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return the data: metadata hash
+    emitter.label("__rt_sgmd_not_data_x86");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the stream descriptor
     // -- seekability: lseek(fd, 0, SEEK_CUR) --
     emitter.instruction("xor esi, esi");                                        // offset 0
     emitter.instruction("mov edx, 1");                                          // SEEK_CUR

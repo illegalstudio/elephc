@@ -7,10 +7,11 @@
 //! Key details:
 //! - Fixtures parse directly and use the real type checker for metadata reconciliation coverage.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
 use crate::names::{php_symbol_key, property_hook_get_method, property_hook_set_method};
-use crate::parser::ast::{Program, StmtKind};
+use crate::parser::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::span::Span;
 
 use super::usage::scan_program;
 use super::{prune_unreachable_declarations, PreludeInventory, PruneOptions};
@@ -88,7 +89,7 @@ echo call_user_func([$class, $method], "value");
 "#));
     let mut check = crate::types::check(&program).expect("folded fixture must type check");
     let inventory = PreludeInventory::new();
-    let roots = HashSet::new();
+    let roots = HashSet::default();
     let program = prune_unreachable_declarations(
         program,
         &mut check,
@@ -145,7 +146,26 @@ fn prune(source: &str) -> (Program, crate::types::CheckResult) {
     let program = parse(source);
     let mut check = crate::types::check(&program).expect("fixture must type check");
     let inventory = PreludeInventory::new();
-    let roots = HashSet::new();
+    let roots = HashSet::default();
+    let program = prune_unreachable_declarations(
+        program,
+        &mut check,
+        PruneOptions {
+            inventory: &inventory,
+            forced_groups: &roots,
+            exported_functions: &roots,
+            eval_forced: false,
+        },
+    );
+    (program, check)
+}
+
+/// Prunes one fixture after name resolution and static class-alias collection.
+fn prune_resolved(source: &str) -> (Program, crate::types::CheckResult) {
+    let program = crate::name_resolver::resolve(parse(source)).expect("fixture must resolve");
+    let mut check = crate::types::check(&program).expect("fixture must type check");
+    let inventory = PreludeInventory::new();
+    let roots = HashSet::default();
     let program = prune_unreachable_declarations(
         program,
         &mut check,
@@ -259,6 +279,36 @@ fn scan_invalidates_receiver_classes_after_opaque_bindings() {
     }
 }
 
+/// Verifies supported array references are scanned and property writes invalidate receiver facts.
+#[test]
+fn scan_invalidates_receiver_classes_after_reference_container_writes() {
+    let reference_usage = scan_program(&parse("<?php $refs = ['session' => &$_SESSION];"));
+    assert!(!reference_usage.hazards.dynamic_method);
+
+    for source in [
+        "<?php class A { public function foo(): int { return 1; } } class Holder { public static array $items = []; } $x = new A(); Holder::$items[0] = &$x; $x->foo();",
+        "<?php class A { public function foo(): int { return 1; } } class Holder { public A $item; } $x = new A(); $holder = new Holder(); $holder->item =& $x; $x->foo();",
+    ] {
+        let usage = scan_program(&parse(source));
+        assert!(
+            usage
+                .wildcard_methods
+                .contains(&(php_symbol_key("foo"), false)),
+            "reference container write must widen later dispatch for: {source}",
+        );
+    }
+}
+
+/// Verifies dynamic static-property and scoped-constant forms retain their receiver class.
+#[test]
+fn scan_records_dynamic_static_receivers() {
+    let usage = scan_program(&parse(
+        "<?php class Holder { public static int $slot = 0; public const FLAG = 1; } $name = 'slot'; Holder::${$name} = 1; echo Holder::${$name}; $class = 'Holder'; echo $class::FLAG;",
+    ));
+    assert!(usage.classes.contains(&php_symbol_key("Holder")));
+    assert!(!usage.hazards.dynamic_class);
+}
+
 /// Verifies a reachable global alias widens same-named receiver dispatch across scopes.
 #[test]
 fn prune_reachable_global_alias_keeps_runtime_receiver_method() {
@@ -287,6 +337,21 @@ fn prune_dynamic_globals_array_alias_widens_all_receiver_names() {
     );
     assert!(has_method(&program, "A", "foo"));
     assert!(has_method(&program, "B", "foo"));
+}
+
+/// Verifies an internally constructed dynamic `$GLOBALS` key widens every variable name.
+#[test]
+fn scan_synthetic_dynamic_globals_array_alias_widens_all_receiver_names() {
+    let statement = Stmt::new(
+        StmtKind::ArrayAssign {
+            array: "GLOBALS".to_string(),
+            index: Expr::new(ExprKind::Variable("name".to_string()), Span::dummy()),
+            value: Expr::new(ExprKind::Null, Span::dummy()),
+        },
+        Span::dummy(),
+    );
+    let usage = scan_program(&[statement]);
+    assert!(usage.dynamic_global_alias);
 }
 
 /// Verifies a direct by-ref call invalidates the caller variable even under a different name.
@@ -639,6 +704,26 @@ fn scan_nested_literal_eval_records_names() {
     assert!(usage.functions.contains(&php_symbol_key("hidden")));
 }
 
+/// Verifies a resolver-preserved runtime include widens reachability like opaque eval source.
+#[test]
+fn scan_runtime_dynamic_include_is_eval_hazard() {
+    let usage = scan_program(&parse(
+        "<?php __elephc_dynamic_include($path, false, true);",
+    ));
+    assert!(usage.hazards.dynamic_function);
+    assert!(usage.hazards.dynamic_method);
+    assert!(usage.hazards.dynamic_class);
+}
+
+/// Verifies an unresolved include statement widens reachability for its opaque runtime source.
+#[test]
+fn scan_unresolved_include_statement_is_eval_hazard() {
+    let usage = scan_program(&parse("<?php require $path;"));
+    assert!(usage.hazards.dynamic_function);
+    assert!(usage.hazards.dynamic_method);
+    assert!(usage.hazards.dynamic_class);
+}
+
 /// Verifies a variable callable can dispatch to either a free function or an object method.
 #[test]
 fn scan_variable_callable_widens_function_and_method_hazards() {
@@ -975,6 +1060,50 @@ fn prune_keeps_interface_method() {
     );
     assert!(has_method(&program, "C", "need"));
     assert!(!has_method(&program, "C", "extra"));
+}
+
+/// A call through a typed (promoted) property keeps the method on the property type's
+/// implementations, a subclass's inherited one included, and not on an unrelated live class that
+/// declares the same name; nor does the interface's contract keep it there.
+#[test]
+fn prune_keeps_a_typed_property_receiver_method_on_its_family_only() {
+    let (program, _) = prune(
+        "<?php interface Renderer { public function render(): string; }
+         class Html implements Renderer { public function render(): string { return 'h'; } }
+         abstract class Base implements Renderer { public function render(): string { return 'b'; } }
+         class Text extends Base {}
+         class Unrelated { public function render(): string { return 'u'; } public function hi(): string { return 'hi'; } }
+         class Page { public function __construct(private Renderer $renderer) {} public function show(): string { return $this->renderer->render(); } }
+         echo (new Unrelated())->hi(), (new Page(new Html()))->show(), (new Page(new Text()))->show();",
+    );
+    assert!(has_method(&program, "Html", "render"));
+    assert!(has_method(&program, "Base", "render"), "Text inherits Base's body");
+    assert!(!has_method(&program, "Unrelated", "render"), "an unrelated class keeps no same-named method");
+}
+
+/// A method called on the declared return of another keeps it on that return type's family only.
+#[test]
+fn prune_keeps_a_declared_return_receiver_method_on_its_family_only() {
+    let (program, _) = prune(
+        "<?php class Engine { public function start(): string { return 'go'; } }
+         class Toy { public function start(): string { return 'toy'; } public function hi(): string { return 'hi'; } }
+         class Car { public function engine(): Engine { return new Engine(); } }
+         echo (new Toy())->hi(), (new Car())->engine()->start();",
+    );
+    assert!(has_method(&program, "Engine", "start"));
+    assert!(!has_method(&program, "Toy", "start"));
+}
+
+/// Inside a closure `$this` may be any object `Closure::bind()` gives it, so a call through it
+/// keeps the method name on every class.
+#[test]
+fn prune_keeps_a_closure_this_method_on_every_class() {
+    let (program, _) = prune(
+        "<?php class Target { public function secret(): string { return 's'; } }
+         class Maker { public function make(): Closure { return function () { return $this->secret(); }; } public function secret(): string { return 'm'; } }
+         $f = (new Maker())->make(); $t = new Target(); $g = Closure::bind($f, $t, Target::class); echo get_class($t);",
+    );
+    assert!(has_method(&program, "Target", "secret"), "the bound closure calls Target::secret");
 }
 
 /// Verifies instantiating a child retains inherited constructor and destructor implementations.
@@ -1427,7 +1556,7 @@ echo "array_rand";
     let mut inventory = PreludeInventory::new();
     inventory.record_program("random", &program);
     inventory.record_required_function("random", "__elephc_array_rand");
-    let roots = HashSet::new();
+    let roots = HashSet::default();
     let program = prune_unreachable_declarations(
         program,
         &mut check,
@@ -1453,7 +1582,7 @@ echo "array_rand";
     let mut check = crate::types::check(&program).expect("fixture must type check");
     let mut inventory = PreludeInventory::new();
     inventory.record_program("random", &program);
-    let roots = HashSet::new();
+    let roots = HashSet::default();
     let program = prune_unreachable_declarations(
         program,
         &mut check,
@@ -1477,7 +1606,7 @@ fn prune_ignores_internal_prelude_closure_dispatch_hazard() {
     let mut inventory = PreludeInventory::new();
     inventory.record_program("test", &program);
     inventory.record_internal_callable_method("test", "T", "dispatch", false);
-    let roots = HashSet::new();
+    let roots = HashSet::default();
     let program = prune_unreachable_declarations(
         program,
         &mut check,
@@ -1492,6 +1621,48 @@ fn prune_ignores_internal_prelude_closure_dispatch_hazard() {
     assert!(!has_method(&program, "T", "sibling"));
 }
 
+/// Verifies a forced, array-iterating prelude body does not root the iterator protocol by name.
+///
+/// A `foreach` over an untyped parameter normally keeps every live class's `getIterator()`,
+/// `current()`, ... because the value might be a user `Traversable`. A compiler-owned helper
+/// declared `array_iteration_only` walks arrays, so its loop must not pin them.
+#[test]
+fn prune_array_iteration_only_prelude_does_not_root_iterator_protocol() {
+    let prelude = parse("<?php function walk_rows($rows) { foreach ($rows as $row) { echo $row; } }");
+    let user = parse(
+        "<?php class Box { public function getIterator() { return 1; } public function other() { return 2; } } $box = new Box(); echo $box->other();",
+    );
+    let run = |array_only: bool| {
+        let mut program = prelude.clone();
+        program.extend(user.clone());
+        let mut check = crate::types::check(&program).expect("fixture must type check");
+        let mut inventory = PreludeInventory::new();
+        inventory.record_program("test", &prelude);
+        if array_only {
+            inventory.record_array_iteration_only("test");
+        }
+        let forced: HashSet<String> = ["test".to_string()].into_iter().collect();
+        let roots = HashSet::default();
+        prune_unreachable_declarations(
+            program,
+            &mut check,
+            PruneOptions {
+                inventory: &inventory,
+                forced_groups: &forced,
+                exported_functions: &roots,
+                eval_forced: false,
+            },
+        )
+    };
+    assert!(
+        has_method(&run(false), "Box", "getIterator"),
+        "an untyped foreach in a forced body must keep the protocol surface by name"
+    );
+    let pruned = run(true);
+    assert!(!has_method(&pruned, "Box", "getIterator"));
+    assert!(has_method(&pruned, "Box", "other"));
+}
+
 /// Verifies `method_exists` observes static declarations as well as instance methods.
 #[test]
 fn prune_keeps_static_method_for_literal_method_exists() {
@@ -1499,6 +1670,35 @@ fn prune_keeps_static_method_for_literal_method_exists() {
         "<?php class T { public static function hidden(): int { return 1; } } echo method_exists('T', 'hidden') ? 'y' : 'n';",
     );
     assert!(has_method(&program, "T", "hidden"));
+}
+
+/// Verifies a static class alias retains its target's inherited callable surface for opaque code.
+#[test]
+fn prune_keeps_class_alias_target_method_hierarchy() {
+    let (program, _) = prune_resolved(
+        "<?php class ParentTarget { public function inherited(): int { return 1; } } class Target extends ParentTarget { public static function config(array $config): array { return $config; } } class_alias('Target', 'AliasTarget'); echo 'ok';",
+    );
+    assert!(has_method(&program, "Target", "config"));
+    assert!(has_method(&program, "ParentTarget", "inherited"));
+}
+
+/// Verifies aliases declared in deferred methods still retain their target's callable hierarchy.
+#[test]
+fn prune_keeps_class_alias_target_methods_from_deferred_method() {
+    let (program, _) = prune_resolved(
+        "<?php class ParentTarget { public function inherited(): int { return 1; } } class Target extends ParentTarget { public static function config(array $config): array { return $config; } } class AliasRegistrar { public static function register(): void { class_alias('Target', 'AliasTarget'); } } echo 'ok';",
+    );
+    assert!(has_method(&program, "Target", "config"));
+    assert!(has_method(&program, "ParentTarget", "inherited"));
+}
+
+/// Verifies a ReflectionClass class constant roots the reflected class's methods.
+#[test]
+fn prune_keeps_reflection_class_constant_target_methods() {
+    let (program, _) = prune_resolved(
+        "<?php class Target { public static function config(array $config): array { return $config; } } $reflection = new ReflectionClass(Target::class); echo $reflection->getMethod('config')->getName();",
+    );
+    assert!(has_method(&program, "Target", "config"));
 }
 
 /// Verifies instantiated classes retain static magic hooks such as `__set_state`.
@@ -1519,6 +1719,36 @@ fn prune_keeps_dynamic_call_magic_on_live_class() {
     );
     assert!(has_method(&program, "T", "__call"));
     assert!(has_method(&program, "T", "__callStatic"));
+}
+
+/// Verifies vtable-slot family seeding keeps the same methods on a lineage that mixes an
+/// interface contract, a trait, an abstract parent and two concrete leaves.
+///
+/// This is the retained-set characterization pin for the `lineage root -> descendants` index that
+/// replaced the per-pair `class_is_or_descends_from` scan in `graph::seed_vtable_slot_families`:
+/// every live class sharing the slot keeps its override, and a method outside the lineage that
+/// nothing calls is still pruned.
+#[test]
+fn prune_keeps_vtable_slot_family_across_interface_trait_and_abstract_parent() {
+    let (program, _) = prune(
+        "<?php interface Speaks { public function speak(): string; } trait Loud { public function shout(): string { return 'HI'; } } abstract class Animal implements Speaks { use Loud; public function speak(): string { return 'generic'; } } class Dog extends Animal { public function speak(): string { return 'woof'; } } class Cat extends Animal { public function speak(): string { return 'meow'; } } class Unrelated { public function speak(): string { return 'nope'; } public function unused(): string { return 'gone'; } } function greet(Animal $a): string { return $a->speak(); } echo greet(new Dog()); echo greet(new Cat()); $other = new Unrelated(); echo $other->speak();",
+    );
+    assert!(
+        has_method(&program, "Dog", "speak"),
+        "the called override survives",
+    );
+    assert!(
+        has_method(&program, "Cat", "speak"),
+        "the sibling sharing the same vtable slot survives",
+    );
+    assert!(
+        has_method(&program, "Unrelated", "speak"),
+        "an unrelated live receiver keeps the method it is called for",
+    );
+    assert!(
+        !has_method(&program, "Unrelated", "unused"),
+        "a method outside the lineage that nothing calls is still pruned",
+    );
 }
 
 /// Verifies the curl prelude's dynamic-dispatch sites are exactly the two USER-callable ones.
@@ -1610,6 +1840,103 @@ fn has_dynamic_hazard(usage: &super::usage::Usage) -> bool {
     usage.hazards.dynamic_function || usage.hazards.dynamic_method || usage.hazards.dynamic_class
 }
 
+/// A method call with no known receiver class asks for every class's signature of that method.
+/// The answer comes from a per-name index in class order and shares the indexed signatures:
+/// the previous form scanned the whole method table and deep-cloned each match per call site.
+#[test]
+fn receiverless_method_signatures_come_from_the_name_index() {
+    let program = parse(
+        "<?php class B { public function run(int $x) {} } class A { public function run(callable $f) {} public static function run2() {} }",
+    );
+    let program = crate::name_resolver::resolve(program).expect("fixture must resolve");
+    let check = crate::types::check(&program).expect("fixture must type check");
+    let signatures = super::usage::CallSignatureIndex::from_check_result(&check);
+
+    let first = signatures.method(&HashSet::default(), "run", false);
+    let second = signatures.method(&HashSet::default(), "run", false);
+    assert_eq!(first.len(), 2);
+    assert!(matches!(first[0].params[0].1, crate::types::PhpType::Callable | crate::types::PhpType::DeclaredCallable), "class `a` sorts first: {:?}", first[0].params);
+    assert!(first.iter().zip(&second).all(|(left, right)| std::sync::Arc::ptr_eq(left, right)));
+    assert!(signatures.method(&HashSet::default(), "run", true).is_empty());
+    assert_eq!(signatures.method(&HashSet::default(), "run2", true).len(), 1);
+}
+
+/// The vtable-family walk is incremental: a method reached in a later fixed-point round, while
+/// the live classes stay the same, is walked once, not once per remaining round. Here the
+/// classes are live from the first round and `m1`, `m2`, `m3` are reached one round apart, so a
+/// full walk per round would walk the early methods again each round. Every reachability test
+/// also checks the incremental walk against a full one (`reach_verify` is always on in tests).
+#[test]
+fn prune_walks_each_vtable_method_once_while_the_classes_stay_the_same() {
+    let source = r#"<?php
+class Base { public function m1() { return $this->m2(); } public function m2() { return $this->m3(); } public function m3() { return 1; } }
+class Child extends Base { public function m1() { return 2; } public function m2() { return 3; } public function m3() { return 4; } }
+$o = $argc > 5 ? new Base() : new Child();
+echo $o->m1();
+"#;
+    super::graph::VTABLE_WALKS.with(|walks| walks.set(0));
+    let (program, _) = prune(source);
+    let walks = super::graph::VTABLE_WALKS.with(|walks| walks.get());
+    for method in ["m1", "m2", "m3"] {
+        assert!(has_method(&program, "Base", method), "Base::{method}");
+        assert!(has_method(&program, "Child", method), "Child::{method}");
+    }
+    eprintln!("VTABLE_WALKS={walks}");
+    assert!(walks <= 6, "{walks} vtable walks for six methods");
+}
+
+/// A class that goes live in a later round is walked against the methods already walked, and
+/// only it is: `Late` is instantiated from inside `Base::m1`, a round after `Base` and `Child`.
+/// The incremental walk must still keep `Late`'s overrides (checked against a full walk by
+/// `reach_verify` too).
+#[test]
+fn prune_walks_only_the_new_classes_for_methods_already_walked() {
+    let source = r#"<?php
+class Base { public function m1() { $late = new Late(); echo $late->m3(); return $this->m2(); } public function m2() { return 1; } public function m3() { return 7; } }
+class Child extends Base { public function m1() { return 2; } public function m2() { return 3; } public function m3() { return 8; } }
+class Late extends Base { public function m1() { return 5; } public function m2() { return 6; } public function m3() { return 9; } }
+$o = $argc > 5 ? new Base() : new Child();
+echo $o->m1();
+"#;
+    super::graph::VTABLE_WALKS.with(|walks| walks.set(0));
+    let (program, _) = prune(source);
+    let walks = super::graph::VTABLE_WALKS.with(|walks| walks.get());
+    for class in ["Base", "Child", "Late"] {
+        for method in ["m1", "m2", "m3"] {
+            assert!(has_method(&program, class, method), "{class}::{method}");
+        }
+    }
+    eprintln!("VTABLE_WALKS_LATE={walks}");
+    assert!(walks <= 12, "{walks} vtable walks");
+}
+
+/// Every member of one vtable family shares a lineage root, so the family is walked once per
+/// round, not once per member: eight overrides of `m` reached together cost one walk, where
+/// walking each member found the same eight pairs eight times (a family of n cost n * n).
+#[test]
+fn prune_walks_a_vtable_family_once_not_once_per_member() {
+    let mut source = String::from("<?php\nclass C0 { public function m() { return 0; } }\n");
+    for index in 1..8 {
+        source.push_str(&format!(
+            "class C{index} extends C{} {{ public function m() {{ return {index}; }} }}\n",
+            index - 1
+        ));
+    }
+    source.push_str("$o = match ($argc) {");
+    for index in 0..8 {
+        source.push_str(&format!(" {index} => new C{index}(),"));
+    }
+    source.push_str(" default => new C0() };\necho $o->m();\n");
+    super::graph::VTABLE_WALKS.with(|walks| walks.set(0));
+    let (program, _) = prune(&source);
+    let walks = super::graph::VTABLE_WALKS.with(|walks| walks.get());
+    for index in 0..8 {
+        assert!(has_method(&program, &format!("C{index}"), "m"), "C{index}::m");
+    }
+    eprintln!("VTABLE_WALKS_FAMILY={walks}");
+    assert!(walks <= 3, "{walks} vtable walks for one family of eight members");
+}
+
 /// Object-only class probes do not retain unrelated classes through a dynamic-name hazard.
 #[test]
 fn scan_object_class_probes_preserve_class_pruning() {
@@ -1646,4 +1973,42 @@ fn scan_string_class_probes_keep_dynamic_lookup_hazards() {
     assert!(!usage.hazards.dynamic_class);
     assert!(usage.classes.contains(&php_symbol_key("Child")));
     assert!(usage.classes.contains(&php_symbol_key("Base")));
+}
+
+/// Verifies a `$f(...)` call through a variable bound only to known callables keeps those
+/// targets and prunes an unrelated declared function.
+#[test]
+fn prune_closure_call_through_known_bindings_keeps_only_its_targets() {
+    for source in [
+        "<?php function kept($x) { return $x; } function unrelated() { return 1; } $f = kept(...); echo $f(1);",
+        "<?php function kept($x) { return $x; } function unrelated() { return 1; } $f = kept(...); $g = $f; echo $g(1);",
+        "<?php function kept($x) { return $x; } function other($x) { return $x; } function unrelated() { return 1; } $f = $argc > 1 ? kept(...) : other(...); echo $f(1);",
+        "<?php function unrelated() { return 1; } $f = function ($x) { return $x; }; echo $f(1);",
+    ] {
+        let (program, _) = prune(source);
+        assert!(!has_function(&program, "unrelated"), "{source}");
+    }
+    let (program, _) = prune(
+        "<?php function kept($x) { return $x; } function unrelated() { return 1; } $f = kept(...); echo $f(1);",
+    );
+    assert!(has_function(&program, "kept"));
+}
+
+/// Verifies a `$f(...)` call whose variable has an opaque binding, is a parameter, is passed to
+/// another call, or can be rebound from another scope keeps every declared function.
+#[test]
+fn prune_closure_call_through_opaque_bindings_keeps_every_function() {
+    for source in [
+        "<?php function unrelated() { return 1; } $f = $argv[1]; echo $f(1);",
+        "<?php function unrelated() { return 1; } function run($cb) { return $cb(1); } echo run('strlen');",
+        "<?php function unrelated() { return 1; } $f = strlen(...); $f = $argv[1]; echo $f('x');",
+        "<?php function unrelated() { return 1; } $f = strlen(...); $g = $argv[1]; $f = $g; echo $f('x');",
+        "<?php function unrelated() { return 1; } $f = strlen(...); extract($_GET); echo $f('x');",
+        "<?php function unrelated() { return 1; } function rebind() { global $f; $f = $_GET['f']; } $f = strlen(...); rebind(); echo $f('x');",
+        "<?php function unrelated() { return 1; } function rebind() { $GLOBALS['f'] = $_GET['f']; } $f = strlen(...); rebind(); echo $f('x');",
+        "<?php function unrelated() { return 1; } $f = strlen(...); $swap = function (&$slot) { $slot = $_GET['f']; }; $swap($f); echo $f('x');",
+    ] {
+        let (program, _) = prune(source);
+        assert!(has_function(&program, "unrelated"), "{source}");
+    }
 }

@@ -43,4 +43,23 @@ mod codegen {
     mod eval_property_name_lifetimes;
     mod eval_reference_returns;
     mod eval_static_targets;
+    mod eval_cross_context_types;
+    mod eval_global_sync;
+    mod eval_filter_var;
+    mod eval_interface_returns;
+    mod eval_native_method_retention;
+    mod eval_parse_str;
+    mod eval_protected_callbacks;
+    mod eval_runtime_symbol_links;
+    mod eval_framework_idioms;
+    mod eval_framework_boundaries;
+    mod eval_dynamic_properties;
+    mod eval_reference_properties;
+    mod eval_native_method_errors;
+    mod eval_foreach_object;
+    mod eval_compiled_foreach;
+    mod eval_fragment_diagnostics;
+    mod eval_scope_lifetimes;
+    mod eval_heredoc;
+    mod eval_reflection_property_values;
 }

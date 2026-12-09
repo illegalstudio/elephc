@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Quiet false/null bases and deferred name conversion retain PHP evaluation order.
-//! - Unsupported ordinary opaque storage raises an explicit Error instead of mutating a copy.
+//! - Ordinary opaque property storage is removed in place through a property reference.
 
 use crate::support::*;
 
@@ -84,23 +84,123 @@ unset($xml);
     });
 }
 
-/// Unsupported ordinary opaque storage reports an Error without silently changing a temporary copy.
+/// Ordinary opaque property storage removes the element in place like php, keeping copy-on-write.
+///
+/// The receiver's class is known only at run time (a `mixed` parameter), so the removal binds the
+/// property by reference. A plain object, a second holder of the same array, and a protected
+/// property reached from its declaring class on a subclass instance (Symfony's
+/// `unset($container->loading[$id])` in `finally`) each keep php's result. It used to raise
+/// "Unsupported unset(): opaque array property storage has no attached removal path".
+/// Oracle: `php -n` prints `{"1":2}|{"1":2,"2":3}|[1,2,3]|["y"]`.
 #[test]
 fn test_simplexml_opaque_ordinary_property_unset_error() {
     if skip_without_xml_native("test_simplexml_opaque_ordinary_property_unset_error") { return; }
     let out = compile_and_run_with_heap_debug(r#"<?php
 function removeOpaqueOrdinaryProperty(mixed $value): void { unset($value->a[0]); }
+class OpaqueLoading {
+    protected array $loading = [];
+    public function add(string $k): void { $this->loading[$k] = true; }
+    public function keys(): string { return json_encode(array_keys($this->loading)); }
+    public static function drop(mixed $container, string $id): void {
+        try { unset($container->loading[$id]); } finally { unset($container->loading['gone']); }
+    }
+}
+class OpaqueLoadingSub extends OpaqueLoading {}
 $xml = new SimpleXMLElement('<r/>');
 $ordinary = new stdClass(); $ordinary->a = [1, 2];
-try { removeOpaqueOrdinaryProperty($ordinary); }
-catch (Error $error) { echo $error->getMessage(), '|'; }
-echo json_encode($ordinary->a);
-unset($ordinary, $xml, $error);
+removeOpaqueOrdinaryProperty($ordinary);
+echo json_encode($ordinary->a), '|';
+$copy = [1, 2, 3]; $holder = new stdClass(); $holder->a = $copy;
+removeOpaqueOrdinaryProperty($holder);
+echo json_encode($holder->a), '|', json_encode($copy), '|';
+$sub = new OpaqueLoadingSub(); $sub->add('x'); $sub->add('y'); $sub->add('gone');
+OpaqueLoading::drop($sub, 'x');
+OpaqueLoading::drop($sub, 'missing');
+echo $sub->keys();
+unset($ordinary, $xml, $holder, $copy, $sub);
 "#);
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
     assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
-    assert_eq!(out.stdout, "Unsupported unset(): opaque array property storage has no attached removal path|[1,2]");
+    assert_eq!(out.stdout, "{\"1\":2}|{\"1\":2,\"2\":3}|[1,2,3]|[\"y\"]");
+}
+
+/// A property name computed at run time removes its array element like php, with copy-on-write.
+///
+/// `unset($value->$name[$key])` on an opaque receiver used to raise "Unsupported unset(): opaque
+/// array property storage has no attached removal path". Covers a dynamic stdClass property, a
+/// shared array, a protected declared property reached from its declaring class on a subclass
+/// instance, a public declared one, and a name that does not exist (a no-op).
+/// Oracle: `php -n` prints `{"0":1,"2":3}|{"q":2}|{"p":1,"q":2}|["y"]|{"1":20,"2":30}|false`.
+#[test]
+fn test_simplexml_opaque_dynamic_name_property_unset() {
+    if skip_without_xml_native("test_simplexml_opaque_dynamic_name_property_unset") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class DynLoading {
+    protected array $loading = ['x' => true, 'y' => true];
+    public $plain = [10, 20, 30];
+    public function keys(): string { return json_encode(array_keys($this->loading)); }
+    public static function drop(mixed $c, string $prop, string $id): void { unset($c->$prop[$id]); }
+}
+class DynLoadingSub extends DynLoading {}
+function dropDynamic(mixed $value, string $name, mixed $key): void { unset($value->$name[$key]); }
+$xml = new SimpleXMLElement('<r/>');
+$std = new stdClass(); $std->list = [1, 2, 3];
+dropDynamic($std, 'list', 1);
+echo json_encode($std->list), '|';
+$shared = ['p' => 1, 'q' => 2]; $holder = new stdClass(); $holder->map = $shared;
+dropDynamic($holder, 'map', 'p');
+echo json_encode($holder->map), '|', json_encode($shared), '|';
+$sub = new DynLoadingSub();
+DynLoading::drop($sub, 'loading', 'x');
+DynLoading::drop($sub, 'loading', 'missing');
+dropDynamic($sub, 'plain', 0);
+echo $sub->keys(), '|', json_encode($sub->plain), '|';
+dropDynamic($std, 'absent', 0);
+echo json_encode(isset($std->absent));
+unset($std, $xml, $holder, $shared, $sub);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
+    assert_eq!(out.stdout, "{\"0\":1,\"2\":3}|{\"q\":2}|{\"p\":1,\"q\":2}|[\"y\"]|{\"1\":20,\"2\":30}|false");
+}
+
+/// `unset($erased[$i]['key'])` removes a key of an element of erased array storage like php.
+///
+/// The element is a storage place, so the removal could not work on a detached copy and raised
+/// "Unsupported unset(): erased array storage has no attached removal path". Symfony's
+/// `ErrorHandler::cleanTrace()` writes `unset($lightTrace[$i]['args'], $lightTrace[$i]['object'])`
+/// and every console command that reached it printed nothing. The element is read, shortened and
+/// written back, a missing path stays a no-op, and the caller's array keeps its other holders.
+/// Oracle: `php -n` prints `[{"file":"a"},{"file":"b"}]|[{"file":"a","args":[1],"object":2},{"file":"b","args":[3]}]|{"a":{"b":{"y":2}},"c":3}|{"a":{"b":{"x":1,"y":2}},"c":3}|{"z":1}`.
+#[test]
+fn test_simplexml_erased_element_unset_removes_the_key() {
+    if skip_without_xml_native("test_simplexml_erased_element_unset_removes_the_key") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function stripTrace(mixed $trace): mixed {
+    for ($i = 0; isset($trace[$i]); ++$i) {
+        unset($trace[$i]['args'], $trace[$i]['object']);
+    }
+    return $trace;
+}
+function stripDeep(mixed $data, string $k): mixed {
+    unset($data['a']['b'][$k]);
+    unset($data['missing']['x']);
+    return $data;
+}
+$xml = new SimpleXMLElement('<r/>');
+$t = [['file' => 'a', 'args' => [1], 'object' => 2], ['file' => 'b', 'args' => [3]]];
+echo json_encode(stripTrace($t)), '|', json_encode($t), '|';
+$d = ['a' => ['b' => ['x' => 1, 'y' => 2]], 'c' => 3];
+echo json_encode(stripDeep($d, 'x')), '|', json_encode($d), '|';
+echo json_encode(stripDeep(['z' => 1], 'x'));
+unset($xml);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
+    assert_eq!(out.stdout, "[{\"file\":\"a\"},{\"file\":\"b\"}]|[{\"file\":\"a\",\"args\":[1],\"object\":2},{\"file\":\"b\",\"args\":[3]}]|{\"a\":{\"b\":{\"y\":2}},\"c\":3}|{\"a\":{\"b\":{\"x\":1,\"y\":2}},\"c\":3}|{\"z\":1}");
 }
 
 /// Nullable holders, runtime holder classes and typed dynamic XML names keep handle mutations.

@@ -12,14 +12,25 @@ use crate::ir::{Effects, Immediate, Op, RuntimeCallTarget};
 use super::context::LoweringContext;
 
 /// Replaces only the two checker-provided constructor bodies, leaving user overrides untouched.
-pub(super) fn lower(ctx: &mut LoweringContext<'_, '_>) -> bool {
+///
+/// The checker's body is a prologue (the argument-count check and the "message given" flag, see
+/// `builtin_types::exception`), lowered as ordinary statements before the native initialization.
+pub(super) fn lower(ctx: &mut LoweringContext<'_, '_>, body: &[crate::parser::ast::Stmt]) -> bool {
     let Some((class, method)) = ctx.owner_name().rsplit_once("::") else {
         return false;
     };
     if !matches!(class, "Error" | "Exception") || !method.eq_ignore_ascii_case("__construct") {
         return false;
     }
-    let operands = ["this", "message", "code", "previous"].into_iter()
+    super::numeric_storage::lower_body(ctx, body);
+    let operands = [
+        "this",
+        "message",
+        "code",
+        "previous",
+        crate::codegen_support::throwable_layout::MESSAGE_GIVEN_PARAM,
+    ]
+    .into_iter()
         .map(|name| ctx.load_local(name, None).value).collect();
     ctx.emit_void(
         Op::RuntimeCall,

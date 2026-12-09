@@ -35,10 +35,10 @@ pub(in crate::codegen::lower_inst) fn lower(
         Arch::X86_64 => ctx.emitter.instruction("and eax, 1"),                  // assignment-site strictness is context bit zero
     }
     abi::emit_branch_if_int_result_zero(ctx.emitter, &weak_label);
-    emit_candidate(ctx, value, &slot, &strict)?;
+    emit_candidate(ctx, value, &slot, &strict, true)?;
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&weak_label);
-    emit_candidate(ctx, value, &slot, &weak)?;
+    emit_candidate(ctx, value, &slot, &weak, false)?;
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
@@ -109,7 +109,7 @@ fn declaration_actions(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result
 }
 
 /// Strict assignments preserve exact members and permit only PHP's int-to-float widening.
-fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
+pub(super) fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
     let members = match declared {
         PhpType::Union(members) => members.iter().flat_map(expand_union_member).collect(),
         other => expand_union_member(other),
@@ -143,8 +143,13 @@ fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
 /// Retains an exact accepted RHS; coercion arms already return their independent owner.
 fn emit_candidate(
     ctx: &mut FunctionContext<'_>, value: ValueId, slot: &PropertySlot, actions: &[TagAction],
+    strict: bool,
 ) -> Result<()> {
-    let coerced = emit_guard_for_actions(ctx, value, slot, actions)?;
+    let coerced = if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
+        None
+    } else {
+        outlined::emit_reference_guard(ctx, value, slot, actions, strict)?
+    };
     ctx.load_value_to_result(value)?;
     abi::emit_call_label(ctx.emitter, "__rt_incref");
     if let Some(label) = coerced { ctx.emitter.label(&label); }

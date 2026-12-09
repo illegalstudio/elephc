@@ -26,7 +26,7 @@ description: "Compiler internals for array_keys(): lowering path, type checks, a
 - **Result ownership**: `fresh`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary
@@ -37,12 +37,12 @@ description: "Compiler internals for array_keys(): lowering path, type checks, a
 ## Signature summary
 
 ```php
-function array_keys(array $array): array
+function array_keys(array $array, mixed $filter_value, bool $strict = false): array
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 2–3 arguments (1 optional).
 
 ## Eval interpreter (magician)
 

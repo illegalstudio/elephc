@@ -995,3 +995,336 @@ fn test_array_cast_of_float_arithmetic_inside_literals_leaves_a_clean_heap_witho
     let out = without_ir_opt(|| compile_and_run_with_heap_debug(ARRAY_CAST_FLOAT_ARITHMETIC));
     assert_clean_float_arithmetic(out);
 }
+
+/// A merge the checker typed as the bare `array` contract (its `(array) $i` operand was dynamic when
+/// checked) returns the list the native merge builds, not a cell, and the loop slot keeps it; a raw
+/// list declared as a boxed cell crashed the next iteration.
+#[test]
+fn test_array_merge_with_an_inline_array_cast_of_a_loop_counter() {
+    let out = compile_and_run(
+        r#"<?php
+function collect(int $n): string {
+    $acc = [];
+    for ($i = 0; $i < $n; $i++) { $acc = array_merge($acc, (array) $i); }
+    return json_encode($acc);
+}
+echo collect(3), "|", collect(0), "\n";
+"#,
+    );
+    assert_eq!(out, "[0,1,2]|[]\n");
+}
+
+/// The loop above keeps the NATIVE list merge: the call is checked as the bare `array` contract
+/// but both operands are packed lists, so lowering derives the list result type itself instead of
+/// sending the merge through the boxed prelude (about 11x the instructions at 2000 iterations).
+#[test]
+fn test_array_merge_of_packed_lists_stays_native_under_a_bare_checked_type() {
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_merge_native_{}_{}",
+        std::process::id(),
+        TEST_ID.fetch_add(1, Ordering::SeqCst)
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let (asm, _, _) = compile_source_to_asm_with_options(
+        r#"<?php
+function collect(int $n): int {
+    $acc = [];
+    for ($i = 0; $i < $n; $i++) { $acc = array_merge($acc, (array) $i); }
+    return count($acc);
+}
+echo collect(3), "\n";
+"#,
+        &dir,
+        8_388_608,
+        false,
+        false,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    // The prelude is always defined; only a CALL from `collect` would be the 11x path.
+    let start = asm.find("; @fn name=collect ").expect("collect is emitted");
+    let body = &asm[start..];
+    let body = &body[..body[1..].find("; @fn name=").map_or(body.len(), |end| end + 1)];
+    assert!(
+        !body.contains("bl _fn__u__u_elephc_u_array_u_merge_u_gradual"),
+        "packed lists must not take the boxed merge prelude"
+    );
+    assert!(body.contains("bl __rt_array_merge"), "the native list merge must be called");
+}
+
+/// Two bare `array` operands that are packed lists merge through the native list copy, whatever
+/// the element layout: strings and nested arrays in persistent literal storage (the kind word's
+/// bit 15 is not part of the layout), floats, an empty side, and two different layouts (which
+/// take the prelude). Expected output is verbatim `php -n`.
+#[test]
+fn test_gradual_array_merge_of_packed_lists_follows_php() {
+    let out = compile_and_run(
+        r#"<?php
+function m(array $a, array $b) { return array_merge($a, $b); }
+echo json_encode(m(["a","b"], ["c"])), json_encode(m(explode(",", "a,b"), explode(",", "c"))), json_encode(m([1.5], [2.5])), json_encode(m([[1],[2]], [[3]])), json_encode(m([], ["z"])), json_encode(m(["z"], [])), json_encode(m([1], ["z"])), json_encode(m([true], [false])), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[\"a\",\"b\",\"c\"][\"a\",\"b\",\"c\"][1.5,2.5][[1],[2],[3]][\"z\"][\"z\"][1,\"z\"][true,false]\n"
+    );
+}
+
+/// A `$acc = array_merge($acc, [$i])` loop over a bare `array` parameter allocates per call, not
+/// per element: the boxed prelude boxed and retired every element on every step (3205M against
+/// 35M instructions retired at 2000 iterations). `memory_get_allocations()` counts the difference.
+#[test]
+fn test_gradual_array_merge_of_packed_lists_allocates_per_call_not_per_element() {
+    let out = compile_and_run(
+        r#"<?php
+function grow(array $acc, int $n): array {
+    for ($i = 0; $i < $n; $i++) { $acc = array_merge($acc, [$i]); }
+    return $acc;
+}
+$before = memory_get_allocations();
+$r = grow([], 300);
+$spent = memory_get_allocations() - $before;
+echo count($r), "|", array_sum($r), "|", $spent < 300 * 16 ? "native" : "boxed", "\n";
+"#,
+    );
+    assert_eq!(out, "300|44850|native\n");
+}
+
+/// A reference element survives `array_merge()` of bare `array` operands, as in php: writing the
+/// variable afterwards shows through the merged array. A hash holding the reference and a list
+/// that gained it by `$a[] = &$x` both take the prelude's reference-binding twin; a list without
+/// one stays on the native copy. Expected output is verbatim `php -n`.
+#[test]
+fn test_gradual_array_merge_keeps_reference_elements() {
+    let out = compile_and_run(
+        r#"<?php
+function m(array $a, array $b) { return array_merge($a, $b); }
+function m3(array $a, array $b, array $c) { return array_merge($a, $b, $c); }
+$x = 1;
+$a = [&$x, 5];
+$r = m($a, [2]);
+$x = 9;
+echo json_encode($r), "\n";
+$r2 = m([2], $a);
+$x = 10;
+echo json_encode($r2), "\n";
+$w = 1;
+$l = [1];
+$l[] = &$w;
+$r3 = m($l, [2]);
+$w = 9;
+echo json_encode($r3), "\n";
+$z = 3;
+$h = [&$z];
+$r4 = m3([0], $h, [4]);
+$z = 8;
+echo json_encode($r4), "\n";
+"#,
+    );
+    assert_eq!(out, "[9,5,2]\n[2,10,5]\n[1,9,2]\n[0,8,4]\n");
+}
+
+/// `array_unique()` compares by php's default `SORT_STRING` rule, `(string)$a === (string)$b`,
+/// across kinds: int 1, float 1.0, "1" and true collide, null, "" and false collide, `-0.0`
+/// renders "-0" and collides with "-0" but not with 0, and a later float 0.0 collides with 0 and
+/// "0". The first occurrence keeps its original key. Homogeneous int, string, float and bool
+/// lists take the same seen-set with their own key shape. Expected output is verbatim `php -n`.
+#[test]
+fn test_array_unique_follows_php_string_rendering_across_kinds() {
+    let out = compile_and_run(
+        r#"<?php
+function u(array $a): void { echo json_encode(array_unique($a)), "\n"; }
+u([1, 1.0, "1", true, 2, "a", "a", null, "", false, 0, "0", -0.0, "-0", 0.0, 2.5, "2.5", "A"]);
+u([3, 1, 3, 2, 1, 4]);
+u(["x", "y", "x", "10", "y", "z", "10"]);
+u([1.5, 2.5, 1.5, 0.1 + 0.2, 0.3, 2.5]);
+u([true, false, true, false]);
+u([]);
+"#,
+    );
+    assert_eq!(
+        out,
+        "{\"0\":1,\"4\":2,\"5\":\"a\",\"7\":null,\"10\":0,\"12\":-0,\"15\":2.5,\"17\":\"A\"}\n\
+{\"0\":3,\"1\":1,\"3\":2,\"5\":4}\n\
+{\"0\":\"x\",\"1\":\"y\",\"3\":\"10\",\"5\":\"z\"}\n\
+{\"0\":1.5,\"1\":2.5,\"3\":0.30000000000000004}\n\
+[true,false]\n\
+[]\n"
+    );
+}
+
+/// The spread forms of `array_merge()` keep reference elements too, as in php: both
+/// `array_merge($a, ...$rest)` and `array_merge(...$all)` hand an operand holding a reference to
+/// the prelude's reference-binding twin, while reference-free spreads stay by value. Expected
+/// output is verbatim `php -n`.
+#[test]
+fn test_gradual_array_merge_spread_keeps_reference_elements() {
+    let out = compile_and_run(
+        r#"<?php
+function s(array $a, array ...$rest) { return array_merge($a, ...$rest); }
+function o(array ...$all) { return array_merge(...$all); }
+$x = 1;
+$a = [&$x, 5];
+$r = s($a, [2]);
+$x = 9;
+echo json_encode($r), "\n";
+$r2 = s([2], $a, [3]);
+$x = 10;
+echo json_encode($r2), "\n";
+$r3 = o($a, [7]);
+$x = 11;
+echo json_encode($r3), "\n";
+$r4 = o([7], ['k' => 1], $a);
+$x = 12;
+echo json_encode($r4), "\n";
+$y = 1;
+$l = [1];
+$l[] = &$y;
+$r5 = o($l);
+$y = 8;
+echo json_encode($r5), "\n";
+echo json_encode(o([1, 2], [3])), json_encode(s([1], [2], [3])), json_encode(o()), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[9,5,2]\n[2,10,5,3]\n[11,5,7]\n{\"0\":7,\"k\":1,\"1\":12,\"2\":5}\n[1,8]\n[1,2,3][1,2,3][]\n"
+    );
+}
+
+/// `array_values()` of a bare `array` follows php over lists, hashes, nested lists and reference
+/// elements, and a list stays a list: it is widened once to Mixed slots (one box per element)
+/// instead of being rebuilt as a hash entry by entry first. Expected output is verbatim `php -n`.
+#[test]
+fn test_array_values_of_a_bare_array_list_follows_php_and_stays_a_list() {
+    let out = compile_and_run(
+        r#"<?php
+function v(array $a) { return array_values($a); }
+echo json_encode(v([3, 1, 2])), json_encode(v(["a" => 1, 5 => "x", 2 => 2.5])), json_encode(v([])), json_encode(v(["s", "t"])), json_encode(v([[1], [2, 3]])), "\n";
+$x = 1;
+$r = v([&$x, 5]);
+$x = 9;
+echo json_encode($r), "\n";
+$l = [1];
+$l[] = &$x;
+$r = v($l);
+$x = 7;
+echo json_encode($r), "\n";
+$a = [];
+for ($i = 0; $i < 200; $i++) { $a[] = $i; }
+$before = memory_get_allocations();
+for ($i = 0; $i < 20; $i++) { $r = v($a); }
+$spent = memory_get_allocations() - $before;
+echo count($r), "|", $spent < 20 * 260 ? "list" : "hash", "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[3,1,2][1,\"x\",2.5][][\"s\",\"t\"][[1],[2,3]]\n[9,5]\n[1,7]\n200|list\n"
+    );
+}
+
+/// `array_pad()` of a bare `array` packed list is the native typed copy when the pad value has
+/// the list's own kind (int, float, bool, nested list, Mixed), and the prelude's loop for the
+/// rest (strings, a value of another kind, hashes, a reference cell): php's output either way,
+/// and the native path allocates per call, not per element. Expected output is verbatim `php -n`.
+#[test]
+fn test_gradual_array_pad_of_packed_lists_follows_php_and_stays_native() {
+    let out = compile_and_run(
+        r#"<?php
+function p(array $a, int $n, $v) { return array_pad($a, $n, $v); }
+function q($a, int $n, $v) { return array_pad($a, $n, $v); }
+echo json_encode(p([1, 2, 3], 5, 0)), json_encode(p([1, 2, 3], -5, 9)), json_encode(p([1, 2, 3], 2, 9)), "\n";
+echo json_encode(p([1.5, 2.5], 4, 0.5)), json_encode(p([true], 3, false)), json_encode(p(["a", "b"], 4, "z")), "\n";
+echo json_encode(p([[1], [2]], 3, [9])), json_encode(p([], 2, "x")), json_encode(p([1, 2], 4, "s")), "\n";
+echo json_encode(p(["k" => 1, 5 => 2], 4, 0)), json_encode(p([1, 2], -4, 1.5)), json_encode(p([1, "a"], 4, null)), "\n";
+$x = 1;
+$r = p([&$x, 5], 4, 0);
+$x = 9;
+echo json_encode($r), "\n";
+$a = [];
+for ($i = 0; $i < 200; $i++) { $a[] = $i; }
+$before = memory_get_allocations();
+$m = [$a];
+$before = memory_get_allocations();
+for ($i = 0; $i < 20; $i++) { $r = q($m[0], 400, 0); }
+$spent = memory_get_allocations() - $before;
+echo count($r), "|", $spent < 20 * 20 ? "native" : "boxed", "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[1,2,3,0,0][9,9,1,2,3][1,2,3]\n[1.5,2.5,0.5,0.5][true,false,false][\"a\",\"b\",\"z\",\"z\"]\n[[1],[2],[9]][\"x\",\"x\"][1,2,\"s\",\"s\"]\n{\"k\":1,\"0\":2,\"1\":0,\"2\":0}[1.5,1.5,1,2][1,\"a\",null,null]\n[9,5,0,0]\n400|native\n"
+    );
+}
+
+/// `array_unique()` is linear: quadrupling the list costs about four times as much, not sixteen.
+/// The backward scan it replaced compared every element with every earlier one. Each size is
+/// timed three times and the fastest run kept, so a loaded machine cannot fake the ratio; a
+/// quadratic scan lands near 16 and the bound sits at 9.
+#[test]
+fn test_array_unique_cost_grows_linearly() {
+    let out = compile_and_run(
+        r#"<?php
+function cost(array $a): float {
+    $best = 1.0e9;
+    for ($r = 0; $r < 3; $r++) {
+        $t = microtime(true);
+        $u = array_unique($a);
+        $d = microtime(true) - $t;
+        if ($d < $best) { $best = $d; }
+    }
+    return $best;
+}
+$small = [];
+$big = [];
+for ($i = 0; $i < 2500; $i++) { $small[] = $i; }
+for ($i = 0; $i < 10000; $i++) { $big[] = $i; }
+$strs = [];
+for ($i = 0; $i < 2500; $i++) { $strs[] = "k" . $i; }
+$strl = [];
+for ($i = 0; $i < 10000; $i++) { $strl[] = "k" . $i; }
+$ints = cost($big) / max(cost($small), 1.0e-7);
+$strings = cost($strl) / max(cost($strs), 1.0e-7);
+echo $ints < 9.0 ? "linear" : "quadratic", "|", $strings < 9.0 ? "linear" : "quadratic", "|",
+    count(array_unique($big)), "|", count(array_unique($strl)), "\n";
+"#,
+    );
+    assert_eq!(out, "linear|linear|10000|10000\n");
+}
+
+/// `array_fill()` and the refcounted `array_pad()` append their runs through the one shared
+/// `__rt_array_fill_run` routine: one reference per slot (the objects die only with the last
+/// slot), the same php output for every layout, and one allocation per call however long the
+/// run is. The destructor counts are verbatim `php -n`.
+#[test]
+fn test_array_fill_and_refcounted_pad_share_one_fill_run() {
+    let out = compile_and_run(
+        r#"<?php
+class D { public static int $dead = 0; public function __destruct() { self::$dead++; } }
+function mk() { return new D(); }
+$r = array_fill(0, 5, mk());
+echo count($r), "|", D::$dead, "\n";
+$r = array_pad($r, 9, new D());
+echo count($r), "|", D::$dead, "\n";
+$r = array_pad($r, -12, new D());
+echo count($r), "|", D::$dead, "\n";
+$s = array_fill(5, 0, mk());
+echo count($s), "|", D::$dead, "\n";
+unset($s);
+$r = null;
+echo D::$dead, "\n";
+$n = array_fill(0, 3, [1, 2]);
+$n[1][] = 3;
+echo json_encode($n), "\n";
+echo json_encode(array_fill(0, 4, 7)), json_encode(array_fill(0, 3, 1.5)), json_encode(array_fill(0, 2, true)), "\n";
+$b = memory_get_allocations();
+for ($k = 0; $k < 20; $k++) { $x = array_fill(0, 1000, 5); }
+$c = memory_get_allocations() - $b;
+echo count($x), "|", $c < 20 * 10 ? "native" : "boxed", "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "5|0\n9|0\n12|0\n0|1\n4\n[[1,2],[1,2,3],[1,2]]\n[7,7,7,7][1.5,1.5,1.5][true,true]\n1000|native\n"
+    );
+}

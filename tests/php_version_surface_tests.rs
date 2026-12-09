@@ -283,6 +283,21 @@ fn version_constants_follow_the_compile_target_profile() {
     }
 }
 
+/// `--php-version major.minor.patch` selects the `major.minor` profile and reports the patch to
+/// the program, every constant agreeing with the others, so a build pinned to the host's exact
+/// php answers what that php answers (`bin/console about` printed `8.5.0` beside php's `8.5.10`).
+#[test]
+fn version_constants_report_a_pinned_patch_release() {
+    let out = run_for_profile("elephc_version_patch", CONSTANTS_PROBE, "8.5.10");
+    assert_eq!(out, "8.5.10|80510|8|5|10||cli\n");
+    let out = run_for_profile(
+        "elephc_version_patch_fn",
+        "<?php echo phpversion(), '|', version_compare(PHP_VERSION, '8.5.3', '>=') ? 'y' : 'n';",
+        "8.5.10",
+    );
+    assert_eq!(out, "8.5.10|y");
+}
+
 /// The default profile is 8.5, so a flagless compile answers exactly like `--php-version 8.5`.
 #[test]
 fn version_constants_default_to_the_newest_profile() {
@@ -760,6 +775,21 @@ var_dump(phpversion("json"), phpversion("nope_xyz"));');
         out,
         "8.5.0|80500|8|5|0||cli|8.5.0\nstring(5) \"8.5.0\"\nbool(false)\n"
     );
+}
+
+/// A pinned patch release (`--php-version 8.5.10`) reaches `eval()` as it reaches compiled code.
+///
+/// The compiled side folded `8.5.10` while the interpreter answered `8.5.0` / `0` / `80500` from
+/// the bare profile, so one binary reported two PHP versions. The compiler forwards the reported
+/// id (`80510`) and the bridge splits it back into the profile and the release.
+#[test]
+fn eval_sees_a_pinned_patch_release() {
+    let source = r#"<?php
+eval('echo PHP_VERSION, "|", PHP_VERSION_ID, "|", PHP_RELEASE_VERSION, "|", phpversion(), "\n";');
+echo PHP_VERSION, "|", PHP_VERSION_ID, "|", PHP_RELEASE_VERSION, "|", phpversion(), "\n";
+"#;
+    let out = run_for_profile("elephc_eval_version_patch", source, "8.5.10");
+    assert_eq!(out, "8.5.10|80510|10|8.5.10\n8.5.10|80510|10|8.5.10\n");
 }
 
 /// `eval()` reports the profile the BINARY was compiled for, not the bridge's own default.

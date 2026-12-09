@@ -63,7 +63,7 @@ pub fn describe(class: &ExportedClass) -> Vec<ObjectHelper> {
 /// Creates fixed physical signatures whose storage types already came from the checker.
 fn signature(params: Vec<PhpType>, return_type: PhpType) -> FunctionSig {
     let len = params.len();
-    FunctionSig {
+    FunctionSig { decl_line: 0,
         params: params.into_iter().enumerate().map(|(index, ty)| (format!("arg{index}"), ty)).collect(),
         param_type_exprs: vec![None; len], param_attributes: vec![Vec::new(); len],
         defaults: vec![None; len], declared_params: vec![true; len], ref_params: vec![false; len],

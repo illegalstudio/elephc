@@ -506,6 +506,14 @@ fn apply_native_function_arg_types(
             continue;
         };
         let original = bound_arg.value;
+        // A boxed by-reference parameter converts in place inside the callee's entry guard, so
+        // the caller's own reference sees the converted value; coercing here would detach it.
+        if function.param_by_ref(param_index) && function.param_boxed_ref(param_index)
+            && !function.param_tagged_scalar_ref(param_index)
+            && bound_arg.ref_target.is_some()
+        {
+            continue;
+        }
         if native_function_object_reference_defers_nominal_check(
             function,
             param_index,

@@ -44,7 +44,9 @@ fn test_nullable_fallback_flow_r57_instanceof_ternary_runtime() {
         "button\nwidget\nrenderable\nnot missing\ndynamic class\ndynamic interface\ndynamic object\nnot late\nlate\nrule accepts button\nrule rejects widget\n", true);
 }
 
-/// Nullable boxing alone cannot admit object iteration by reference through the production CLI.
+/// A nullable `iterable` iterated by reference compiles through the production CLI and, like php, throws
+/// "An iterator cannot be used with foreach by reference" at run time for an Iterator object
+/// (`php -n` prints `Fatal error: Uncaught Error: An iterator cannot be used with foreach by reference`).
 #[test]
 fn test_nullable_fallback_flow_r55_nullable_iterable_cli_refusal() {
     /// Owns this diagnostic fixture and every compiler artifact on assertion failure too.
@@ -71,10 +73,11 @@ run(new R55Items());"#).unwrap();
     for mode in ["on", "off"] {
         let output = elephc_cli_command(&directory.0).arg(format!("--ir-opt={mode}"))
             .arg(&path).output().unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "nullable Iterator reference iteration was accepted");
-        assert!(error.contains("by-reference foreach") && error.contains("not supported"), "{error}");
-        assert!(!path.with_extension("").exists(), "rejected source produced an executable");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let run = std::process::Command::new(path.with_extension("")).output().unwrap();
+        assert!(!run.status.success(), "the by-reference iterator loop must throw");
+        let text = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(text.contains("Uncaught Error: An iterator cannot be used with foreach by reference"), "{text}");
     }
 }
 
@@ -193,7 +196,9 @@ retireR52Reference();
     assert_nullable_flow_cli_heap_output(source, "7\n7\nint(7)\n7:v\n3:v\n9\nint(9)\n");
 }
 
-/// The production CLI refuses a stale subclass contract before native property access.
+/// A foreach binding retiring a subclass instance compiles and the stale `D` contract throws at run
+/// time, as php does (`php -n`: `Fatal error: Uncaught TypeError: needD(): Argument #1 ($x) must be
+/// of type D, Base given`).
 #[test]
 fn test_nullable_fallback_flow_r51_foreach_retirement_cli_refusal() {
     /// Owns compiler artifacts from this source-level refusal regression.
@@ -206,12 +211,18 @@ fn test_nullable_fallback_flow_r51_foreach_retirement_cli_refusal() {
     let path = directory.0.join("main.php");
     std::fs::write(&path, "<?php class Base {} class D extends Base { public int $n = 5; public function __destruct() { throw new Exception('d'); } } function needD(D $x): void { echo $x->n; } function run(): void { $e = new D(); try { foreach ([new Base()] as $e) { break; } } catch (Exception $c) { needD($e); } } run();").unwrap();
     for mode in ["on", "off"] {
-        let output = elephc_cli_command(&directory.0).arg(format!("--ir-opt={mode}"))
-            .arg(&path).output().unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "stale subclass property access was accepted");
-        assert!(error.contains("expects D") && error.contains("Base"), "{error}");
-        assert!(!error.contains("EIR backend error"), "{error}");
+        let compiled = elephc_cli_command(&directory.0).args(["--ini", "display_errors=stderr"])
+            .arg(format!("--ir-opt={mode}")).arg(&path).output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let run = run_binary(&path.with_extension(""), &directory.0);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "");
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(!run.status.success(), "stale subclass property access was accepted");
+        let file = path.canonicalize().unwrap().display().to_string();
+        let expected = format!(
+            "Fatal error: Uncaught TypeError: needD(): Argument #1 ($x) must be of type D, Base given, called in {file} on line 1 and defined in {file}:1\nStack trace:\n#0 {file}(1): needD(Object(Base))\n#1 {file}(1): run()\n#2 {{main}}\n  thrown in {file} on line 1\n"
+        );
+        assert!(error.contains(&expected), "{error}");
     }
 }
 
@@ -284,7 +295,9 @@ echo "global end\n";
             "d:LoopCatchException:a1\nend\n".repeat(2)));
 }
 
-/// The production CLI rejects object-to-integer backedge projections in both IR modes.
+/// An exception object reaching an integer-only call through a loop backedge compiles and throws the
+/// TypeError at run time in both IR modes, as php does (`php -n`: `int(1)` then `Fatal error: Uncaught
+/// TypeError: need(): Argument #1 ($e) must be of type int, Exception given`).
 #[test]
 fn test_nullable_fallback_flow_r47_catch_cli_rejection() {
     /// Owns only the temporary compiler artifacts from these refusal fixtures.
@@ -302,11 +315,19 @@ fn test_nullable_fallback_flow_r47_catch_cli_rejection() {
         let source = format!("<?php function need(int $e): void {{ var_dump($e); }} function run(?int $e): void {{ $e ??= 1; {body} }} run(null);");
         std::fs::write(&path, source).unwrap();
         for mode in ["on", "off"] {
-            let output = elephc_cli_command(&directory.0)
-                .args(["--heap-debug", &format!("--ir-opt={mode}")]).arg(&path).output().unwrap();
-            let error = String::from_utf8_lossy(&output.stderr);
-            assert!(!output.status.success(), "an exception object reached an integer-only call");
-            assert!(error.contains("expects int"), "{error}");
+            let compiled = elephc_cli_command(&directory.0)
+                .args(["--ini", "display_errors=stderr", "--heap-debug", &format!("--ir-opt={mode}")])
+                .arg(&path).output().unwrap();
+            assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+            let run = run_binary(&path.with_extension(""), &directory.0);
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "int(1)\n");
+            assert!(!run.status.success(), "an exception object reached an integer-only call");
+            let error = String::from_utf8_lossy(&run.stderr);
+            let file = path.canonicalize().unwrap().display().to_string();
+            let expected = format!(
+                "Fatal error: Uncaught TypeError: need(): Argument #1 ($e) must be of type int, Exception given, called in {file} on line 1 and defined in {file}:1\nStack trace:\n#0 {file}(1): need(Object(Exception))\n#1 {file}(1): run(Object(Exception))\n#2 {{main}}\n  thrown in {file} on line 1\n"
+            );
+            assert!(error.contains(&expected), "{error}");
         }
     }
 }
@@ -1497,7 +1518,11 @@ fn assert_nullable_flow_cli_heap_output_with_native(source: &str, expected: &str
         let mut command = if managed_pcre2 {
             elephc_cli_command_with_managed_pcre2(&directory.0)
         } else { elephc_cli_command(&directory.0) };
-        let compiled = command.args(["--heap-debug", &format!("--ir-opt={mode}")])
+        // The assertions read the program's stdout apart from its diagnostics; php's default
+        // stdout display is pinned by `tests/display_errors_tests.rs`.
+        let compiled = command
+            .args(["--ini", "display_errors=stderr"])
+            .args(["--heap-debug", &format!("--ir-opt={mode}")])
             .arg(&path).output().unwrap();
         assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
         let output = run_binary(&path.with_extension(""), &directory.0);
@@ -2982,4 +3007,110 @@ function nested(?int $n): void { $h = new Nested(); $row = []; $row[] = $n ?? nu
 for ($i = 0; $i < 2; $i++) { promoted(null); promoted(6); required(null); required(6); written(null); written(6); nested(null); nested(6); echo "\n"; }
 "#;
     assert_nullable_flow_cli_heap_output(source, &"nN[]|vV[]|n[null]1|v[6]1|[null][null,7],7|[6][6,7]6,7|nN[[null]][[null]][[]]|vV[[6]][[6]][[]]|\n".repeat(2));
+}
+
+/// A value of unknown class (`object`, `mixed`) or an unrelated named class bound to a union of
+/// classes (`A|B`, `A|B|null`) compiles, and php's `TypeError` names the callee, the runtime class
+/// and the union when the call runs (`php -n` output).
+#[test]
+fn test_nullable_fallback_flow_class_union_parameter_binds_at_run_time() {
+    let source = r#"<?php
+class A {} class B {} class C {}
+function two(A|B $o): void { echo "ok\n"; }
+function three(A|B|null $o): void { echo "ok\n"; }
+function go(object $v, mixed $m): void {
+    foreach ([fn() => two($v), fn() => three($v), fn() => three($m), fn() => two($m), fn() => two(new C)] as $f) {
+        try { $f(); } catch (TypeError $e) { echo explode(', called in', $e->getMessage())[0], "|", count($e->getTrace()), "\n"; }
+    }
+}
+go(new C, null);
+go(new B, new A);
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "two(): Argument #1 ($o) must be of type A|B, C given|3\nthree(): Argument #1 ($o) must be of type A|B|null, C given|3\nok\ntwo(): Argument #1 ($o) must be of type A|B, null given|3\ntwo(): Argument #1 ($o) must be of type A|B, C given|3\nok\nok\nok\nok\ntwo(): Argument #1 ($o) must be of type A|B, C given|3\n"
+    );
+}
+
+/// php evaluates every argument first and binds them in the callee, in parameter order: a later
+/// argument's side effect happens before an earlier one's `TypeError`, and the callee's frame
+/// lists every argument as converted so far (`php -n` output).
+#[test]
+fn test_nullable_fallback_flow_arguments_evaluate_before_any_binding_throws() {
+    let source = r#"<?php
+class A {} class B {}
+function g($x) { echo "eval ", is_object($x) ? get_class($x) : var_export($x, true), "\n"; return $x; }
+function f1(A $a, int $b) { echo "in f1\n"; }
+function f2(?int $a, string $b, int $c) { echo "in f2\n"; }
+function f4(int $a, int $b) { echo "in f4 $a $b\n"; }
+function t($f) {
+    try { $f(); } catch (TypeError $e) {
+        $args = array_map(fn($v) => is_object($v) ? get_class($v) : var_export($v, true), $e->getTrace()[0]['args']);
+        echo explode(', called in', $e->getMessage())[0], "|", implode(",", $args), "\n";
+    }
+}
+t(fn() => f1(g(new B), g(2)));
+t(fn() => f1(g(new A), g("zz")));
+t(fn() => f2(g("q"), g(5), g(null)));
+t(fn() => f4(g("12"), g("7")));
+t(fn() => f4(g("12"), g("7x")));
+t(fn() => f4(g(null), g(3)));
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "eval B\neval 2\nf1(): Argument #1 ($a) must be of type A, B given|B,2\neval A\neval 'zz'\nf1(): Argument #2 ($b) must be of type int, string given|A,'zz'\neval 'q'\neval 5\neval NULL\nf2(): Argument #1 ($a) must be of type ?int, string given|'q',5,NULL\neval '12'\neval '7'\nin f4 12 7\neval '12'\neval '7x'\nf4(): Argument #2 ($b) must be of type int, string given|12,'7x'\neval NULL\neval 3\nf4(): Argument #1 ($a) must be of type int, null given|NULL,3\n"
+    );
+}
+
+/// The callee's frame lists every argument however many there are (past the register count), and
+/// a scalar-union parameter's refusal is raised from the callee's frame too (`php -n` output).
+#[test]
+fn test_nullable_fallback_flow_callee_frame_lists_every_argument_and_union_refusals() {
+    let source = r#"<?php
+class A {}
+function g($x) { echo "eval ", is_object($x) ? get_class($x) : var_export($x, true), "\n"; return $x; }
+function f8(int $a, int $b, string $c, int $d, int $e, int $f, int $g, int $h) { echo "in f8\n"; }
+function f3(float $a, int|string $b) { echo "in f3\n"; }
+function f5(int|float $a, int $b) { echo "in f5\n"; }
+function f6(int|string $a, int|string $b, int|string $c) { echo "in f6\n"; }
+function t($f) {
+    try { $f(); } catch (TypeError $e) {
+        $args = array_map(fn($v) => is_object($v) ? get_class($v) : (is_array($v) ? 'array' : var_export($v, true)), $e->getTrace()[0]['args']);
+        echo explode(', called in', $e->getMessage())[0], "|", count($e->getTrace()), "|", implode(",", $args), "\n";
+    }
+}
+t(fn() => f8(g(1), g(2), g("c"), g(4), g(5), g(6), g(7), g("bad")));
+t(fn() => f8(g("x"), g(2), g("c"), g(4), g(5), g(6), g(7), g(8)));
+t(fn() => f3(g(1.5), g(new A)));
+t(fn() => f3(g(1.5), g(null)));
+t(fn() => f3(g(1.5), g("ok")));
+t(fn() => f5(g("abc"), g(3)));
+t(fn() => f5(g(2), g("z")));
+t(fn() => f6(g(1), g(new A), g("s")));
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "eval 1\neval 2\neval 'c'\neval 4\neval 5\neval 6\neval 7\neval 'bad'\nf8(): Argument #8 ($h) must be of type int, string given|3|1,2,'c',4,5,6,7,'bad'\neval 'x'\neval 2\neval 'c'\neval 4\neval 5\neval 6\neval 7\neval 8\nf8(): Argument #1 ($a) must be of type int, string given|3|'x',2,'c',4,5,6,7,8\neval 1.5\neval A\nf3(): Argument #2 ($b) must be of type string|int, A given|3|1.5,A\neval 1.5\neval NULL\nf3(): Argument #2 ($b) must be of type string|int, null given|3|1.5,NULL\neval 1.5\neval 'ok'\nin f3\neval 'abc'\neval 3\nf5(): Argument #1 ($a) must be of type int|float, string given|3|'abc',3\neval 2\neval 'z'\nf5(): Argument #2 ($b) must be of type int, string given|3|2,'z'\neval 1\neval A\neval 's'\nf6(): Argument #2 ($b) must be of type string|int, A given|3|1,A,'s'\n"
+    );
+}
+
+/// A deferred binding that accepts its argument leaves nothing behind: a million calls binding a
+/// boxed value to an `int` parameter keep the call-operand owner stack flat (a leaked owner
+/// record per call overflowed the stack), and the trace boxes are built on the refusal path
+/// only (`php -n` prints 500004500000 and 500007500000).
+#[test]
+fn test_nullable_fallback_flow_accepted_deferred_binding_leaves_nothing_behind() {
+    let source = r#"<?php
+function f3(int $a, int $b, int $c): int { return $a + $b + $c; }
+function run(mixed $m): int {
+    $s = 0;
+    for ($i = 0; $i < 1000000; $i++) {
+        $s += f3($i, $m, 3);
+    }
+    return $s;
+}
+echo run(2), "\n";
+echo run("5"), "\n";
+"#;
+    assert_eq!(compile_and_run(source), "500004500000\n500007500000\n");
 }

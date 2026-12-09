@@ -12,7 +12,8 @@
 //!   rewritten `elephc build` command for a legacy compile invocation.
 //! - Exits immediately on invalid CLI state so later stages receive normalized options.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
+use std::path::PathBuf;
 use std::process;
 
 pub(crate) use crate::codegen::Emit;
@@ -284,6 +285,7 @@ Modes:
   --web-lifecycle MODE    request (default) | application; application requires worker isolation
   --strict-php            Reject elephc extensions in tagged PHP source; .lfc remains extension-enabled
   --strict-locals         Make an incompatible local retype (e.g. int then string) a compile error instead of a warning
+  --lint                  Report PHP-divergent lints: unused variables, unreachable code, and permissive local retypes
 
 Output:
   --check                 Type-check only, no codegen; `elephc check` is the same
@@ -295,6 +297,7 @@ Output:
                           Aliases: exe/bin | dylib/shared | static/lib (`lib` is staticlib)
   -o, --output PATH       Write the final artifact to PATH (not valid with --check/ir/asm)
   --export-constant NAME  Export a declared constant in phpext output (repeatable)
+  --output-dir DIR        Write all generated artifacts beneath DIR
 
 Target:
   --target TARGET         macos-aarch64 | ios-arm64 | ios-sim-arm64 |
@@ -302,7 +305,7 @@ Target:
   --php-version VERSION   8.0 through 8.6 (detected; fallback: 8.5)
 
 Codegen:
-  --heap-size BYTES       Fixed heap size in bytes (default: 134217728)
+  --heap-size BYTES       Fixed heap size in bytes (default: 134217728, php's memory_limit)
   --null-repr MODE        tagged (default) | sentinel
   --regalloc MODE         linear (default) | stack
   --ir-opt on|off         EIR optimization passes (default: on; --no-ir-opt is an alias for --ir-opt=off)
@@ -389,6 +392,8 @@ pub(crate) struct CliConfig {
     /// RELIES on invalidation fails loudly rather than silently running stale code.
     pub(crate) strict_opcache: bool,
     pub(crate) emit_ir: bool,
+    /// Optional directory receiving every generated compiler artifact.
+    pub(crate) output_dir: Option<PathBuf>,
     pub(crate) null_repr: crate::codegen::NullRepr,
     pub(crate) emit_asm: bool,
     pub(crate) emit: Emit,
@@ -423,7 +428,13 @@ pub(crate) struct CliConfig {
     /// Make an incompatible local retype (e.g. a variable assigned `int` then
     /// later `string`) a compile error instead of a warning.
     pub(crate) strict_locals: bool,
+    /// Report PHP-divergent lints (unused variables, unreachable code, permissive local retypes).
+    /// Off by default so an ordinary PHP program compiles with the same silence as under php.
+    pub(crate) lint: bool,
     pub(crate) web: bool,
+    /// Whether to link the interpreter (eval bridge): by default only when the program needs it.
+    /// `--with-eval` links it; `ELEPHC_CLOSED_WORLD` overrides (`crate::closed_world::Mode`).
+    pub(crate) closed_world: crate::closed_world::Mode,
     /// Process-isolation architecture baked into a `--web` executable.
     pub(crate) web_isolation: WebIsolation,
     /// Retain a typed application between requests in worker isolation.
@@ -792,7 +803,10 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         process::exit(0);
     }
 
-    let mut heap_size: usize = 134_217_728; // 128 MB, PHP's default memory_limit
+    // php's own `memory_limit` default. The heap is reserved (zero-fill, touched only as it is
+    // used), not committed, so the size costs neither binary bytes nor resident memory; 8 MB was
+    // not enough for a Symfony console rebuilding its container (`lint:container`).
+    let mut heap_size: usize = 134_217_728;
     let mut heap_size_explicit = false;
     let mut gc_stats = false;
     let mut counters = false;
@@ -802,6 +816,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut heap_debug = false;
     let mut strict_opcache = false;
     let mut emit_ir = false;
+    let mut output_dir: Option<PathBuf> = None;
     let mut emit_asm = false;
     let mut emit = Emit::Executable;
     let mut output: Option<String> = None;
@@ -819,16 +834,18 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
     let mut extra_link_libs: Vec<String> = Vec::new();
     let mut extra_link_paths: Vec<String> = Vec::new();
     let mut extra_frameworks: Vec<String> = Vec::new();
-    let mut defines: HashSet<String> = HashSet::new();
+    let mut defines: HashSet<String> = HashSet::default();
     let mut strict_php = false;
     let mut strict_locals = false;
+    let mut lint = false;
     let mut web = false;
+    let closed_world_env = crate::closed_world::mode_from_environment();
     let mut web_isolation = WebIsolation::default();
     let mut web_isolation_explicit = false;
     let mut web_application = false;
     let mut web_lifecycle_explicit = false;
     let mut quiet = false;
-    let mut with_crates: HashSet<String> = HashSet::new();
+    let mut with_crates: HashSet<String> = HashSet::default();
     let mut ini_overrides: Vec<(String, String)> = Vec::new();
     let mut null_repr = match std::env::var("ELEPHC_NULL_REPR").as_deref() {
         Ok("tagged") => crate::codegen::NullRepr::Tagged,
@@ -915,6 +932,18 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             strict_opcache = true;
         } else if arg == "--emit-ir" {
             emit_ir = true;
+        } else if arg == "--output-dir" {
+            i += 1;
+            let value = required_value(args, i, "Missing directory after --output-dir");
+            if value.is_empty() {
+                fail("Invalid --output-dir: directory cannot be empty");
+            }
+            output_dir = Some(PathBuf::from(value));
+        } else if let Some(value) = arg.strip_prefix("--output-dir=") {
+            if value.is_empty() {
+                fail("Invalid --output-dir: directory cannot be empty");
+            }
+            output_dir = Some(PathBuf::from(value));
         } else if arg == "--emit-asm" {
             emit_asm = true;
         } else if arg == "--emit" {
@@ -1046,6 +1075,8 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
             strict_php = true;
         } else if arg == "--strict-locals" {
             strict_locals = true;
+        } else if arg == "--lint" {
+            lint = true;
         } else if arg == "--web" {
             web = true;
         } else if arg == "--web-lifecycle" {
@@ -1188,6 +1219,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         heap_debug,
         strict_opcache,
         emit_ir,
+        output_dir,
         null_repr,
         emit_asm,
         emit,
@@ -1210,7 +1242,14 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         defines,
         strict_php,
         strict_locals,
+        lint,
         web,
+        // The interpreter is linked when asked for, otherwise when the program needs it.
+        closed_world: if with_crates.contains("eval") {
+            crate::closed_world::Mode::Off
+        } else {
+            closed_world_env
+        },
         web_isolation,
         web_application,
         with_crates,
@@ -1721,6 +1760,20 @@ fn parse_required_php_version(
 
 /// Parses a supported PHP compatibility version or exits with a focused diagnostic.
 fn parse_php_version(value: &str) -> crate::web_prelude::PhpVersion {
+    // `8.5.10`: the `8.5` profile, reporting patch release 10 to the program.
+    let mut parts = value.splitn(3, '.');
+    let (major, minor, patch) = (parts.next(), parts.next(), parts.next());
+    if let (Some(major), Some(minor), Some(patch)) = (major, minor, patch) {
+        if let (Some(profile), Ok(patch)) = (
+            crate::web_prelude::PhpVersion::parse(&format!("{major}.{minor}")),
+            patch.parse::<u32>(),
+        ) {
+            if patch < 100 {
+                crate::web_prelude::PhpVersion::set_reported_release(patch);
+                return profile;
+            }
+        }
+    }
     crate::web_prelude::PhpVersion::parse(value).unwrap_or_else(|| {
         fail(&format!(
             "Unsupported PHP version '{}': expected one of: {}",

@@ -47,12 +47,27 @@ pub(super) fn native_method_returns_owned_value(
     method: &str,
     is_static: bool,
 ) -> bool {
-    let Some(function) = module.class_methods.iter().find(|function| {
-        function.flags.is_static == is_static
-            && function.name.rsplit_once("::").is_some_and(|(owner, name)| {
-                owner == class && name.eq_ignore_ascii_case(method)
-            })
-    }) else { return false; };
+    // Answered from a table built while the bodies were live (one entry per method, the first
+    // declaration of a key deciding as the linear search it replaces did).
+    let answers = module.scan_memo("eval_value_helpers::owned_method_returns", || {
+        let mut answers: crate::fast_hash::FastMap<(String, String, bool), bool> =
+            crate::fast_hash::FastMap::default();
+        for function in module.class_methods.iter() {
+            let Some((owner, name)) = function.name.rsplit_once("::") else { continue };
+            answers
+                .entry((owner.to_string(), name.to_ascii_lowercase(), function.flags.is_static))
+                .or_insert_with(|| function_returns_owned_value(function));
+        }
+        answers
+    });
+    answers
+        .get(&(class.to_string(), method.to_ascii_lowercase(), is_static))
+        .copied()
+        .unwrap_or(false)
+}
+
+/// Whether every normal return of `function` transfers an owner that boxing can consume.
+fn function_returns_owned_value(function: &crate::ir::Function) -> bool {
     if function.flags.by_ref_return { return false; }
     match function.return_php_type.codegen_repr() {
         PhpType::Object(_) => true,

@@ -402,14 +402,13 @@ fn test_preg_eval_legacy_modifiers_are_noops() {
     );
 }
 
-/// A valid modifier eval does not implement stays eval's explicit runtime error for
-/// `preg_grep()`, like the other eval `preg_*` builtins, instead of PHP `false`.
+/// Eval implements every valid modifier now: `php -n` prints `before|1|after` for `/^a$/D`, so
+/// `preg_grep()` neither returns `false` nor stops the program with a runtime error.
 #[test]
-fn test_preg_grep_eval_unsupported_modifier_is_a_runtime_error() {
-    let out = compile_and_run_capture_with_regex(&opaque_eval("echo 'before|'; preg_grep('/^a$/D', ['a']); echo 'after';"));
-    assert!(!out.success, "{}", out.stdout);
-    assert_eq!(out.stdout, "before|");
-    assert!(out.stderr.contains("Fatal error: eval() runtime failed"), "{}", out.stderr);
+fn test_preg_grep_eval_modifier_d_runs_like_php() {
+    let out = compile_and_run_capture_with_regex(&opaque_eval("echo 'before|'; echo count(preg_grep('/^a$/D', ['a'])), '|'; echo 'after';"));
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "before|1|after");
 }
 
 /// Fixture: a match error stops `preg_grep()`; a clean call afterwards resets the state.

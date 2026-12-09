@@ -31,6 +31,17 @@ pub(super) fn static_callback_name_operand(
 ) -> Result<StaticCallbackName> {
     let inst_ref = static_callback_source_instruction(ctx, value, owner)?;
     let receiver = inst_ref.operands.first().copied();
+    // The receiver is read here, at the consumer, from the literal's producer: a read the
+    // consumer's operand list does not show. `HiddenReads` is what keeps its slot alive until
+    // the consumer, so the receiver must be one it lists for this callback operand.
+    debug_assert!(
+        receiver.map_or(true, |receiver| {
+            crate::ir_passes::HiddenReads::new(ctx.function)
+                .captured_by(value)
+                .contains(&receiver)
+        }),
+        "static callback receiver read without a hidden-read liveness entry ({owner})"
+    );
     let kind = match inst_ref.op {
         Op::ConstStr => StaticCallbackOperandKind::StringLiteral,
         Op::FirstClassCallableNew | Op::CallableValueNew | Op::CallableArrayNew => StaticCallbackOperandKind::FirstClassCallable,
@@ -86,8 +97,29 @@ pub(super) fn static_callback_source_instruction<'a>(
 }
 
 /// Returns whether a callback operand can use the static callback binding path.
+///
+/// A user function with a variadic tail is not: the static binding calls the function's symbol
+/// with the visible arguments only, and the tail -- a source `...$rest` or the hidden
+/// `func_get_args()` collector a frame with backtrace arguments gets -- arrives as whatever the
+/// helper left in the next argument register. `usort($ints, cmp(...))` against a comparator that
+/// throws dereferenced that null collector while building the trace. The descriptor path's
+/// invoker builds the tail like any other call.
 pub(super) fn static_callback_operand_is_recoverable(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
-    static_callback_source_instruction(ctx, value, "static callback probe").is_ok()
+    let Ok(callback) = static_callback_name_operand(ctx, value, "static callback probe") else {
+        return false;
+    };
+    // A builtin named by a literal (`usort($a, 'strcmp')`) has no user symbol to bind: it takes
+    // the descriptor path a runtime-selected name takes, through the builtin's callable wrapper.
+    let names_builtin_only = ctx.callable_function_by_name(&callback.name).is_none()
+        && !callback.name.contains("::")
+        && crate::builtins::registry::lookup(&callback.name).is_some();
+    !names_builtin_only
+        && !ctx.callable_function_by_name(&callback.name).is_some_and(|callee| {
+            callee
+                .signature
+                .as_ref()
+                .is_some_and(|signature| signature.variadic.is_some())
+        })
 }
 
 /// Returns true when a callback operand is a dynamic callable local, such as a parameter.

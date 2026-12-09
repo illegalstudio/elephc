@@ -28,6 +28,26 @@ impl Checker {
             ExprKind::FunctionCall { name, args } => {
                 let name = name.as_str().to_string();
                 let args = args.clone();
+                self.record_method_exists_capability_guard(&name, &args);
+                if name == crate::names::DYNAMIC_INCLUDE_FUNCTION {
+                    if args.len() != 3 {
+                        return Err(CompileError::new(
+                            expr.span,
+                            "Internal dynamic include expects path, once, and required operands",
+                        ));
+                    }
+                    self.infer_type(&args[0], env)?;
+                    for flag in &args[1..] {
+                        let flag_ty = self.infer_type(flag, env)?;
+                        if !matches!(flag_ty, PhpType::Bool | PhpType::False) {
+                            return Err(CompileError::new(
+                                flag.span,
+                                "Internal dynamic include flags must be boolean literals",
+                            ));
+                        }
+                    }
+                    return Ok(PhpType::Mixed);
+                }
                 let call_key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
                 let references_pcntl_constant = matches!(call_key.as_str(), "defined" | "constant")
                     && args.first().is_some_and(|arg| {
@@ -49,11 +69,19 @@ impl Checker {
                 if references_pcntl_constant {
                     self.require_builtin_library("elephc_pcntl");
                 }
-                if self.extern_functions.contains_key(name.as_str()) {
+                // A call the compiler built itself (the `$_SERVER` seeding calls `getenv()`) names the
+                // builtin, never a program's `extern` of the same name.
+                if self.extern_functions.contains_key(name.as_str())
+                    && (expr.span.is_from_source()
+                        || !crate::types::checker::builtins::is_supported_builtin_function(name.as_str()))
+                {
                     return self.check_extern_function_call(name.as_str(), &args, expr.span, env);
                 }
                 if let Some(ty) = self.check_builtin(name.as_str(), &args, expr.span, env)? {
-                    self.builtin_call_types.insert(expr.span, ty.clone());
+                    self.builtin_call_types.insert(
+                        (self.current_loop_storage_scope.clone(), expr.span),
+                        ty.clone(),
+                    );
                     return Ok(ty);
                 }
                 // A direct user call can hand promotable `array<int>` arguments on raw, and its
@@ -110,6 +138,10 @@ impl Checker {
                     }
                     return Ok(PhpType::Object(class.name.to_string()));
                 }
+                // php complements a string byte by byte (brick/math's `BigInteger::fromBytes()`).
+                if ty == PhpType::Str {
+                    return Ok(PhpType::Str);
+                }
                 if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
                     return Ok(PhpType::Mixed);
                 }
@@ -155,6 +187,14 @@ impl Checker {
                 prelude,
                 ..
             } => {
+                // The effects pass already checked this node against the environment as it was
+                // before the assignment landed; the plain pass that follows sees the environment
+                // after it (`$d` already `string` in `$d = $d->value`) and must not check it again.
+                if self.effect_pass_depth > 0 {
+                    if let Some(ty) = self.effect_assignment_types.get(&expr.span) {
+                        return Ok(ty.clone());
+                    }
+                }
                 let mut scoped_env = env.clone();
                 self.with_preserved_binding_flow(|checker| checker.check_assignment_expression(
                     target,
@@ -173,15 +213,45 @@ impl Checker {
                 {
                     self.require_builtin_library("elephc_pcntl");
                 }
-                self.constants
-                    .get(name.as_str())
-                    .cloned()
-                    .or_else(|| self.eval_barrier_active.then_some(PhpType::Mixed))
-                    .ok_or_else(|| {
-                        CompileError::new(expr.span, &format!("Undefined constant: {}", name))
-                    })
+                // php's fallback for an unqualified name in a namespace is the global constant.
+                if let Some(ty) = self.constants.get(name.as_str()).or_else(|| {
+                    name.function_fallback()
+                        .and_then(|global| self.constants.get(global))
+                }) {
+                    return Ok(ty.clone());
+                }
+                // A name nothing in the closed world defines is not a compile error: php looks it
+                // up when the expression executes. A file the program loads at run time may define
+                // it (a Composer `files` polyfill handed to the runtime defines `IDNA_DEFAULT`
+                // behind `if (!defined(...))`), and otherwise the read throws `Error: Undefined
+                // constant`. Lowering picks the runtime fetch or the throwing lookup, by the
+                // global form it looks the name up under.
+                if !self.eval_barrier_active {
+                    let looked_up = name
+                        .function_fallback()
+                        .map(|global| global.trim_start_matches('\\'))
+                        .unwrap_or(constant_name);
+                    self.record_undefined_constant_read(looked_up, expr.span);
+                }
+                Ok(PhpType::Mixed)
             }
             ExprKind::FirstClassCallable(target) => {
+                // `\GuzzleHttp\UriTemplate\UriTemplate::expand(...)` behind `class_exists()`
+                // (symfony/http-client's `UriTemplateHttpClient`): a closed world never has the
+                // class, and lowering raises php's `Class "X" not found` where it would run.
+                if let crate::parser::ast::CallableTarget::StaticMethod {
+                    receiver: crate::parser::ast::StaticReceiver::Named(class_name),
+                    ..
+                } = target
+                {
+                    if crate::closed_world::class_is_absent(class_name.as_str(), |name| {
+                        self.classes.contains_key(name)
+                            || self.interfaces.contains_key(name)
+                            || self.enums.contains_key(name)
+                    }) {
+                        return Ok(PhpType::Callable);
+                    }
+                }
                 self.infer_first_class_callable_target(target, expr.span, env)?;
                 Ok(PhpType::Callable)
             }
@@ -192,7 +262,7 @@ impl Checker {
                 variadic_type,
                 return_type,
                 body,
-                is_arrow: _,
+                is_arrow,
                 is_static,
                 captures,
                 capture_refs,
@@ -202,6 +272,9 @@ impl Checker {
                 if *is_static {
                     body_must_not_use_this(body, expr.span)?;
                 }
+                let captures = &crate::types::checker::callables::closure_captures_for_check(
+                    *is_arrow, captures, capture_refs, env,
+                );
                 self.infer_closure_type(
                     params,
                     variadic,
@@ -220,9 +293,15 @@ impl Checker {
             }
             ExprKind::NamedArg { value, .. } => self.infer_type(value, env),
             ExprKind::ClosureCall { var, args } => {
+                if env.get(var.as_str()).is_none_or(|ty| {
+                    matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Array(_))
+                }) {
+                    self.mixed_reaches_declared_callable = true;
+                }
                 self.infer_closure_call_type(var, args, expr, env)
             }
             ExprKind::ExprCall { callee, args } => {
+                self.mixed_reaches_declared_callable = true;
                 self.infer_expr_call_type(callee, args, expr, env)
             }
             ExprKind::BinaryOp { left, op, right } => {
@@ -258,10 +337,27 @@ impl Checker {
                 ))
             }
             ExprKind::Clone(inner) => {
+                // A non-public `__clone` is php's RUNTIME Error ("Call to private method
+                // C::__clone() from global scope"), catchable like any other; the backend's clone
+                // hook dispatch raises it. Refusing the program here made that catch unwritable.
                 let ty = self.infer_type(inner, env)?;
-                match ty.codegen_repr() {
-                    PhpType::Object(class_name) => Ok(PhpType::Object(class_name)),
-                    PhpType::Mixed | PhpType::Union(_) => Ok(PhpType::Mixed),
+                match &ty {
+                    PhpType::Object(_) => Ok(ty),
+                    // A Closure value is a callable descriptor here; `clone $closure` is a
+                    // fresh Closure that keeps `$this`, scope and captures (lowered as a
+                    // null-receiver rebind).
+                    PhpType::Callable => Ok(PhpType::Callable),
+                    PhpType::Union(_)
+                        if crate::types::checker::type_compat::type_is_gradual_object_family(
+                            &ty,
+                        ) =>
+                    {
+                        Ok(ty)
+                    }
+                    PhpType::Mixed => Ok(PhpType::Mixed),
+                    other if matches!(other.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) => {
+                        Ok(PhpType::Mixed)
+                    }
                     _ => Err(CompileError::new(expr.span, "clone requires an object value")),
                 }
             }
@@ -274,18 +370,13 @@ impl Checker {
                 // The unpack-after-named shape is syntactic in
                 // PHP, so it is still rejected without a known constructor.
                 self.require_valid_unresolved_call_argument_order(args, "Dynamic constructor")?;
-                for arg in args {
-                    let value = match &arg.kind {
-                        ExprKind::NamedArg { value, .. } => value.as_ref(),
-                        _ => arg,
-                    };
-                    if matches!(value.kind, ExprKind::ArrayAccess { .. }) {
-                        return Err(CompileError::new(
-                            value.span,
-                            "Dynamic constructor cannot bind an array element by reference because its runtime signature is unknown",
-                        ));
-                    }
-                }
+                // The runtime class is unknown, so an array-element argument binds by value, as php
+                // does for every constructor that does not take that position by reference.
+                // Refusing the whole file because SOME unrelated class of the closed world has a
+                // by-reference constructor parameter (Symfony's RedisTrait `new $sentinelClass(
+                // $host, $port, $params['timeout'])` meets `SessionBagProxy::__construct`) deferred
+                // it to the runtime autoloader. An element handed to a constructor that really
+                // takes a reference is the only shape that loses its alias.
                 // No constructor signature means no parameter binding modes either, so every
                 // argument is conservatively reference-aliased — see
                 // `Checker::record_unresolved_callee_argument_aliases`.
@@ -293,6 +384,12 @@ impl Checker {
                 self.infer_type(name_expr, env)?;
                 for arg in args {
                     self.infer_type(arg, env)?;
+                    // The constructor is unknown, so a literal may reach a `callable` parameter
+                    // where php calls the function it names: the dispatch has to link it, as for
+                    // a literal handed to a `mixed` parameter.
+                    if matches!(arg.kind, ExprKind::StringLiteral(_)) {
+                        self.record_declared_callable_literal_name(arg, env);
+                    }
                 }
                 Ok(PhpType::Mixed)
             }
@@ -328,6 +425,9 @@ impl Checker {
             ExprKind::StaticPropertyAccess { receiver, property } => {
                 self.infer_static_property_access_type(receiver, property, expr, env)
             }
+            ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+                self.infer_dynamic_static_property_access_type(receiver, property, expr, env)
+            }
             ExprKind::MethodCall {
                 object,
                 method,
@@ -348,7 +448,7 @@ impl Checker {
                 method,
                 args,
             } => self.infer_static_method_call_type(receiver, method, args, expr, env),
-            ExprKind::This => self.infer_this_type(expr),
+            ExprKind::This => self.infer_this_type(expr, env),
             ExprKind::PtrCast {
                 target_type,
                 expr: inner,
@@ -359,21 +459,30 @@ impl Checker {
             }
             ExprKind::ObjectClassName { object } => {
                 let object_type = self.infer_type(object, env)?;
+                // A closure is an object of class `Closure`: `$closure::class` is "Closure".
                 let object_only = match &object_type {
                     // A callable is a Closure object (or an invokable object) at runtime;
                     // get_class() answers for it, and refuses an implicit string or array
                     // callable the way PHP does. A declared `callable` keeps the value it was
-                    // given, so the same runtime lookup answers for it.
-                    PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable => true,
+                    // given, so the same runtime lookup answers for it. A boxed (`mixed`)
+                    // value is checked at run time.
+                    PhpType::Object(_)
+                    | PhpType::Mixed
+                    | PhpType::Callable
+                    | PhpType::DeclaredCallable => true,
                     // PHP allows `$value::class` through a nullable object type; a null value
                     // raises the same runtime error `get_class(null)` does, which the lowering
-                    // already reaches. A union with any other non-object member stays refused.
+                    // already reaches. A union with an object, boxed or callable member is
+                    // decided at run time; one with no such member stays refused.
                     PhpType::Union(members) => {
                         !members.is_empty()
-                            && members.iter().all(|member| {
+                            && members.iter().any(|member| {
                                 matches!(
                                     member,
-                                    PhpType::Object(_) | PhpType::Void | PhpType::Never
+                                    PhpType::Object(_)
+                                        | PhpType::Mixed
+                                        | PhpType::Callable
+                                        | PhpType::DeclaredCallable
                                 )
                             })
                     }
@@ -389,6 +498,9 @@ impl Checker {
             }
             ExprKind::ScopedConstantAccess { receiver, name } => {
                 self.infer_scoped_constant_access(receiver, name, expr)
+            }
+            ExprKind::DynamicScopedConstantAccess { receiver, name } => {
+                self.infer_dynamic_scoped_constant_access(receiver, name, expr, env)
             }
             ExprKind::NewScopedObject { receiver, args } => {
                 // A receiver written `Box<int>::of()` names `Box` until instantiation renames
@@ -457,30 +569,17 @@ impl Checker {
             }
             ExprKind::YieldFrom(inner) => {
                 let inner_ty = self.infer_type(inner, env)?;
-                // `yield from` over an array is desugared by EIR lowering into an
-                // iterator loop that re-yields every key/value pair, and that loop
-                // handles indexed and keyed literals alike (`lower_yield_from_array`
-                // dispatches on `Array` *and* `AssocArray`). Accept a keyed literal
-                // (`[5 => "x", "s" => "y"]`, `[$i * 10 => "L"]`) the same way an
-                // indexed one is accepted; PHP accepts both.
-                let supported = match &inner.kind {
-                    // A mixed literal lowers to the same `AssocArray`, so the loop that
-                    // re-yields its pairs handles it exactly as it handles a keyed one.
-                    ExprKind::ArrayLiteral(_)
-                    | ExprKind::ArrayLiteralAssoc(_)
-                    | ExprKind::ArrayLiteralMixed(_) => true,
-                    ExprKind::FunctionCall { .. } | ExprKind::Variable(_) => {
-                        matches!(inner_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
-                            || self
-                                .type_accepts(&PhpType::Object("Generator".to_string()), &inner_ty)
-                    }
-                    _ => false,
-                };
+                // Arrays, mixed-key literals and non-Generator Traversables are re-yielded through
+                // the ordinary iterator protocol. A concrete Generator keeps its dedicated
+                // delegation path so sent values and its return value are forwarded exactly as
+                // PHP requires.
+                let supported = matches!(inner.kind, ExprKind::ArrayLiteralMixed(_))
+                    || self.yield_from_source_supported(&inner_ty);
                 if !supported {
                     return Err(CompileError::new(
                         inner.span,
                         &format!(
-                            "yield from expects an array literal or Generator, got {}",
+                            "yield from expects an array or Traversable, got {}",
                             inner_ty
                         ),
                     ));
@@ -494,6 +593,36 @@ impl Checker {
         }
     }
 
+    /// Records a read of a constant nothing defines (`name` without a leading `\`).
+    ///
+    /// php compiles the read and throws `Error: Undefined constant "NAME"` when it runs, which a
+    /// `defined('NAME') && NAME` guard never reaches; lowering emits that runtime lookup. The
+    /// warning (once per name) keeps a misspelt constant visible at build time.
+    pub(crate) fn record_undefined_constant_read(&mut self, name: &str, span: crate::span::Span) {
+        if self.undefined_constant_reads.insert(name.to_string()) {
+            self.warnings.push(crate::errors::CompileWarning::new(
+                span,
+                &format!("Undefined constant: {} (reading it throws Error at runtime)", name),
+            ));
+        }
+    }
+
+    /// Returns whether a static or gradual value can carry a valid `yield from` source.
+    fn yield_from_source_supported(&self, ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Mixed => {
+                true
+            }
+            PhpType::Union(members) => members
+                .iter()
+                .any(|member| self.yield_from_source_supported(member)),
+            _ => {
+                self.type_accepts(&PhpType::Object("Generator".to_string()), ty)
+                    || self.type_accepts(&PhpType::Object("Traversable".to_string()), ty)
+            }
+        }
+    }
+
     /// Infers one argument on a callable-descriptor path.
     ///
     /// Descriptor invokers own a runtime iterator walk, so they can accept Traversable spread
@@ -504,10 +633,52 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        // A descriptor call selects the callee's passing mode at run time, so an element handed
+        // to it can be bound by reference whatever signature the checker joined for the callable.
+        self.promote_runtime_selected_reference_place(expr, env)?;
+        self.infer_descriptor_call_arg_type_by_value(expr, env)
+    }
+
+    /// Infers one argument of a call surface that always passes by value (`call_user_func`).
+    ///
+    /// Same as [`Self::infer_descriptor_call_arg_type`] without the storage the by-reference
+    /// edge needs: an element or property stays plain storage.
+    pub(crate) fn infer_descriptor_call_arg_type_by_value(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
         // Descriptor dispatch can select a reference parameter at runtime. Preserve the
         // checked XML receiver before whole-program alias storage widens its local slot.
         self.is_native_selection_reference_argument(expr, env)?;
         self.infer_runtime_iterated_call_arg_type(expr, env)
+    }
+
+    /// Gives the element place of a run-time-selected callable argument the storage a reference
+    /// to it needs.
+    ///
+    /// `$cb($o->items[0])` binds the element by reference when `$cb`'s parameter is by
+    /// reference, and a reference to an element of a property array needs that property to be a
+    /// reference cell. Properties and static properties bind through copy-in/write-back and
+    /// need nothing. The root local is recorded as reference-aliased (no kill/retype).
+    pub(crate) fn promote_runtime_selected_reference_place(
+        &mut self,
+        arg: &Expr,
+        env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let mut place = arg;
+        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &place.kind {
+            place = value;
+        }
+        if let ExprKind::ArrayAccess { array, .. } = &place.kind {
+            // A SimpleXML selection binds its own node, not a promoted slot or an aliased local.
+            if self.is_native_selection_reference_argument(place, env)? {
+                return Ok(());
+            }
+            self.record_reference_alias_root(place);
+            self.promote_ref_element_root(array, env)?;
+        }
+        Ok(())
     }
 
     /// Infers one argument for a call surface that owns runtime array or Traversable iteration.
@@ -574,6 +745,15 @@ impl Checker {
             PhpType::AssocArray { value, .. } => Ok(*value),
             PhpType::Mixed => Ok(PhpType::Mixed),
             ty if ty.is_php_array() => Ok(PhpType::Mixed),
+            // Gradual and iterable sources are unpacked through the runtime iterator protocol.
+            PhpType::Iterable | PhpType::Union(_) => Ok(PhpType::Mixed),
+            // `callable` is a PREDICATE, not a storage shape: the value behind it may be the
+            // two-element `[$object, 'method']` array PHP unpacks. EIR lowering rebuilds both
+            // elements from the descriptor, so the element type is gradual.
+            PhpType::Callable | PhpType::DeclaredCallable => Ok(PhpType::Mixed),
+            PhpType::Object(name) if self.object_type_implements_iterable(&name) => {
+                Ok(PhpType::Mixed)
+            }
             ty if allow_traversable && self.descriptor_spread_source_may_be_traversable(&ty) => {
                 Ok(PhpType::Mixed)
             }

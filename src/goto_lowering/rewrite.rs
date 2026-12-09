@@ -31,7 +31,7 @@
 //!   `hoists_out_of_dispatch` for where PHP differs). A `namespace`, `use` or `const`
 //!   declaration inside a loop is refused instead: see `plan::Unsupported`.
 
-use std::collections::HashMap;
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
@@ -84,7 +84,7 @@ pub(super) fn rewrite_scope(
         plan,
         fresh_state_local,
         frames: Vec::new(),
-        state_locals: HashMap::new(),
+        state_locals: HashMap::default(),
         errors: Vec::new(),
     };
     let body = rewriter.block(0, body);

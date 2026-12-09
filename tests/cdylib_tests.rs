@@ -153,6 +153,18 @@ fn compile_c_host(dir: &Path, source: &str, out_name: &str) -> PathBuf {
     out_path
 }
 
+/// A cdylib overflow displays php's fatal like `php -n` does, on stdout (display_errors=1), and
+/// the exported call still returns a runtime failure that leaves the C host alive.
+fn assert_stack_overflow_report_then_host_alive(run: &std::process::Output) {
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.starts_with("\nFatal error: Uncaught Error: Maximum call stack size of "),
+        "{stdout}"
+    );
+    assert!(stdout.ends_with(" on line 6\nHOST-ALIVE\n"), "{stdout}");
+    assert_eq!(String::from_utf8_lossy(&run.stderr), "");
+}
+
 /// Compiles a C host that links the generated library normally and embeds a
 /// loader search path pointing beside the host executable.
 fn compile_linked_c_host(dir: &Path, source: &str, out_name: &str, library: &str) -> PathBuf {
@@ -1326,7 +1338,7 @@ fn test_cdylib_stack_overflow_returns_runtime_failure_and_keeps_host_alive() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
+    assert_stack_overflow_report_then_host_alive(&run);
 
     fs::remove_dir_all(&dir).ok();
 }
@@ -1364,7 +1376,7 @@ fn test_cdylib_stack_overflow_without_init_keeps_host_alive() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
+    assert_stack_overflow_report_then_host_alive(&run);
 
     fs::remove_dir_all(&dir).ok();
 }

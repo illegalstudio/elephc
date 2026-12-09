@@ -114,7 +114,11 @@ fn builtin_throwable_construction_releases_argument_owners() {
             assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
             assert!(thrown.is_some());
         }
-        assert_eq!(values.values.len(), 3, "{class}");
+        // object + message + code, plus the `file` string and `line` int the throw now records via
+        // `initialize_native_throwable_source` (each released like the rest, checked below). A
+        // construction that fails never reaches that step.
+        let expected_cells = if thrown.is_some() { 5 } else { 3 };
+        assert_eq!(values.values.len(), expected_cells, "{class}");
         for id in values.values.keys() {
             let count = values.releases.iter().filter(|cell| cell.as_ptr() as usize == *id).count();
             assert_eq!(count, usize::from(thrown.is_none_or(|cell| cell.as_ptr() as usize != *id)), "{class}");
@@ -342,6 +346,162 @@ fn core_integer_arguments_release_conversion_cells() {
                 assert!(values.releases.contains(&cell), "{name} leaked its integer conversion");
             }
         }
+    }
+}
+
+/// An `offsetSet()` write through `$holder->bag[$k]` gives back the container its property read made.
+///
+/// Each write used to leave one reference on the `ArrayAccess` object behind, keeping it (and
+/// everything it reaches) alive for the life of a `--web` worker.
+#[test]
+fn array_access_property_writes_release_the_container_read() {
+    let mut values = FakeOps::default();
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let declare = parse_fragment(
+        br#"class OwnershipBag implements ArrayAccess {
+    function offsetExists($o): bool { return true; }
+    function offsetGet($o): mixed { return 1; }
+    function offsetSet($o, $v): void {}
+    function offsetUnset($o): void {}
+}
+class OwnershipHolder { public $bag; function __construct() { $this->bag = new OwnershipBag(); } }
+$holder = new OwnershipHolder();
+$alias = $holder->bag;"#,
+    )
+    .unwrap();
+    execute_program_with_context(&mut context, &declare, &mut scope, &mut values).unwrap();
+    let bag = scope.visible_cell("alias").unwrap();
+    let owners_before = values.cell_owners[&(bag.as_ptr() as usize)];
+    for write in [
+        "$holder->bag['k'] = 5;",
+        "$holder->bag['k'] = 6;",
+        "$holder->bag['j'] ??= 7;",
+    ] {
+        let writes = parse_fragment(write.as_bytes()).unwrap();
+        execute_program_with_context(&mut context, &writes, &mut scope, &mut values).unwrap();
+        assert_eq!(values.cell_owners[&(bag.as_ptr() as usize)], owners_before, "{write}");
+    }
+}
+
+/// Unwrapping nested aggregates gives back the intermediate traversable when a hop fails.
+///
+/// The first `getIterator()` hands over an owned aggregate; when the second one throws, that
+/// owned cell used to be dropped on the error path without a release.
+#[test]
+fn nested_aggregate_unwrap_releases_the_intermediate_on_failure() {
+    let mut values = FakeOps::default();
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let program = parse_fragment(
+        br#"class OuterAgg implements IteratorAggregate {
+    function getIterator(): Traversable { return new InnerAgg(); }
+}
+class InnerAgg implements IteratorAggregate {
+    function getIterator(): Traversable { throw new Exception("inner"); }
+}
+$outer = new OuterAgg();"#,
+    )
+    .unwrap();
+    execute_program_with_context(&mut context, &program, &mut scope, &mut values).unwrap();
+    let outer = scope.visible_cell("outer").unwrap();
+    let result =
+        crate::interpreter::execute_context_unwrap_aggregate(&mut context, outer, &mut values);
+    assert!(result.is_err());
+    if let Some(thrown) = context.take_pending_throw() {
+        values.release(thrown).unwrap();
+    }
+    for (id, value) in &values.values {
+        if matches!(value, FakeValue::Object(_)) && *id != outer.as_ptr() as usize {
+            assert_eq!(values.cell_owners[id], 0, "leaked object cell {id}");
+        }
+    }
+}
+
+/// Initializing a lazy ghost gives back the reference it took to hand the ghost to its initializer.
+///
+/// `call_user_func` borrows its argument cells, so the retained ghost reference was never given
+/// back and every first property access kept the ghost alive for good.
+#[test]
+fn lazy_ghost_initialization_releases_the_argument_it_retained() {
+    let mut values = FakeOps::default();
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let program = parse_fragment(
+        br#"class Ghost {}
+$g = new Ghost();
+$f = function ($o) { return 1; };"#,
+    )
+    .unwrap();
+    execute_program_with_context(&mut context, &program, &mut scope, &mut values).unwrap();
+    let object = scope.visible_cell("g").unwrap();
+    let callback = scope.visible_cell("f").unwrap();
+    let before = values.cell_owners[&(object.as_ptr() as usize)];
+    let identity = values.object_identity(object).unwrap();
+    let initializer = values.retain(callback).unwrap();
+    assert!(context.register_lazy_ghost(identity, initializer).is_none());
+    crate::interpreter::statements::eval_initialize_lazy_ghost(
+        identity,
+        object,
+        &mut context,
+        &mut values,
+    )
+    .unwrap();
+    assert_eq!(values.cell_owners[&(object.as_ptr() as usize)], before);
+    assert_eq!(values.cell_owners[&(callback.as_ptr() as usize)], 1);
+}
+
+/// An `offsetSet()` write through a plain variable leaves the variable's own reference alone.
+///
+/// `$bag[$k] = $v` reads `$bag` out of its scope cell, which the variable still holds: the
+/// write used to hand that cell back as if it were a temporary, so the first write freed the
+/// object under the variable (a later write never reached `offsetSet()`).
+#[test]
+fn array_access_variable_writes_keep_the_variables_reference() {
+    let mut values = FakeOps::default();
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let declare = parse_fragment(
+        br#"class VariableBag implements ArrayAccess {
+    function offsetExists($o): bool { return true; }
+    function offsetGet($o): mixed { return 1; }
+    function offsetSet($o, $v): void {}
+    function offsetUnset($o): void {}
+}
+$bag = new VariableBag();"#,
+    )
+    .unwrap();
+    execute_program_with_context(&mut context, &declare, &mut scope, &mut values).unwrap();
+    let bag = scope.visible_cell("bag").unwrap();
+    let owners_before = values.cell_owners[&(bag.as_ptr() as usize)];
+    for write in ["$bag['k'] = 5;", "$bag['k'] = 6;", "$bag['j'] ??= 7;"] {
+        let writes = parse_fragment(write.as_bytes()).unwrap();
+        execute_program_with_context(&mut context, &writes, &mut scope, &mut values).unwrap();
+        assert_eq!(values.cell_owners[&(bag.as_ptr() as usize)], owners_before, "{write}");
+    }
+}
+
+/// `==` over two arrays and `+` over an array release every key and element read they make.
+///
+/// Every `array_iter_key`/`array_get`/`array_key_exists`/`compare` result is an owned cell, so
+/// each one the comparison or the union allocates has to be given back.
+#[test]
+fn array_equality_and_union_release_the_cells_they_read() {
+    let mut values = FakeOps::default();
+    let one = values.int(1).unwrap();
+    let two = values.int(2).unwrap();
+    let left = values.alloc(FakeValue::Array(vec![one, two]));
+    let right = values.alloc(FakeValue::Array(vec![one, two, one]));
+    let same = values.alloc(FakeValue::Array(vec![one, two]));
+    let before = values.values.keys().copied().collect::<Vec<_>>();
+    assert!(eval_values_loosely_equal(left, same, &mut values).unwrap());
+    let union = eval_array_union_result(left, right, &mut values).unwrap();
+    for id in values.values.keys() {
+        let cell = RuntimeCellHandle::from_raw(*id as *mut crate::value::RuntimeCell);
+        if before.contains(id) || cell == union {
+            continue;
+        }
+        assert!(values.releases.contains(&cell), "leaked cell {id}: {:?}", values.get(cell));
     }
 }
 

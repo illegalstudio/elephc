@@ -31,7 +31,8 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{
-    OBJECT_NOT_ARRAY_PREFIX, OBJECT_NOT_ARRAY_SUFFIX, SERIALIZATION_DENIED_PREFIX,
+    BUFFER_VALUE_NAME, BUFFER_VALUE_PREFIX, BUFFER_VALUE_SUFFIX, PACKED_FIELD_PREFIX, PACKED_FIELD_SEPARATOR, PACKED_VALUE_NAME, OBJECT_NOT_ARRAY_PREFIX,
+    OBJECT_NOT_ARRAY_SUFFIX, SERIALIZATION_DENIED_PREFIX,
     SERIALIZATION_DENIED_SUFFIX, SERIALIZABLE_RESULT_SUFFIX, UNSERIALIZATION_DENIED_PREFIX,
 };
 use crate::codegen_support::sentinels::{
@@ -75,6 +76,45 @@ const OBJECT_NOT_ARRAY: ClassNamedThrow = ClassNamedThrow {
     frame_name: None,
 };
 
+const BUFFER_AS_VALUE: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_buffer_as_value_name"),
+    local: "__rt_buffer_as_value",
+    prefix_symbol: "_buffer_value_prefix",
+    prefix_len: BUFFER_VALUE_PREFIX.len(),
+    suffix_symbol: "_buffer_value_suffix",
+    suffix_len: BUFFER_VALUE_SUFFIX.len(),
+    class_id_symbol: "_spl_error_class_id",
+    what: "buffer-as-value Error",
+    frame_name: None,
+};
+
+const PACKED_AS_VALUE: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_packed_as_value_name"),
+    local: "__rt_packed_as_value",
+    prefix_symbol: "_buffer_value_prefix",
+    prefix_len: BUFFER_VALUE_PREFIX.len(),
+    suffix_symbol: "_buffer_value_suffix",
+    suffix_len: BUFFER_VALUE_SUFFIX.len(),
+    class_id_symbol: "_spl_error_class_id",
+    what: "packed-record-as-value Error",
+    frame_name: None,
+};
+
+const PACKED_FIELD_UNDEFINED: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_packed_field_name"),
+    local: "__rt_packed_field_undefined",
+    prefix_symbol: "_packed_field_prefix",
+    prefix_len: PACKED_FIELD_PREFIX.len(),
+    suffix_symbol: "_packed_field_suffix",
+    suffix_len: 0,
+    class_id_symbol: "_spl_error_class_id",
+    what: "undefined-packed-field Error",
+    frame_name: None,
+};
+
 const SERIALIZATION_DENIED: ClassNamedThrow = ClassNamedThrow {
     label: Some("__rt_throw_serialization_denied"),
     name_label: Some("__rt_throw_serialization_denied_name"),
@@ -114,9 +154,100 @@ const SERIALIZABLE_RESULT: ClassNamedThrow = ClassNamedThrow {
     frame_name: None,
 };
 
+/// A catchable `TypeError` whose whole message the caller already built: the name entry takes the
+/// message in the string result registers (empty prefix and suffix).
+const TYPE_ERROR_MESSAGE: ClassNamedThrow = ClassNamedThrow {
+    label: None,
+    name_label: Some("__rt_throw_type_error_message"),
+    local: "__rt_type_error_message",
+    prefix_symbol: "_serialization_denied_prefix",
+    prefix_len: 0,
+    suffix_symbol: "_serializable_result_suffix",
+    suffix_len: 0,
+    class_id_symbol: "_spl_type_error_class_id",
+    what: "prebuilt-message TypeError",
+    frame_name: None,
+};
+
 /// Emits the object-pointer and class-name entries for a catchable non-ArrayAccess Error.
 pub fn emit_throw_object_not_array(emitter: &mut Emitter) {
     emit_class_named_throw(emitter, &OBJECT_NOT_ARRAY);
+}
+
+/// Emits `__rt_throw_buffer_as_value`, the argument-free entry every Mixed consumer branches to
+/// when it meets tag 15 (a boxed buffer handle), and the name-taking entry behind it.
+pub fn emit_throw_buffer_as_value(emitter: &mut Emitter) {
+    emit_class_named_throw(emitter, &BUFFER_AS_VALUE);
+    emit_class_named_throw(emitter, &PACKED_AS_VALUE);
+    emit_class_named_throw(emitter, &PACKED_FIELD_UNDEFINED);
+    emit_class_named_throw(emitter, &TYPE_ERROR_MESSAGE);
+    emitter.blank();
+    // __rt_throw_packed_unknown_field: AArch64 x1/x2 = the requested field name, x3 = the class's
+    // field table; x86_64 rsi/rdx = the name, rcx = the table. Builds `Class::field` and throws.
+    emitter.label_global("__rt_throw_packed_unknown_field");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("sub sp, sp, #32");                             // frame for the field name
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the frame
+            emitter.instruction("stp x1, x2, [sp]");                            // keep the field name across the concats
+            emitter.instruction("ldp x1, x2, [x3]");                            // the class name stored at the head of the table
+            abi::emit_symbol_address(emitter, "x3", "_packed_field_sep");
+            emitter.instruction(&format!("mov x4, #{}", PACKED_FIELD_SEPARATOR.len())); // separator length
+            emitter.instruction("bl __rt_concat");                              // `Class::`
+            emitter.instruction("ldp x3, x4, [sp]");                            // the field name as the right operand
+            emitter.instruction("bl __rt_concat");                              // `Class::field`
+            emitter.instruction("ldp x29, x30, [sp, #16]");                     // drop the helper frame
+            emitter.instruction("add sp, sp, #32");                             // release it
+            emitter.instruction("b __rt_throw_packed_field_name");              // throw the catchable Error
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rbp");                                    // save the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the frame
+            emitter.instruction("sub rsp, 16");                                 // slots for the field name
+            emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                // keep the field name across the concats
+            emitter.instruction("mov QWORD PTR [rbp - 16], rdx");               // and its length
+            emitter.instruction("mov rax, QWORD PTR [rcx]");                    // the class name stored at the head of the table
+            emitter.instruction("mov rdx, QWORD PTR [rcx + 8]");                // and its length
+            abi::emit_symbol_address(emitter, "rdi", "_packed_field_sep");
+            emitter.instruction(&format!("mov rsi, {}", PACKED_FIELD_SEPARATOR.len())); // separator length
+            emitter.instruction("call __rt_concat");                            // `Class::`
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // the field name as the right operand
+            emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");               // and its length
+            emitter.instruction("call __rt_concat");                            // `Class::field`
+            emitter.instruction("mov rsp, rbp");                                // drop the helper frame
+            emitter.instruction("pop rbp");                                     // restore the frame pointer
+            emitter.instruction("jmp __rt_throw_packed_field_name");            // throw the catchable Error
+        }
+    }
+    emitter.blank();
+    emitter.label_global("__rt_throw_packed_as_value");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x1", "_packed_value_name");
+            emitter.instruction(&format!("mov x2, #{}", PACKED_VALUE_NAME.len())); // the class-name pair: "packed record"
+            emitter.instruction("b __rt_throw_packed_as_value_name");           // throw the catchable Error
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rax", "_packed_value_name");
+            emitter.instruction(&format!("mov rdx, {}", PACKED_VALUE_NAME.len())); // the class-name pair: "packed record"
+            emitter.instruction("jmp __rt_throw_packed_as_value_name");         // throw the catchable Error
+        }
+    }
+    emitter.blank();
+    emitter.label_global("__rt_throw_buffer_as_value");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x1", "_buffer_value_name");
+            emitter.instruction(&format!("mov x2, #{}", BUFFER_VALUE_NAME.len())); // the class-name pair: "buffer"
+            emitter.instruction("b __rt_throw_buffer_as_value_name");           // throw the catchable Error
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "rax", "_buffer_value_name");
+            emitter.instruction(&format!("mov rdx, {}", BUFFER_VALUE_NAME.len())); // the class-name pair: "buffer"
+            emitter.instruction("jmp __rt_throw_buffer_as_value_name");         // throw the catchable Error
+        }
+    }
 }
 
 /// Emits `__rt_throw_serialization_denied`. Input: the object pointer (`x0` / `rdi`), which is
@@ -175,20 +306,19 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
     emitter.instruction("bl __rt_str_persist");                                 // give the Throwable stable message ownership
     emitter.instruction("stp x1, x2, [sp]");                                    // preserve the message pair across the allocation
 
-    emitter.instruction("mov x0, #56");                                         // canonical Throwable payload size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the Throwable object payload
+    crate::codegen_support::throwable_layout::emit_allocate(emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
     emitter.instruction("mov x9, #6");                                          // heap kind 6 identifies a throwable object
     emitter.instruction("str x9, [x0, #-8]");                                   // stamp the allocation as a runtime object
     emitter.instruction("bl __rt_object_handle_acquire");                       // bind the Throwable to its PHP object handle
     abi::emit_load_symbol_to_reg(emitter, "x9", spec.class_id_symbol, 0);
     emitter.instruction("str x9, [x0]");                                        // stamp the per-program Throwable class id
     emitter.instruction("ldp x10, x11, [sp]");                                  // recover the persisted message pair
-    emitter.instruction("str x10, [x0, #8]");                                   // message pointer
-    emitter.instruction("str x11, [x0, #16]");                                  // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "x0", "x10");                                   // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "x0", "x11");                                  // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
     emit_throwable_creation_line_from_call_site(emitter, "x0");
-    emitter.instruction("str xzr, [x0, #40]");                                  // previous = null
+    emitter.instruction(&format!("str xzr, [x0, #{}]", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous = null
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // The synthetic frame belongs to THIS throwable: the report prints it only while this
@@ -316,8 +446,7 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the message pointer across the allocation
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the message byte length
 
-    emitter.instruction("mov rax, 56");                                         // canonical Throwable payload size
-    abi::emit_call_label(emitter, "__rt_heap_alloc");                           // allocate the Throwable object payload (rax = payload)
+    crate::codegen_support::throwable_layout::emit_allocate(emitter, crate::codegen_support::throwable_layout::PAYLOAD_SIZE);
     emitter.instruction(&format!("mov r10, 0x{:x}", x86_64_heap_kind_word(6))); // magic + kind 6 identifies a throwable object
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the uniform heap header
     abi::emit_call_label(emitter, "__rt_object_handle_acquire");                // bind the Throwable to its PHP object handle
@@ -325,12 +454,12 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
     emitter.instruction("mov QWORD PTR [rax], r10");                            // stamp the per-program Throwable class id
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // recover the message pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // recover the message byte length
-    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
-    emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
+    crate::codegen_support::throwable_layout::emit_throwable_message_ptr_store(emitter, "rax", "r10");                        // message pointer
+    crate::codegen_support::throwable_layout::emit_throwable_message_len_store(emitter, "rax", "r11");                       // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
     emit_throwable_creation_line_from_call_site(emitter, "rax");
-    emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous = null
+    emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", crate::codegen_support::throwable_layout::PREVIOUS_OFFSET)); // previous = null
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
     if spec.frame_name.is_some() {
         // Owner-gate the synthetic frame to the throwable that published it.

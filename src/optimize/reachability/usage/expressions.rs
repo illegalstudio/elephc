@@ -8,13 +8,16 @@
 //! - Local new-object facts refine ordinary method calls without weakening dynamic-call hazards.
 //! - Registry-backed builtin requirements are recorded so checker libraries can be reconciled.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 
-use crate::names::{php_symbol_key, property_hook_get_method, property_hook_set_method};
+use crate::names::{
+    php_symbol_key, property_hook_get_method, property_hook_set_method, DYNAMIC_INCLUDE_FUNCTION,
+};
 use crate::parser::ast::{
     CallableTarget, CastType, Expr, ExprKind, InstanceOfTarget, StaticReceiver, TypeExpr,
 };
 use crate::types::FunctionSig;
+use std::sync::Arc;
 
 use super::{type_is_definitely_non_object, Scanner};
 
@@ -28,6 +31,16 @@ impl Scanner<'_> {
             },
             ExprKind::Reference(inner) => self.scan_expr(inner),
             ExprKind::FunctionCall { name, args } => self.scan_function_call(name.as_str(), args),
+            // A run-time `['Closure', 'fromCallable']` resolves to the injected helper the codegen
+            // table points at; this string is the helper's only reference.
+            ExprKind::StringLiteral(text) if crate::closure_from_callable_prelude::names_it(text) => {
+                self.record_static_method(
+                    &crate::parser::ast::StaticReceiver::Named(crate::names::Name::unqualified(
+                        crate::closure_from_callable_prelude::CLOSURE_FACTORY_CLASS,
+                    )),
+                    crate::closure_from_callable_prelude::CLOSURE_FACTORY_METHOD,
+                );
+            }
             ExprKind::FirstClassCallable(target) => self.scan_callable_target(target),
             ExprKind::ExprCall { callee, args } => {
                 let exact = matches!(&callee.kind, ExprKind::StringLiteral(_))
@@ -35,7 +48,12 @@ impl Scanner<'_> {
                         && matches!(&values[1].kind, ExprKind::StringLiteral(_)));
                 if exact {
                     self.callable_or_hazard(Some(callee));
-                } else {
+                } else if matches!(callee.kind, ExprKind::Variable(_))
+                    || !self.resolve_called_expression(callee, args)
+                {
+                    // `($callback)()` stays conservative on purpose
+                    // (`prune_expr_call_keeps_methods_on_live_classes`); only the plain
+                    // `$callback()` spelling is settled through the scope's bindings.
                     self.unresolved_callable_hazard();
                 }
                 self.scan_class_introspection_callable(callee, args);
@@ -43,9 +61,15 @@ impl Scanner<'_> {
                 self.scan_exprs(args);
             }
             ExprKind::ClosureCall { var, args } => {
-                self.unresolved_callable_hazard();
-                let callable = Expr::new(ExprKind::Variable(var.clone()), expr.span);
-                self.scan_class_introspection_callable(&callable, args);
+                // A variable bound only to closures and first-class callables reaches what those
+                // bindings recorded where they were written; `finish()` settles which calls
+                // qualify once every binding of the scope has been seen. A literal eval
+                // fragment stays a hazard: the interpreter resolves its calls at runtime.
+                let callee = Expr::new(ExprKind::Variable(var.clone()), expr.span);
+                if !self.resolve_called_expression(&callee, args) {
+                    self.unresolved_callable_hazard();
+                }
+                self.scan_class_introspection_callable(&callee, args);
                 self.scan_exprs(args);
             }
             // A generic construction keeps its class alive through the TYPE it names, which
@@ -58,6 +82,7 @@ impl Scanner<'_> {
             }
             ExprKind::NewObject { class_name, args } => {
                 let key = self.record_class(class_name.as_str());
+                self.record_reflection_constructor_target(class_name, args);
                 self.usage.instantiated_classes.insert(key.clone());
                 if key == php_symbol_key("IteratorIterator") {
                     if let Some(source) = args.first().map(unwrap_named_arg) {
@@ -77,7 +102,7 @@ impl Scanner<'_> {
                 self.scan_expr(name_expr);
                 self.scan_exprs(args);
                 self.scan_method_signature_arguments(
-                    &HashSet::new(),
+                    &HashSet::default(),
                     "__construct",
                     false,
                     args,
@@ -88,7 +113,7 @@ impl Scanner<'_> {
                 self.record_class(fallback_class.as_str()); self.record_class(required_parent.as_str());
                 self.scan_expr(class_name); self.scan_exprs(args);
                 self.scan_method_signature_arguments(
-                    &HashSet::new(),
+                    &HashSet::default(),
                     "__construct",
                     false,
                     args,
@@ -117,7 +142,7 @@ impl Scanner<'_> {
                         .instantiated_classes
                         .extend(classes.iter().cloned());
                 } else if matches!(receiver, StaticReceiver::Parent) {
-                    self.usage.hazards.dynamic_method = true;
+                    self.dynamic_method_hazard(line!());
                 }
                 self.scan_method_signature_arguments(&classes, "__construct", false, args);
                 self.scan_exprs(args);
@@ -131,7 +156,7 @@ impl Scanner<'_> {
                 self.scan_exprs(args);
             }
             ExprKind::NullsafeDynamicMethodCall { object, method, args } => {
-                self.usage.hazards.dynamic_method = true;
+                self.dynamic_method_hazard(line!());
                 self.scan_expr(object); self.scan_expr(method); self.scan_exprs(args);
             }
             ExprKind::StaticMethodCall { receiver, method, args } => {
@@ -163,22 +188,46 @@ impl Scanner<'_> {
             }
             ExprKind::ClassConstant { receiver } | ExprKind::ScopedConstantAccess { receiver, .. }
             | ExprKind::StaticPropertyAccess { receiver, .. } => self.scan_receiver(receiver),
+            ExprKind::DynamicStaticPropertyAccess { receiver, property } => {
+                self.scan_receiver(receiver);
+                self.scan_expr(property);
+            }
             ExprKind::PropertyAccess { object, property }
             | ExprKind::NullsafePropertyAccess { object, property } => {
                 self.record_instance_method(object, &property_hook_get_method(property));
                 self.scan_expr(object);
             }
             ExprKind::ObjectClassName { object } => self.scan_expr(object),
+            ExprKind::DynamicScopedConstantAccess { receiver, .. } => {
+                let classes = self.expr_classes(receiver);
+                if classes.is_empty() {
+                    self.usage.hazards.dynamic_class = true;
+                } else {
+                    self.usage.classes.extend(classes);
+                }
+                self.scan_expr(receiver);
+            }
             ExprKind::DynamicPropertyAccess { object, property }
             | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
-                self.usage.hazards.dynamic_method = true;
+                self.dynamic_method_hazard(line!());
                 self.scan_expr(object);
                 self.scan_expr(property);
             }
             ExprKind::BinaryOp { left, right, .. } => { self.scan_expr(left); self.scan_expr(right); }
+            ExprKind::ArrayReference(e) => {
+                if let ExprKind::Variable(name) = &e.kind {
+                    self.forget_variable(name);
+                }
+                self.scan_expr(e);
+            }
             ExprKind::Negate(e) | ExprKind::Not(e) | ExprKind::BitNot(e) | ExprKind::Throw(e)
             | ExprKind::Clone(e) | ExprKind::ErrorSuppress(e) | ExprKind::Print(e)
-            | ExprKind::Spread(e) | ExprKind::YieldFrom(e) => self.scan_expr(e),
+            | ExprKind::YieldFrom(e) => self.scan_expr(e),
+            ExprKind::Spread(e) => {
+                // A call argument spread over a Traversable is read through the spread helper.
+                self.record_callable(crate::spread_prelude::SPREAD_SOURCE_NAME);
+                self.scan_expr(e);
+            }
             // `ptr_cast<T>` may be the only mention of a packed or extern class `T`, and field
             // access through the resulting `ptr<T>` needs that class's layout at lowering time.
             ExprKind::PtrCast { target_type, expr: e } => {
@@ -221,10 +270,19 @@ impl Scanner<'_> {
                 {
                     self.scan_array_callable(values);
                 }
+                // Lowering routes a spread source it cannot prove to be an array to this helper,
+                // once it knows the type; no call of it exists in the tree.
+                if values.iter().any(|value| matches!(value.kind, ExprKind::Spread(_))) {
+                    self.record_callable(crate::spread_prelude::SPREAD_SOURCE_NAME);
+                }
                 self.scan_exprs(values);
             }
             ExprKind::ArrayLiteralAssoc(values) => { for (key, value) in values { self.scan_expr(key); self.scan_expr(value); } }
-            ExprKind::ArrayLiteralMixed(entries) => { for entry in entries { for expr in entry.exprs() { self.scan_expr(expr); } } }
+            ExprKind::ArrayLiteralMixed(entries) => {
+                if entries.iter().any(|entry| matches!(entry, crate::parser::ast::ArrayEntry::Spread(_))) {
+                    self.record_callable(crate::spread_prelude::SPREAD_SOURCE_NAME);
+                }
+                for entry in entries { for expr in entry.exprs() { self.scan_expr(expr); } } }
             ExprKind::Match { subject, arms, default } => {
                 self.scan_expr(subject);
                 for (patterns, value) in arms { self.scan_exprs(patterns); self.scan_expr(value); }
@@ -244,7 +302,14 @@ impl Scanner<'_> {
             }
             ExprKind::Ternary { condition, then_expr, else_expr } => { self.scan_expr(condition); self.scan_expr(then_expr); self.scan_expr(else_expr); }
             ExprKind::Closure { params, variadic_type, return_type, body, .. } => {
+                // `Closure::bind()`, `bindTo()` and `call()` give a closure another object and
+                // scope: its `$this`, `self`, `static` and `parent` name no class known here,
+                // so calls through them keep their method names on every class.
+                let class = self.current_class.take();
+                let parent = self.parent_class.take();
                 self.scan_params(params, variadic_type.as_ref(), return_type.as_ref()); self.scan_nested(body, true);
+                self.current_class = class;
+                self.parent_class = parent;
             }
             ExprKind::NamedArg { value, .. } => self.scan_expr(value),
             ExprKind::BufferNew { element_type, len } => { self.scan_type(element_type); self.scan_expr(len); }
@@ -281,6 +346,16 @@ impl Scanner<'_> {
             let class = self.record_class("SensitiveParameterValue");
             self.usage.instantiated_classes.insert(class);
         }
+        // A by-name local write can rebind any callable variable of the scope.
+        if matches!(key.as_str(), "extract" | "parse_str" | "mb_parse_str" | "import_request_variables") {
+            self.dynamic_variable_writes = true;
+        }
+        if key == "class_alias" {
+            if let Some((original, _)) = crate::autoload::resolved_class_alias_args(args) {
+                let original = self.record_class(&original);
+                self.usage.class_alias_targets.insert(original);
+            }
+        }
         self.record_builtin_requirements(name, args);
         self.scan_builtin_callback_arguments(&key, args);
         self.scan_declaration_arguments(&key, args);
@@ -315,7 +390,31 @@ impl Scanner<'_> {
         for helper in crate::intl::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }
-        let normalized = self.normalized_function_arguments(&key, args);
+        // Only the calls matched below read the normalized arguments. Normalizing clones every
+        // argument tree, and doing it for every function call of the program was most of the
+        // declaration-pruning phase on a Symfony build.
+        let reads_arguments = matches!(
+            key.as_str(),
+            "count"
+                | "iterator_apply"
+                | "iterator_count"
+                | "iterator_to_array"
+                | "function_exists"
+                | "array_map"
+                | "is_callable"
+                | "call_user_func"
+                | "call_user_func_array"
+                | "eval"
+                | "class_exists"
+                | "interface_exists"
+                | "enum_exists"
+                | "trait_exists"
+        );
+        let normalized = if reads_arguments {
+            self.normalized_function_arguments(&key, args)
+        } else {
+            Vec::new()
+        };
         let first = normalized.first().map(unwrap_named_arg);
         match key.as_str() {
             "count" => {
@@ -341,10 +440,20 @@ impl Scanner<'_> {
                 self.scan_call_user_func_class_introspection(&key, &normalized);
             }
             "method_exists" => self.method_exists(args),
-            "get_class_methods" => self.usage.hazards.dynamic_method = true,
+            // The result is every method name the scope may call, which programs then call by
+            // name, so declaration reachability cannot drop an uncalled method.
+            "get_class_methods" => self.dynamic_method_hazard(line!()),
             "class_exists" | "interface_exists" | "enum_exists" | "trait_exists" => self.literal_class_or_hazard(first),
-            "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize"
-                => self.usage.hazards.dynamic_class = true,
+            "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize" => self.usage.hazards.dynamic_class = true,
+            // A string-literal fragment that declares nothing is source like any other: what it
+            // reaches is what it names, read with the rules every other statement gets. Treating
+            // `eval('return 1;')` as opaque kept every declaration of the program alive, the
+            // session prelude's interpreter calls among them, and so linked the eval bridge.
+            "eval" if crate::prelude_prune::usage::transparent_literal_eval(args).is_some() => {
+                if let Some(fragment) = crate::prelude_prune::usage::transparent_literal_eval(args) {
+                    self.scan_nested(&fragment, false);
+                }
+            }
             "__elephc_simplexml_allocate" => {
                 // The factory functions validate `$class_name` through
                 // `__elephc_simplexml_class` before this allocation, so the allocation only
@@ -359,9 +468,54 @@ impl Scanner<'_> {
                 }
             }
             "eval" => self.literal_eval_or_hazard(first),
+            // Runtime include source is just as opaque as `eval()`: it can call any AOT
+            // declaration through the eval bridge after compilation. Keeping only statically
+            // visible methods makes valid calls fail at runtime because no bridge slot was
+            // emitted for their implementation.
+            DYNAMIC_INCLUDE_FUNCTION => self.widen_dynamic_hazards(),
             _ => {}
         }
         self.scan_exprs(args);
+    }
+
+    /// Records the class-like target named by reflection constructors that autoload it in PHP.
+    fn record_reflection_constructor_target(
+        &mut self,
+        constructor: &crate::names::Name,
+        args: &[Expr],
+    ) {
+        let constructor = constructor
+            .as_canonical()
+            .trim_start_matches('\\')
+            .to_ascii_lowercase();
+        if !matches!(
+            constructor.as_str(),
+            "reflectionclass"
+                | "reflectionenum"
+                | "reflectionclassconstant"
+                | "reflectionmethod"
+                | "reflectionproperty"
+        ) {
+            return;
+        }
+        let Some(arg) = args.first() else {
+            return;
+        };
+        let arg = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        };
+        match &arg.kind {
+            ExprKind::StringLiteral(class_name) => {
+                self.record_class(class_name);
+            }
+            ExprKind::ClassConstant {
+                receiver: StaticReceiver::Named(class_name),
+            } => {
+                self.record_class(&class_name.as_canonical());
+            }
+            _ => {}
+        }
     }
 
     /// Records class-like declarations and runtime protocols selected by builtin arguments.
@@ -404,7 +558,7 @@ impl Scanner<'_> {
             }
             "stream_wrapper_register" | "stream_filter_register" => {
                 self.scan_class_argument(name, args, 1, true);
-                self.usage.hazards.dynamic_method = true;
+                self.dynamic_method_hazard(line!());
             }
             "__elephc_new_without_constructor" => {
                 // `PDO::prepare` validates the driver-selected runtime class against
@@ -493,7 +647,7 @@ impl Scanner<'_> {
                 }
                 "get_class_methods" => {
                     self.scan_class_argument(&name, args, 0, false);
-                    self.usage.hazards.dynamic_method = true;
+                    self.dynamic_method_hazard(line!());
                 }
                 _ => {}
             }
@@ -533,7 +687,7 @@ impl Scanner<'_> {
                 names.extend(self.callable_function_names(default));
                 names
             }
-            _ => HashSet::new(),
+            _ => HashSet::default(),
         }
     }
 
@@ -686,7 +840,7 @@ impl Scanner<'_> {
     /// unknown shape requires.
     pub(super) fn widen_dynamic_hazards(&mut self) {
         self.usage.hazards.dynamic_function = true;
-        self.usage.hazards.dynamic_method = true;
+        self.dynamic_method_hazard(line!());
         self.usage.hazards.dynamic_class = true;
     }
 
@@ -699,7 +853,7 @@ impl Scanner<'_> {
     /// unconditionally).
     pub(super) fn unresolved_callable_hazard(&mut self) {
         self.usage.hazards.dynamic_function = true;
-        self.usage.hazards.dynamic_method = true;
+        self.dynamic_method_hazard(line!());
         if self.in_eval_fragment {
             self.usage.hazards.dynamic_class = true;
         }
@@ -716,6 +870,19 @@ impl Scanner<'_> {
             }
             Some(ExprKind::StringLiteral(name)) => { self.record_callable(name); }
             Some(ExprKind::ArrayLiteral(values)) if values.len() == 2 => self.scan_array_callable(values),
+            // A variable (or a choice) bound only to function-name literals: judged at the end
+            // of the scope, once every binding of the variable has been seen.
+            Some(ExprKind::Variable(name)) if !self.in_eval_fragment => {
+                self.string_callable_uses.push(name.clone());
+            }
+            Some(ExprKind::Ternary { .. } | ExprKind::ShortTernary { .. })
+                if !self.in_eval_fragment
+                    && expr.and_then(Self::literal_function_names).is_some() =>
+            {
+                for name in expr.and_then(Self::literal_function_names).unwrap_or_default() {
+                    self.record_callable(&name);
+                }
+            }
             _ => self.unresolved_callable_hazard(),
         }
     }
@@ -736,7 +903,11 @@ impl Scanner<'_> {
         match &argument.kind {
             ExprKind::Closure { .. } | ExprKind::Null => {}
             ExprKind::FirstClassCallable(target) => self.scan_callable_target(target),
-            ExprKind::StringLiteral(_) | ExprKind::ArrayLiteral(_) => {
+            ExprKind::StringLiteral(_)
+            | ExprKind::ArrayLiteral(_)
+            | ExprKind::Variable(_)
+            | ExprKind::Ternary { .. }
+            | ExprKind::ShortTernary { .. } => {
                 self.callable_or_hazard(Some(argument));
             }
             _ => {
@@ -749,22 +920,22 @@ impl Scanner<'_> {
     pub(super) fn method_exists(&mut self, args: &[Expr]) {
         let Some(normalized) = self.normalized_builtin_arguments("method_exists", args) else {
             self.usage.hazards.dynamic_class = true;
-            self.usage.hazards.dynamic_method = true;
+            self.dynamic_method_hazard(line!());
             return;
         };
         let Some(target) = normalized.first().map(unwrap_named_arg) else {
             self.usage.hazards.dynamic_class = true;
-            self.usage.hazards.dynamic_method = true;
+            self.dynamic_method_hazard(line!());
             return;
         };
         let classes = self.expr_classes(target);
         self.usage.classes.extend(classes.iter().cloned());
         let Some(method) = normalized.get(1).map(unwrap_named_arg) else {
-            self.usage.hazards.dynamic_method = true;
+            self.dynamic_method_hazard(line!());
             return;
         };
         let ExprKind::StringLiteral(method) = &method.kind else {
-            self.usage.hazards.dynamic_method = true;
+            self.dynamic_method_hazard(line!());
             if classes.is_empty() {
                 self.usage.hazards.dynamic_class = true;
             }
@@ -824,7 +995,7 @@ impl Scanner<'_> {
         let ExprKind::StringLiteral(method) = &unwrap_named_arg(&values[1]).kind else {
             let receiver_classes = self.expr_classes(unwrap_named_arg(&values[0]));
             self.usage.classes.extend(receiver_classes);
-            self.usage.hazards.dynamic_method = true;
+            self.dynamic_method_hazard(line!());
             return;
         };
         let first = unwrap_named_arg(&values[0]);
@@ -978,6 +1149,11 @@ impl Scanner<'_> {
 
     /// Unions statically evident receiver classes without reviving an opaque variable fact.
     pub(super) fn remember_assignment(&mut self, name: &str, value: &Expr) {
+        // `$GLOBALS['name'] = ...` parses as an assignment to the pseudo-local `GLOBALS[name]`:
+        // it rebinds the global `name`, which a callable variable of another scope may be.
+        if let Some(global) = name.strip_prefix("GLOBALS[").and_then(|rest| rest.strip_suffix(']')) {
+            self.usage.global_aliases.insert(global.to_string());
+        }
         self.definitely_non_object_variables.remove(name);
         let classes = self.expr_classes(value);
         // A checker-known non-object return (for example `DateTime::__elephc_timezone_ids():
@@ -988,13 +1164,14 @@ impl Scanner<'_> {
             self.variable_classes.remove(name);
             self.definitely_non_object_variables.insert(name.to_string());
         } else if classes.is_empty() {
-            self.forget_variable(name);
+            self.forget_variable_classes(name);
         } else if !self.invalidated_variables.contains(name) {
             self.variable_classes
                 .entry(name.to_string())
                 .or_default()
                 .extend(classes);
         }
+        self.remember_callable_binding(name, value);
         let callables = self.callable_function_names(value);
         if !callables.is_empty() {
             self.variable_callables
@@ -1030,8 +1207,107 @@ impl Scanner<'_> {
         }
     }
 
+    /// Settles `(callee)(args)` when the callee expression is made only of closures,
+    /// first-class callables and variables: those targets were recorded where they were
+    /// written, and the variables are judged by [`Scanner::finish`] with every other `$f(...)`.
+    /// Returns false when the callee must stay a hazard.
+    fn resolve_called_expression(&mut self, callee: &Expr, args: &[Expr]) -> bool {
+        if self.in_eval_fragment {
+            return false;
+        }
+        let mut sources = Vec::new();
+        if !Self::callable_binding_kind(callee, &mut sources) {
+            return false;
+        }
+        self.called_variables.extend(sources);
+        // An argument can be written through a by-reference parameter of the target.
+        for argument in args {
+            if let ExprKind::Variable(name) = &unwrap_named_arg(argument).kind {
+                self.callable_opaque.insert(name.clone());
+            }
+        }
+        true
+    }
+
+    /// Classifies one assignment for the `$f(...)` resolution of [`Scanner::finish`].
+    fn remember_callable_binding(&mut self, name: &str, value: &Expr) {
+        let mut sources = Vec::new();
+        if Self::callable_binding_kind(value, &mut sources) {
+            self.callable_candidates.insert(name.to_string());
+            for source in sources {
+                self.callable_aliases.push((name.to_string(), source));
+            }
+        } else if let Some(names) = Self::literal_function_names(value) {
+            // Still opaque for `$f(...)` (see `Scanner::finish`), but the names are known.
+            self.literal_callable_bindings
+                .entry(name.to_string())
+                .or_default()
+                .extend(names);
+        } else {
+            self.callable_opaque.insert(name.to_string());
+        }
+    }
+
+    /// Plain function names a value can be, when it is made only of string literals chosen by a
+    /// ternary, `?:` or `??` (`$f = $cond ? 'strrev' : 'strtoupper'`). `None` for anything else,
+    /// a `Class::method` string included.
+    fn literal_function_names(value: &Expr) -> Option<Vec<String>> {
+        match &value.kind {
+            ExprKind::StringLiteral(name) if !name.contains("::") && !name.is_empty() => {
+                Some(vec![name.clone()])
+            }
+            ExprKind::Ternary { then_expr, else_expr, .. } => {
+                let mut names = Self::literal_function_names(then_expr)?;
+                names.extend(Self::literal_function_names(else_expr)?);
+                Some(names)
+            }
+            ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+                let mut names = Self::literal_function_names(value)?;
+                names.extend(Self::literal_function_names(default)?);
+                Some(names)
+            }
+            _ => None,
+        }
+    }
+
+    /// Reports whether `value` is a callable the scan can name without interpreting a string: a
+    /// closure or first-class callable (whose target the scan recorded where it was written), or
+    /// a copy of another variable. Copy sources are collected for the alias fixpoint. A literal
+    /// name stays opaque: the interpreter-shaped resolution of a callable string is a hazard
+    /// by contract (`scan_literal_eval_keeps_the_fragments_own_hazards`).
+    fn callable_binding_kind(value: &Expr, sources: &mut Vec<String>) -> bool {
+        match &value.kind {
+            ExprKind::Closure { .. } | ExprKind::FirstClassCallable(_) => true,
+            ExprKind::Variable(source) => {
+                sources.push(source.clone());
+                true
+            }
+            ExprKind::Ternary { then_expr, else_expr, .. } => {
+                Self::callable_binding_kind(then_expr, sources)
+                    && Self::callable_binding_kind(else_expr, sources)
+            }
+            ExprKind::Match { arms, default, .. } => {
+                arms.iter().all(|(_, arm)| Self::callable_binding_kind(arm, sources))
+                    && default
+                        .as_ref()
+                        .is_none_or(|default| Self::callable_binding_kind(default, sources))
+            }
+            ExprKind::NullCoalesce { value, default } | ExprKind::ShortTernary { value, default } => {
+                Self::callable_binding_kind(value, sources)
+                    && Self::callable_binding_kind(default, sources)
+            }
+            _ => false,
+        }
+    }
+
     /// Permanently makes one local receiver opaque for the remainder of this conservative scan.
     pub(super) fn forget_variable(&mut self, name: &str) {
+        self.callable_opaque.insert(name.to_string());
+        self.forget_variable_classes(name);
+    }
+
+    /// Drops the receiver-class and callable-name facts of one variable.
+    fn forget_variable_classes(&mut self, name: &str) {
         self.variable_classes.remove(name);
         self.variable_callables.remove(name);
         self.definitely_non_object_variables.remove(name);
@@ -1104,6 +1380,14 @@ impl Scanner<'_> {
                 self.receiver_class(receiver).into_iter().collect()
             }
             ExprKind::ObjectClassName { object } => self.expr_classes(object),
+            ExprKind::PropertyAccess { object, property }
+            | ExprKind::NullsafePropertyAccess { object, property } => {
+                self.declared_property_classes(&self.expr_classes(object), property)
+            }
+            ExprKind::MethodCall { object, method, .. }
+            | ExprKind::NullsafeMethodCall { object, method, .. } => {
+                self.declared_return_classes(&self.expr_classes(object), method)
+            }
             ExprKind::Ternary {
                 then_expr,
                 else_expr,
@@ -1119,8 +1403,71 @@ impl Scanner<'_> {
                 classes.extend(self.expr_classes(default));
                 classes
             }
-            _ => HashSet::new(),
+            _ => HashSet::default(),
         }
+    }
+
+    /// The classes property `property` of an object of `owners` can hold, from its declared
+    /// type: php checks every write against it. Empty -- every class -- unless each owner types
+    /// the property with class names; `self`, `parent` and `static` would name the declaring
+    /// class, which may be an ancestor of the owner, so they count as untyped.
+    fn declared_property_classes(&self, owners: &HashSet<String>, property: &str) -> HashSet<String> {
+        let Some(signatures) = self.call_signatures else {
+            return HashSet::default();
+        };
+        let mut classes = HashSet::default();
+        for owner in owners {
+            let Some(ty) = signatures.property_type(owner, property) else {
+                return HashSet::default();
+            };
+            if type_names_relative_class(ty) {
+                return HashSet::default();
+            }
+            let owned = self.type_classes(ty);
+            if owned.is_empty() {
+                return HashSet::default();
+            }
+            classes.extend(owned);
+        }
+        classes
+    }
+
+    /// Raises the whole-program dynamic-method hazard: every method of every live class is kept.
+    /// `ELEPHC_HAZARD_TRACE` names the scanner line and the class and method it was in.
+    pub(super) fn dynamic_method_hazard(&mut self, line: u32) {
+        if std::env::var_os("ELEPHC_HAZARD_TRACE").is_some() {
+            eprintln!(
+                "[hazard] expressions.rs:{line} in {}::{}",
+                self.current_class.as_deref().unwrap_or("-"),
+                self.current_method.as_deref().unwrap_or("-")
+            );
+        }
+        self.usage.hazards.dynamic_method = true;
+    }
+
+    /// The classes a call of instance method `method` on an object of `owners` returns, from
+    /// each owner's declared return type: php checks every return against it, and an override
+    /// may only narrow it. Empty -- every class -- unless every owner has the method with a
+    /// declared return made only of class types (and null).
+    fn declared_return_classes(&self, owners: &HashSet<String>, method: &str) -> HashSet<String> {
+        let Some(signatures) = self.call_signatures else {
+            return HashSet::default();
+        };
+        if owners.is_empty() {
+            return HashSet::default();
+        }
+        let method = php_symbol_key(method);
+        let mut classes = HashSet::default();
+        for owner in owners {
+            let found = signatures.method(&[owner.clone()].into_iter().collect(), &method, false);
+            let [signature] = found.as_slice() else {
+                return HashSet::default();
+            };
+            if !signature.declared_return || !collect_object_classes(&signature.return_type, &mut classes) {
+                return HashSet::default();
+            }
+        }
+        classes
     }
 
     /// Returns concrete class/interface receiver candidates declared by a local type hint.
@@ -1136,7 +1483,7 @@ impl Scanner<'_> {
                 .iter()
                 .flat_map(|type_expr| self.type_classes(type_expr))
                 .collect(),
-            _ => HashSet::new(),
+            _ => HashSet::default(),
         }
     }
 
@@ -1167,7 +1514,7 @@ impl Scanner<'_> {
     }
 
     /// Applies every reachability-relevant parameter contract shared by calls.
-    fn scan_signature_arguments(&mut self, signatures: &[FunctionSig], args: &[Expr]) {
+    fn scan_signature_arguments(&mut self, signatures: &[Arc<FunctionSig>], args: &[Expr]) {
         for signature in signatures {
             let callable_indices: Vec<_> = signature
                 .params
@@ -1209,7 +1556,7 @@ impl Scanner<'_> {
     fn normalized_function_arguments(&self, function: &str, args: &[Expr]) -> Vec<Expr> {
         self.call_signatures
             .and_then(|signatures| signatures.function(function))
-            .or_else(|| crate::builtins::registry::function_sig(function))
+            .or_else(|| crate::builtins::registry::function_sig(function).map(Arc::new))
             .map(|signature| self.normalized_arguments(&signature, args))
             .unwrap_or_else(|| args.to_vec())
     }
@@ -1233,8 +1580,8 @@ impl Scanner<'_> {
     }
 
     /// Uses the shared argument planner to find storage that a reachable callable may rebind.
-    fn invalidate_ref_arguments(&mut self, signatures: &[FunctionSig], args: &[Expr]) {
-        let mut variables = HashSet::new();
+    fn invalidate_ref_arguments(&mut self, signatures: &[Arc<FunctionSig>], args: &[Expr]) {
+        let mut variables = HashSet::default();
         for signature in signatures {
             if !signature.ref_params.iter().any(|by_ref| *by_ref) {
                 continue;
@@ -1250,7 +1597,7 @@ impl Scanner<'_> {
                 false,
                 true,
             ) else {
-                self.usage.hazards.dynamic_method = true;
+                self.dynamic_method_hazard(line!());
                 continue;
             };
             for (index, argument) in plan.normalized_args().iter().enumerate() {
@@ -1339,7 +1686,7 @@ impl Scanner<'_> {
             .is_some_and(|name| name.starts_with("reflection"))
         {
             self.usage.hazards.dynamic_function = true;
-            self.usage.hazards.dynamic_method = true;
+            self.dynamic_method_hazard(line!());
             self.usage.hazards.dynamic_class = true;
         }
         self.usage.classes.insert(key.clone()); key
@@ -1368,7 +1715,7 @@ impl Scanner<'_> {
             }
             ExprKind::DynamicPropertyAccess { .. }
             | ExprKind::NullsafeDynamicPropertyAccess { .. } => {
-                self.usage.hazards.dynamic_method = true;
+                self.dynamic_method_hazard(line!());
             }
             ExprKind::ArrayAccess { array, .. } => {
                 self.record_protocol_methods(array, &["__elephc_reference", "__elephc_fetch_for_write"]);
@@ -1390,6 +1737,39 @@ fn php_type_may_be_callable(ty: &crate::types::PhpType) -> bool {
 }
 
 /// Removes a named-argument wrapper when inspecting builtin control arguments.
+/// Adds the class keys of a return type made only of classes and null; false for any other part.
+fn collect_object_classes(ty: &crate::types::PhpType, classes: &mut HashSet<String>) -> bool {
+    use crate::types::PhpType;
+    match ty {
+        PhpType::Object(name) => {
+            let key = php_symbol_key(name.trim_start_matches('\\'));
+            if matches!(key.as_str(), "self" | "static" | "parent" | "object" | "mixed") {
+                return false;
+            }
+            classes.insert(key);
+            true
+        }
+        PhpType::Void => true,
+        PhpType::Union(parts) => parts.iter().all(|part| collect_object_classes(part, classes)),
+        _ => false,
+    }
+}
+
+/// Whether `ty` names `self`, `parent` or `static` anywhere, a class relative to its declaration.
+fn type_names_relative_class(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named(name) => matches!(
+            name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str(),
+            "self" | "parent" | "static"
+        ),
+        TypeExpr::Nullable(inner) => type_names_relative_class(inner),
+        TypeExpr::Union(parts) | TypeExpr::Intersection(parts) => {
+            parts.iter().any(type_names_relative_class)
+        }
+        _ => false,
+    }
+}
+
 fn unwrap_named_arg(expr: &Expr) -> &Expr {
     if let ExprKind::NamedArg { value, .. } = &expr.kind { value } else { expr }
 }

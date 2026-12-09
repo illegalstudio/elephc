@@ -653,7 +653,7 @@ fn native_reference_writeback_retains_replacement_storage() {
     let args = vec![BoundMethodArg {
         value: converted,
         ref_target: Some(EvalReferenceTarget::Variable {
-            scope: &mut scope, name: "value".into(),
+            scope: crate::scope::EvalScopeRef::new(&mut scope), name: "value".into(),
         }),
         variadic_ref_targets: Vec::new(),
     }];
@@ -865,7 +865,9 @@ fn failed_property_array_rhs_releases_prior_operands() {
         assert_eq!(values.releases.iter().filter(|cell| **cell == object).count(), usize::from(computed));
         let keys = values.values.iter().filter(|(_, value)| matches!(value, FakeValue::Int(0))).collect::<Vec<_>>();
         assert!(!keys.is_empty(), "the key was evaluated before the failed RHS");
-        for (id, _) in keys { assert_eq!(values.cell_owners[id], 0, "retire the staged key"); }
+        for (id, _) in keys.into_iter().filter(|(id, _)| !values.held_by_object_slot(**id)) {
+            assert_eq!(values.cell_owners[id], 0, "retire the staged key");
+        }
         assert_eq!(scope.visible_cell("box"), Some(object));
     }
 }
@@ -1027,7 +1029,8 @@ fn dynamic_callable_binding_failure_releases_prepared_defaults() {
         vec![EvaluatedCallArg { evaluation_owner: None, name: Some("target".into()), value: caller.borrowed(), ref_target: None }],
         EvalByRefBindingMode::RequireTarget, &mut context, &mut values,
     );
-    assert!(matches!(result, Err(EvalStatus::RuntimeFatal)));
+    // php: an int for a `?MissingTarget` parameter is a catchable TypeError, not a refusal.
+    assert!(matches!(result, Err(EvalStatus::UncaughtThrowable)));
     assert_eq!(values.cell_owners.get(&(caller.as_ptr() as usize)), Some(&1));
     let defaults = values.values.iter().filter(|(_, value)| **value == FakeValue::Bool(false))
         .map(|(cell, _)| *cell).collect::<Vec<_>>();

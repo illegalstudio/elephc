@@ -126,6 +126,48 @@ fn test_string_offset_integer_string_read_is_silent() {
     assert_eq!(out.stdout, "b");
     assert_eq!(out.stderr, "");
 }
+
+/// A diagnostic longer than the runtime's accumulator is truncated but still completes, so a
+/// registered handler receives it and every later diagnostic is delivered too (the lost newline
+/// used to leave the accumulator full and stall all of them).
+#[test]
+fn test_oversized_diagnostic_does_not_stall_later_handler_dispatch() {
+    let out = compile_and_run_capture(
+        r#"<?php
+set_error_handler(function ($no, $message) {
+    echo strlen($message) > 3000 ? "long" : "short", "\n";
+    return true;
+});
+$a = [];
+$k = str_repeat('k', 5000);
+echo $a[$k];
+echo $a["nokey"];
+echo $a[$k];
+echo "done\n";
+"#,
+    );
+    assert_eq!(out.stdout, "long\nshort\nlong\ndone\n");
+}
+
+/// A non-numeric string key read from a boxed string is php's `TypeError`; `isset()` and `??`
+/// stay quiet and numeric keys still select a byte (the read answered null before).
+#[test]
+fn test_boxed_string_read_with_a_non_integer_key_throws() {
+    let out = compile_and_run(
+        r#"<?php
+function g(mixed $m) {
+    try { var_dump($m["x"]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump(isset($m["x"]), $m["x"] ?? "dflt", $m[1], $m["1"]);
+}
+g("abc");
+"#,
+    );
+    assert_eq!(
+        out,
+        "TypeError: Cannot access offset of type string on string\nbool(false)\nstring(4) \"dflt\"\nstring(1) \"b\"\nstring(1) \"b\"\n"
+    );
+}
+
 /// A boxed `mixed` string receiver reads integer offsets, including negative ones.
 #[test]
 fn test_string_offset_read_through_mixed_parameter() {

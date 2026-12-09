@@ -17,7 +17,7 @@
 //!   checker answers them with `type_accepts`, exactly as it does for generic functions.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use crate::fast_hash::FastMap as HashMap;
 
 use crate::errors::CompileError;
 use crate::generics::{instantiated_name, Bindings, MAX_INSTANTIATION_ROUNDS};
@@ -69,6 +69,13 @@ pub(super) struct Template {
     pub(super) declared_name: String,
 }
 
+impl Template {
+    /// Whether every type parameter of this template came from PHPDoc, so php never reads it.
+    pub(super) fn is_doc_only(&self) -> bool {
+        !self.type_params.is_empty() && self.type_params.iter().all(|p| p.from_docblock)
+    }
+}
+
 /// Every generic class, interface and trait a program declares, lifted out of it.
 ///
 /// Held SEPARATELY from the program, and collected once, because the templates are stripped
@@ -85,7 +92,7 @@ pub struct Templates {
     /// names `Box<T>`, and instantiating that would emit a class whose property is typed `T`.
     /// Recorded so the walk can leave those mentions alone until the checker binds `T` and the
     /// instantiated body comes back through here.
-    generic_functions: std::collections::HashSet<String>,
+    generic_functions: crate::fast_hash::FastSet<String>,
     /// Template names found inside a CONDITIONAL, collected for the diagnostic alone.
     ///
     /// A declaration inside `if (…) { … }` is not part of the compiled program — an ordinary
@@ -97,7 +104,7 @@ pub struct Templates {
     /// What was worth fixing is the answer. `'Box' is written with type arguments but declares
     /// no type parameters` was FALSE — the declaration is right there and declares one — so the
     /// name is remembered here and the mention is told where its template actually is.
-    conditional: std::collections::HashSet<String>,
+    conditional: crate::fast_hash::FastSet<String>,
 }
 
 /// One generic class's constructor signature, for inferring type arguments at `new`.
@@ -172,6 +179,12 @@ impl Templates {
             .collect()
     }
 
+    /// The number of class templates, and how many of them exist only through PHPDoc.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        let doc = self.by_name.values().filter(|template| template.is_doc_only()).count();
+        (self.by_name.len() as u64, doc as u64)
+    }
+
     /// Returns whether the program declared no generic class or interface at all.
     ///
     /// Reported, not acted on: the walk runs either way. A program with no template can still
@@ -210,10 +223,10 @@ impl Templates {
 
 /// Lifts every generic class and interface declaration out of `program`.
 pub fn collect(program: &Program) -> Templates {
-    let mut by_name = HashMap::new();
-    let mut generic_functions = std::collections::HashSet::new();
+    let mut by_name = HashMap::default();
+    let mut generic_functions = crate::fast_hash::FastSet::default();
     collect_templates_into(program, &mut by_name, &mut generic_functions);
-    let mut conditional = std::collections::HashSet::new();
+    let mut conditional = crate::fast_hash::FastSet::default();
     collect_conditional_template_names(program, &mut conditional);
     conditional.retain(|name| !by_name.contains_key(name));
     Templates {
@@ -230,7 +243,7 @@ pub fn collect(program: &Program) -> Templates {
 /// name is kept — nothing here is instantiated, so nothing else about the declaration matters.
 fn collect_conditional_template_names(
     stmts: &[Stmt],
-    out: &mut std::collections::HashSet<String>,
+    out: &mut crate::fast_hash::FastSet<String>,
 ) {
     for stmt in stmts {
         match &stmt.kind {
@@ -397,15 +410,17 @@ fn static_method_signatures(declaration: &Stmt) -> Vec<StaticMethodSignature> {
 /// without a second walker that could disagree with the first about where a type can appear.
 struct Instantiate<'a> {
     templates: &'a HashMap<String, Template>,
-    generic_functions: &'a std::collections::HashSet<String>,
+    generic_functions: &'a crate::fast_hash::FastSet<String>,
     /// Template names declared inside a conditional, for the diagnostic that names them.
-    conditional: &'a std::collections::HashSet<String>,
-    /// Every class-like name the program itself declares, by template key.
+    conditional: &'a crate::fast_hash::FastSet<String>,
+    /// Every class, interface and trait name the program itself declares, by template key.
     ///
-    /// A mention of a name OUTSIDE this set is a built-in (`IteratorAggregate`, `ArrayAccess`)
-    /// or an unknown class; its PHPStan-style type arguments describe nothing elephc stores, so
-    /// they are erased rather than rejected.
-    declared: &'a std::collections::HashSet<String>,
+    /// A mention `Iterator<int, string>` of a class the program does NOT declare names a builtin
+    /// (or a class php resolves at runtime), which can never be a template. Its arguments are
+    /// PHPStan vocabulary — Symfony writes `@param \Iterator<TKey, TValue>` throughout — and are
+    /// forgotten rather than refused. A declared non-generic class (`Plain<int>`) is still an
+    /// error.
+    declared: &'a crate::fast_hash::FastSet<String>,
     /// (enclosing function, `new` site) -> the class the checker inferred for it.
     new_names: &'a HashMap<(String, Span), String>,
     /// `RefCell` because `Pass::transform_type` takes `&self`: the walk rebuilds the tree and
@@ -455,6 +470,16 @@ struct Instantiate<'a> {
 }
 
 impl Instantiate<'_> {
+    /// Whether `name` is neither a template nor any class the program declares.
+    fn names_a_builtin(&self, name: &Name) -> bool {
+        let key = template_key(name.as_str());
+        !self.templates.contains_key(&key)
+            && !self.conditional.contains(&key)
+            // A class whose templates exist only in its docblock is an ordinary class: php never
+            // read the arguments written on it (`DocView`), so the mention is forgotten.
+            && (!self.declared.contains(&key) || crate::docblock::is_doc_template(&key))
+    }
+
     /// Whether `key` is the template the innermost class instantiates, written in its own
     /// inheritance clause: the marker link [`instantiate_declaration`] adds, never a mention.
     ///
@@ -477,11 +502,7 @@ impl Instantiate<'_> {
     /// so the recursion belongs here rather than in the walker.
     fn rewrite(&self, ty: TypeExpr, span: Span) -> TypeExpr {
         match ty {
-            TypeExpr::GenericClass { name, .. }
-                if !self.templates.contains_key(&template_key(name.as_str()))
-                    && !self.conditional.contains(&template_key(name.as_str()))
-                    && !self.declared.contains(&template_key(name.as_str())) =>
-            {
+            TypeExpr::GenericClass { name, .. } if self.names_a_builtin(&name) => {
                 TypeExpr::Named(name)
             }
             TypeExpr::GenericClass { name, args } => {
@@ -859,16 +880,19 @@ pub fn instantiate(
     // What the CHECKER worked out about `new Box(5)`, which this pass could not: the classes it
     // asked for, spliced here, and the constructions themselves, renamed by the walk below.
     let (program, new_names) = adopt_inferred_constructions(program, templates, inferred)?;
-    let mut program = program;
-    let mut obligations = Vec::new();
-    let mut warnings: Vec<crate::errors::CompileWarning> = Vec::new();
-    let mut rounds = 0usize;
-    let declared: std::collections::HashSet<String> = {
+    let declared: crate::fast_hash::FastSet<String> = {
         let mut names = Vec::new();
         collect_declared_names(&program, &mut names);
         names.iter().map(|name| template_key(name)).collect()
     };
+    let mut program = program;
+    let mut obligations = Vec::new();
+    let mut warnings: Vec<crate::errors::CompileWarning> = Vec::new();
+    let mut rounds = 0usize;
     loop {
+        // Before every walk, not once: an instantiation spliced last round is a fresh copy of a
+        // template and still carries the annotation.
+        forget_doc_inheritance_of_non_templates(&mut program, templates);
         let mut pass = Instantiate {
             templates,
             generic_functions: &templates_store.generic_functions,
@@ -972,9 +996,9 @@ fn adopt_inferred_constructions(
     inferred: &InferredConstructions,
 ) -> Result<(Program, HashMap<(String, Span), String>), CompileError> {
     if inferred.requested.is_empty() && inferred.sites.is_empty() {
-        return Ok((program, HashMap::new()));
+        return Ok((program, HashMap::default()));
     }
-    let mut names = HashMap::with_capacity(inferred.sites.len());
+    let mut names = HashMap::with_capacity_and_hasher(inferred.sites.len(), Default::default());
     for (site, resolved) in &inferred.sites {
         let (_, span) = site;
         if resolved.len() > 1 {
@@ -1006,7 +1030,7 @@ fn adopt_inferred_constructions(
 fn collect_templates_into(
     stmts: &[Stmt],
     templates: &mut HashMap<String, Template>,
-    generic_functions: &mut std::collections::HashSet<String>,
+    generic_functions: &mut crate::fast_hash::FastSet<String>,
 ) {
     for stmt in stmts {
         match &stmt.kind {
@@ -1033,6 +1057,104 @@ fn collect_templates_into(
             }
             StmtKind::NamespaceBlock { body, .. } => {
                 collect_templates_into(body, templates, generic_functions)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Drops docblock-annotated type arguments inherited from a class that is no template.
+///
+/// `@extends \FilterIterator<string, SplFileInfo>` is PHPStan vocabulary on a class php sees as
+/// plain `extends FilterIterator`; refusing it as "declares no type parameters" would reject
+/// valid php over a comment. Only DOC-adopted arguments are forgotten, and only top-level and
+/// namespace-block declarations are visited, the same reach as `collect_templates_into`.
+fn forget_doc_inheritance_of_non_templates(
+    stmts: &mut [Stmt],
+    templates: &HashMap<String, Template>,
+) {
+    let is_template = |name: &crate::names::Name| templates.contains_key(&template_key(name.as_str()));
+    for stmt in stmts {
+        match &mut stmt.kind {
+            StmtKind::ClassDecl {
+                generics,
+                extends,
+                implements,
+                ..
+            } => {
+                // `class ArrayNode extends NodeDefinition`, where only the parent's docblock
+                // says `@template-covariant TParent`: php sees an ordinary parent, so the bare
+                // mention inherits the instantiation at each parameter's bound, default, or
+                // `mixed` — the reading a bare template type gets. A written-syntax template
+                // extended bare is left to its own diagnostic.
+                let bare_doc_parent = extends
+                    .as_ref()
+                    .and_then(|parent| templates.get(&template_key(parent.as_str())))
+                    .filter(|template| template.type_params.iter().all(|p| p.from_docblock))
+                    .filter(|_| generics.as_ref().is_none_or(|decl| decl.extends_args.is_empty()));
+                if let Some(template) = bare_doc_parent {
+                    let arguments: Vec<TypeExpr> = template
+                        .type_params
+                        .iter()
+                        .map(|param| {
+                            param
+                                .bound
+                                .clone()
+                                .or_else(|| param.default.clone())
+                                .unwrap_or_else(|| TypeExpr::Named(crate::names::Name::unqualified("mixed")))
+                        })
+                        .collect();
+                    let (type_params, interface_args, doc_annotated) = generics
+                        .take()
+                        .map(|decl| (decl.type_params, decl.interface_args, decl.doc_annotated))
+                        .unwrap_or_default();
+                    *generics = GenericDecl::with_origin(
+                        type_params,
+                        arguments,
+                        interface_args,
+                        doc_annotated,
+                    );
+                }
+                let Some(decl) = generics.as_mut().filter(|decl| decl.doc_annotated) else {
+                    continue;
+                };
+                if !decl.extends_args.is_empty() && !extends.as_ref().is_some_and(is_template) {
+                    decl.extends_args.clear();
+                }
+                for (name, args) in implements.iter().zip(decl.interface_args.iter_mut()) {
+                    if !is_template(name) {
+                        args.clear();
+                    }
+                }
+                let decl = generics.take().expect("checked above");
+                *generics = GenericDecl::with_origin(
+                    decl.type_params,
+                    decl.extends_args,
+                    decl.interface_args,
+                    true,
+                );
+            }
+            StmtKind::InterfaceDecl {
+                generics, extends, ..
+            } => {
+                let Some(decl) = generics.as_mut().filter(|decl| decl.doc_annotated) else {
+                    continue;
+                };
+                for (name, args) in extends.iter().zip(decl.interface_args.iter_mut()) {
+                    if !is_template(name) {
+                        args.clear();
+                    }
+                }
+                let decl = generics.take().expect("checked above");
+                *generics = GenericDecl::with_origin(
+                    decl.type_params,
+                    decl.extends_args,
+                    decl.interface_args,
+                    true,
+                );
+            }
+            StmtKind::NamespaceBlock { body, .. } => {
+                forget_doc_inheritance_of_non_templates(body, templates)
             }
             _ => {}
         }
@@ -1074,6 +1196,9 @@ fn splice(
             continue;
         }
         declared.push(target.clone());
+        if super::stats::enabled() {
+            super::stats::record_instance(template.is_doc_only());
+        }
         instances.push(instantiate_declaration(
             &template.declaration,
             &target,
@@ -1123,6 +1248,13 @@ fn instantiate_declaration(template: &Stmt, target: &str, bindings: &Bindings) -
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    if let StmtKind::ClassDecl { generics: Some(declared), .. }
+    | StmtKind::InterfaceDecl { generics: Some(declared), .. } = &template.kind
+    {
+        if !declared.type_params.is_empty() && declared.type_params.iter().all(|p| p.from_docblock) {
+            super::note_docblock_instance(target);
+        }
+    }
     match &mut declaration.kind {
         StmtKind::ClassDecl { name, generics, implements, .. } => {
             // Every instantiation implements the template's marker interface, so `instanceof
@@ -1134,8 +1266,10 @@ fn instantiate_declaration(template: &Stmt, target: &str, bindings: &Bindings) -
                     type_params: _,
                     extends_args,
                     interface_args,
+                    doc_annotated,
                 } = *declared;
-                *generics = GenericDecl::new(Vec::new(), extends_args, interface_args);
+                *generics =
+                    GenericDecl::with_origin(Vec::new(), extends_args, interface_args, doc_annotated);
             }
         }
         StmtKind::InterfaceDecl { name, generics, extends, .. } => {
@@ -1146,8 +1280,10 @@ fn instantiate_declaration(template: &Stmt, target: &str, bindings: &Bindings) -
                     type_params: _,
                     extends_args,
                     interface_args,
+                    doc_annotated,
                 } = *declared;
-                *generics = GenericDecl::new(Vec::new(), extends_args, interface_args);
+                *generics =
+                    GenericDecl::with_origin(Vec::new(), extends_args, interface_args, doc_annotated);
             }
         }
         // A trait inherits nothing, so its copy keeps no generic half at all.

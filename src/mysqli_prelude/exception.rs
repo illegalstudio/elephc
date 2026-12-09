@@ -25,19 +25,6 @@ pub(super) const SRC: &str = r##"
 final class mysqli_sql_exception extends RuntimeException {
     protected string $sqlstate = "00000";
 
-    // The previous exception in the chain, stored in Exception's inherited Throwable slot.
-    public ?Throwable $previous = null;
-
-    public function __construct(string $message = "", int $code = 0, ?Throwable $previous = null) {
-        // The built-in Exception constructor is a checker-synthesized method
-        // with no linkable symbol, so `parent::__construct()` cannot be called;
-        // the public $message property is assigned directly (same pattern as
-        // PDOException in the PDO prelude).
-        $this->message = $message;
-        $this->code = $code;
-        $this->previous = $previous;
-    }
-
     // Internal factory used by every mysqli failure path: the exception php
     // throws carries the failing operation's SQLSTATE.
     private static function __elephcCreate(string $message, int $code, string $sqlstate): mysqli_sql_exception {

@@ -91,13 +91,17 @@ pub(in crate::interpreter) fn stage_native_function_shared_ref_arg(
 ) -> Result<(RuntimeCellHandle, Option<BoundNativeFunctionRefSlot>), EvalStatus> {
     let guarded_writeback = target.as_ref()
         .is_none_or(|target| !generic_reference_contracts(target, context).is_empty());
+    // The registered boxed flag describes the callee's PHYSICAL parameter. A declared `int &$c`
+    // whose body can store a float (`$c += 1` overflowing) is compiled as a boxed Mixed reference,
+    // and a raw word staged for the declared type would fail the invoker's layout guard.
+    let param_type = if boxed_storage && !tagged_scalar { None } else { param_type };
     if boxed_storage && target.is_some() && native_reference_uses_boxed_staging(param_type, tagged_scalar)
         && values.is_reference(original)?
     {
         for existing in &mut staged.ref_slots {
             if let BoundNativeFunctionRefSlot::ManagedMixed { original: first, cell, .. } = existing {
                 if !guarded_writeback && first.as_ptr() == original.as_ptr() {
-                    return values.invoker_ref_cell(*cell as *mut *mut crate::value::RuntimeCell)
+                    return values.invoker_borrowed_ref_cell(*cell as *mut *mut crate::value::RuntimeCell)
                         .map(|marker| (marker, None));
                 }
             }
@@ -111,7 +115,7 @@ pub(in crate::interpreter) fn stage_native_function_shared_ref_arg(
             let pin = Box::new(std::cell::UnsafeCell::new([0u64; 4]));
             let record = pin.get().cast();
             if let Some(cell) = values.native_mixed_reference_cell(original, record)? {
-                let marker = match values.invoker_ref_cell(cell as *mut *mut crate::value::RuntimeCell) {
+                let marker = match values.invoker_borrowed_ref_cell(cell as *mut *mut crate::value::RuntimeCell) {
                     Ok(marker) => marker,
                     Err(status) => {
                         let _ = values.release_native_mixed_reference_cell(cell, record);

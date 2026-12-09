@@ -111,6 +111,52 @@ pub fn internal_declarations(build: impl FnOnce() -> Program) -> Program {
     crate::source::with_parse_mode(SourceProfile::new(SourceMode::Internal), build)
 }
 
+/// Builds prelude FUNCTIONS that stand in for a PHP builtin, typed the way user code is.
+///
+/// The checker resolves `array` by where it was written: a user declaration accepts both packed
+/// and hash storage (`PhpType::php_array()`), while a compiler-synthesized one, recognized by its
+/// dummy span, keeps an explicit `array<mixed>` ABI. A helper that replaces `array_walk()` or
+/// `array_sum()` receives whatever the PHP caller holds, so it must be typed like user code: as an
+/// `array<mixed>`, a by-reference `foreach` promoted the caller's packed array to a hash through
+/// the reference while the caller kept reading it as packed, and a hash argument was read with
+/// the packed layout. Each top-level function gets its own synthetic span, which the checker
+/// treats as written source.
+pub fn php_semantics_declarations(build: impl FnOnce() -> Program) -> Program {
+    let mut program = internal_declarations(build);
+    for stmt in &mut program {
+        if matches!(stmt.kind, StmtKind::FunctionDecl { .. }) && !stmt.span.identifies_a_node() {
+            stmt.span = Span::synthetic();
+        }
+    }
+    program
+}
+
+/// Builds prelude CLASSES that model a PHP surface, typed the way user code is.
+///
+/// The class counterpart of [`php_semantics_declarations`]: the checker resolves an `array`
+/// parameter by the span of the METHOD that declares it, so a built method (dummy span) kept the
+/// raw `array<mixed>` internal ABI while every caller handed it the boxed packed-or-hash `array`
+/// a user declaration has. `Dom\Document::getElementsByTagName` passed its boxed `$found` to the
+/// by-reference `array &$found` of `Dom\Element::collectByTagName` and the callee read the box as a
+/// raw array (a SIGSEGV, or `Value must be of type array, AllowDynamicProperties given`). Each
+/// class and each method gets its own synthetic span, which the checker treats as written source.
+pub fn php_semantics_class_declarations(build: impl FnOnce() -> Program) -> Program {
+    let mut program = internal_declarations(build);
+    for stmt in &mut program {
+        if !stmt.span.identifies_a_node() {
+            stmt.span = Span::synthetic();
+        }
+        if let StmtKind::ClassDecl { methods, .. } = &mut stmt.kind {
+            for method in methods {
+                if !method.span.identifies_a_node() {
+                    method.span = Span::synthetic();
+                }
+            }
+        }
+    }
+    program
+}
+
 // ---------------------------------------------------------------------------
 // Type helpers
 // ---------------------------------------------------------------------------
@@ -227,6 +273,11 @@ fn name_parts(name: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Expression helpers
 // ---------------------------------------------------------------------------
+
+/// `&$source` as the value of an element or property write (`$this->refs[$i] = &$var;`).
+pub fn e_ref(source: Expr) -> Expr {
+    Expr::new(ExprKind::ArrayReference(Box::new(source)), Span::dummy())
+}
 
 /// The `null` literal.
 pub fn e_null() -> Expr {
@@ -407,7 +458,12 @@ pub fn e_prop(object: Expr, property: &str) -> Expr {
             object: Box::new(object),
             property: property.to_string(),
         },
-        node_span(),
+        // A property read's span is a KEY: `flow_typed_property_accesses` is `(scope, span) ->
+        // type`, filed for a receiver the checker narrowed and read back by lowering for EVERY
+        // property access that carries the span. Under the shared `dummy()` one narrowed
+        // `$target->localName` handed its `string` to `$this->foster` in the same method, and a
+        // `bool` property was read as a string.
+        Span::synthetic(),
     )
 }
 
@@ -439,12 +495,10 @@ pub fn e_assign(target: Expr, value: Expr) -> Expr {
     crate::parser::expr::plain_assignment_expression(target, value, Span::synthetic())
 }
 
-/// A reference to a global constant (`PHP_INT_MIN`, `STDERR`, …).
+/// A reference to a global constant (`PHP_INT_MIN`, `STDERR`, …); a leading `\` makes it
+/// fully qualified, the name the parser gives `\PHP_SESSION_ACTIVE`.
 pub fn e_const(name: &str) -> Expr {
-    Expr::new(
-        ExprKind::ConstRef(Name::unqualified(name)),
-        node_span(),
-    )
+    Expr::new(ExprKind::ConstRef(class_name(name)), node_span())
 }
 
 /// A float literal.
@@ -658,6 +712,71 @@ pub fn s_assign(name: &str, value: Expr) -> Stmt {
     )
 }
 
+/// Nothing in the `_refs` variant itself (`byref`).
+/// `if (__elephc_array_has_refs($array)) { return <refs_name>(<params>); }`: the plain variant of an
+/// array prelude hands an array that holds a reference to its `_refs` twin, which binds each entry
+/// by reference. The two variants are separate functions so the common, reference-free call runs
+/// code with no reference binding in it at all (one function holding both costs the plain path
+/// about 15 percent, since the by-reference branch changes how the source array is typed).
+pub fn s_dispatch_unless(byref: bool, array: &str, refs_name: &str, params: &[&str]) -> Stmt {
+    if byref {
+        return s_synthetic(Vec::new());
+    }
+    s_if(
+        e_call("__elephc_array_has_refs", vec![e_var(array)]),
+        vec![s_return(e_call(refs_name, params.iter().map(|p| e_var(p)).collect()))],
+        Vec::new(),
+        None,
+    )
+}
+
+/// `if (__elephc_array_has_refs($a) || __elephc_array_has_refs($b) ...) { return <refs_name>(<params>); }`:
+/// the plain variant of a prelude over several array operands (`array_merge`) hands the call to its
+/// `_refs` twin when ANY operand holds a reference. Same contract as [`s_dispatch_unless`].
+pub fn s_dispatch_unless_any(byref: bool, arrays: &[&str], refs_name: &str, params: &[&str]) -> Stmt {
+    if byref {
+        return s_synthetic(Vec::new());
+    }
+    let condition = arrays
+        .iter()
+        .map(|array| e_call("__elephc_array_has_refs", vec![e_var(array)]))
+        .reduce(|left, right| e_binop(left, BinOp::Or, right))
+        .expect("a dispatch names at least one array operand");
+    s_if(
+        condition,
+        vec![s_return(e_call(refs_name, params.iter().map(|p| e_var(p)).collect()))],
+        Vec::new(),
+        None,
+    )
+}
+
+/// Stores `$array[$src_key]` into `$target` (at `key`, or appended when `key` is `None`): bound by
+/// reference in the `_refs` variant (`byref`, the cell travels with the element), copied otherwise.
+/// `copy` is the value the loop already holds (`$value`), so the by-value form costs no lookup.
+pub fn s_bind_or_copy(byref: bool, target: &str, key: Option<Expr>, array: &str, src_key: Expr, copy: Expr) -> Stmt {
+    let place = |value: Expr| match &key {
+        Some(key) => s_array_assign(target, key.clone(), value),
+        None => s_array_push(target, value),
+    };
+    if byref {
+        place(e_ref(e_index(e_var(array), src_key)))
+    } else {
+        place(copy)
+    }
+}
+
+/// `$target = &<source>;` — a reference assignment to a plain variable (or to a `$GLOBALS['k']`
+/// alias name).
+pub fn s_ref_assign(target: &str, source: Expr) -> Stmt {
+    Stmt::new(
+        StmtKind::RefAssign {
+            target: target.to_string(),
+            source,
+        },
+        node_span(),
+    )
+}
+
 /// `callable $name = <value>;` — an assignment carrying an explicit type on the LOCAL.
 ///
 /// elephc-PHP only; reference PHP has no typed local. The PDO prelude uses it to pin a
@@ -785,6 +904,7 @@ pub fn e_expr_call(callee: Expr, args: Vec<Expr>) -> Expr {
 /// by-reference form, so the two are separate calls rather than one with a flag.
 pub struct ClosureBuilder {
     params: Vec<(String, Option<TypeExpr>, Option<Expr>, bool)>,
+    variadic: Option<String>,
     return_type: Option<TypeExpr>,
     body: Vec<Stmt>,
     captures: Vec<String>,
@@ -795,6 +915,7 @@ pub struct ClosureBuilder {
 pub fn closure() -> ClosureBuilder {
     ClosureBuilder {
         params: Vec::new(),
+        variadic: None,
         return_type: None,
         body: Vec::new(),
         captures: Vec::new(),
@@ -819,6 +940,12 @@ impl ClosureBuilder {
     pub fn param_default(mut self, name: &str, ty: TypeExpr, default: Expr) -> Self {
         self.params
             .push((name.to_string(), Some(ty), Some(default), false));
+        self
+    }
+
+    /// Declares the closure's untyped variadic parameter (`...$name`).
+    pub fn variadic(mut self, name: &str) -> Self {
+        self.variadic = Some(name.to_string());
         self
     }
 
@@ -857,7 +984,7 @@ impl ClosureBuilder {
             ExprKind::Closure {
                 params: self.params,
                 param_attributes: Vec::new(),
-                variadic: None,
+                variadic: self.variadic,
                 variadic_by_ref: false,
                 variadic_type: None,
                 return_type: self.return_type,
@@ -1004,6 +1131,20 @@ pub fn s_prop_assign(object: Expr, property: &str, value: Expr) -> Stmt {
     )
 }
 
+/// `$object->prop = &<source>;` — binds a declared property to the reference cell another
+/// property owns, so both names read and write one value. The classic DOM prelude uses it to make
+/// `data`, `nodeValue` and `textContent` a single storage cell.
+pub fn s_prop_ref_assign(object: Expr, property: &str, source: Expr) -> Stmt {
+    Stmt::new(
+        StmtKind::PropertyRefAssign {
+            object: Box::new(object),
+            property: property.to_string(),
+            source,
+        },
+        Span::dummy(),
+    )
+}
+
 /// `static $name = <init>;` — a function-local whose value survives across calls.
 ///
 /// The initializer runs once, on the first call, so `init` must be a constant expression;
@@ -1031,7 +1172,8 @@ pub fn s_const(name: &str, value: Expr) -> Stmt {
 
 /// `throw <value>;`
 pub fn s_throw(value: Expr) -> Stmt {
-    Stmt::new(StmtKind::Throw(value), node_span())
+    // Keys `throw_access_sites` like a loop keys `loop_storage_types`: one span per throw.
+    Stmt::new(StmtKind::Throw(value), Span::synthetic())
 }
 
 /// An expression evaluated for its effect.
@@ -1141,6 +1283,24 @@ pub fn s_foreach(array: Expr, key_var: Option<&str>, value_var: &str, body: Vec<
             key_var: key_var.map(str::to_string),
             value_var: value_var.to_string(),
             value_by_ref: false,
+            body,
+        },
+        Span::synthetic(), // a loop span keys `loop_storage_types`; see `s_for`
+    )
+}
+
+/// `foreach ($array as [$key =>] &$value) { body }`.
+///
+/// A separate builder rather than a flag on [`s_foreach`], for the reason `ClosureBuilder` keeps
+/// `use ($v)` and `use (&$v)` apart: the binding aliases the container's storage for the whole
+/// loop, and writing through it mutates the source. `array_walk()` is defined in those terms.
+pub fn s_foreach_by_ref(array: Expr, key_var: Option<&str>, value_var: &str, body: Vec<Stmt>) -> Stmt {
+    Stmt::new(
+        StmtKind::Foreach {
+            array,
+            key_var: key_var.map(str::to_string),
+            value_var: value_var.to_string(),
+            value_by_ref: true,
             body,
         },
         Span::synthetic(), // a loop span keys `loop_storage_types`; see `s_for`
@@ -1267,6 +1427,10 @@ fn walk_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         StmtKind::PropertyAssign { object, value, .. } => {
             walk_expr(object, out);
             walk_expr(value, out);
+        }
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            walk_expr(object, out);
+            walk_expr(source, out);
         }
         StmtKind::ArrayAssign { array, index, value } => {
             out.push(array.clone());
@@ -1796,7 +1960,7 @@ impl MethodBuilder {
     }
 
     /// Builds the method, prepending the `$_unused` consumption when it is needed.
-    fn build(mut self) -> ClassMethod {
+    pub(crate) fn build(mut self) -> ClassMethod {
         let param_attributes = std::mem::take(&mut self.param_attributes);
         let variadic = self.signature.variadic.take();
         let variadic_by_ref = self.signature.variadic_by_ref;
@@ -2031,6 +2195,10 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             audit_expr(object, out);
             audit_expr(value, out);
         }
+        StmtKind::PropertyRefAssign { object, source, .. } => {
+            audit_expr(object, out);
+            audit_expr(source, out);
+        }
         StmtKind::ArrayAssign { index, value, .. } => {
             audit_expr(index, out);
             audit_expr(value, out);
@@ -2040,10 +2208,6 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             audit_expr(value, out);
         }
         StmtKind::ArrayPush { value, .. } => audit_expr(value, out),
-        StmtKind::NestedArrayAssign { target, value } => {
-            audit_expr(target, out);
-            audit_expr(value, out);
-        }
         StmtKind::PropertyArrayPush { object, value, .. } => {
             audit_expr(object, out);
             audit_expr(value, out);
@@ -2326,16 +2490,18 @@ fn audit_expr(expr: &Expr, out: &mut Vec<String>) {
                 audit_expr(arg, out);
             }
         }
-        // An expression callee names no function statically, but both sides are still code.
         ExprKind::ExprCall { callee, args } => {
             audit_expr(callee, out);
             for arg in args {
                 audit_expr(arg, out);
             }
         }
-        ExprKind::Spread(inner) => audit_expr(inner, out),
-        // Leaves: nothing to descend into. A class-constant read names no function.
-        ExprKind::ScopedConstantAccess { .. } | ExprKind::ClassConstant { .. } => {}
+        ExprKind::Spread(inner) | ExprKind::ArrayReference(inner) => audit_expr(inner, out),
+        // Leaves: nothing to descend into. A class-constant read names no function, and a magic
+        // constant is substituted for a literal by `magic_constants` before anything runs.
+        ExprKind::ScopedConstantAccess { .. }
+        | ExprKind::ClassConstant { .. }
+        | ExprKind::MagicConstant(_) => {}
         ExprKind::Variable(_)
         | ExprKind::This
         | ExprKind::Null
@@ -2554,6 +2720,8 @@ impl ClassBuilder {
             get,
             set,
             get_by_ref: false,
+            // A synthesized hook names its property exactly when it reads its backing slot.
+            backed: uses_backing_slot,
             uses_backing_slot,
         };
         self
@@ -2695,7 +2863,9 @@ impl ClassBuilder {
         Stmt::new(
             StmtKind::ClassDecl {
                 generics: None,
-            name: self.name,
+                name: self.name,
+                // A synthetic class has no PHP source, so there is no doc comment to carry.
+                doc_comment: None,
                 extends: self.extends,
                 implements: self.implements,
                 is_abstract: self.is_abstract,

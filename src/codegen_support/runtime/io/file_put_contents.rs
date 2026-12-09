@@ -156,6 +156,7 @@ pub fn emit_file_put_contents(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload fd
     emitter.syscall(6);
     emitter.instruction("mov x0, #-1");                                         // file_put_contents()'s failure result
+    emitter.instruction("b __rt_fpc_return");                                   // the descriptor is closed
 
     emitter.label("__rt_fpc_return");
     // -- restore frame and return --
@@ -277,6 +278,7 @@ fn emit_file_put_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the file descriptor
     emitter.instruction("call close");                                          // release the descriptor the refused lock leaves open
     emitter.instruction("mov rax, -1");                                         // file_put_contents()'s failure result
+    emitter.instruction("jmp __rt_fpc_return_linux_x86_64");                    // the descriptor is closed
 
     emitter.label("__rt_fpc_return_linux_x86_64");
     emitter.instruction("add rsp, 48");                                         // release the aligned stack locals used by file_put_contents

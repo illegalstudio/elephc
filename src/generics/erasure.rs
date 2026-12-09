@@ -15,7 +15,9 @@
 //!   naming the CLASS parameters, so an instantiation never narrows an inherited signature that
 //!   php-src sees untyped. Constructors and native templates are untouched.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+
+use crate::fast_hash::{FastMap as HashMap};
 
 use crate::parser::ast::{ClassMethod, Program, Stmt, StmtKind, TypeExpr};
 
@@ -40,10 +42,10 @@ struct Owner {
 /// loses its type parameters; every type naming one of them is dropped, which is php-src's view
 /// of the same PHPDoc.
 pub fn erase_dispatched(program: Program) -> Program {
-    let mut owners: HashMap<String, Owner> = HashMap::new();
+    let mut owners: HashMap<String, Owner> = HashMap::default();
     index_owners(&program, &mut owners);
-    let mut children: HashMap<String, Vec<String>> = HashMap::new();
-    let mut users: HashMap<String, Vec<String>> = HashMap::new();
+    let mut children: HashMap<String, Vec<String>> = HashMap::default();
+    let mut users: HashMap<String, Vec<String>> = HashMap::default();
     for (key, owner) in &owners {
         for inherited in owner.parent.iter().chain(owner.interfaces.iter()) {
             children.entry(inherited.clone()).or_default().push(key.clone());
@@ -85,7 +87,11 @@ fn index_owners(stmts: &[Stmt], owners: &mut HashMap<String, Owner>) {
             .collect()
     };
     let method_names = |methods: &[ClassMethod]| {
-        methods.iter().map(|m| m.name.to_ascii_lowercase()).collect()
+        methods
+            .iter()
+            .filter(|m| !super::methods::is_doc_twin(&m.name))
+            .map(|m| m.name.to_ascii_lowercase())
+            .collect()
     };
     for stmt in stmts {
         let (name, owner) = match &stmt.kind {
@@ -275,6 +281,10 @@ fn erase_in(stmts: &mut [Stmt], dispatched: &BTreeSet<(String, String)>) {
                     .map(|param| param.name.clone())
                     .collect();
                 for method in methods.iter_mut() {
+                    // A PHPDoc twin is read at calls, never dispatched: it is not a method.
+                    if super::methods::is_doc_twin(&method.name) {
+                        continue;
+                    }
                     let key = (owner.clone(), method.name.to_ascii_lowercase());
                     let is_dispatched = dispatched.contains(&key)
                         && !method.name.eq_ignore_ascii_case("__construct");
@@ -547,5 +557,57 @@ pub(crate) fn collapse_mixed(ty: TypeExpr) -> TypeExpr {
             }
         }
         other => other,
+    }
+}
+
+/// Substitutes `bindings` into `ty`, reading every array one of whose component types mentions an
+/// `erased` parameter as the plain `array` php-src declares.
+///
+/// A component read through an undetermined template (`array<T>`, `list<Foo<T>>`,
+/// `array<string, T>`) says nothing php enforces, and a typed storage of it would not match the
+/// boxed array the body builds. A bare `T`, and any position that does not mention an erased
+/// parameter, substitute as ever; `?mixed` and a union with `mixed` still collapse.
+pub(crate) fn erase_containers(
+    ty: &TypeExpr,
+    bindings: &super::Bindings,
+    erased: &[String],
+) -> TypeExpr {
+    erase_containers_with(ty, bindings, erased, super::substitute_value_type)
+}
+
+/// [`erase_containers`] with the caller's own substitution for the positions it keeps.
+pub(crate) fn erase_containers_with(
+    ty: &TypeExpr,
+    bindings: &super::Bindings,
+    erased: &[String],
+    substitute: fn(&TypeExpr, &super::Bindings) -> TypeExpr,
+) -> TypeExpr {
+    if !ty.mentions_type_param(erased) {
+        return substitute(ty, bindings);
+    }
+    match ty {
+        TypeExpr::Array(_) | TypeExpr::AssocArray { .. } => {
+            TypeExpr::Named(crate::names::Name::unqualified("array"))
+        }
+        TypeExpr::Nullable(inner) => {
+            let inner = erase_containers_with(inner, bindings, erased, substitute);
+            if super::is_mixed_type(&inner) {
+                inner
+            } else {
+                TypeExpr::Nullable(Box::new(inner))
+            }
+        }
+        TypeExpr::Union(members) => {
+            let members: Vec<TypeExpr> = members
+                .iter()
+                .map(|member| erase_containers_with(member, bindings, erased, substitute))
+                .collect();
+            if members.iter().any(super::is_mixed_type) {
+                super::mixed_type()
+            } else {
+                TypeExpr::Union(members)
+            }
+        }
+        other => collapse_mixed(substitute(other, bindings)),
     }
 }

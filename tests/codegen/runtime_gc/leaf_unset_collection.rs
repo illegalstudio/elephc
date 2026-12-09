@@ -51,15 +51,28 @@ final class Holder
 }
 function runs(): int { return gc_status()['runs']; }
 function strandCycle(): void { $a = new Node(); $b = new Node(); $a->next = $b; $b->next = $a; }
+// The collector runs once per 10,000 graph-owning removals (php-src's root buffer): park the throttle
+// one removal short of a pass so the next counted removal runs exactly one.
+function park(): void
+{
+    $runs = runs();
+    $slot = [[0]];
+    for ($i = 0; $i <= 10000 && runs() === $runs; $i++) { strandCycle(); unset($slot[0]); $slot[0] = [0]; }
+    for ($i = 1; $i < 10000; $i++) { unset($slot[0]); $slot[0] = [0]; }
+}
 $holder = new Holder();
 $holder->fill($argc + 3);
+park();
 strandCycle();
 $before = runs();
 $holder->dropLeafValues($argc + 3);
 echo "leaf-runs=", runs() - $before, " ";
+park();
+strandCycle();
 $before = runs();
 $holder->dropLeaves($argc + 3);
 echo "object-runs=", runs() - $before, " ";
+park();
 strandCycle();
 $before = runs();
 $holder->dropNodes($argc + 3);
@@ -67,6 +80,7 @@ echo "node-runs=", runs() - $before, " sizes=", $holder->sizes(), "\n";
 
 $names = ['x' => 'one', 'y' => 'two', 'z' => 'three'];
 $tagged = ['a' => new Leaf()];
+park();
 strandCycle();
 $before = runs();
 unset($names['x'], $names['y'], $names['z']);
@@ -75,6 +89,7 @@ unset($tagged['a']);
 echo "local-object-runs=", runs() - $before, " ", count($names), count($tagged), "\n";
 
 $noisy = [1 => new Noisy()];
+park();
 strandCycle();
 $before = runs();
 unset($noisy[1]);

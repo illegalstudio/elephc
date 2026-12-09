@@ -73,6 +73,15 @@ pub(super) fn lower(
         RuntimeFnId::ArrayIntersectKey => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_intersect_key(ctx, inst)
         }),
+        RuntimeFnId::ArrayHasRefs => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_has_refs(ctx, inst)
+        }),
+        RuntimeFnId::ArrayMergePacked => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_merge_packed(ctx, inst)
+        }),
+        RuntimeFnId::ArrayPadPacked => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_pad_packed(ctx, inst)
+        }),
         RuntimeFnId::ArrayIsList => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_is_list(ctx, inst)
         }),

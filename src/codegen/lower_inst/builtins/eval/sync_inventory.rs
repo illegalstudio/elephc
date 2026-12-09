@@ -74,9 +74,15 @@ pub(super) fn main_name_uses_eval_global_scope(ctx: &FunctionContext<'_>, name: 
     ctx.is_main && eval_sync_global_type(ctx, name).is_some()
 }
 
-/// Collects caller-scope `global` aliases that eval fragments inherit by name.
+/// Collects caller-scope globals that eval fragments inherit by name.
+///
+/// Request superglobals are implicit aliases in every PHP scope. The eval
+/// bridge stores them in its dedicated global scope, so web-mode fragments
+/// must mark the corresponding local-scope names as aliases even when the
+/// source contains no explicit `global` statement.
 pub(super) fn eval_global_aliases(ctx: &FunctionContext<'_>) -> Vec<EvalGlobalAlias> {
-    ctx.function
+    let mut aliases = ctx
+        .function
         .locals
         .iter()
         .filter(|local| local.kind == LocalKind::GlobalAlias)
@@ -87,7 +93,19 @@ pub(super) fn eval_global_aliases(ctx: &FunctionContext<'_>) -> Vec<EvalGlobalAl
                 name,
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    if ctx.module.web {
+        for &name in crate::superglobals::SUPERGLOBALS {
+            if aliases.iter().any(|alias| alias.name == name) {
+                continue;
+            }
+            aliases.push(EvalGlobalAlias {
+                name: name.to_string(),
+                global_name: name.to_string(),
+            });
+        }
+    }
+    aliases
 }
 
 /// Collects program globals that can be boxed into the eval global scope.
@@ -143,44 +161,96 @@ pub(super) fn push_eval_process_superglobal(
 
 /// Returns one unambiguous codegen type used for a program global, if available.
 pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Option<PhpType> {
-    let is_typed_superglobal = ctx.module.web && crate::superglobals::is_superglobal(name);
-    let mut inferred = None;
-    for function in ctx
-        .module
-        .functions
-        .iter()
-        .chain(ctx.module.closures.iter())
-    {
-        for inst in &function.instructions {
-            if global_instruction_name(ctx, inst) != Some(name) {
-                continue;
-            }
-            // Only real global storage instructions make a name a program
-            // global; eval scope ops reference names through the same data
-            // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal) {
-                continue;
-            }
-            if !is_typed_superglobal {
-                // Regular globals always hold one boxed Mixed word (see
-                // `lower_store_global`); store operands carry narrower source
-                // types, so per-instruction inference would reject globals
-                // written as scalars and read back as Mixed after a barrier.
-                return Some(PhpType::Mixed);
-            }
-            let candidate = global_instruction_value_type(function, inst)?;
-            let candidate = candidate.codegen_repr();
-            if !eval_sync_global_type_supported(&candidate) {
-                return None;
-            }
-            match &inferred {
-                Some(existing) if existing != &candidate => return None,
-                Some(_) => {}
-                None => inferred = Some(candidate),
+    ctx.shared.eval_sync_global_type_memoized(name, || {
+        eval_sync_global_types(ctx.module).get(name).cloned().flatten()
+    })
+}
+
+/// How far one global's type inference got while the bodies were walked.
+enum GlobalTypeState {
+    /// Every instruction seen so far agreed on this type.
+    Inferred(PhpType),
+    /// The answer is settled (`None`: unsupported or ambiguous).
+    Settled(Option<PhpType>),
+}
+
+/// Answers `eval_sync_global_type` for every global at once by walking every function and
+/// closure body once; a global no instruction names is absent (no type).
+///
+/// Memoized on the module: the first answer is computed before code generation releases the
+/// bodies (`block_emit::precompute_body_facts`).
+pub(in crate::codegen) fn eval_sync_global_types(
+    module: &crate::ir::Module,
+) -> std::sync::Arc<crate::fast_hash::FastMap<String, Option<PhpType>>> {
+    module.scan_memo("sync_inventory::eval_sync_global_types", || {
+        let mut states: crate::fast_hash::FastMap<String, GlobalTypeState> =
+            crate::fast_hash::FastMap::default();
+        for function in module.functions.iter().chain(module.closures.iter()) {
+            for inst in &function.instructions {
+                let Some(Immediate::GlobalName(data)) = inst.immediate else {
+                    continue;
+                };
+                let Some(name) = module.data.global_names.get(data.as_raw() as usize) else {
+                    continue;
+                };
+                // Only real global storage instructions make a name a program
+                // global; eval scope ops reference names through the same data
+                // pool without any global storage behind them.
+                if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal | Op::GlobalRefCell | Op::RebindGlobalRefCell | Op::UnsetGlobal) {
+                    continue;
+                }
+                if matches!(states.get(name), Some(GlobalTypeState::Settled(_))) {
+                    continue;
+                }
+                let is_typed_superglobal = module.web && crate::superglobals::is_superglobal(name);
+                let cli_superglobal_unspelled = !module.web
+                    && crate::superglobals::CLI_POPULATED_SUPERGLOBALS.contains(&name.as_str());
+                // Off-web a CLI superglobal is created by whoever first names it: the compiled seed
+                // for a program that spells it, the interpreter for a fragment that names it (php's
+                // auto_globals_jit). The compiler's own prelude functions (the session API reads and
+                // writes `$_SERVER`/`$_ENV`) carry position-less spans and are not a spelling:
+                // flushing their never-initialized storage would publish an empty entry that stops
+                // the interpreter from creating the real one.
+                if cli_superglobal_unspelled && inst.span.is_none_or(|span| span.line == 0) {
+                    continue;
+                }
+                if !is_typed_superglobal {
+                    // Regular globals always hold one boxed Mixed word (see
+                    // `lower_store_global`); store operands carry narrower source
+                    // types, so per-instruction inference would reject globals
+                    // written as scalars and read back as Mixed after a barrier.
+                    states.insert(name.clone(), GlobalTypeState::Settled(Some(PhpType::Mixed)));
+                    continue;
+                }
+                let candidate = global_instruction_value_type(function, inst)
+                    .map(|candidate| candidate.codegen_repr())
+                    .filter(eval_sync_global_type_supported);
+                let Some(candidate) = candidate else {
+                    states.insert(name.clone(), GlobalTypeState::Settled(None));
+                    continue;
+                };
+                match states.get(name) {
+                    Some(GlobalTypeState::Inferred(existing)) if existing != &candidate => {
+                        states.insert(name.clone(), GlobalTypeState::Settled(None));
+                    }
+                    Some(GlobalTypeState::Inferred(_)) => {}
+                    _ => {
+                        states.insert(name.clone(), GlobalTypeState::Inferred(candidate));
+                    }
+                }
             }
         }
-    }
-    inferred
+        states
+            .into_iter()
+            .map(|(name, state)| {
+                let answer = match state {
+                    GlobalTypeState::Inferred(ty) => Some(ty),
+                    GlobalTypeState::Settled(answer) => answer,
+                };
+                (name, answer)
+            })
+            .collect()
+    })
 }
 
 /// Returns the global name referenced by a load/store-global instruction.
@@ -265,24 +335,154 @@ fn flush_eval_scope_locals_with_mask(
     locals: &[EvalSyncLocal],
     access_mask_offset: Option<usize>,
 ) -> Result<()> {
+    emit_eval_unrepresentable_locals(ctx);
     for local in locals {
         let skip = access_mask_offset.map(|offset| {
             let skip = ctx.next_label("eval_scope_flush_unaccessed");
             (offset, skip)
         });
+        let may_be_unset = matches!(local.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+        let absent = ctx.next_label("eval_scope_flush_absent");
+        let done = ctx.next_label("eval_scope_flush_done");
         if let Some((offset, skip)) = &skip {
             emit_branch_if_eval_name_unaccessed(ctx.emitter, &local.name, *offset, skip);
         }
+        // A heap-pointer local (array, hash, object) nothing has assigned yet holds a zero
+        // pointer, and boxing that would publish an `array` entry of nothing: the fragment's
+        // reload then rejects it as a non-array "native reference" write. Such a slot is the
+        // frame's uninitialized marker too, as for a Mixed one. `$trace = debug_backtrace();`
+        // after an `include` is the common spelling; the slot only exists as a pointer when no
+        // reference cell stands in for it.
+        let heap_may_be_uninitialized = matches!(
+            local.ty.codegen_repr(),
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_)
+        ) && !ctx.local_slot_ever_stores_ref_cell_pointer(local.slot);
+        let may_be_unset = may_be_unset || heap_may_be_uninitialized;
+        if heap_may_be_uninitialized {
+            ctx.load_raw_local_to_result(local.slot)?;
+            abi::emit_branch_if_int_result_zero(ctx.emitter, &absent);
+        }
         ctx.load_eval_local_snapshot_to_mixed(local.slot)?;
+        if may_be_unset && !heap_may_be_uninitialized {
+            // Eval barriers widen PHP-visible locals to boxed Mixed storage. A zero slot is
+            // therefore the frame's uninitialized marker, not PHP null (which has its own
+            // non-null Mixed cell). Keep the materialized scope's visibility in sync so
+            // `extract(..., EXTR_SKIP)` does not mistake a future local slot for an existing
+            // caller variable.
+            abi::emit_branch_if_int_result_zero(ctx.emitter, &absent);
+        }
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
+        // The snapshot is the scope's own reference (a fresh box or a retained Mixed), so the
+        // scope owns it; a borrowed entry would strand one reference per eval.
         emit_eval_scope_set(ctx, local, EVAL_SCOPE_FLAG_OWNED | EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT);
         emit_eval_native_local_type(ctx, local);
+        if may_be_unset {
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&absent);
+            emit_eval_scope_unset_name(ctx, &local.name);
+            ctx.emitter.label(&done);
+        }
         if let Some((_, skip)) = skip {
             ctx.emitter.label(&skip);
         }
     }
     Ok(())
+}
+
+/// Marks one statically named local as absent from the materialized eval scope.
+pub(super) fn emit_eval_scope_unset_name(ctx: &mut FunctionContext<'_>, name: &str) {
+    // `__elephc_eval_scope_unset` is the bridge's adapter. A scope-only program (every fragment
+    // compiled ahead of time) links the runtime's own scope helpers instead, which keep no
+    // unset entry: the name was never written to a scope that is built fresh for the barrier.
+    if !ctx.module.required_runtime_features.eval_bridge {
+        return;
+    }
+    let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
+    load_eval_scope_to_arg(ctx, 0);
+    abi::emit_symbol_address(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 1),
+        &name_label,
+    );
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 2),
+        name_len as i64,
+    );
+    let symbol = ctx
+        .emitter
+        .target
+        .extern_symbol("__elephc_eval_scope_unset");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    emit_eval_status_check(ctx);
+}
+
+/// The Error text a fragment gets for a local whose type has no PHP value, if its type is one.
+fn eval_unrepresentable_message(php_type: &PhpType) -> Option<String> {
+    use crate::codegen_support::runtime::data::{
+        BUFFER_VALUE_NAME, BUFFER_VALUE_PREFIX, BUFFER_VALUE_SUFFIX, PACKED_VALUE_NAME,
+    };
+    match php_type.codegen_repr() {
+        PhpType::Buffer(_) => Some(format!("{BUFFER_VALUE_PREFIX}{BUFFER_VALUE_NAME}{BUFFER_VALUE_SUFFIX}")),
+        PhpType::Packed(_) => Some(format!("{BUFFER_VALUE_PREFIX}{PACKED_VALUE_NAME}{BUFFER_VALUE_SUFFIX}")),
+        PhpType::Pointer(_) => Some(format!("{BUFFER_VALUE_PREFIX}ptr as a PHP value")),
+        _ => None,
+    }
+}
+
+/// Whether any of `names` is a local of the running function that has no PHP value. A literal
+/// fragment naming one must run through the bridge, whose scope raises the loud Error for every
+/// use of the name; the compiled fragment reads and writes the scope entries directly and would
+/// see an undefined variable instead.
+pub(super) fn eval_fragment_names_unrepresentable_local<'a>(
+    ctx: &FunctionContext<'_>,
+    names: impl IntoIterator<Item = &'a String>,
+) -> bool {
+    let names: Vec<&String> = names.into_iter().collect();
+    ctx.function.locals.iter().any(|local| {
+        local.kind == LocalKind::PhpLocal
+            && local.name.as_deref().is_some_and(|stored| {
+                let name = stored.strip_suffix("#cow").unwrap_or(stored);
+                names.iter().any(|candidate| candidate.as_str() == name)
+            })
+            && eval_unrepresentable_message(&local.php_type).is_some()
+    })
+}
+
+/// Marks the PHP-visible locals that have NO PHP value (a `buffer<T>`, a packed record, a raw
+/// pointer) in the eval scope, so a fragment that reads, tests or writes the name raises the loud
+/// `Cannot use a value of type buffer as a PHP value` Error instead of seeing an undefined
+/// variable (and, for a write, silently creating an unrelated one).
+///
+/// The mark rides the existing native-type entry (`__elephc_eval_scope_native_type_v1`): its type
+/// text starts with `\u{1}` and carries the Error message.
+fn emit_eval_unrepresentable_locals(ctx: &mut FunctionContext<'_>) {
+    if !ctx.module.required_runtime_features.eval_bridge {
+        return;
+    }
+    let function = ctx.function;
+    for local in &function.locals {
+        if local.kind != LocalKind::PhpLocal {
+            continue;
+        }
+        let Some(stored) = local.name.as_deref() else { continue };
+        let name = stored.strip_suffix("#cow").unwrap_or(stored);
+        if crate::names::is_generated_local_name(name) {
+            continue;
+        }
+        let Some(message) = eval_unrepresentable_message(&local.php_type) else { continue };
+        let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
+        let (ty, ty_len) = ctx.data.add_string(format!("\u{1}{message}").as_bytes());
+        load_eval_scope_to_arg(ctx, 0);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &name_label);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), name_len as i64);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), &ty);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 4), ty_len as i64);
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_type_v1");
+        abi::emit_call_label(ctx.emitter, &symbol);
+        emit_eval_status_check(ctx);
+    }
 }
 
 /// Rejects invalid object-reference assignments inside eval, before a surrounding catch executes.
@@ -304,12 +504,36 @@ fn emit_eval_native_local_type(ctx: &mut FunctionContext<'_>, local: &EvalSyncLo
     emit_eval_status_check(ctx);
 }
 
+/// Flushes supported program globals into the eval global scope before eval.
+pub(super) fn flush_eval_global_scope(
+    ctx: &mut FunctionContext<'_>,
+    globals: &[EvalSyncGlobal],
+) -> Result<()> {
+    flush_eval_global_scope_with_mask(ctx, globals, None, EVAL_SCOPE_FLAG_OWNED)
+}
+
+/// Flushes the program globals as a CLEAN borrowed snapshot: each entry is published and marked
+/// clean by name, so the entries the fragment wrote to names outside `globals` (a main-level
+/// variable the program reads through its own slot) keep their dirty flag for the post-eval
+/// reload. A scope-wide clear after this flush erased them.
+pub(super) fn flush_eval_global_scope_as_clean_snapshot(
+    ctx: &mut FunctionContext<'_>,
+    globals: &[EvalSyncGlobal],
+) -> Result<()> {
+    flush_eval_global_scope_with_mask(
+        ctx,
+        globals,
+        None,
+        EVAL_SCOPE_FLAG_OWNED | EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT,
+    )
+}
+
 /// Flushes only dynamic-eval globals selected by the parsed fragment's access mask.
 pub(super) fn flush_dynamic_eval_global_scope(
     ctx: &mut FunctionContext<'_>,
     globals: &[EvalSyncGlobal],
 ) -> Result<()> {
-    flush_eval_global_scope_with_mask(ctx, globals, Some(EVAL_SCOPE_ACCESS_MASK_OFFSET))
+    flush_eval_global_scope_with_mask(ctx, globals, Some(EVAL_SCOPE_ACCESS_MASK_OFFSET), EVAL_SCOPE_FLAG_OWNED)
 }
 
 /// Flushes independently owned program-global cells, optionally guarded by a runtime mask.
@@ -317,6 +541,7 @@ fn flush_eval_global_scope_with_mask(
     ctx: &mut FunctionContext<'_>,
     globals: &[EvalSyncGlobal],
     access_mask_offset: Option<usize>,
+    flags: i64,
 ) -> Result<()> {
     for global in globals {
         if main_eval_local_supplies_global(ctx, &global.name) {
@@ -331,7 +556,7 @@ fn flush_eval_global_scope_with_mask(
         emit_owned_eval_scope_value(ctx.emitter, &global.ty);
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_global_scope_set(ctx, global, EVAL_SCOPE_FLAG_OWNED);
+        emit_eval_global_scope_set(ctx, global, flags);
         if let Some(skip) = skip {
             ctx.emitter.label(&skip);
         }
@@ -403,6 +628,10 @@ fn main_eval_local_supplies_global(ctx: &FunctionContext<'_>, name: &str) -> boo
 pub(super) fn load_global_to_result(ctx: &mut FunctionContext<'_>, global: &EvalSyncGlobal) {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
+    if ctx.shared.uses_shared_ref_cell(ctx.module, &global.name) {
+        super::super::super::globals_constants::load_shared_global_to_result(ctx, &symbol, &ty);
+        return;
+    }
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
 }

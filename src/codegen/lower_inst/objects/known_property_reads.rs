@@ -25,7 +25,7 @@ const REFERENCE_RETURN_PAYLOAD_MISMATCH_MESSAGE: &str =
 /// dereferences it, and an arm that merely omitted an unreachable class fell here too, so the
 /// unsafe answer was reachable from more than the non-object case. Raising leaves the caller with
 /// no cell at all, which is the only answer that cannot be dereferenced.
-const REFERENCE_WITHOUT_CELL_MESSAGE: &str =
+pub(super) const REFERENCE_WITHOUT_CELL_MESSAGE: &str =
     "Cannot take a reference to a property the receiver's runtime class does not store in a \
      shared reference cell";
 
@@ -83,7 +83,7 @@ pub(super) fn lower_object_prop_get_with_null_guard(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    if inst.op != Op::NullsafePropGet {
+    if inst.op != Op::NullsafePropGet && !super::property_resolution::is_compound_self_read(inst) {
         emit_property_on_null_warning(ctx, property);
     }
     // Property reads keep the legacy zero-float miss shape: their null result is never
@@ -125,10 +125,129 @@ pub(super) fn lower_prop_get_nonnull(
         }
     }
     if let Some((class_name, true)) = nullable_object_receiver_class(ctx, object)? {
-        return lower_nullable_prop_get_with_warning(ctx, inst, object, &class_name, property);
+        // A nullable INTERFACE has no slot layout of its own; the implementers' class-id ladder
+        // (the generic path below) reads it.
+        if ctx.module.class_infos.contains_key(class_name.trim_start_matches('\\')) {
+            return lower_nullable_prop_get_with_warning(ctx, inst, object, &class_name, property);
+        }
     }
+    // A private declared slot belongs to its declaring class even when `$this` is an
+    // eval-owned subclass. PHP cannot override that storage from the child, and PropSet already
+    // writes this native slot directly, so routing only reads through the eval overlay loses the
+    // value (notably a lazily initialized Closure) and splits one PHP property in two.
+    if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Object(class_name) if !class_name.trim_start_matches('\\').is_empty())
+        && property_interface_receiver(ctx, object)?.is_none()
+        && private_declared_property_slot(ctx, object, property, inst)?
+    {
+        return lower_native_prop_get_nonnull(ctx, inst, object, property);
+    }
+    if builtins::has_eval_context(ctx)
+        && matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Object(_))
+    {
+        if !eval_bridge_can_defer_to_native_declared_slot(ctx, inst, object, property)? {
+            return builtins::lower_eval_property_get(ctx, inst, object, property);
+        }
+        let native_label = ctx.next_label("prop_get_native_dispatch");
+        let done_label = ctx.next_label("prop_get_dynamic_dispatch_done");
+        builtins::lower_eval_owned_property_get(
+            ctx,
+            inst,
+            object,
+            property,
+            &native_label,
+            &done_label,
+        )?;
+        ctx.emitter.label(&native_label);
+        lower_native_prop_get_nonnull(ctx, inst, object, property)?;
+        ctx.emitter.label(&done_label);
+        return Ok(());
+    }
+    lower_native_prop_get_nonnull(ctx, inst, object, property)
+}
+
+/// Returns true when `property` resolves to a private declared slot of the static receiver.
+fn private_declared_property_slot(
+    ctx: &FunctionContext<'_>,
+    object: ValueId,
+    property: &str,
+    inst: &Instruction,
+) -> Result<bool> {
+    // Abstract receiver metadata may be implemented by a concrete descendant. It has no
+    // physical slot on the abstract class itself, so let the ordinary polymorphic path select
+    // the runtime class before attempting static slot resolution.
+    if property_abstract_receiver(ctx, object, property)?.is_some() {
+        return Ok(false);
+    }
+    // A receiver with no slot for this property is not an answer of "no" to this question — it
+    // has no answer at all, and the routes below (stdClass, allow-dynamic, magic `__get`) are
+    // where it belongs. Propagating the resolver's error here refused the whole read before they
+    // were reached: `(object) ['vars' => []]` then `$state->vars` died with "prop_get for dynamic
+    // or missing property stdClass::$vars" even though `lower_native_prop_get_nonnull` has a
+    // stdClass arm three lines further on. A property that is genuinely missing still reports
+    // that, from the resolve call at the end of that function.
+    let Ok(slot) = resolve_property_slot(ctx, object, property, inst) else {
+        return Ok(false);
+    };
+    // `is_declared` means "has a declared TYPE". A private slot belongs to its declaring class
+    // whether or not it is typed, and only a declared property has a visibility entry below,
+    // so a dynamic property still falls through. Requiring the type sent every untyped
+    // `private $x` read in a method through the eval bridge -- which creates an eval context on
+    // each call: Twig's `Environment::addExtension` did that for `$this->extensionSet`.
+    Ok(ctx
+        .module
+        .class_infos
+        .get(&slot.class_name)
+        .and_then(|class_info| class_info.property_visibilities.get(property))
+        .is_some_and(|visibility| matches!(visibility, crate::parser::ast::Visibility::Private)))
+}
+
+/// Returns whether an eval-context property read has a concrete AOT slot to fall back to.
+///
+/// An eval context alone is not enough to choose the overlay: native declared slots remain the
+/// source of truth for native objects. Conversely, `stdClass`, allow-dynamic and magic
+/// properties live in the bridge's dynamic representation even when their receiver has no
+/// dynamic-class owner, so they must keep the bridge path.
+fn eval_bridge_can_defer_to_native_declared_slot(
+    ctx: &FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    property: &str,
+) -> Result<bool> {
+    // A nominal interface has no own object-slot layout. Let the bridge retain the
+    // existing dynamic/polymorphic route instead of asking the class-only dynamic-property
+    // resolver for a layout it cannot have.
+    if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Object(name) if name.trim_start_matches('\\').is_empty())
+        || property_interface_receiver(ctx, object)?.is_some()
+        || object_is_builtin_stdclass(ctx, object)?
+        || dynamic_property_hash_offset_for_object(ctx, object, property)?.is_some()
+        || magic_get_receiver_class(ctx, object, property)?.is_some()
+    {
+        return Ok(false);
+    }
+    Ok(resolve_property_slot(ctx, object, property, inst)
+        .map(|slot| slot.is_declared)
+        .unwrap_or(false))
+}
+
+/// Lowers a property read once native dispatch has been selected.
+fn lower_native_prop_get_nonnull(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    property: &str,
+) -> Result<()> {
     if let Some(class_name) = union_object_member_class(ctx, object)? {
-        return lower_union_object_prop_get(ctx, inst, object, &class_name, property);
+        // A nullable INTERFACE (`?CacheEntry`) has no slot layout to resolve the property
+        // against; its implementers do, and the boxed class-id ladder below reads whichever one
+        // the run-time object is. Doctrine's second-level cache reads `$entry->class` that way.
+        // A nullable CLASS answers from its own slot, unless the name lives only on its
+        // descendants (`?Dom\Node` holding a `Dom\Element`, read for `tagName`): then the run-time
+        // class decides, which is the boxed ladder below too.
+        if ctx.module.class_infos.contains_key(class_name.trim_start_matches('\\'))
+            && class_property_runtime_receiver(ctx, &class_name, property).is_none()
+        {
+            return lower_union_object_prop_get(ctx, inst, object, &class_name, property);
+        }
     }
     if matches!(
         ctx.value_php_type(object)?.codegen_repr(),
@@ -138,6 +257,55 @@ pub(super) fn lower_prop_get_nonnull(
     }
     if object_is_builtin_stdclass(ctx, object)? {
         return lower_stdclass_prop_get(ctx, inst, object, property);
+    }
+    // A class-typed receiver whose static class does not declare the name, in a family where
+    // some class answers unknown names through `__get`/`__isset` or a dynamic-property hash: the
+    // runtime class decides, through the shared named-read routine the `mixed` receivers use
+    // (`$node->prototype ?? 'd'` over a `Node` family holding a magic class). Without it the read
+    // warned `Undefined property` and never asked `__get`.
+    if let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, property)
+            && super::mixed_property_reads::class_family_may_answer_unknown_names(ctx, &class_name)
+            && ctx.module.class_infos.keys().any(|name| {
+                name.as_str() != class_name.trim_start_matches('\\')
+                    && super::property_resolution::class_is_same_or_descendant_of(ctx, name, &class_name)
+            })
+        {
+            return lower_mixed_prop_get(ctx, inst, object, property);
+        }
+    }
+    if let Some(interface_name) = property_interface_receiver(ctx, object)? {
+        // The implementers answer by what php says about EACH of them from this scope: a
+        // private or protected slot refuses, `__get` is asked, a name the class keeps in its
+        // dynamic-property hash is read from it, and the fetch mode (`??`, `isset`, `empty`)
+        // decides what a miss means. The by-class ladder resolves all of that
+        // (`resolve_property_read_arm`); the physical-slot ladder below does not, so it only
+        // answers a name no class resolves any other way (`None`: nothing declares it).
+        let mode = property_fetch_mode(inst);
+        // The by-class ladder answers an OWNED boxed cell. A typed result (`string`, `int`...) is
+        // a borrowed slot read in the IR, which its consumers never release, so the unboxed owned
+        // value the ladder produces would leak: `$reflector->name` through `\Reflector` left the
+        // cell and the string behind on every read. Only a boxed result takes this route.
+        let boxed_result = matches!(
+            inst.result_php_type.codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)
+        );
+        if let Some(mut candidates) = narrowed_receiver_property_candidates(ctx, property, mode, inst)?
+            .filter(|_| boxed_result)
+        {
+            candidates.retain(|candidate| {
+                object_type_implements_interface(
+                    ctx,
+                    &candidate.candidate.slot.class_name,
+                    &interface_name,
+                )
+            });
+            return lower_declared_mixed_prop_get(ctx, inst, object, property, candidates, mode);
+        }
+        return lower_polymorphic_object_prop_get(ctx, inst, object, &interface_name, property);
+    }
+    if let Some(class_name) = property_abstract_receiver(ctx, object, property)? {
+        return lower_polymorphic_object_prop_get(ctx, inst, object, &class_name, property);
     }
     if let Some(class_name) = magic_get_receiver_class(ctx, object, property)? {
         // A stored dynamic entry wins over `__get`; let the runtime plan probe the hash.
@@ -195,6 +363,7 @@ pub(super) fn lower_prop_get_nonnull(
         PropertyReadMissingResult::Instruction(inst),
     )?;
     emit_property_load(ctx, &slot, base_reg)?;
+    emit_aot_loaded_object_property_trace(ctx, object, property, &slot.php_type)?;
     materialize_loaded_property_result(ctx, inst, &slot.php_type)?;
     if let Some(read_done) = read_done {
         ctx.emitter.label(&read_done);
@@ -244,6 +413,48 @@ fn narrowed_receiver_property_candidates(
     Ok(Some(candidates))
 }
 
+/// Emits an opt-in trace for a loaded AOT object property while preserving the
+/// raw result register for normal materialization.
+///
+/// The trace is limited to object-shaped slots so its diagnostic helper may
+/// safely inspect the loaded word as an AOT object header. It is compiled only
+/// into eval-bridge programs when explicitly requested by the build environment.
+fn emit_aot_loaded_object_property_trace(
+    ctx: &mut FunctionContext<'_>,
+    object: ValueId,
+    property: &str,
+    property_ty: &PhpType,
+) -> Result<()> {
+    if std::env::var_os("ELEPHC_CODEGEN_AOT_PROPERTY_TRACE").is_none()
+        || !ctx.module.required_runtime_features.eval_bridge
+        || !matches!(property_ty.codegen_repr(), PhpType::Object(_))
+    {
+        return Ok(());
+    }
+    let site = format!("{}|{}|typed-after", ctx.function.name, property);
+    let (site_label, site_len) = ctx.data.add_string(site.as_bytes());
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let value_arg = abi::int_arg_reg_name(ctx.emitter.target, 3);
+    abi::emit_reg_move(ctx.emitter, value_arg, result_reg);
+    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, result_reg, scratch_reg);
+    let site_ptr_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_symbol_address(ctx.emitter, site_ptr_arg, &site_label);
+    let site_len_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_load_int_immediate(ctx.emitter, site_len_arg, site_len as i64);
+    let receiver_arg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+    ctx.load_value_to_reg(object, receiver_arg)?;
+    let value_is_object_arg = abi::int_arg_reg_name(ctx.emitter.target, 4);
+    abi::emit_load_int_immediate(ctx.emitter, value_is_object_arg, 1);
+    let symbol = ctx
+        .emitter
+        .target
+        .extern_symbol("__elephc_eval_trace_aot_raw_property_receiver");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    abi::emit_pop_reg_pair(ctx.emitter, result_reg, scratch_reg);
+    Ok(())
+}
+
 /// Resolves the reference-cell slot a statically typed receiver exposes, or emits php's refusal.
 ///
 /// Both ref-cell loads used to call `resolve_property_slot`, which answers from the class's
@@ -271,9 +482,16 @@ pub(super) fn typed_receiver_reference_slot(
             Ok(None)
         }
         // php binds the reference to a DISTINCT dynamic property here, never to the ancestor's
-        // slot. Binding into the per-instance hash is not a capability this backend has yet, for
-        // any class, so the honest answer is the same `unsupported` diagnostic `stdClass` already
-        // produces rather than a slot this scope may not see.
+        // slot: an entry of the per-instance hash, when the runtime class has one
+        // (`#[AllowDynamicProperties]`). Without that storage the honest answer is the
+        // `unsupported` diagnostic rather than a slot this scope may not see.
+        Some(PropertyNameArm::ScopeDynamic) | None
+            if super::dynamic_property_read_resolution::lower_named_dynamic_hash_ref_cell(
+                ctx, inst, object, &class_name, property,
+            )? =>
+        {
+            Ok(None)
+        }
         Some(PropertyNameArm::ScopeDynamic)
         | Some(PropertyNameArm::MagicDeferred)
         | None => Err(CodegenIrError::unsupported(format!(
@@ -297,6 +515,9 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell(
     let property = property_name_immediate(ctx, inst)?.to_string();
     if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         return lower_mixed_load_prop_ref_cell(ctx, inst, object, &property);
+    }
+    if lower_typed_stdclass_ref_cell(ctx, inst, object, &property)? {
+        return Ok(());
     }
     let Some(slot) = typed_receiver_reference_slot(ctx, object, &property, inst)? else {
         return Ok(());
@@ -340,6 +561,11 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_checked(
     let expected = inst.result_php_type.clone();
     if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         return lower_mixed_load_prop_ref_cell_checked(ctx, inst, object, &property, &expected);
+    }
+    if matches!(expected.codegen_repr(), PhpType::Mixed)
+        && lower_typed_stdclass_ref_cell(ctx, inst, object, &property)?
+    {
+        return Ok(());
     }
     let Some(slot) = typed_receiver_reference_slot(ctx, object, &property, inst)? else {
         return Ok(());
@@ -412,7 +638,9 @@ fn lower_mixed_load_prop_ref_cell_checked(
     expected: &PhpType,
 ) -> Result<()> {
     let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
-    if candidates.is_empty() {
+    let stdclass_id = stdclass_class_id(ctx)
+        .filter(|_| matches!(expected.codegen_repr(), PhpType::Mixed));
+    if candidates.is_empty() && stdclass_id.is_none() {
         return Err(CodegenIrError::unsupported(format!(
             "load_prop_ref_cell_checked on Mixed receiver for property ${} with no \
              reference-property class",
@@ -435,15 +663,25 @@ fn lower_mixed_load_prop_ref_cell_checked(
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     emit_mixed_object_payload_or_null(ctx, &null_label);
-    // stdClass and classes without this reference property have no matching cell.
-    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    // Classes without this reference property have no matching cell.
+    let mut dispatch = mixed_reference_dispatch_candidates(&candidates);
+    let mut dispatch_labels = match_labels.clone();
+    let stdclass_label = stdclass_id.map(|class_id| {
+        let label = ctx.next_label("mixed_propref_stdclass");
+        dispatch.push(class_id);
+        dispatch_labels.push(label.clone());
+        label
+    });
     emit_mixed_property_class_dispatch(
         ctx,
         &dispatch,
-        &match_labels,
+        &dispatch_labels,
         &null_label,
         &null_label,
     );
+    if let Some(label) = &stdclass_label {
+        emit_stdclass_ref_cell_arm(ctx, label, property, &done_label);
+    }
 
     let int_reg = abi::int_result_reg(ctx.emitter);
     let mut any_mismatch = false;
@@ -480,6 +718,62 @@ fn lower_mixed_load_prop_ref_cell_checked(
 
     ctx.emitter.label(&done_label);
     store_ref_cell_pointer_result(ctx, inst)
+}
+
+/// Loads the cell of a `stdClass` receiver's property, an entry of its hash, and answers whether
+/// the receiver was one.
+fn lower_typed_stdclass_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    property: &str,
+) -> Result<bool> {
+    let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() else {
+        return Ok(false);
+    };
+    if !crate::types::checker::builtin_stdclass::is_stdclass(&class_name) {
+        return Ok(false);
+    }
+    let arm = ctx.next_label("stdclass_propref");
+    let done = ctx.next_label("stdclass_propref_done");
+    ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
+    emit_stdclass_ref_cell_arm(ctx, &arm, property, &done);
+    ctx.emitter.label(&done);
+    store_ref_cell_pointer_result(ctx, inst)?;
+    Ok(true)
+}
+
+/// The class id of `stdClass`, when the program has it.
+fn stdclass_class_id(ctx: &FunctionContext<'_>) -> Option<u64> {
+    ctx.module
+        .class_infos
+        .iter()
+        .find(|(name, _)| crate::types::checker::builtin_stdclass::is_stdclass(name))
+        .map(|(_, info)| info.class_id)
+}
+
+/// The `stdClass` arm of a Mixed-receiver reference read (the dispatch left the object in the
+/// integer result register): the property is an entry of the instance's hash, made a reference
+/// in place (`__rt_stdclass_prop_ref_cell`).
+fn emit_stdclass_ref_cell_arm(
+    ctx: &mut FunctionContext<'_>,
+    label: &str,
+    property: &str,
+    done_label: &str,
+) {
+    ctx.emitter.label(label);
+    let (name_label, name_len) = ctx.data.add_string(property.as_bytes());
+    let (ptr_reg, len_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rdi, rax");                            // the stdClass object
+            ("rsi", "rdx")
+        }
+    };
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &name_label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, name_len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_stdclass_prop_ref_cell");
+    abi::emit_jump(ctx.emitter, done_label);
 }
 
 /// Projects the reference arms onto the class-id dispatch shape the shared ladder expects.
@@ -525,7 +819,8 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     property: &str,
 ) -> Result<()> {
     let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
-    if candidates.is_empty() {
+    let stdclass_id = stdclass_class_id(ctx);
+    if candidates.is_empty() && stdclass_id.is_none() {
         return Err(CodegenIrError::unsupported(format!(
             "load_prop_ref_cell on Mixed receiver for property ${} with no reference-property class",
             property
@@ -546,15 +841,25 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     emit_mixed_object_payload_or_null(ctx, &null_label);
-    // stdClass and classes without this reference property have no matching cell.
-    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    // Classes without this reference property have no matching cell.
+    let mut dispatch = mixed_reference_dispatch_candidates(&candidates);
+    let mut dispatch_labels = match_labels.clone();
+    let stdclass_label = stdclass_id.map(|class_id| {
+        let label = ctx.next_label("mixed_propref_stdclass");
+        dispatch.push(class_id);
+        dispatch_labels.push(label.clone());
+        label
+    });
     emit_mixed_property_class_dispatch(
         ctx,
         &dispatch,
-        &match_labels,
+        &dispatch_labels,
         &null_label,
         &null_label,
     );
+    if let Some(label) = &stdclass_label {
+        emit_stdclass_ref_cell_arm(ctx, label, property, &done_label);
+    }
 
     let int_reg = abi::int_result_reg(ctx.emitter);
     for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
@@ -585,24 +890,160 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     store_ref_cell_pointer_result(ctx, inst)
 }
 
+pub(super) use crate::codegen::UNSET_TYPED_PROPERTY_PAYLOAD;
+
+/// Lowers `PropNotUnset`: false only when the slot was emptied by `unset()`, true for a slot that
+/// holds a value and for a typed slot nothing initialized yet.
+fn lower_prop_not_unset(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    property: &str,
+) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let result = abi::int_result_reg(ctx.emitter);
+    let slot = match ctx.value_php_type(object)?.codegen_repr() {
+        PhpType::Object(_) => resolve_property_slot(ctx, object, property, inst).ok(),
+        _ => None,
+    };
+    let Some(slot) = slot.filter(|slot| !slot.is_packed) else {
+        abi::emit_load_int_immediate(ctx.emitter, result, 1);
+        return store_if_result(ctx, inst);
+    };
+    let present = ctx.next_label("prop_not_unset_present");
+    let done = ctx.next_label("prop_not_unset_done");
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(object, base_reg)?;
+    if slot.is_reference {
+        // An untyped reference slot has no unset marker to tell.
+        if !slot.is_declared {
+            abi::emit_load_int_immediate(ctx.emitter, result, 1);
+            return store_if_result(ctx, inst);
+        }
+        let cell_reg = abi::secondary_scratch_reg(ctx.emitter);
+        abi::emit_load_from_address(ctx.emitter, cell_reg, base_reg, slot.offset);
+        super::typed_property_guards::emit_reference_cell_not_unset(ctx, cell_reg, &present, &done);
+        return store_if_result(ctx, inst);
+    }
+    let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
+    let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
+    abi::emit_load_from_address(ctx.emitter, marker_reg, base_reg, slot.offset + 8);
+    abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+    let x86 = ctx.emitter.target.arch == Arch::X86_64;
+    ctx.emitter.instruction(&format!("cmp {marker_reg}, {sentinel_reg}"));     // is the slot marked uninitialized or unset?
+    ctx.emitter.instruction(&if x86 { format!("jne {present}") } else { format!("b.ne {present}") }); // it holds a value
+    if slot.is_declared {
+        // A typed slot is unset only when the explicit-unset payload sits beside the marker.
+        abi::emit_load_from_address(ctx.emitter, marker_reg, base_reg, slot.offset);
+        ctx.emitter.instruction(&format!("cmp {marker_reg}, #{UNSET_TYPED_PROPERTY_PAYLOAD}").replace('#', if x86 { "" } else { "#" })); // the explicit-unset payload?
+        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+        ctx.emitter.instruction(&if x86 { format!("je {done}") } else { format!("b.eq {done}") }); // unset by unset()
+        abi::emit_load_int_immediate(ctx.emitter, result, 1);
+        abi::emit_jump(ctx.emitter, &done);
+    } else {
+        // An untyped slot carries the marker only after `unset()`.
+        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    ctx.emitter.label(&present);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
 /// Lowers a declared object-property initialization probe.
 pub(in crate::codegen::lower_inst) fn lower_prop_initialized(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
+    if let Some(Immediate::PropNotUnset(data)) = inst.immediate {
+        let property = ctx
+            .module
+            .data
+            .strings
+            .get(data.as_raw() as usize)
+            .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?
+            .clone();
+        return lower_prop_not_unset(ctx, inst, &property);
+    }
     let object = expect_operand(inst, 0)?;
     let property = property_name_immediate(ctx, inst)?.to_string();
+    // A raw scalar or array receiver (`int $value` read as `$value->x ?? 'd'`) holds no object
+    // slot at all: php answers the quiet probe as "not initialized" without touching the value,
+    // and unboxing a raw payload as a Mixed cell would fault.
+    if matches!(
+        ctx.value_php_type(object)?.codegen_repr(),
+        PhpType::Int
+            | PhpType::Float
+            | PhpType::Bool
+            | PhpType::Str
+            | PhpType::Void
+            | PhpType::TaggedScalar
+            | PhpType::Array(_)
+            | PhpType::AssocArray { .. }
+    ) {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        return store_if_result(ctx, inst);
+    }
     if let Some((class_name, true)) = nullable_object_receiver_class(ctx, object)? {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, &property) {
+            return lower_mixed_prop_initialized(ctx, inst, object, &property, Some(&class_name), false);
+        }
         return lower_boxed_prop_initialized(ctx, inst, object, &class_name, &property);
     }
     if let Some(class_name) = union_object_member_class(ctx, object)? {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, &property) {
+            return lower_mixed_prop_initialized(ctx, inst, object, &property, None, false);
+        }
         return lower_boxed_prop_initialized(ctx, inst, object, &class_name, &property);
+    }
+    // An interface or a bare `object` has no slot layout: the runtime class decides in the read that follows, so the
+    // probe only answers false for the null sentinel of a missed element read.
+    let generic_object = matches!(ctx.value_php_type(object)?.codegen_repr(),
+        PhpType::Object(name) if name.trim_start_matches('\\').is_empty());
+    if generic_object || receiver_is_interface(ctx, object)? {
+        let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+        ctx.load_value_to_reg(object, base_reg)?;
+        let null_label = ctx.next_label("prop_initialized_null_receiver");
+        let done_label = ctx.next_label("prop_initialized_done");
+        let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
+        crate::codegen::sentinels::emit_branch_if_null_container(
+            ctx.emitter,
+            base_reg,
+            scratch_reg,
+            &null_label,
+        );
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
+        abi::emit_jump(ctx.emitter, &done_label);
+        ctx.emitter.label(&null_label);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        ctx.emitter.label(&done_label);
+        return store_if_result(ctx, inst);
+    }
+    // A receiver with no single object layout — an untyped parameter, a `mixed` local, a union of
+    // two classes — has no slot to read here; its class is settled by runtime dispatch instead.
+    if !matches!(
+        ctx.value_php_type(object)?.codegen_repr(),
+        PhpType::Object(_)
+    ) {
+        if super::outlined_dynamic_property::try_lower_outlined_named_mixed_prop_init(ctx, inst, object, &property)? {
+            return Ok(());
+        }
+        return lower_mixed_prop_initialized(ctx, inst, object, &property, None, false);
+    }
+    // A class-typed receiver whose static class does not declare the name: the object may be a
+    // subclass that does (`$this->prototype instanceof self && !isset($this->prototype->prototype)`
+    // on a `NodeDefinition` property), or a dynamic or magic property. The runtime class decides.
+    if let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() {
+        if super::property_resolution::class_lacks_visible_property(ctx, &class_name, &property) {
+            return lower_mixed_prop_initialized(ctx, inst, object, &property, Some(&class_name), true);
+        }
     }
     let slot = resolve_property_slot(ctx, object, &property, inst)?;
     if !slot.is_declared && !slot_supports_untyped_unset_marker(&slot) {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
         return store_if_result(ctx, inst);
     }
+    let slot = resolve_property_slot(ctx, object, &property, inst)?;
     let base_reg = abi::symbol_scratch_reg(ctx.emitter);
     ctx.load_value_to_reg(object, base_reg)?;
     if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Object(_))
@@ -693,6 +1134,22 @@ pub(super) fn class_routes_to_magic_get(
         .any(|(name, _)| name == property)
         && !property_name_is_scope_dynamic(ctx, normalized, property)
     {
+        let visibility = class_info.property_visibilities.get(property)
+            .unwrap_or(&crate::parser::ast::Visibility::Public);
+        let declaring_class = class_info.property_declaring_classes.get(property)
+            .map(String::as_str).unwrap_or(normalized);
+        if super::super::callable_descriptors::codegen_can_access_member(
+            ctx, declaring_class, visibility,
+        ) {
+            return false;
+        }
+    }
+    // A class that allows dynamic properties may hold the name in its own hash, which php reads
+    // before it ever calls `__get` (guzzle's `FnStream` stores its `_fn_*` callables there). The
+    // runtime plan below reads the hash and answers a miss from `__get`.
+    // Reserved scope storage counts too: a class with `__get` and no `__set` keeps the dynamic
+    // property a write created (`$o->b = 3`), and php reads it before `__get` is consulted.
+    if class_info.dynamic_property_hash_is_name_addressable() {
         return false;
     }
     class_info.methods.contains_key(&php_symbol_key("__get"))
@@ -731,6 +1188,18 @@ pub(super) fn lower_magic_get_prop(
     }
     emit_magic_get_args(ctx, object, property)?;
     super::super::emit_resolved_method_call(ctx, &target)?;
+    // A probe typed `?int` holds its answer as payload plus tag; an `int`/`bool`/`void` `__get`
+    // returns the payload alone, so the tag register still holds whatever the call left there.
+    if inst.result_php_type.codegen_repr() == PhpType::TaggedScalar
+        && !target.by_ref_return
+        && matches!(
+            target.return_ty.codegen_repr(),
+            PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never
+        )
+    {
+        super::super::coerce_loaded_value_to_tagged_scalar(ctx, &target.return_ty.codegen_repr())?;
+        return store_if_result(ctx, inst);
+    }
     store_method_call_result(ctx, inst, &target)
 }
 
@@ -813,7 +1282,16 @@ pub(super) fn lower_stdclass_prop_get(
     object: ValueId,
     property: &str,
 ) -> Result<()> {
-    emit_stdclass_get_call(ctx, object, property)?;
+    if property_fetch_mode(inst).is_read() {
+        // A value read of a name the object never created warns `Undefined property` and answers
+        // null; `isset()`, `empty()` and `??` stay silent and take the shared runtime getter.
+        // The standard object keeps its property hash at offset 8.
+        let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+        ctx.load_value_to_reg(object, base_reg)?;
+        emit_scope_dynamic_property_hash_probe(ctx, "stdClass", property, base_reg, 8, true)?;
+    } else {
+        emit_stdclass_get_call(ctx, object, property)?;
+    }
     cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())?;
     store_if_result(ctx, inst)
 }
@@ -874,6 +1352,24 @@ pub(super) fn emit_scope_dynamic_property_read(
     }
     cast_loaded_mixed_pointer_to_result(ctx, &inst.result_php_type.codegen_repr())
 }
+/// Replaces the boxed hash entry in the result register by the value it holds when the entry is
+/// a reference marker (`$r = &$object->name` made it one): a read yields the referenced value,
+/// as `__rt_stdclass_get` does for stdClass, not the marker (which read as an empty string).
+pub(super) fn emit_follow_dynamic_hash_ref_marker(ctx: &mut FunctionContext<'_>) {
+    let local = ctx.next_label("dyn_hash_ref_follow");
+    let retry = format!("{local}_retry");
+    let value = format!("{local}_value");
+    let (box_reg, scratch) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x9"),
+        Arch::X86_64 => ("rax", "r10"),
+    };
+    ctx.emitter.label(&retry);
+    crate::codegen_support::ref_markers::emit_follow_boxed_ref_marker(
+        ctx.emitter, box_reg, scratch, &retry, &value, &local,
+    );
+    ctx.emitter.label(&value);
+}
+
 
 /// The probe half of the read above, leaving the answer as a BOXED Mixed pointer.
 ///
@@ -910,6 +1406,7 @@ pub(super) fn emit_scope_dynamic_property_hash_probe(
             ctx.emitter.instruction("mov rax, rdi");                            // return the boxed Mixed cell stored in the hash entry
         }
     }
+    emit_follow_dynamic_hash_ref_marker(ctx);
     abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     abi::emit_jump(ctx.emitter, &done_label);
 
@@ -1143,6 +1640,7 @@ pub(super) fn emit_hash_or_magic_get_read(
             ctx.emitter.instruction("mov rax, rdi");                            // return the boxed Mixed cell stored in the hash entry
         }
     }
+    emit_follow_dynamic_hash_ref_marker(ctx);
     abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     cast_owned_dynamic_property_result(ctx, &inst.result_php_type.codegen_repr())?;
     store_if_result(ctx, inst)?;
@@ -1344,7 +1842,7 @@ fn emit_hash_or_magic_probe_read(
     property: &str,
     hash_offset: Option<usize>,
 ) -> Result<()> {
-    let mode = PropertyFetchMode::Probe;
+    let mode = PropertyFetchMode::Coalesce;
     // Without a callable accessor arm (a getter whose result cannot be boxed, or a by-reference
     // name), keep the previous hash-then-getter lowering rather than answering null.
     let Some(magic) = magic_property_arm(ctx, class_name, mode)? else {
@@ -1445,6 +1943,7 @@ pub(super) fn lower_runtime_allow_dynamic_prop_get(
             ctx.emitter.instruction("mov rax, rdi");                            // return the boxed Mixed cell stored in the hash entry
         }
     }
+    emit_follow_dynamic_hash_ref_marker(ctx);
     abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&miss_label);

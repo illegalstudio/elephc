@@ -9,7 +9,7 @@
 //! - A boxed temporary carries COW relocation until the updated payload is stored back.
 //! - Receiver, class-name, and temporary-cell owners remain unwind-visible.
 
-use std::collections::HashSet;
+use crate::fast_hash::{FastSet as HashSet};
 
 use super::*;
 

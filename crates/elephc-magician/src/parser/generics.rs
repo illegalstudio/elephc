@@ -22,7 +22,7 @@ pub(crate) fn instantiate(template: &EvalGenericTemplate, bindings: &Bindings, n
     let mut declaration = program.statements().first().cloned().ok_or(EvalParseError::UnexpectedEof)?;
     match (&mut declaration, template.prototype.as_ref()) {
         (EvalStmt::FunctionDecl { attributes, .. }, EvalStmt::FunctionDecl { attributes: original, .. }) => *attributes = original.clone(),
-        (EvalStmt::ClassDecl(class), EvalStmt::ClassDecl(original)) => *class = class.clone().with_attributes(original.attributes().to_vec()),
+        (EvalStmt::ClassDecl(class), EvalStmt::ClassDecl(original)) => *class = std::sync::Arc::new(class.as_ref().clone().with_attributes(original.attributes().to_vec())),
         (EvalStmt::InterfaceDecl(interface), EvalStmt::InterfaceDecl(original)) => *interface = interface.clone().with_attributes(original.attributes().to_vec()),
         (EvalStmt::TraitDecl(trait_decl), EvalStmt::TraitDecl(original)) => *trait_decl = trait_decl.clone().with_attributes(original.attributes().to_vec()),
         _ => {}
@@ -70,7 +70,7 @@ fn specialization_parser(template: &EvalGenericTemplate, bindings: &Bindings, na
         tokens.push(token.clone());
     }
     tokens.push(Token::new(TokenKind::Eof, template.tokens.last().map_or(1, Token::line)));
-    let mut parser = FragmentInput::new(tokens, 0);
+    let mut parser = FragmentInput::from_rewritten(tokens, 0);
     parser.namespace = template.namespace.clone();
     parser.imports = template.imports.clone();
     parser.strict_types = template.strict_types;
@@ -121,7 +121,7 @@ fn lower_specialized_method(
         .map(|((kind, line), phpdoc)| Token::new(kind.clone(), *line).with_phpdoc(*phpdoc)));
     let end = *parser.token_lines.last()?;
     source.extend([Token::new(TokenKind::RBrace, end), Token::new(TokenKind::Eof, end)]);
-    let mut wrapped = FragmentInput::new(source, parser.source_len);
+    let mut wrapped = FragmentInput::from_rewritten(source, parser.source_len);
     wrapped.namespace = parser.namespace.clone();
     wrapped.imports = parser.imports.clone();
     wrapped.strict_types = parser.strict_types;

@@ -9,7 +9,7 @@
 //! - Reporting keeps optional file data so included-file errors can point at their real source.
 
 pub use elephc_chopper::syntax::errors::{
-    CompileError, CompileErrorKind, CompileWarning, WarningKind,
+    CompileError, CompileErrorKind, CompileWarning, RuntimeFault, WarningKind,
 };
 
 mod report;
@@ -53,9 +53,19 @@ pub fn report(error: &CompileError) {
     report::print_error(error);
 }
 
+/// The plain text [`report`] prints for `error`, for replaying it from another process.
+pub fn render_plain(error: &CompileError) -> String {
+    report::render_plain(error)
+}
+
 /// Prints the warning message to stderr with file:line:col formatting when available.
 pub fn report_warning(warning: &CompileWarning) {
     report::print_warning(warning);
+}
+
+/// Prints a `note:` line to stderr; see `report::print_note`.
+pub fn report_note(message: &str) {
+    report::print_note(message);
 }
 
 #[cfg(test)]

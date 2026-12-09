@@ -10,14 +10,38 @@
 use super::super::*;
 use super::support::*;
 
+/// A static default materialized on first access (the declaration ran in another context, or the
+/// request statics were reset) stays owned by its slot: the read hands it out BORROWED, so the
+/// reader's release leaves the slot's reference alone. It used to come back owned, and the first
+/// `count(self::$roots)` freed the value the slot still pointed at.
+#[test]
+fn lazily_materialized_static_default_stays_owned_by_its_slot() {
+    let program = parse_fragment(br#"class SpdHolder { public static $roots = [1, 2]; }"#)
+        .expect("parse static default fragment");
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    execute_program_with_context(&mut context, &program, &mut scope, &mut values)
+        .expect("declare the class");
+    if let Some(seeded) = context.take_static_property("SpdHolder", "roots") {
+        values.release(seeded).unwrap();
+    }
+    let first = eval_static_property_get_result("SpdHolder", "roots", &mut context, &mut values)
+        .expect("materialize the default");
+    assert!(first.is_borrowed());
+    release_expr_result(first, &mut context, &mut values).unwrap();
+    let slot = context.static_property("SpdHolder", "roots").expect("the slot holds the default");
+    assert_eq!(values.refcount(slot), 1);
+}
+
 /// Class-level native failures preserve visibility precedence and retire every pending Error.
 #[test]
 fn native_class_default_error_static_access_preserves_owners_and_visibility() {
     let mut context = ElephcEvalContext::new();
-    assert!(context.define_class(EvalClass::new("Probe", vec![
+    assert!(context.define_class(std::sync::Arc::new(EvalClass::new("Probe", vec![
         EvalClassProperty::with_visibility_and_static("good", EvalVisibility::Public, true, None),
         EvalClassProperty::with_visibility_and_static("secret", EvalVisibility::Private, true, None),
-    ], Vec::new())));
+    ], Vec::new()))));
     assert!(context.define_native_class_default_error("Probe", "class initialization".into()));
     assert!(context.define_native_property_default("Probe", "good", NativeCallableDefault::Int(7)));
     let mut values = FakeOps::default();

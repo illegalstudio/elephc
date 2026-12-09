@@ -29,6 +29,16 @@ pub fn emit_mixed_clone(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // establish a stable helper frame
     emitter.instruction("bl __rt_mixed_deref");                                 // detach reference wrappers before selecting the resource owner
     emitter.instruction("str x0, [sp]");                                        // preserve the borrowed source cell across unboxing
+    emitter.instruction("cbz x0, __rt_mixed_clone_unbox");                      // a null cell unboxes to null
+    emitter.instruction("ldr x9, [x0]");                                        // the cell's tag
+    emitter.instruction("sub x10, x9, #15");                                    // a buffer handle (15) or packed record reference (16) copies verbatim
+    emitter.instruction("cmp x10, #1");                                         // unbox refuses both as PHP values
+    emitter.instruction("b.hi __rt_mixed_clone_unbox");                         // every other tag unboxes normally
+    emitter.instruction("ldr x1, [x0, #8]");                                    // the handle or record address
+    emitter.instruction("ldr x2, [x0, #16]");                                   // its element shape or layout
+    emitter.instruction("mov x0, x9");                                          // keep the tag
+    emitter.instruction("b __rt_mixed_clone_value");                            // box an independent copy
+    emitter.label("__rt_mixed_clone_unbox");
     emitter.instruction("bl __rt_mixed_unbox");                                 // expose the concrete tag and payload for value cloning
     emitter.instruction("cmp x0, #9");                                          // does the value carry PHP resource identity?
     emitter.instruction("b.ne __rt_mixed_clone_value");                         // non-resources receive an independent zval cell
@@ -55,6 +65,17 @@ fn emit_mixed_clone_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned source-cell spill slot
     emitter.instruction("call __rt_mixed_deref");                               // preserve the concrete resource cell independently from any reference wrapper
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the borrowed source cell across unboxing
+    emitter.instruction("test rax, rax");                                       // a null cell unboxes to null
+    emitter.instruction("je __rt_mixed_clone_unbox");
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // the cell's tag
+    emitter.instruction("lea r11, [r10 - 15]");                                 // a buffer handle (15) or packed record reference (16) copies verbatim
+    emitter.instruction("cmp r11, 1");                                          // unbox refuses both as PHP values
+    emitter.instruction("ja __rt_mixed_clone_unbox");                           // every other tag unboxes normally
+    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // the handle or record address
+    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // its element shape or layout
+    emitter.instruction("mov rax, r10");                                        // keep the tag
+    emitter.instruction("jmp __rt_mixed_clone_value");                          // box an independent copy
+    emitter.label("__rt_mixed_clone_unbox");
     emitter.instruction("call __rt_mixed_unbox");                               // expose the concrete tag and payload for value cloning
     emitter.instruction("cmp rax, 9");                                          // does the value carry PHP resource identity?
     emitter.instruction("jne __rt_mixed_clone_value");                          // non-resources receive an independent zval cell

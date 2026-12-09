@@ -17,11 +17,12 @@
 //!   result with each prelude's own detector, and hands back the groups found. The real pass then
 //!   injects them exactly as if the entry file had used them, so the outcome is the one
 //!   `--with-<crate>` gives, without forcing the whole surface past reachability pruning.
-//! - The copy's work is discarded, restoring thread-local source IDs and anonymous-class
-//!   numbers so the real parse keeps those identities. Process-global synthetic spans and
-//!   include temporaries remain monotonic, preserving identities other threads allocated.
+//! - The files the copy parsed are kept for the real walk, which takes them instead of parsing
+//!   them again, so their source IDs and anonymous-class numbers stay taken and are not reused.
 //! - A probe failure is not reported here: the real pass hits the same error and reports it.
-//! - The web environment group retains process entries when an autoloaded file observes them.
+//! - The web groups (environment observers, exception handler registration) come from one usage
+//!   scan of the closure: `crate::web_prelude::autoloaded_web_groups`. The web environment group
+//!   retains process entries when an autoloaded file observes them.
 //! - The OPcache and version preludes decide per FUNCTION (`ini_get`, `ini_set`, `opcache_reset`,
 //!   `ini_restore`, ...), so [`AutoloadedFunctions`] reports, apart from the groups, which of
 //!   their names the closure references, which it declares itself (a user declaration wins, as
@@ -29,7 +30,7 @@
 //!   The closure is name-resolved, so a call matches on its resolved name: a vendor's own
 //!   `Vendor\Util\ini_get()` is not the global `ini_get`.
 
-use std::collections::HashSet;
+use crate::fast_hash::FastSet as HashSet;
 use std::path::Path;
 
 use crate::parser::ast::{Program, Stmt, StmtKind};
@@ -49,6 +50,7 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("image", crate::image_prelude::program_uses_surface),
     ("hash", crate::hash_prelude::program_uses_surface),
     ("tokenizer", crate::tokenizer_prelude::program_uses_surface),
+    ("gmp", crate::gmp_prelude::program_uses_surface),
     ("curl", crate::curl_prelude::program_uses_surface),
     ("xml", crate::xml_prelude::program_uses_surface),
     ("tidy", crate::tidy_prelude::program_uses_surface),
@@ -59,11 +61,12 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("ftp", crate::ftp_prelude::program_uses_surface),
     ("readline", crate::readline_prelude::program_uses_surface),
     ("var_export", crate::var_export_prelude::program_uses_surface),
-    ("web_environment", crate::web_prelude::program_observes_environment),
-    ("web_request", crate::web_prelude::program_observes_request),
+    // Autoloaded vendor code may register a session save handler the entry file never names.
+    ("session_handler", crate::session_prelude::program_registers_save_handler),
+    // The web groups (environment, request, exception handler) come from one usage scan in
+    // `crate::web_prelude::autoloaded_web_groups`, so they are not probed here.
     ("random", crate::random_prelude::program_uses_random),
     ("bcmath", crate::bcmath_prelude::program_uses_bcmath),
-    ("gmp", crate::gmp_prelude::program_uses_gmp),
     ("sodium", crate::sodium_prelude::program_uses_sodium),
     ("password", crate::password_prelude::program_uses_password),
     ("proc", crate::proc_prelude::program_uses_proc),
@@ -73,6 +76,13 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("pcre", crate::pcre_prelude::program_uses_surface),
     ("uri", crate::uri_prelude::program_uses_uri),
     ("ffi", crate::ffi_prelude::detect::program_uses_ffi),
+    // Surfaces whose only early gate read the entry program: an autoloaded class that calls
+    // `parse_str()`, `filter_var()`, `pack()` or `session_status()` (Symfony's EnvVarProcessor,
+    // Request, HeaderUtils...) lowered the call to `Error: Call to undefined function`.
+    ("parse_str", crate::parse_str_prelude::program_uses_surface),
+    ("filter", crate::filter_prelude::program_uses_surface),
+    ("pack", crate::pack_prelude::program_uses_pack),
+    ("session", crate::session_prelude::program_uses_session_surface),
 ];
 
 /// Every prelude function decided per name (the OPcache/INI and version preludes' own lists).
@@ -200,24 +210,30 @@ pub fn autoloaded_preludes(
     if registry.is_empty() {
         return AutoloadedPreludes::default();
     }
+    // What this walk parses is kept for the real walk, spans and anonymous class names included,
+    // so its source identities stay taken: the two walks must never hand one out twice.
+    let closure = super::remembering_loaded_files(|| {
+        crate::name_resolver::resolve(program.clone()).ok().and_then(|resolved| {
+            super::run_collecting_included_with_defines(resolved, base_dir, registry, defines).ok()
+        })
+    });
+    // The walk's source identities stay taken (the real walk reuses its files); what the usage
+    // detectors below parse, literal eval fragments included, is discarded.
     let span_counters = Span::counters_checkpoint();
     let anonymous_classes = crate::parser::anonymous_class_counter();
-    let closure = crate::name_resolver::resolve(program.clone())
-        .ok()
-        .and_then(|resolved| {
-            super::run_collecting_included_with_defines(resolved, base_dir, registry, defines).ok()
-        });
     let found = closure.map_or_else(AutoloadedPreludes::default, |(closure, _)| {
+        let mut groups: HashSet<&'static str> = PROBED_GROUPS
+            .iter()
+            .filter(|(_, detect)| detect(&closure))
+            .map(|(group, _)| *group)
+            .collect();
+        // The web groups share one usage scan of the closure.
+        groups.extend(crate::web_prelude::autoloaded_web_groups(&closure));
         AutoloadedPreludes {
-            groups: PROBED_GROUPS
-                .iter()
-                .filter(|(_, detect)| detect(&closure))
-                .map(|(group, _)| *group)
-                .collect(),
+            groups,
             functions: AutoloadedFunctions::scan(&closure),
         }
     });
-    // Usage detectors may parse literal eval fragments, so their identities are discarded too.
     Span::restore_counters(span_counters);
     crate::parser::restore_anonymous_class_counter(anonymous_classes);
     found

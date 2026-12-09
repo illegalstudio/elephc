@@ -265,9 +265,7 @@ $db->query("DROP TABLE mn");
 }
 
 /// Prepared statements: `bind_param` + `execute` + `get_result`, with a
-/// re-executable statement. Bound values are captured at bind_param time
-/// (documented divergence from PHP's read-at-execute references), so fresh
-/// values come from re-binding or `execute($params)`.
+/// re-executable statement and a re-bound parameter.
 #[test]
 #[ignore]
 fn test_mysqli_stmt_bind_param_and_get_result() {
@@ -854,6 +852,193 @@ $db->query("DROP TABLE msi");
         out,
         "prep|params=1|stmt_insert_id=1|stmt_affected=1|stmt_sqlstate=00000|charset=utf8mb4|field_tell=1|after_seek=0"
     );
+}
+
+/// `ssl_set()` records the TLS files and `real_connect(..., MYSQLI_CLIENT_SSL)` opens TLS over
+/// the bridge, as mysqlnd does: `ssl_set()` alone (doctrine/dbal's `Initializer\Secure` with no
+/// flags) stays plain, and without a CA the server certificate is not verified.
+#[test]
+#[ignore]
+fn test_mysqli_ssl_set_and_client_ssl() {
+    let out = compile_and_run(&my_program(
+        r#"
+mysqli_report(MYSQLI_REPORT_OFF);
+function cipher(mysqli $link): string {
+    $r = $link->query("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+    return $r ? ($r->fetch_row()[1] === '' ? 'plain' : 'tls') : 'query failed';
+}
+$a = mysqli_init();
+var_dump($a->ssl_set(null, null, null, null, null));
+$a->real_connect($host, $user, $pass, $dbname, $port);
+echo "ssl_set only: ", $a->connect_errno ? "error {$a->connect_errno}" : cipher($a), "\n";
+$b = mysqli_init();
+var_dump(mysqli_ssl_set($b, '', '', '', '', ''));
+$b->real_connect($host, $user, $pass, $dbname, $port, null, MYSQLI_CLIENT_SSL | MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT);
+echo "flag no-verify: ", $b->connect_errno ? "error {$b->connect_errno}" : cipher($b), "\n";
+$d = mysqli_init();
+$ok = $d->real_connect($host, $user, $pass, $dbname, $port, null, MYSQLI_CLIENT_SSL);
+echo "flag: ", $ok ? cipher($d) : "error {$d->connect_errno}", "\n";
+echo "plain: ", cipher($db), "\n";
+"#,
+    ));
+    assert_eq!(out, "bool(true)\nssl_set only: plain\nbool(true)\nflag no-verify: tls\nflag: tls\nplain: plain\n");
+}
+
+/// mysqlnd verifies the server certificate as soon as `ssl_set()` named ANY TLS option, not only
+/// a CA file, and whenever `MYSQLI_CLIENT_SSL_VERIFY_SERVER_CERT` (1 << 30) is passed. The live
+/// server's certificate is self-signed, so php refuses both connections; the prelude used to turn
+/// verification on only for a CA file and connected to any certificate.
+#[test]
+#[ignore]
+fn test_mysqli_ssl_set_without_a_ca_file_still_verifies() {
+    let out = compile_and_run(&my_program(
+        r#"
+mysqli_report(MYSQLI_REPORT_OFF);
+$a = mysqli_init();
+$a->ssl_set(null, null, null, null, 'ECDHE-RSA-AES128-GCM-SHA256');
+$ok = @$a->real_connect($host, $user, $pass, $dbname, $port, null, MYSQLI_CLIENT_SSL);
+echo "cipher only: ", $ok ? "connected" : "refused", "\n";
+$b = mysqli_init();
+$ok = @$b->real_connect($host, $user, $pass, $dbname, $port, null, MYSQLI_CLIENT_SSL | 1073741824);
+echo "verify flag: ", $ok ? "connected" : "refused", "\n";
+"#,
+    ));
+    assert_eq!(out, "cipher only: refused\nverify flag: refused\n");
+}
+
+/// `send_long_data()` streams a parameter in chunks (doctrine/dbal's `Mysqli\Statement` sends
+/// LOB streams this way); `execute()` binds the accumulated chunks and forgets them, `reset()`
+/// drops pending ones, and an out-of-range or negative parameter number fails as php does.
+#[test]
+#[ignore]
+fn test_mysqli_stmt_send_long_data() {
+    let out = compile_and_run(&my_program(
+        r#"
+$db->query("DROP TABLE IF EXISTS b4ld");
+$db->query("CREATE TABLE b4ld (id INT PRIMARY KEY, body BLOB NULL)");
+$ins = $db->prepare("INSERT INTO b4ld (id, body) VALUES (?, ?)");
+$id = 1; $null = null;
+$ins->bind_param("ib", $id, $null);
+var_dump($ins->send_long_data(1, "hello, "));
+var_dump($ins->send_long_data(1, "world"));
+$ins->execute();
+$id = 2;
+$ins->execute();
+$id = 3;
+mysqli_stmt_send_long_data($ins, 1, "dropped");
+$ins->reset();
+$ins->bind_param("ib", $id, $null);
+$ins->send_long_data(1, "kept");
+$ins->execute();
+mysqli_report(MYSQLI_REPORT_OFF);
+var_dump($ins->send_long_data(5, "x"));
+echo $ins->errno, "\n";
+try {
+    $ins->send_long_data(-1, "x");
+} catch (ValueError $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+$res = $db->query("SELECT id, body FROM b4ld ORDER BY id");
+while ($row = $res->fetch_row()) {
+    echo $row[0], "=", var_export($row[1], true), "\n";
+}
+$db->query("DROP TABLE b4ld");
+echo "done\n";
+"#,
+    ));
+    assert_eq!(out, "bool(true)\nbool(true)\nbool(false)\n2034\nValueError: mysqli_stmt::send_long_data(): Argument #1 ($param_num) must be greater than or equal to 0\n1='hello, world'\n2=NULL\n3='kept'\ndone\n");
+}
+
+/// `bind_result` + `fetch` write each row into the caller's variables, streaming or from a
+/// `store_result` buffer, with php's `true` / `null` / `false` answers; `bind_param` reads its
+/// variables at `execute()`. Includes doctrine/dbal's `Mysqli\Result` shape
+/// (`$refs = &$this->boundValues; bind_result(...$refs)`), the procedural forms, and the
+/// column-count `ArgumentCountError`.
+#[test]
+#[ignore]
+fn test_mysqli_stmt_bind_result_and_fetch() {
+    let out = compile_and_run(&my_program(
+        r#"
+$db->query("DROP TABLE IF EXISTS b21");
+$db->query("CREATE TABLE b21 (id INT PRIMARY KEY, name VARCHAR(20), score DOUBLE NULL)");
+$ins = $db->prepare("INSERT INTO b21 (id, name, score) VALUES (?, ?, ?)");
+$id = 0; $name = ""; $score = null;
+$ins->bind_param("isd", $id, $name, $score);
+foreach ([[1, "a", 1.5], [2, "b", null], [3, "c", 3.25]] as [$i, $n, $s]) {
+    $id = $i; $name = $n; $score = $s;
+    $ins->execute();
+}
+echo "inserted\n";
+
+$sel = $db->prepare("SELECT id, name, score FROM b21 ORDER BY id");
+$sel->execute();
+$sel->store_result();
+echo "num_rows=", $sel->num_rows, "\n";
+$rid = null; $rname = null; $rscore = null;
+var_dump($sel->bind_result($rid, $rname, $rscore));
+while (($ok = $sel->fetch()) === true) {
+    var_dump($rid, $rname, $rscore);
+}
+var_dump($ok);
+
+// Streaming (no store_result), rebinding after re-execute.
+$sel->execute();
+$sel->bind_result($rid, $rname, $rscore);
+$sel->fetch();
+echo "first again: $rid $rname\n";
+$sel->free_result();
+
+// doctrine/dbal Mysqli\Result shape.
+final class Holder {
+    private array $boundValues = [];
+    public function __construct(private mysqli_stmt $statement) {
+        $statement->store_result();
+        $this->boundValues = array_fill(0, 3, null);
+        $refs = &$this->boundValues;
+        if (!$statement->bind_result(...$refs)) { throw new RuntimeException("bind"); }
+    }
+    public function next(): array|false {
+        $ret = $this->statement->fetch();
+        if ($ret === null) { return false; }
+        $values = [];
+        foreach ($this->boundValues as $v) { $values[] = $v; }
+        return $values;
+    }
+}
+$sel->execute();
+$holder = new Holder($sel);
+while (($row = $holder->next()) !== false) {
+    echo implode("|", array_map(fn($v) => var_export($v, true), $row)), "\n";
+}
+
+// Procedural form.
+$p = mysqli_prepare($db, "SELECT name FROM b21 WHERE id = ?");
+$want = 2;
+mysqli_stmt_bind_param($p, "i", $want);
+mysqli_stmt_execute($p);
+mysqli_stmt_bind_result($p, $pname);
+mysqli_stmt_fetch($p);
+echo "procedural: $pname\n";
+$want = 3;
+mysqli_stmt_execute($p);
+mysqli_stmt_bind_result($p, $pname);
+mysqli_stmt_fetch($p);
+echo "procedural: $pname\n";
+
+mysqli_stmt_close($p);
+$sel->close();
+$count = $db->prepare("SELECT id, name FROM b21");
+try {
+    $count->bind_result($rid);
+} catch (Throwable $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+$count->close();
+$db->query("DROP TABLE b21");
+echo "done\n";
+"#,
+    ));
+    assert_eq!(out, "inserted\nnum_rows=3\nbool(true)\nint(1)\nstring(1) \"a\"\nfloat(1.5)\nint(2)\nstring(1) \"b\"\nNULL\nint(3)\nstring(1) \"c\"\nfloat(3.25)\nNULL\nfirst again: 1 a\n1|'a'|1.5\n2|'b'|NULL\n3|'c'|3.25\nprocedural: b\nprocedural: c\nArgumentCountError: Number of bind variables doesn't match number of fields in prepared statement\ndone\n");
 }
 
 /// `bind_param()` and `bind_result()` bind BY REFERENCE, exactly like php:

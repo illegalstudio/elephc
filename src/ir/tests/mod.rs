@@ -9,8 +9,11 @@
 //!   scope for Phase 02.
 
 mod builder_test;
+mod classlike_activation_test;
+mod data_pool_test;
 mod effects_test;
 mod function_test;
+mod module_facts_test;
 mod local_load_ownership;
 mod print_test;
 mod types_test;

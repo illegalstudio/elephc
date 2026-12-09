@@ -64,7 +64,8 @@ for ($i = 0; $i < 8; $i++) {
 run('return json_encode((new ReflectionClass("Valid"))->getDefaultProperties());');
 "#);
     assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, format!("{}{{\"good\":\"ok\",\"items\":[1,2]}}",
+    // php -n 8.5 lists static defaults before instance ones: {"items":[1,2],"good":"ok"}.
+    assert_eq!(out.stdout, format!("{}{{\"items\":[1,2],\"good\":\"ok\"}}",
         "Cannot access \"parent\" when current class scope has no parent|".repeat(16)), "{}", out.stderr);
     // Native ReflectionClass metadata has separate pre-existing retention. Isolated
     // interpreter regressions assert zero temporary owners for this materialization path.

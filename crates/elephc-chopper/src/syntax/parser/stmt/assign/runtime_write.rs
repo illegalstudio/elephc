@@ -54,21 +54,31 @@ pub(in crate::syntax::parser::stmt) fn try_parse_runtime_write(
             lhs, [.., (Token::LBracket, _), (Token::RBracket, _)]
         );
         let target_tokens = if append { &lhs[..lhs.len() - 2] } else { lhs };
-        let Some(target) = parse_target(target_tokens, append) else { return Ok(None) };
+        let Some(mut target) = parse_target(target_tokens, append) else { return Ok(None) };
         let mut cursor = end + 1;
+        // `$a[] = &$x` binds the slot an append would create.
+        let binds = matches!(tokens.get(cursor), Some((Token::Ampersand, _)));
+        if append && binds {
+            target = Expr::new(ExprKind::Runtime(Box::new(RuntimeExpr::AppendSlot(target))), span);
+        }
         let operation = match (op, append) {
-            (AssignmentOperator::Assign, true) => RuntimeWrite::Append(parse_expr(tokens, &mut cursor)?),
-            (AssignmentOperator::Assign, false) if matches!(tokens.get(cursor), Some((Token::Ampersand, _))) => {
-                let Some((Token::Variable(source), _)) = tokens.get(cursor + 1) else {
-                    return Err(CompileError::new(span, "Expected reference variable"));
-                };
-                cursor += 2;
-                RuntimeWrite::BindReference(source.clone())
+            (AssignmentOperator::Assign, true) if !binds => RuntimeWrite::Append(parse_expr(tokens, &mut cursor)?),
+            (AssignmentOperator::Assign, _) if binds => {
+                cursor += 1;
+                let source = parse_expr(tokens, &mut cursor)?;
+                if !super::compound::is_valid_reference_source(&source.kind) {
+                    return Err(CompileError::new(
+                        span,
+                        "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                    ));
+                }
+                RuntimeWrite::BindReference(source)
             }
             (AssignmentOperator::Assign, false) => RuntimeWrite::Assign {
                 op: None,
                 value: parse_expr(tokens, &mut cursor)?,
             },
+            (AssignmentOperator::NullCoalesce, false) => RuntimeWrite::NullCoalesce(parse_expr(tokens, &mut cursor)?),
             (AssignmentOperator::Compound(op), false) => {
                 let value = if matches!(target.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }) {
                     let value = crate::syntax::parser::expr::parse_assignment_value_expr(tokens, &mut cursor)?;

@@ -258,6 +258,27 @@ echo $f->buffer("hello", 16), "\n";
     assert_eq!(out, "text/plain\ntext/plain\n");
 }
 
+/// The `string` parameter of `finfo::file()`/`finfo::buffer()` takes PHP's weak coercion at run
+/// time: `false` becomes "" (a ValueError for a file), null is deprecated, and an array or a
+/// plain object is a TypeError, never a compile-time refusal.
+#[test]
+fn test_fileinfo_string_parameter_weak_coercion_matches_php() {
+    if fileinfo_native::skip("test_fileinfo_string_parameter_weak_coercion_matches_php") { return; }
+    let out = compile_and_run(r#"<?php
+set_error_handler(function ($no, $msg) { echo "E$no:$msg\n"; return true; });
+$f = new finfo(FILEINFO_MIME_TYPE);
+foreach ([false, null, [], 1.5, new stdClass] as $v) {
+    try { var_dump($f->file($v)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($f->buffer($v)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+echo $f->buffer(true), "\n";
+"#);
+    assert_eq!(
+        out,
+        "ValueError: finfo::file(): Argument #2 ($flags) must not be empty\nstring(19) \"application/x-empty\"\nE8192:finfo::file(): Passing null to parameter #1 ($filename) of type string is deprecated\nValueError: finfo::file(): Argument #2 ($flags) must not be empty\nE8192:finfo::buffer(): Passing null to parameter #1 ($string) of type string is deprecated\nstring(19) \"application/x-empty\"\nTypeError: finfo::file(): Argument #1 ($filename) must be of type string, array given\nTypeError: finfo::buffer(): Argument #1 ($string) must be of type string, array given\nE2:finfo::file(1.5): Failed to open stream: No such file or directory\nbool(false)\nstring(10) \"text/plain\"\nTypeError: finfo::file(): Argument #1 ($filename) must be of type string, stdClass given\nTypeError: finfo::buffer(): Argument #1 ($string) must be of type string, stdClass given\napplication/octet-stream\n"
+    );
+}
+
 /// Wrong handle types and surplus constructor arguments are runtime PHP errors.
 #[test]
 fn test_fileinfo_runtime_argument_errors() {

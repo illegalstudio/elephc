@@ -26,7 +26,7 @@ description: "Compiler internals for spl_object_id(): lowering path, type checks
 - **Result ownership**: `may_alias_arguments`
 - **Effects**: `shared`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `static_only`
+- **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary

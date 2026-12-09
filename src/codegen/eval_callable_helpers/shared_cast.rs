@@ -30,11 +30,14 @@ pub(super) fn emit(
     let value_slot = if emitter.target.arch == Arch::AArch64 { 16 } else { 40 };
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), value_slot);
     match emitter.target.arch {
+        // The inline selectors address the resolver's own frame: x29-relative homes on AArch64
+        // (context at -CONTEXT_SLOT, the boxed callback just below it), rbp-relative on x86_64.
         Arch::AArch64 => emit_aarch64_cast_eval_callable_arg_inline(
             module, emitter, data, support, ENTRY, failed,
+            -(CONTEXT_SLOT as i64), -(value_slot as i64),
         ),
         Arch::X86_64 => emit_x86_64_cast_eval_callable_arg_inline(
-            module, emitter, data, support, ENTRY, failed, CONTEXT_SLOT,
+            module, emitter, data, support, ENTRY, failed, CONTEXT_SLOT, value_slot,
         ),
     }
     abi::emit_jump(emitter, done);
@@ -49,33 +52,74 @@ pub(super) fn emit(
 pub(in crate::codegen) fn emit_aarch64_cast_eval_callable_arg(
     _module: &Module, emitter: &mut Emitter, _data: &mut DataSection,
     support: &EvalCallableDescriptorSupport, _label_prefix: &str, fail_label: &str,
+    context_offset: i64, value_offset: i64,
+) {
+    emit_aarch64_resolve(emitter, support, fail_label, context_offset, value_offset, true);
+}
+
+/// Resolves like [`emit_aarch64_cast_eval_callable_arg`] for a caller that stores the descriptor.
+///
+/// The result is an owned descriptor the caller publishes itself (a typed property slot). Such a
+/// bridge has no argument-owner collection, so adopting the descriptor into one would leave the
+/// adoption node, and the head slot it writes, undrained.
+pub(in crate::codegen) fn emit_aarch64_cast_eval_callable_arg_owned(
+    emitter: &mut Emitter, support: &EvalCallableDescriptorSupport, fail_label: &str,
+    context_offset: i64, value_offset: i64,
+) {
+    emit_aarch64_resolve(emitter, support, fail_label, context_offset, value_offset, false);
+}
+
+/// Calls the shared resolver, then optionally adopts the descriptor into the bridge's owners.
+fn emit_aarch64_resolve(
+    emitter: &mut Emitter, support: &EvalCallableDescriptorSupport, fail_label: &str,
+    context_offset: i64, value_offset: i64, keep: bool,
 ) {
     if support.is_empty() && !support.has_dynamic_descriptor() {
         abi::emit_jump(emitter, fail_label);
         return;
     }
-    abi::emit_load_from_address(emitter, "x0", "x29", AARCH64_EVAL_CONTEXT_FROM_FP_OFFSET as usize);
-    abi::load_at_offset(emitter, "x1", 16);
+    emitter.instruction(&format!("ldr x0, [x29, #{}]", context_offset));        // pass the bridge's active eval context
+    emitter.instruction(&format!("ldr x1, [x29, #{}]", value_offset));          // pass the boxed eval callback from this bridge's argument home
     abi::emit_call_label(emitter, ENTRY);
     abi::emit_branch_if_int_result_zero(emitter, fail_label);
-    super::argument_owners::keep(emitter, 64);
+    if keep {
+        super::argument_owners::keep(emitter, 64);
+    }
 }
 
 /// Passes the System V bridge's context and argument homes to the same module resolver.
 pub(in crate::codegen) fn emit_x86_64_cast_eval_callable_arg(
     _module: &Module, emitter: &mut Emitter, _data: &mut DataSection,
     support: &EvalCallableDescriptorSupport, _label_prefix: &str, fail_label: &str,
-    context_frame_offset: usize,
+    context_frame_offset: usize, value_frame_offset: usize,
+) {
+    emit_x86_64_resolve(emitter, support, fail_label, context_frame_offset, value_frame_offset, true);
+}
+
+/// The x86_64 twin of [`emit_aarch64_cast_eval_callable_arg_owned`].
+pub(in crate::codegen) fn emit_x86_64_cast_eval_callable_arg_owned(
+    emitter: &mut Emitter, support: &EvalCallableDescriptorSupport, fail_label: &str,
+    context_frame_offset: usize, value_frame_offset: usize,
+) {
+    emit_x86_64_resolve(emitter, support, fail_label, context_frame_offset, value_frame_offset, false);
+}
+
+/// Calls the shared resolver, then optionally adopts the descriptor into the bridge's owners.
+fn emit_x86_64_resolve(
+    emitter: &mut Emitter, support: &EvalCallableDescriptorSupport, fail_label: &str,
+    context_frame_offset: usize, value_frame_offset: usize, keep: bool,
 ) {
     if support.is_empty() && !support.has_dynamic_descriptor() {
         abi::emit_jump(emitter, fail_label);
         return;
     }
     abi::load_at_offset(emitter, "rdi", context_frame_offset);
-    abi::load_at_offset(emitter, "rsi", 40);
+    abi::load_at_offset(emitter, "rsi", value_frame_offset);
     abi::emit_call_label(emitter, ENTRY);
     abi::emit_branch_if_int_result_zero(emitter, fail_label);
-    super::argument_owners::keep(emitter, context_frame_offset);
+    if keep {
+        super::argument_owners::keep(emitter, context_frame_offset);
+    }
 }
 
 #[cfg(test)]
@@ -95,10 +139,10 @@ mod tests {
                 object_cases: vec![EvalInstanceMethodCallableCase {
                     class_id: 1, method_name: "__invoke".into(),
                     case: RuntimeCallableCase {
-                        label: "test_native_invoke_entry".into(),
                         descriptor_label: "test_native_invokable".into(), php_name: Some("Native::__invoke".into()),
                     },
                 }], dynamic_descriptor_label: Some("test_eval_callback_template".into()),
+                string_lookup_label: None, array_lookup_label: None, object_lookup_label: None,
             };
             let mut emitter = Emitter::new(target);
             let mut data = DataSection::new();
@@ -106,9 +150,11 @@ mod tests {
                 match target.arch {
                     Arch::AArch64 => emit_aarch64_cast_eval_callable_arg(
                         &module, &mut emitter, &mut data, &support, "site", "site_failed",
+                        EVAL_ARG_CONTEXT_AARCH64_OFFSET, EVAL_ARG_BOXED_VALUE_AARCH64_OFFSET,
                     ),
                     Arch::X86_64 => emit_x86_64_cast_eval_callable_arg(
                         &module, &mut emitter, &mut data, &support, "site", "site_failed", offset,
+                        EVAL_ARG_BOXED_VALUE_X86_64_OFFSET,
                     ),
                 }
             }
@@ -145,6 +191,7 @@ mod tests {
                 argument_normalizer_needed: false, string_cases: Vec::new(),
                 instance_array_cases: Vec::new(), static_array_cases: Vec::new(),
                 object_cases: Vec::new(), dynamic_descriptor_label: Some("test_dynamic_template".into()),
+                string_lookup_label: None, array_lookup_label: None, object_lookup_label: None,
             };
             emit(&module, &mut emitter, &mut data, &support);
             let asm = emitter.output();
