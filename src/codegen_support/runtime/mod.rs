@@ -10,7 +10,6 @@
 //! - Keep this surface small: runtime codegen imports these re-exports instead of reaching into leaf emitters directly.
 
 mod arrays;
-pub(crate) use arrays::emit_native_frame_owners;
 /// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
 pub(crate) use arrays::{
     SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
@@ -90,10 +89,6 @@ pub(crate) use exceptions::emit_guarded_cleanup_call;
 /// The PHP object-handle pool: binding a handle at allocation and reading one back.
 /// Every object-allocation site in codegen calls `emit_acquire_object_handle`.
 pub(crate) use objects::emit_acquire_object_handle;
-/// The PHP RESOURCE-id registry — a numbering space entirely separate from the
-/// object handles above. `RESOURCE_ID_TABLE_SLOTS` sizes its two side tables in
-/// the fixed data section.
-pub(crate) use resource_ids::RESOURCE_ID_TABLE_SLOTS;
 pub(crate) use data::{
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_NTC_CREATE_FAIL,
     OB_WARN_BAD_CALLBACK_GENERIC, OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,

@@ -12,7 +12,7 @@
 use elephc_memoir::buffers::stream_tables;
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
+use elephc_memoir::values::resource_ids::{self, ResourcePayloadRegister};
 
 /// Emits the missing-method metadata probe and explicit pointer/length class-name accessors.
 pub(super) fn emit_fileinfo_stat(emitter: &mut Emitter) {
@@ -107,25 +107,12 @@ fn emit_close_mode(emitter: &mut Emitter) {
 fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
     // -- resolve the displayed PHP resource ID to its native payload --
-    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, "x10", "x9");
-    emitter.instruction("mov x11, #0");                                         // start at the first resource-ID slot
-    emitter.label(&format!("__rt_finfo_{suffix}_scan"));
-    emitter.instruction(&format!("cmp x11, #{RESOURCE_ID_TABLE_SLOTS}"));       // bound the resource-ID scan
-    emitter.instruction(&format!("b.hs __rt_finfo_{suffix}_empty"));            // absent resource IDs have no wrapper metadata
-    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
-        emitter, "x12", "x9", "x11",
-    );
-    emitter.instruction("cmp x12, x0");                                         // match the caller's resource ID
-    emitter.instruction(&format!("b.eq __rt_finfo_{suffix}_found"));            // resolve its native payload after a match
-    emitter.instruction("add x11, x11, #1");                                    // inspect the next resource-ID slot
-    emitter.instruction(&format!("b __rt_finfo_{suffix}_scan"));                // continue the bounded scan
-    emitter.label(&format!("__rt_finfo_{suffix}_found"));
-    // -- map the native wrapper descriptor to a live object and validated class --
-    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
-        emitter, "x12", "x10", "x11",
+    let payload = resource_ids::emit_find_payload_by_id(
+        emitter, ResourcePayloadRegister::Scratch,
+        &format!("__rt_finfo_{suffix}"), &format!("__rt_finfo_{suffix}_empty"),
     );
     stream_tables::emit_borrow_wrapper_owner_from_fd(
-        emitter, "x12", "x12", &format!("__rt_finfo_{suffix}_empty"),
+        emitter, payload, payload, &format!("__rt_finfo_{suffix}_empty"),
     );
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x12", "x12");
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x13");
@@ -152,24 +139,12 @@ fn emit_aarch64_probe(emitter: &mut Emitter, missing_stat: bool) {
 fn emit_x86_probe(emitter: &mut Emitter, missing_stat: bool) {
     let suffix = if missing_stat { "stat" } else { "class" };
     // -- resolve the displayed PHP resource ID without minting or changing an ID --
-    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, "r9", "r8");
-    emitter.instruction("xor ecx, ecx");                                        // start at the first resource-ID slot
-    emitter.label(&format!("__rt_finfo_{suffix}_scan"));
-    emitter.instruction(&format!("cmp rcx, {RESOURCE_ID_TABLE_SLOTS}"));        // bound the resource-ID scan
-    emitter.instruction(&format!("jae __rt_finfo_{suffix}_empty"));             // absent resource IDs have no wrapper metadata
-    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
-        emitter, "rax", "r8", "rcx",
-    );
-    emitter.instruction("cmp rax, rdi");                                        // match the caller's displayed resource ID
-    emitter.instruction(&format!("je __rt_finfo_{suffix}_found"));              // resolve the native payload after a match
-    emitter.instruction("inc rcx");                                             // inspect the next resource-ID slot
-    emitter.instruction(&format!("jmp __rt_finfo_{suffix}_scan"));              // continue the bounded scan
-    emitter.label(&format!("__rt_finfo_{suffix}_found"));
-    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
-        emitter, "rax", "r9", "rcx",
+    let payload = resource_ids::emit_find_payload_by_id(
+        emitter, ResourcePayloadRegister::Scratch,
+        &format!("__rt_finfo_{suffix}"), &format!("__rt_finfo_{suffix}_empty"),
     );
     stream_tables::emit_borrow_wrapper_owner_from_fd(
-        emitter, "rax", "rax", &format!("__rt_finfo_{suffix}_empty"),
+        emitter, payload, payload, &format!("__rt_finfo_{suffix}_empty"),
     );
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "rax", "rax");
     elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r9");

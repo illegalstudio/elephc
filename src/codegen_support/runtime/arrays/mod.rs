@@ -154,8 +154,8 @@ mod gc_eval_object_children;
 mod gc_callable_children;
 mod gc_object_children;
 mod gc_frame_children;
+#[cfg(test)]
 mod gc_frame_slots;
-pub(crate) use gc_frame_slots::emit_native_frame_owners;
 mod gc_mark_reachable;
 mod gc_note_child_ref;
 mod hash_count;
@@ -650,7 +650,7 @@ pub use usort::emit_usort;
 pub use usort_str::emit_usort_str;
 
 pub use gc_frame_children::emit_gc_frame_children;
-pub use gc_frame_slots::emit_gc_frame_slots;
+pub use elephc_memoir::gc_frame_slots::emit_gc_frame_slots;
 
 #[cfg(test)]
 mod memoir_extraction_tests;

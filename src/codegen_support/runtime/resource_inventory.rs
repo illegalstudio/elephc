@@ -192,10 +192,7 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #48]");                             // preserve frame pointer and return address
     emitter.instruction("add x29, sp, #48");                                    // establish the enumeration frame
     emitter.instruction("str x0, [sp, #0]");                                    // save requested type selector, -1 means all
-    elephc_memoir::values::resource_weak::emit_id_cursor_address(emitter, "x9");
-    emitter.instruction("ldr x0, [x9]");                                        // size from the highest reserved resource id
-    emitter.instruction("lsl x0, x0, #1");                                      // keep hash load below the growth threshold
-    emitter.instruction("add x0, x0, #16");                                     // leave headroom for standard resources
+    elephc_memoir::values::resource_ids::emit_inventory_hash_capacity(emitter);
     elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // hash values carry independent runtime tags
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.instruction("str x0, [sp, #8]");                                    // save the current result hash pointer
@@ -452,10 +449,7 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish stable enumeration spills
     emitter.instruction("sub rsp, 32");                                         // selector, result, and node slots
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save requested selector
-    elephc_memoir::values::resource_weak::emit_id_cursor_address(emitter, "r10");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // derive capacity from highest reserved id
-    emitter.instruction("shl rdi, 1");                                          // keep hash load below growth threshold
-    emitter.instruction("add rdi, 16");                                         // headroom for standard entries
+    elephc_memoir::values::resource_ids::emit_inventory_hash_capacity(emitter);
     elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // hash entries carry independent runtime tags
     abi::emit_call_label(emitter, "__rt_hash_new");
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save destination hash

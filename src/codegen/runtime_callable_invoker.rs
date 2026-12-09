@@ -712,7 +712,7 @@ fn emit_loaded_indexed_array_callback_call(
             load_packed_array_element_to_result(emitter, &elem_ty, array_reg, index);
             push_loaded_indexed_array_value_arg(&elem_ty, target_ty, emitter, ctx, data);
         }
-        ctx.argument_owners.record_pushed(index, &pushed_ty, emitter);
+        argument_owners::record_pushed(&mut ctx.argument_owners, index, &pushed_ty, emitter);
         arg_types.push(pushed_ty);
     }
 
@@ -758,7 +758,8 @@ fn emit_loaded_indexed_array_callback_call(
         );
         abi::emit_call_label(emitter, "__rt_array_new");
         abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
-        ctx.argument_owners.record_pushed(
+        argument_owners::record_pushed(
+            &mut ctx.argument_owners,
             owner_index, &PhpType::Array(Box::new(variadic_elem_ty.clone())), emitter,
         );
         emitter.instruction(&format!(                                           // keep the new array pointer for the type stamp and copy loop
@@ -826,7 +827,7 @@ fn emit_loaded_indexed_array_callback_call(
             reference_args::push_owned_cell(emitter, ctx, owner_index, &variadic_ty);
             arg_types.push(PhpType::Int);
         } else {
-            ctx.argument_owners.record_pushed(owner_index, &variadic_ty, emitter);
+            argument_owners::record_pushed(&mut ctx.argument_owners, owner_index, &variadic_ty, emitter);
             arg_types.push(variadic_ty);
         }
     }
@@ -931,7 +932,7 @@ fn emit_loaded_assoc_array_callback_call(
             emitter.label(&done);
             loaded_ty
         };
-        ctx.argument_owners.record_pushed(index, &pushed_ty, emitter);
+        argument_owners::record_pushed(&mut ctx.argument_owners, index, &pushed_ty, emitter);
         arg_types.push(pushed_ty);
     }
 
@@ -957,7 +958,7 @@ fn emit_loaded_assoc_array_callback_call(
             reference_args::push_owned_cell(emitter, ctx, shape.variadic_owner_index(), &variadic_ty);
             arg_types.push(PhpType::Int);
         } else {
-            ctx.argument_owners.record_pushed(shape.variadic_owner_index(), &variadic_ty, emitter);
+            argument_owners::record_pushed(&mut ctx.argument_owners, shape.variadic_owner_index(), &variadic_ty, emitter);
             arg_types.push(variadic_ty);
         }
     }

@@ -1,148 +1,32 @@
 //! Purpose:
-//! Invokes a callable descriptor while owning its temporary boxed argument array.
+//! Exposes Memoir's consuming descriptor argument boundary to the compiler runtime.
 //!
 //! Called from:
-//! - Descriptor-backed array callback wrappers and extern callback trampolines.
+//! - Runtime assembly orchestration and callable ABI integration tests.
 //!
 //! Key details:
-//! - The argument box is consumed on normal and exceptional exits.
-//! - Separate entries distinguish borrowed descriptors from caller-transferred descriptor owners.
-//! - A third hidden ABI argument carries the invocation-site scope/strictness profile through the
-//!   exception boundary. The value is frame-owned, so nesting, throws and fibers cannot clobber it.
-//! - A local native handler keeps cleanup below the caller's exception boundary.
-//! - Slots are cleared before release so a cleanup throw cannot release an owner twice.
+//! - The compiler tests assert how the callback boundary appears on each target.
 
-use elephc_memoir::exception_state;
-use crate::codegen_support::{abi, callable_descriptor, emit::Emitter};
-use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
-use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
-
-const FRAME_SIZE: usize = TRY_HANDLER_SLOT_SIZE + 128;
-const OWNER_RECORD: usize = 112;
-const OWNER_VISITOR: &str = "__rt_callable_owned_args_frame_owners";
-const OWNER_CLEANUP: &str = "__rt_callable_owned_args_frame_cleanup";
-const HANDLER_OFFSET: usize = FRAME_SIZE - 16;
-const DESCRIPTOR: usize = 8;
-const ARGUMENTS: usize = 16;
-const RESULT: usize = 24;
-const PENDING: usize = 32;
-const PREVIOUS: usize = 40;
-const OWNED_DESCRIPTOR: usize = 48;
-const INVOCATION_SCOPE: usize = 56;
-
-/// Emits a consuming argument-container boundary using the descriptor's three-argument native ABI.
-/// Returns an owned Mixed cell, or rethrows only after releasing the arguments and interrupted result.
-pub(crate) fn emit_callable_invoke_owned_args(emitter: &mut Emitter) {
-    let result = abi::int_result_reg(emitter);
-    let descriptor_arg = abi::int_arg_reg_name(emitter.target, 0);
-    let array_arg = abi::int_arg_reg_name(emitter.target, 1);
-    let invoker = abi::secondary_scratch_reg(emitter);
-    let caught = "__rt_callable_owned_args_caught";
-    let cleanup = "__rt_callable_owned_args_cleanup";
-    let returned = "__rt_callable_owned_args_return";
-
-    emitter.blank();
-    emit_owned_args_entry(emitter, "__rt_callable_invoke_owned_args", false);
-    abi::emit_jump(emitter, "__rt_callable_owned_args_enter");
-    emit_owned_args_entry(emitter, "__rt_callable_invoke_owned_descriptor_args", true);
-    // The borrowed entry branches across the second global entry. Keep its shared
-    // body reachable as a Mach-O atom when only the borrowed entry is referenced.
-    emitter.label_shared("__rt_callable_owned_args_enter");
-    // -- preserve inputs and install a boundary before entering the descriptor invoker --
-    clear_slot(emitter, RESULT);
-    clear_slot(emitter, PENDING);
-    let boundary = CleanupBoundary::new(FrameOffset::new(HANDLER_OFFSET));
-    boundary.emit_park_exception(emitter, FrameOffset::new(PREVIOUS));
-    abi::emit_temporary_stack_address(emitter, result, 0);
-    abi::emit_link_call_operand_custom_cleanup_at_stack(emitter, result, OWNER_CLEANUP,
-        OWNER_VISITOR, FRAME_SIZE - 16 - OWNER_RECORD);
-    boundary.emit_install(emitter, caught);
-    abi::load_at_offset(emitter, descriptor_arg, DESCRIPTOR);
-    abi::load_at_offset(emitter, array_arg, ARGUMENTS);
-    abi::load_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
-    );
-    callable_descriptor::emit_load_invoker_from_descriptor(emitter, invoker, descriptor_arg);
-    abi::emit_call_reg(emitter, invoker);
-    abi::store_at_offset(emitter, result, RESULT);
-
-    // -- release argument ownership before transferring a successful result --
-    emitter.label(cleanup);
-    release_mixed_slot(emitter, ARGUMENTS);
-    elephc_memoir::frame_owners::emit_release(
-        emitter, elephc_memoir::FrameOffset::new(OWNED_DESCRIPTOR), "__rt_callable_descriptor_release",
-    );
-    abi::load_at_offset(emitter, result, PENDING);
-    abi::emit_branch_if_int_result_zero(emitter, returned);
-    release_mixed_slot(emitter, RESULT);
-    exception_state::emit_chain_parked_previous(
-        emitter, elephc_memoir::FrameOffset::new(PENDING), elephc_memoir::FrameOffset::new(PREVIOUS),
-    );
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PENDING));
-    clear_slot(emitter, PENDING);
-    boundary.emit_restore(emitter);
-    abi::emit_unlink_call_operand_owner_in_frame(emitter, OWNER_RECORD);
-    abi::emit_frame_restore(emitter, FRAME_SIZE);
-    abi::emit_jump(emitter, "__rt_throw_current");
-
-    emitter.label(returned);
-    exception_state::emit_restore_from_frame(emitter, elephc_memoir::FrameOffset::new(PREVIOUS));
-    boundary.emit_restore(emitter);
-    abi::load_at_offset(emitter, result, RESULT);
-    abi::emit_unlink_call_operand_owner_in_frame(emitter, OWNER_RECORD);
-    abi::emit_frame_restore(emitter, FRAME_SIZE);
-    abi::emit_return(emitter);
-
-    // -- retain the newest throw and continue cleaning any still-owned slots --
-    emitter.label(caught);
-    exception_state::emit_capture_cleanup_throw(emitter, elephc_memoir::FrameOffset::new(PENDING));
-    abi::emit_jump(emitter, cleanup);
-
-    // The inner handler retains cleanup responsibility when a native throw returns to it.
-    emitter.label_global(OWNER_CLEANUP);
-    abi::emit_load_int_immediate(emitter, result, 0);
-    abi::emit_return(emitter);
-    let offsets = [ARGUMENTS, OWNED_DESCRIPTOR, RESULT, PENDING, PREVIOUS]
-        .map(|offset| FRAME_SIZE - 16 - offset);
-    super::super::arrays::emit_native_frame_owners(emitter, OWNER_VISITOR, &offsets);
-}
-
-/// Saves both ABI inputs and records whether this entry consumes the descriptor owner.
-fn emit_owned_args_entry(emitter: &mut Emitter, label: &str, owns_descriptor: bool) {
-    emitter.label_global(label);
-    abi::emit_frame_prologue(emitter, FRAME_SIZE);
-    let descriptor = abi::int_arg_reg_name(emitter.target, 0);
-    abi::store_at_offset(emitter, descriptor, DESCRIPTOR);
-    abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), ARGUMENTS);
-    abi::store_at_offset(
-        emitter,
-        abi::int_arg_reg_name(emitter.target, 2),
-        INVOCATION_SCOPE,
-    );
-    if owns_descriptor {
-        abi::store_at_offset(emitter, descriptor, OWNED_DESCRIPTOR);
-    } else {
-        clear_slot(emitter, OWNED_DESCRIPTOR);
-    }
-}
-
-/// Releases a boxed owner after clearing its slot, leaving reentrant cleanup idempotent.
-fn release_mixed_slot(emitter: &mut Emitter, offset: usize) {
-    elephc_memoir::frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), "__rt_decref_mixed");
-}
-
-/// Clears one cleanup slot without disturbing a loaded owner or either exception-chain argument.
-fn clear_slot(emitter: &mut Emitter, offset: usize) {
-    elephc_memoir::frame_owners::emit_clear(emitter, elephc_memoir::FrameOffset::new(offset));
-}
-
+pub(crate) use elephc_memoir::callables::invoke_owned_args::emit_callable_invoke_owned_args;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codegen_support::emit::Emitter;
     use crate::codegen_support::platform::{Arch, Target};
+    use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
+
+    const FRAME_SIZE: usize = TRY_HANDLER_SLOT_SIZE + 128;
+    const OWNER_RECORD: usize = 112;
+    const OWNER_VISITOR: &str = "__rt_callable_owned_args_frame_owners";
+    const HANDLER_OFFSET: usize = FRAME_SIZE - 16;
+    const ARGUMENTS: usize = 16;
+    const RESULT: usize = 24;
+    const PENDING: usize = 32;
+    const PREVIOUS: usize = 40;
+    const OWNED_DESCRIPTOR: usize = 48;
+    const INVOCATION_SCOPE: usize = 56;
+
 
     /// Owned descriptors, arguments, results and exception chains remain visible while paused.
     #[test]

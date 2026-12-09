@@ -373,7 +373,7 @@ const RESOURCE_ID_VALUES: StaticStorage = StaticStorage {
 };
 
 /// Materializes the payload and PHP-id table bases used by the resource identity registry.
-pub fn emit_id_table_addresses(
+pub(super) fn emit_id_table_addresses(
     emitter: &mut impl Emitter,
     payloads: &str,
     ids: &str,
@@ -383,7 +383,7 @@ pub fn emit_id_table_addresses(
 }
 
 /// Loads one word from a resource-identity table whose base Memoir materialized.
-pub fn emit_load_id_table_slot(
+pub(super) fn emit_load_id_table_slot(
     emitter: &mut impl Emitter,
     destination: &str,
     table: &str,
@@ -400,7 +400,7 @@ pub fn emit_load_id_table_slot(
 }
 
 /// Stores one word into a resource-identity table whose base Memoir materialized.
-pub fn emit_store_id_table_slot(
+pub(super) fn emit_store_id_table_slot(
     emitter: &mut impl Emitter,
     source: &str,
     table: &str,
@@ -417,7 +417,7 @@ pub fn emit_store_id_table_slot(
 }
 
 /// Materializes the never-used PHP resource-id cursor.
-pub fn emit_id_cursor_address(emitter: &mut impl Emitter, destination: &str) {
+pub(super) fn emit_id_cursor_address(emitter: &mut impl Emitter, destination: &str) {
     abi::emit_symbol_address(emitter, destination, "_resource_id_next");
 }
 

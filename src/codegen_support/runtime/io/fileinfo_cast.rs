@@ -10,7 +10,7 @@
 //! - An opaque record transfers the callback owner to an explicit PHP finally release.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::runtime::RESOURCE_ID_TABLE_SLOTS;
+use elephc_memoir::values::resource_ids::{self, ResourcePayloadRegister};
 use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
@@ -50,27 +50,8 @@ pub(super) fn emit_fileinfo_cast(emitter: &mut Emitter) {
     abi::emit_store_zero_to_address(emitter, frame, 24);
     abi::emit_store_zero_to_address(emitter, frame, 56);
     // -- resolve the public resource ID without changing its identity --
-    elephc_memoir::values::resource_weak::emit_id_table_addresses(emitter, b, a);
-    emitter.instruction(if arm { "mov x11, #0" } else { "xor r11d, r11d" });    // begin at resource-ID slot zero
-    emitter.label("__rt_finfo_cast_scan");
-    emitter.instruction(&if arm { format!("cmp x11, #{RESOURCE_ID_TABLE_SLOTS}") } else { format!("cmp r11, {RESOURCE_ID_TABLE_SLOTS}") }); // bound the identity scan
-    emitter.instruction(if arm { "b.hs __rt_finfo_cast_done" } else { "jae __rt_finfo_cast_done" }); // ignore absent resource IDs
-    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
-        emitter,
-        if arm { "x12" } else { "r8" },
-        a,
-        if arm { "x11" } else { "r11" },
-    );
-    emitter.instruction(if arm { "cmp x12, x0" } else { "cmp r8, rdi" });       // compare with the caller's resource ID
-    emitter.instruction(if arm { "b.eq __rt_finfo_cast_found" } else { "je __rt_finfo_cast_found" }); // resolve the matching payload
-    emitter.instruction(if arm { "add x11, x11, #1" } else { "inc r11" });      // advance to the next identity slot
-    emitter.instruction(if arm { "b __rt_finfo_cast_scan" } else { "jmp __rt_finfo_cast_scan" }); // continue the bounded scan
-    emitter.label("__rt_finfo_cast_found");
-    elephc_memoir::values::resource_weak::emit_load_id_table_slot(
-        emitter,
-        arg,
-        b,
-        if arm { "x11" } else { "r11" },
+    resource_ids::emit_find_payload_by_id(
+        emitter, ResourcePayloadRegister::FirstArgument, "__rt_finfo_cast", "__rt_finfo_cast_done",
     );
     abi::emit_store_to_address(emitter, arg, frame, 0);
     stream_tables::emit_borrow_wrapper_owner_from_fd(emitter, arg, arg, "__rt_finfo_cast_done");
