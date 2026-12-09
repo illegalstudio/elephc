@@ -686,6 +686,148 @@ fn test_narrow_after_never_call_before_unreachable_code() {
     assert_eq!(out, "a=b");
 }
 
+/// Verifies the lazy-initialization idiom on a local that is exactly `null` before the guard:
+/// the `=== null` test holds, the branch assigns the object (or the int), and the path where
+/// the local is not null cannot happen — so after the `if` the local is the assigned type, in a
+/// function body and at top level. The last case is the control: a branch that assigns nothing
+/// leaves the local `null`. Every expectation is the host PHP 8.5 output (elephc-vp4a).
+#[test]
+fn test_exactly_null_local_initialized_on_its_null_arm_narrows() {
+    let out = compile_and_run(
+        r#"<?php
+class Conn { public int $n = 0; }
+
+function conn(): Conn {
+    $c = null;
+    if ($c === null) {
+        $c = new Conn();
+    }
+    $c->n++;
+    return $c;
+}
+
+function counter(): int {
+    $n = null;
+    if ($n === null) { $n = 40; }
+    return $n + 2;
+}
+
+function reversed(): int {
+    $c = null;
+    if (null === $c) { $c = new Conn(); }
+    $c->n += 3;
+    return $c->n;
+}
+
+$top = null;
+if ($top === null) { $top = new Conn(); }
+$top->n = 5;
+
+$untouched = null;
+if ($untouched === null) { echo "n"; }
+
+echo conn()->n, " ", counter(), " ", reversed(), " ", $top->n, " ";
+var_dump($untouched);
+"#,
+    );
+    assert_eq!(out, "n1 42 3 5 NULL\n");
+}
+
+/// Verifies the exactly-null lazy-initialization idiom also narrows through the guard spellings
+/// whose true branch is the null arm: `is_null($x)` and `!isset($x)`. The complement of the
+/// null fact is empty for an exactly-null local, so the branch's assignment is the only type
+/// that can reach the read after the `if`. Every expectation is the host PHP 8.5 output
+/// (elephc-vp4a).
+#[test]
+fn test_exactly_null_local_initialized_on_its_null_arm_narrows_through_null_arm_guards() {
+    let out = compile_and_run(
+        r#"<?php
+class GuardedConn { public int $n = 0; }
+
+function by_is_null(): int {
+    $c = null;
+    if (is_null($c)) { $c = new GuardedConn(); }
+    $c->n += 3;
+    return $c->n;
+}
+
+function by_not_isset(): int {
+    $c = null;
+    if (!isset($c)) { $c = new GuardedConn(); }
+    $c->n += 4;
+    return $c->n;
+}
+
+function nullFromCall(): null { return null; }
+
+function by_returned_null(): int {
+    $c = nullFromCall();
+    if (is_null($c)) { $c = new GuardedConn(); }
+    $c->n += 5;
+    return $c->n;
+}
+
+echo by_is_null(), " ", by_not_isset(), " ", by_returned_null(), "\n";
+"#,
+    );
+    assert_eq!(out, "3 4 5\n");
+}
+
+/// Verifies the lazy-initialization idiom on a `static` local: `static $c = null;` initialized on
+/// its null arm is a `C` after the `if` on both paths, because every write the function makes to
+/// it is `new C`. A later call takes the `else` path with the object of the first, and a call
+/// re-entering the function between the guard and the read can only store another `C`.
+/// Namespaced, fully qualified and differently cased spellings name the same class, and a static
+/// method's static local works the same. Every expectation is the host PHP 8.5 output
+/// (elephc-vp4a).
+#[test]
+fn test_null_static_local_initialized_on_its_null_arm_narrows() {
+    let out = compile_and_run(
+        r#"<?php
+namespace App\Db;
+
+class Conn { public int $n = 0; }
+
+function conn(int $depth): Conn {
+    static $c = null;
+    if ($c === null) {
+        $c = new Conn();
+    }
+    if ($depth > 0) {
+        conn($depth - 1);
+    }
+    $c->n++;
+    return $c;
+}
+
+function other(): Conn {
+    static $o = null;
+    if ($o === null) {
+        $o = new \App\Db\conn();
+    }
+    $o->n += 10;
+    return $o;
+}
+
+class Registry {
+    public int $hits = 0;
+    public static function shared(): Registry {
+        static $r = null;
+        if ($r === null) {
+            $r = new Registry();
+        }
+        $r->hits++;
+        return $r;
+    }
+}
+
+echo conn(2)->n, " ", conn(0)->n, " ", other()->n, " ", other()->n, " ";
+echo Registry::shared()->hits, " ", Registry::shared()->hits, "\n";
+"#,
+    );
+    assert_eq!(out, "3 4 10 20 1 2\n");
+}
+
 /// Verifies the classic singleton: a nullable static property narrowed by an `=== null` guard
 /// whose then-branch assigns it is non-null on both merge paths, so the `: S` return checks.
 #[test]
@@ -896,4 +1038,96 @@ echo ruled("abcd", new Rule()), ruled("a", new Rule()), ruled(false, new Rule())
 "#,
     );
     assert_eq!(out, "no/no|/|invalid|/configured/fallback/fallback/explicit|ABCDshortshort\n");
+}
+
+/// The `is_null`/`!isset` null-arm guards work on a `static` local too, and the constructor runs
+/// once across calls. The optimizer must not fold the static declaration's `null` initializer
+/// into a constant condition that re-runs the then arm (elephc-vp4a).
+#[test]
+fn test_null_static_local_initialized_on_its_null_arm_narrows_through_null_arm_guards() {
+    let out = compile_and_run(
+        r#"<?php
+class Counted {
+    public static int $made = 0;
+    public int $n = 0;
+    public function __construct() { self::$made++; }
+}
+
+function by_is_null(): int {
+    static $c = null;
+    if (is_null($c)) { $c = new Counted(); }
+    $c->n++;
+    return Counted::$made;
+}
+
+function by_not_isset(): int {
+    static $o = null;
+    if (!isset($o)) { $o = new Counted(); }
+    $o->n++;
+    return Counted::$made;
+}
+
+echo by_is_null(), " ", by_is_null(), " ", by_not_isset(), " ", by_not_isset(), " ", Counted::$made, "\n";
+"#,
+    );
+    assert_eq!(out, "1 1 2 2 2\n");
+}
+
+/// A pruned null guard whose then body returns still leaves a home block for the statements
+/// after the `if`; the later `return` must be lowered as unreachable, not appended to a
+/// terminated block (elephc-vp4a).
+#[test]
+fn test_pruned_null_guard_keeps_the_terminated_body() {
+    let out = compile_and_run(
+        r#"<?php
+function f(): int {
+    $c = null;
+    if (is_null($c)) { return 1; }
+    return 2;
+}
+echo f(), "\n";
+"#,
+    );
+    assert_eq!(out, "1\n");
+}
+
+/// The false direction of the null guard drops the then arm and keeps the else: `!is_null($x)`
+/// and `isset($x)` are false for an exactly-null local (elephc-vp4a).
+#[test]
+fn test_false_null_guard_prunes_the_then_arm() {
+    let out = compile_and_run(
+        r#"<?php
+function by_not_is_null(): string {
+    $c = null;
+    if (!is_null($c)) { return "then"; } else { return "else"; }
+}
+
+function by_isset(): string {
+    $c = null;
+    if (isset($c)) { return "then"; } else { return "else"; }
+}
+
+echo by_not_is_null(), " ", by_isset(), "\n";
+"#,
+    );
+    assert_eq!(out, "else else\n");
+}
+
+/// A nullable parameter is not exactly `Void`, so the EIR prune must stay off and the runtime
+/// null guard must still select the correct arm (elephc-vp4a).
+#[test]
+fn test_null_guard_on_nullable_parameter_is_not_pruned() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeC { public int $n = 1; }
+
+function f(?MaybeC $c): string {
+    if (is_null($c)) { return "null"; }
+    return "object";
+}
+
+echo f(null), " ", f(new MaybeC()), "\n";
+"#,
+    );
+    assert_eq!(out, "null object\n");
 }

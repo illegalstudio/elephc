@@ -69,6 +69,13 @@ pub(crate) fn with_by_ref_signatures<R>(sigs: ByRefSignatures, f: impl FnOnce() 
 /// Returns the `(param name, is_by_ref)` list for a named function call: the
 /// user scan first, then the builtin registry. `None` means unknown symbol.
 pub(crate) fn function_by_ref_params(name: &str) -> Option<Vec<(String, bool)>> {
+    // `isset` is a language construct parsed as a call: it reads its arguments and binds none
+    // of them by reference. Without a signature, the invalidation pass treats every argument as
+    // an unknown callee's by-ref target and drops the local's constant fact (e.g. `$x = null;
+    // if (!isset($x))`), which is exactly the fact the null guard needs.
+    if crate::names::php_symbol_key(name.trim_start_matches('\\')) == "isset" {
+        return Some(Vec::new());
+    }
     let user = ACTIVE_BY_REF_SIGNATURES.with(|slot| {
         slot.borrow()
             .as_ref()

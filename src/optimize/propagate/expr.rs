@@ -144,7 +144,9 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
         ExprKind::PreDecrement(name) => ExprKind::PreDecrement(name),
         ExprKind::PostDecrement(name) => ExprKind::PostDecrement(name),
         ExprKind::FunctionCall { name, args } => {
-            let arg_env = (!function_call_effect(name.as_str(), &args).has_side_effects).then_some(env);
+            let propagates_args = !function_call_effect(name.as_str(), &args).has_side_effects
+                || null_predicate_on_local(name.as_str(), &args);
+            let arg_env = propagates_args.then_some(env);
             let by_ref = function_by_ref_params(name.as_str());
             ExprKind::FunctionCall {
                 name,
@@ -497,6 +499,22 @@ pub(crate) fn propagate_callable_target(target: CallableTarget, env: &ConstantEn
             method,
         },
     }
+}
+
+/// Whether `is_null`/`isset` on a plain local may substitute a known constant.
+///
+/// Their conservative EIR effects include `may_fatal`, which normally blocks argument
+/// propagation for every call, but a null predicate on a variable read cannot fatal. Letting the
+/// known value through turns `$x = null; if (is_null($x))` into a folded condition before DCE,
+/// so the dead fall-through never reaches EIR lowering.
+fn null_predicate_on_local(name: &str, args: &[Expr]) -> bool {
+    if args.len() != 1 || !matches!(args[0].kind, ExprKind::Variable(_)) {
+        return false;
+    }
+    matches!(
+        crate::names::php_symbol_key(name.trim_start_matches('\\')).as_str(),
+        "is_null" | "isset"
+    )
 }
 
 /// Applies constant propagation to a list of call arguments. When `env` is `Some`,

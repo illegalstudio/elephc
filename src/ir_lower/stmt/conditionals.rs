@@ -13,6 +13,8 @@
 use super::*;
 use std::collections::HashMap;
 
+use crate::parser::ast::BinOp;
+
 use crate::ir_lower::context::{IfArmExit, ReflectionBindings, StaticCallableBinding};
 use crate::types::TypeEnv;
 
@@ -28,6 +30,25 @@ pub(super) fn lower_if(
     else_body: Option<&[Stmt]>,
     span: Span,
 ) {
+    // A null guard on an exactly-null plain local has one reachable arm only. Lowering that arm
+    // directly keeps a dead `prop_get` on the `Void` receiver out of the backend.
+    match null_guard_condition_truth(ctx, condition) {
+        Some(true) => {
+            lower_block(ctx, then_body);
+            finish_pruned_if(ctx);
+            return;
+        }
+        Some(false) => {
+            if let Some(((next_condition, next_body), rest)) = elseif_clauses.split_first() {
+                lower_if(ctx, next_condition, next_body, rest, else_body, span);
+            } else if let Some(else_body) = else_body {
+                lower_block(ctx, else_body);
+                finish_pruned_if(ctx);
+            }
+            return;
+        }
+        None => {}
+    }
     let merge = ctx.builder.create_named_block("if.merge", Vec::new());
     let mut arms = Vec::new();
     let merge_reachable = lower_if_chain(
@@ -50,6 +71,67 @@ pub(super) fn lower_if(
     ctx.clear_static_callable_locals();
     ctx.restore_static_callable_locals(joined_callables);
     ctx.restore_reflection_bindings(joined_reflection);
+}
+
+/// Leaves an unreachable continuation block after a pruned `if` whose only body terminated.
+///
+/// Callers lower the statements after the `if` from the returned position; a terminated body has
+/// no fall-through block of its own, so provide the same unreachable merge the normal join uses.
+fn finish_pruned_if(ctx: &mut LoweringContext<'_, '_>) {
+    if ctx.builder.insertion_block_is_terminated() {
+        let merge = ctx.builder.create_named_block("if.merge", Vec::new());
+        ctx.builder.position_at_end(merge);
+        ctx.builder.terminate(Terminator::Unreachable);
+    }
+}
+
+/// Proves the value of a null-guard condition from an exactly-null plain local.
+///
+/// `$x === null`, `is_null($x)` and `!isset($x)` are true when `x` is exactly `Void`;
+/// `$x !== null`, `isset($x)` and `!is_null($x)` are false. Only an initialized ordinary frame
+/// local qualifies: a reference, global or static keeps its own storage, and an uninitialized
+/// local makes the condition warn, so neither may be dropped.
+fn null_guard_condition_truth(ctx: &LoweringContext<'_, '_>, condition: &Expr) -> Option<bool> {
+    if let ExprKind::Not(inner) = &condition.kind {
+        return null_guard_condition_truth(ctx, inner).map(|truth| !truth);
+    }
+    let (receiver, true_when_null) = match &condition.kind {
+        ExprKind::BinaryOp { left, op, right } => {
+            let true_when_null = match op {
+                BinOp::StrictEq => true,
+                BinOp::StrictNotEq => false,
+                _ => return None,
+            };
+            let receiver = if matches!(right.kind, ExprKind::Null) {
+                left.as_ref()
+            } else if matches!(left.kind, ExprKind::Null) {
+                right.as_ref()
+            } else {
+                return None;
+            };
+            (receiver, true_when_null)
+        }
+        ExprKind::FunctionCall { name, args } if args.len() == 1 => {
+            let true_when_null = match crate::names::php_symbol_key(
+                name.as_str().trim_start_matches('\\'),
+            ).as_str() {
+                "is_null" => true,
+                "isset" => false,
+                _ => return None,
+            };
+            (&args[0], true_when_null)
+        }
+        _ => return None,
+    };
+    let ExprKind::Variable(name) = &receiver.kind else { return None; };
+    if !ctx.local_is_plain_frame_slot(name) {
+        return None;
+    }
+    let slot = *ctx.local_slots.get(name)?;
+    if !ctx.slot_is_initialized(slot) || ctx.local_type(name) != PhpType::Void {
+        return None;
+    }
+    Some(true_when_null)
 }
 
 /// Recursively emits one condition node and records every reachable arm against one shared merge.

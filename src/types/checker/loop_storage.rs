@@ -19,7 +19,7 @@
 //! - An `(array)` cast inside a literal uses the same `ArrayCast` classification as the checker,
 //!   so a loop-carried array of those casts does not collapse to `array<int>`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::parser::ast::{ArrayEntry, CastType, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::{
@@ -893,6 +893,43 @@ pub(crate) fn loop_null_assigned_local_names(
             AssignedValue::Opaque | AssignedValue::Increment(_) => false,
         })
         .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// Returns, for each local of `body` written only by `new C(...)` of one class, that class.
+///
+/// A `static $c = null;` lazily initialized by `if ($c === null) { $c = new C(); }` keeps its
+/// value across calls, so a later call takes the `else` path with `$c` already set. The join
+/// after the guard is still `C` on both paths when nothing in the function ever gives `$c`
+/// anything but a `C`: once set, it stays a `C`, whatever runs in between — a recursive call of
+/// the same function included. Any other write (a `null`, an `unset`, an increment, a `foreach`
+/// or `list()` target, a reference, an `eval` or `extract` in the body) leaves the name out.
+/// The `static $x = ...;` declaration itself is not a per-call write: `collect_value_assignments`
+/// records it in `shared_bindings` and only walks its initializer, so `static $c = null;` does
+/// not poison the map.
+pub(super) fn single_class_written_locals(body: &[Stmt]) -> HashMap<String, String> {
+    let mut writes = LoopWrites::default();
+    collect_value_assignments(body, &mut writes);
+    if writes.unbind_all {
+        return HashMap::new();
+    }
+    let mut classes: HashMap<&str, Option<&str>> = HashMap::new();
+    for (name, value) in &writes.values {
+        let class = match value {
+            AssignedValue::Expr(Expr { kind: ExprKind::NewObject { class_name, .. }, .. }) => {
+                Some(class_name.as_str())
+            }
+            _ => None,
+        };
+        let entry = classes.entry(name).or_insert(class);
+        if !matches!((*entry, class), (Some(seen), Some(new)) if seen.eq_ignore_ascii_case(new)) {
+            *entry = None;
+        }
+    }
+    classes
+        .into_iter()
+        .filter(|(name, _)| !writes.unbound.contains(name) && !writes.references.contains(name))
+        .filter_map(|(name, class)| Some((name.to_string(), class?.to_string())))
         .collect()
 }
 
