@@ -922,6 +922,23 @@ for symbol in [
         self.assertEqual([finding.code for finding in audit_migrated_source_contract(path, raw, contract)],
                          ["consumer-policy"])
 
+    def test_sprintf_allows_assembly_assertions_but_rejects_local_overlap_emission(self):
+        """Only Memoir emits the relocation label, and compiler tests can inspect it."""
+        for path in (
+            "src/codegen_support/runtime/strings/sprintf.rs",
+            "src/codegen_support/runtime/strings/sprintf_x86_64.rs",
+        ):
+            contract = MIGRATED_SOURCE_CONTRACTS[path]
+            delegated = "\n".join(contract["required"])
+            name = '__rt_sprintf_overlap_backward'
+            assertion = f'#[cfg(test)] mod tests {{ fn inspect() {{ assert!(asm.contains("{name}:")); }} }}'
+            self.assertEqual(audit_migrated_source_contract(path, delegated + "\n" + assertion, contract), [])
+            raw = f'\nfn emit() {{ emitter.label("{name}"); }}'
+            self.assertEqual(
+                [finding.code for finding in audit_migrated_source_contract(path, delegated + raw, contract)],
+                ["consumer-policy"],
+            )
+
     def test_web_stream_state_reset_is_guarded(self):
         """Keep bounded stream-table geometry and clearing inside Memoir."""
         contract = MIGRATED_SOURCE_CONTRACTS["src/codegen/web.rs"]

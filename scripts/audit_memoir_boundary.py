@@ -1181,14 +1181,16 @@ MIGRATED_SOURCE_CONTRACTS = {
             "SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(",
             "owned_handoff::emit_retire_optional_string(", "format_buffer::emit_relocate_overlapping_field_aarch64(",
         ),
-        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]", "__rt_sprintf_overlap_backward"),
+        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
+        "production_forbidden": ("__rt_sprintf_overlap_backward",),
     },
     "src/codegen_support/runtime/strings/sprintf_x86_64.rs": {
         "required": (
             "SprintfRecordTag::DEFERRED", "sprintf_record::emit_compare(",
             "owned_handoff::emit_retire_optional_string(", "format_buffer::emit_relocate_overlapping_field_x86_64(",
         ),
-        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]", "__rt_sprintf_overlap_backward"),
+        "forbidden": ("for tag in [4, 5, 6, 7, 9, 10, 11]",),
+        "production_forbidden": ("__rt_sprintf_overlap_backward",),
     },
     "src/codegen_support/runtime/strings/sprintf_mixed_cast.rs": {
         "required": (
