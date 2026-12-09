@@ -269,8 +269,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_fpassthru_result(
         return values.bool_value(false).map(Some);
     };
     let len = i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let output = values.string_bytes_value(&bytes)?;
-    values.echo(output)?;
+    values.echo_bytes(&bytes)?;
     values.int(len).map(Some)
 }
 
