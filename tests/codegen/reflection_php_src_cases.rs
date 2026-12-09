@@ -9251,7 +9251,6 @@ foreach(array('A', 'B') as $class) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_basic() {
     let out = run_case(r#"<?php
 
@@ -9539,7 +9538,6 @@ foreach (array_keys($array) as $key) {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionproperty_getmangledname_override() {
     let out = run_case(r#"<?php
 

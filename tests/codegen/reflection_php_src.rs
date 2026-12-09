@@ -246,7 +246,7 @@ fn format_regex_bytes(pattern: &[u8]) -> Result<regex::bytes::Regex, String> {
         let byte = pattern[index];
         index += 1;
         if byte != b'%' {
-            if byte.is_ascii() {
+            if byte.is_ascii_graphic() || byte == b' ' {
                 regex.push_str(&regex::escape(&(byte as char).to_string()));
             } else {
                 regex.push_str(&format!("\\x{byte:02X}"));
@@ -259,6 +259,7 @@ fn format_regex_bytes(pattern: &[u8]) -> Result<regex::bytes::Regex, String> {
         index += 1;
         match specifier {
             b'%' => regex.push('%'),
+            b'0' => regex.push_str("\\x00"),
             b's' => regex.push_str("[^\\n]+"),
             b'S' => regex.push_str("[^\\n]*"),
             b'a' => regex.push_str("[\\s\\S]+"),

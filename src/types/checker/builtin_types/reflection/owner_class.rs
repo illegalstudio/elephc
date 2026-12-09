@@ -286,6 +286,7 @@ pub(super) fn builtin_reflection_owner_class(
     }
     if name == "ReflectionProperty" {
         methods.push(builtin_reflection_set_accessible_method());
+        methods.push(builtin_reflection_property_get_mangled_name_method());
     }
     properties.push(builtin_property(
         "__attrs",
@@ -396,4 +397,71 @@ pub(super) fn reflection_owner_constants(class_name: &str) -> Vec<ClassConst> {
         ];
     }
     Vec::new()
+}
+
+/// Builds `ReflectionProperty::getMangledName()` from visibility and declaring class.
+pub(super) fn builtin_reflection_property_get_mangled_name_method() -> ClassMethod {
+    let span = crate::span::Span::dummy();
+    let this = || Expr::new(ExprKind::This, span);
+    let name = || method_call_expr(this(), "getName", Vec::new(), span);
+    let declaring = || {
+        method_call_expr(
+            method_call_expr(this(), "getDeclaringClass", Vec::new(), span),
+            "getName",
+            Vec::new(),
+            span,
+        )
+    };
+    let private_name = binary_expr(
+        binary_expr(
+            Expr::new(ExprKind::StringLiteral("\0".to_string()), span),
+            BinOp::Concat,
+            declaring(),
+            span,
+        ),
+        BinOp::Concat,
+        binary_expr(
+            Expr::new(ExprKind::StringLiteral("\0".to_string()), span),
+            BinOp::Concat,
+            name(),
+            span,
+        ),
+        span,
+    );
+    let protected_name = binary_expr(
+        Expr::new(ExprKind::StringLiteral("\0*\0".to_string()), span),
+        BinOp::Concat,
+        name(),
+        span,
+    );
+    ClassMethod {
+        type_params: Vec::new(),
+        name: "getMangledName".to_string(),
+        visibility: Visibility::Public,
+        is_static: false,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: Vec::new(),
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type: Some(TypeExpr::Str),
+        by_ref_return: false,
+        body: vec![Stmt::new(
+            StmtKind::If {
+                condition: method_call_expr(this(), "isPrivate", Vec::new(), span),
+                then_body: vec![Stmt::new(StmtKind::Return(Some(private_name)), span)],
+                elseif_clauses: vec![(
+                    method_call_expr(this(), "isProtected", Vec::new(), span),
+                    vec![Stmt::new(StmtKind::Return(Some(protected_name)), span)],
+                )],
+                else_body: Some(vec![Stmt::new(StmtKind::Return(Some(name())), span)]),
+            },
+            span,
+        )],
+        span,
+        attributes: Vec::new(),
+    }
 }
