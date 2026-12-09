@@ -32,6 +32,7 @@ try { pure($null); } catch (TypeError $e) { echo 'caught'; }
         );
         let result = optimizer.eliminate_dead_code(
             program.clone(), checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+            checked.nullable_property_read_sites.clone(),
         );
         result.iter().any(|stmt| matches!(&stmt.kind,
             StmtKind::Try { catches, .. } if catches.iter().any(|catch|
@@ -68,6 +69,7 @@ fn test_metadata_optimizer_keeps_the_catch_of_a_guarded_scoped_construction() {
         );
         let result = optimizer.eliminate_dead_code(
             program.clone(), checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+            checked.nullable_property_read_sites.clone(),
         );
         assert!(format!("{result:?}").contains("\"TypeError\""), "{label}: the catch (TypeError) was removed");
     }
@@ -97,6 +99,7 @@ echo $value;
         let pruned = optimizer.prune(program.clone(), checked.local_binding_decision_spans());
         let result = optimizer.eliminate_dead_code(
             pruned, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+            checked.nullable_property_read_sites.clone(),
         );
         result.iter().filter(|stmt| matches!(&stmt.kind,
             StmtKind::Try { try_body, catches, .. } if !try_body.is_empty()

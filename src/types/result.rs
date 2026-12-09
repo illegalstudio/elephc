@@ -264,6 +264,12 @@ pub struct CheckResult {
     /// a branch out of its arms: it was checked against `mixed`, which the skipping path does
     /// not hold.
     pub branch_boxed_store_sites: HashSet<Span>,
+    /// Property reads whose receiver is a nullable object union (`C|null`) at the source point.
+    /// The post-typecheck optimizer keeps a tail containing one out of the arms of an
+    /// `if`/`switch`/`try`: the tail was checked against the joined nullable type, while the
+    /// path that did not assign the object holds a `Void` receiver that property lowering does
+    /// not support. See `Checker::nullable_property_read_sites`.
+    pub nullable_property_read_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.

@@ -394,6 +394,7 @@ fn try_lower_source_at_for_target_with_reachability(
         ast,
         check_result.local_binding_decision_spans(),
         check_result.branch_boxed_store_sites.clone(),
+        check_result.nullable_property_read_sites.clone(),
     );
     drop(scalar_guard_sites);
     let ast = if prune {

@@ -679,6 +679,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         optimized,
         check_result.local_binding_decision_spans(),
         check_result.branch_boxed_store_sites.clone(),
+        check_result.nullable_property_read_sites.clone(),
     );
     drop(scalar_guard_sites);
     let mut forced_groups = HashSet::new();
