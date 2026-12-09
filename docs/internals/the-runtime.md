@@ -221,6 +221,31 @@ emits the warning without calling the RHS object's `__toString()`. Raw RHS owner
 and generated assignment captures are retired after the write; converted bytes
 and expression results stay protected if that cleanup invokes a throwing destructor.
 
+## Writing a routine once for both architectures
+
+**Source:** `src/codegen_support/runtime/portable.rs`
+
+Most routines have one emitter per architecture. A byte-oriented routine whose
+logic does not depend on the instruction set can instead be written once on
+`Asm`, a small macro assembler: each operation (`mov`, `load`, `store`, `add`,
+`ldrb`, `branch`, `call`, ...) emits the equivalent AArch64 or x86_64
+instructions for the target of the emitter it wraps.
+
+- `t[0..6]` are six caller-saved temporaries (`x9`-`x14` on AArch64; `r8`,
+  `r9`, `r10`, `r11`, `rsi`, `rdi` on x86_64). On x86_64 the last ones overlap
+  the C argument registers, so move arguments out of `arg(i)` before using them.
+- `local(offset)` slots live below the frame pointer; a frame of `FRAME` bytes
+  has `FRAME - 16` usable bytes. A call clobbers every temporary, so values that
+  must survive one are stored in a slot.
+- Named register groups (`text`, `boxed`, `entry`, `unboxed`, `projection`,
+  `message`) carry the register conventions of the helpers a routine calls, such
+  as the string pair or the outputs of `__rt_hash_iter_next`.
+- Labels are local to the routine (`label`, `fresh`) and prefixed with its name.
+
+`unpack`, `http_build_query` and `get_html_translation_table` are written this
+way. The x86_64 output goes through the same stack-alignment audit as every
+other routine (`sysv_call_alignment.rs`).
+
 ## String routines
 
 **Source:** `src/codegen_support/runtime/strings/`

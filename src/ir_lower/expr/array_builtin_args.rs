@@ -165,9 +165,17 @@ pub(super) fn lower_builtin_call_args(
         ctx.pending_receiver_layout.is_none(),
         "a builtin call path lowered renumbering arguments without restoring the receiver's hash"
     );
-    let rewritten = builtin_string_callbacks_as_first_class(sig, args);
+    // The contract's structural callback metadata names the comparator parameters php-src
+    // does not call `$callback` (`$key_compare_func`, `$value_compare_func`).
+    let callback_positions = crate::builtins::registry::lookup(&php_symbol_key(
+        name.trim_start_matches('\\'),
+    ))
+    .map(crate::builtins::registry::callback_parameter_indices)
+    .unwrap_or_default();
+    let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
-    let normalized = declared_callable_callbacks_as_descriptors(ctx, sig, args);
+    let normalized =
+        declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
@@ -231,15 +239,18 @@ fn declared_callable_callbacks_as_descriptors(
     ctx: &LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let mut changed = false;
     let rewritten = args
@@ -295,18 +306,21 @@ fn declared_callable_callbacks_as_descriptors(
 fn builtin_string_callbacks_as_first_class(
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     // The builtin contracts type most callback parameters `mixed` — `array_filter`, `usort` and
-    // `array_reduce` all do — so the type alone misses them. php-src names every one of them
-    // `$callback`, and that convention is what identifies the position.
+    // `array_reduce` all do — so the type alone misses them. php-src names most of them
+    // `$callback`; the contract's structural metadata (`callback_positions`) covers the rest.
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let builtin_callable = |literal: &Expr| -> Option<Expr> {
         let ExprKind::StringLiteral(function) = &literal.kind else { return None };
@@ -550,7 +564,17 @@ fn lower_planned_builtin_call_args(
             lower_json_source_args(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::Getenv => {
-            lower_getenv_args(ctx, sig, args)
+            lower_refined_nullable_args(ctx, crate::ir::RuntimeFnId::Getenv, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveNullable => {
+            match crate::builtins::registry::lookup(&canonical)
+                .map(|def| def.spec.semantics.runtime_functions)
+            {
+                Some(crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)) => {
+                    lower_refined_nullable_args(ctx, target, sig, args)
+                }
+                _ => lower_args_with_signature(ctx, sig, args),
+            }
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted => {
             lower_args_with_signature_trimming_trailing_defaults(ctx, sig, args)
@@ -1048,15 +1072,19 @@ fn lower_live_mb_convert_variables_args(
     operands
 }
 
-/// Preserves a boxed nullable name while reusing shared named and spread argument planning.
-fn lower_getenv_args(
+/// Preserves a boxed nullable operand while reusing shared named and spread argument planning.
+///
+/// The runtime target's refined signature types the operand `string|null`, so a null that is
+/// only known at run time reaches the backend instead of being converted to `""`.
+fn lower_refined_nullable_args(
     ctx: &mut LoweringContext<'_, '_>,
+    target: crate::ir::RuntimeFnId,
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     let mut sig = sig.cloned();
     if let Some(sig) = sig.as_mut() {
-        crate::ir::RuntimeFnId::Getenv.refine_first_class_callable_sig(sig);
+        target.refine_first_class_callable_sig(sig);
     }
     if !crate::types::call_args::has_named_args(args) && !args.iter().any(is_spread_arg) {
         lower_positional_builtin_args_with_signature(ctx, sig.as_ref(), args)

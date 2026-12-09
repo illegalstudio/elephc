@@ -58,6 +58,9 @@ pub(super) fn lower(
         RuntimeFnId::ArrayFind => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_find(ctx, inst)
         }),
+        RuntimeFnId::ArrayFindKey => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_find_key(ctx, inst)
+        }),
         RuntimeFnId::ArrayFirst => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_first(ctx, inst)
         }),

@@ -168,6 +168,7 @@ mod str_split;
 mod str_starts_with;
 mod str_word_count;
 mod strcasecmp;
+mod strchr;
 mod strcmp;
 mod strncasecmp;
 mod strncmp;

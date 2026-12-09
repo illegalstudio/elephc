@@ -248,9 +248,11 @@ Aliases: `(integer)`, `(double)`, `(real)`, `(boolean)`.
 | `is_infinite()` | `is_infinite($val): bool`    | Returns true if INF or -INF    |
 | `boolval()`     | `boolval($val): bool`        | Convert to bool                |
 | `floatval()`    | `floatval($val): float`      | Convert to float               |
+| `doubleval()`   | `doubleval($val): float`     | Alias of `floatval()`          |
 | `intval()`      | `intval($value, $base = 10): int` | Converts to integer. `$base` applies only to a string `$value`; base `0` auto-detects `0x`/`0b`/a leading octal zero |
 | `strval()`      | `strval($val): string`       | Convert to string              |
 | `gettype()`     | `gettype($val): string`      | Returns type name              |
+| `get_debug_type()` | `get_debug_type($val): string` | Returns the type name PHP uses in type errors: `int`, `float`, `string`, `bool`, `array`, `null`, the class name of an object, `resource (stream)` |
 | `empty()`       | `empty($val): bool`          | Returns true if value is falsy |
 | `unset()`       | `unset($var, ...$vars): void` | Unbinds one or more variables. On an eligible local a later read is a compile error, in both modes — see [Local retyping](#local-retyping) |
 | `settype()`     | `settype($var, $type): bool` | Changes variable type in place |

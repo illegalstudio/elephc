@@ -169,6 +169,14 @@ pub enum BuiltinArgumentLowering {
     JsonSource,
     /// Preserve getenv's nullable name until runtime selects lookup or enumeration.
     Getenv,
+    /// Keep a nullable operand whose null changes the call's meaning boxed until the backend
+    /// tests it at run time (`strtok()`'s `$token`, `version_compare()`'s `$operator`).
+    ///
+    /// Shared planning would convert a `?string` argument to a string, turning a null that
+    /// is only known at run time into `""`. The operand's nullable type comes from the
+    /// runtime target's `refine_first_class_callable_sig`, so direct calls and generated
+    /// callable wrappers agree.
+    PreserveNullable,
     /// Keep source-sensitive omitted PCNTL defaults absent after named/spread planning.
     PcntlPreserveOmitted,
     /// Keep omitted trailing defaults absent after named/spread planning, for a builtin whose

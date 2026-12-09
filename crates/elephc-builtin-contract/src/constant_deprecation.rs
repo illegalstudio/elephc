@@ -78,9 +78,16 @@ const fn class(
 /// Deprecated global constants elephc predefines, keyed by exact (case-sensitive) name, with
 /// php-src 8.5's messages verbatim. Sorted by name.
 static GLOBAL_CONSTANT_DEPRECATIONS: &[(&str, ConstantDeprecation)] = &[
+    global("ASSERT_ACTIVE", "Constant ASSERT_ACTIVE is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_BAIL", "Constant ASSERT_BAIL is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_CALLBACK", "Constant ASSERT_CALLBACK is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_EXCEPTION", "Constant ASSERT_EXCEPTION is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
+    global("ASSERT_WARNING", "Constant ASSERT_WARNING is deprecated since 8.3, as assert_options() is deprecated", PhpVersion::Php83),
     global("CURLOPT_BINARYTRANSFER", "Constant CURLOPT_BINARYTRANSFER is deprecated since 8.4, as it had no effect since 5.1.2", PhpVersion::Php84),
     global("DATE_RFC7231", "Constant DATE_RFC7231 is deprecated since 8.5, as this format ignores the associated timezone and always uses GMT", PhpVersion::Php85),
     global("E_STRICT", "Constant E_STRICT is deprecated since 8.4, the error level was removed", PhpVersion::Php84),
+    global("FILE_BINARY", "Constant FILE_BINARY is deprecated since 8.1, as the constant has no effect", PhpVersion::Php81),
+    global("FILE_TEXT", "Constant FILE_TEXT is deprecated since 8.1, as the constant has no effect", PhpVersion::Php81),
     global("FILTER_SANITIZE_STRING", "Constant FILTER_SANITIZE_STRING is deprecated since 8.1, use htmlspecialchars() instead", PhpVersion::Php81),
     global("FILTER_SANITIZE_STRIPPED", "Constant FILTER_SANITIZE_STRIPPED is deprecated since 8.1, use htmlspecialchars() instead", PhpVersion::Php81),
     global("MHASH_ADLER32", "Constant MHASH_ADLER32 is deprecated since 8.5, as the mhash*() functions were deprecated", PhpVersion::Php85),
@@ -242,6 +249,18 @@ mod tests {
             crate::lookup_constant("DATE_RFC7231").map(|constant| constant.value),
             Some(crate::ConstValue::Str(RFC7231_FORMAT))
         );
+    }
+
+    /// Every catalogued constant that carries a PHP deprecation reason has a row here, the only
+    /// table the name resolver and Magician read, and the row's message ends with that reason.
+    #[test]
+    fn catalog_constant_deprecations_have_runtime_rows() {
+        for constant in crate::constants() {
+            let Some(reason) = constant.deprecation else { continue };
+            let row = global_constant_deprecation(constant.name)
+                .unwrap_or_else(|| panic!("{} has no runtime deprecation row", constant.name));
+            assert!(row.message.ends_with(reason), "{}: {}", constant.name, row.message);
+        }
     }
 
     /// Class lookups ignore class-name case and report the declaring class in the message.

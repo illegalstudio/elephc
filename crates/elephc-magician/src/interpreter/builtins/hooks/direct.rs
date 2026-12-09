@@ -18,6 +18,8 @@ use super::super::super::{
 /// Direct expression-level dispatch hooks for migrated builtins.
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) enum EvalDirectHook {
+    /// Forwards a PHP alias to the binding of the builtin it aliases.
+    Alias,
     /// Dispatches `array_sum(...)` and `array_product(...)`.
     ArrayAggregate,
     /// Dispatches non-mutating array and iterator builtins.
@@ -302,6 +304,18 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Sin,
     /// Dispatches `sinh(...)`.
     Sinh,
+    /// Dispatches `acosh(...)`.
+    Acosh,
+    /// Dispatches `asinh(...)`.
+    Asinh,
+    /// Dispatches `atanh(...)`.
+    Atanh,
+    /// Dispatches `expm1(...)`.
+    Expm1,
+    /// Dispatches `log1p(...)`.
+    Log1p,
+    /// Dispatches `fpow(...)`.
+    Fpow,
     /// Dispatches string ASCII case-conversion builtins.
     StringCase,
     /// Dispatches byte-string comparisons with and without a length limit.
@@ -375,6 +389,7 @@ impl EvalDirectHook {
         values: &mut impl RuntimeValueOps,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match self {
+            Self::Alias => super::alias::direct(name, args, context, scope, values),
             Self::Acos => eval_builtin_acos(args, context, scope, values),
             Self::ArrayAggregate
             | Self::Array
@@ -541,6 +556,12 @@ impl EvalDirectHook {
             Self::PtrWriteString => eval_builtin_ptr_write_string(args, context, scope, values),
             Self::Sin => eval_builtin_sin(args, context, scope, values),
             Self::Sinh => eval_builtin_sinh(args, context, scope, values),
+            Self::Acosh => eval_builtin_acosh(args, context, scope, values),
+            Self::Asinh => eval_builtin_asinh(args, context, scope, values),
+            Self::Atanh => eval_builtin_atanh(args, context, scope, values),
+            Self::Expm1 => eval_builtin_expm1(args, context, scope, values),
+            Self::Log1p => eval_builtin_log1p(args, context, scope, values),
+            Self::Fpow => eval_builtin_fpow(args, context, scope, values),
             Self::Addcslashes => eval_builtin_addcslashes(args, context, scope, values),
             Self::Slashes => match name {
                 "addslashes" => eval_builtin_addslashes(args, context, scope, values),

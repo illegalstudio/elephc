@@ -402,7 +402,7 @@ impl Scanner<'_> {
                 } else if allow_string { self.usage.hazards.dynamic_class = true; }
                 self.scan_class_argument(name, args, 1, false);
             }
-            "stream_wrapper_register" | "stream_filter_register" => {
+            "stream_wrapper_register" | "stream_register_wrapper" | "stream_filter_register" => {
                 self.scan_class_argument(name, args, 1, true);
                 self.usage.hazards.dynamic_method = true;
             }
@@ -1424,12 +1424,21 @@ mod tests {
     const CALLBACK_BUILTINS: &[&str] = &[
         "array_all",
         "array_any",
+        "array_diff_uassoc",
+        "array_diff_ukey",
         "array_filter",
         "array_find",
+        "array_find_key",
+        "array_intersect_uassoc",
+        "array_intersect_ukey",
         "array_map",
         "array_reduce",
         "array_udiff",
+        "array_udiff_assoc",
+        "array_udiff_uassoc",
         "array_uintersect",
+        "array_uintersect_assoc",
+        "array_uintersect_uassoc",
         "array_walk",
         "array_walk_recursive",
         "call_user_func",

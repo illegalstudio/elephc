@@ -708,6 +708,165 @@ pub(crate) fn lower_strstr(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     lower_strstr_mode(ctx, inst, "__rt_strpos", true, false)
 }
 
+/// Lowers `strrchr(haystack, needle, before_needle)` through the `strstr()` reconstruction.
+///
+/// `__rt_strrchr_pos` shares the `__rt_strpos` ABI and returns the last offset of the
+/// needle's first byte, so the suffix/prefix selection and the `string|false` boxing are
+/// exactly the ones `strstr()` uses.
+pub(crate) fn lower_strrchr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_strrchr_pos", true, false)
+}
+
+/// Loads the `?int $length` operand at `index`, or `i64::MAX` when it is omitted or null.
+///
+/// `length_kind` must come from `optional_null_length_kind` for the same operand, taken before
+/// any argument was pushed.
+fn load_length_or_max(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    index: usize,
+    name: &str,
+    length_kind: OptionalLengthKind,
+) -> Result<()> {
+    if length_kind == OptionalLengthKind::Absent {
+        let int_result = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_int_immediate(ctx.emitter, int_result, i64::MAX);
+        return Ok(());
+    }
+    let length = expect_operand(inst, index)?;
+    load_optional_length_null_as_max(ctx, length, name, length_kind)
+}
+
+/// PHP's `ValueError` for a negative `substr_compare()` length.
+const SUBSTR_COMPARE_NEGATIVE_LENGTH_MESSAGE: &str =
+    "substr_compare(): Argument #4 ($length) must be greater than or equal to 0";
+/// PHP's `ValueError` for a `substr_compare()` offset past the haystack end.
+const SUBSTR_COMPARE_OFFSET_MESSAGE: &str =
+    "substr_compare(): Argument #3 ($offset) must be contained in argument #1 ($haystack)";
+
+/// Lowers `substr_compare(haystack, needle, offset, length = null, case_insensitive = false)`.
+///
+/// `__rt_substr_compare` validates the window and returns a status next to the comparison;
+/// the two failing statuses become PHP's catchable `ValueError`s here, where a throw can be
+/// raised from a PHP frame.
+pub(crate) fn lower_substr_compare(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let name = "substr_compare";
+    if inst.operands.len() < 3 || inst.operands.len() > 5 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 3 to 5 args, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    let length_kind = optional_null_length_kind(ctx, inst, 3)?;
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rax", "rdx"),
+    };
+    let int_result = abi::int_result_reg(ctx.emitter);
+    // The flag goes first: the truthiness helpers clobber the scratch registers the string
+    // and integer arguments are materialized in.
+    materialize_truthy_flag(ctx, inst, 4, name)?;
+    abi::emit_push_reg(ctx.emitter, int_result);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 1)?, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_as_int(ctx, expect_operand(inst, 2)?, name)?;
+    abi::emit_push_reg(ctx.emitter, int_result);
+    load_length_or_max(ctx, inst, 3, name, length_kind)?;
+    let bad_offset = ctx.next_label("substr_compare_bad_offset");
+    let done = ctx.next_label("substr_compare_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x6, x0");                              // pass the raw comparison length
+            abi::emit_pop_reg(ctx.emitter, "x5");
+            abi::emit_pop_reg_pair(ctx.emitter, "x3", "x4");
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+            abi::emit_pop_reg(ctx.emitter, "x7");
+            abi::emit_call_label(ctx.emitter, "__rt_substr_compare");
+            ctx.emitter.instruction(&format!("cbz x1, {}", done));              // status 0: the comparison result is valid
+            ctx.emitter.instruction("cmp x1, #1");                              // status 1 reports a negative length
+            ctx.emitter.instruction(&format!("b.ne {}", bad_offset));           // status 2 reports an out-of-range offset
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r9, rax");                             // pass the raw comparison length
+            abi::emit_pop_reg(ctx.emitter, "r8");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdx", "rcx");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+            abi::emit_pop_reg(ctx.emitter, "r10");
+            abi::emit_call_label(ctx.emitter, "__rt_substr_compare");
+            ctx.emitter.instruction("test rdx, rdx");                           // status 0: the comparison result is valid
+            ctx.emitter.instruction(&format!("jz {}", done));                   // skip both ValueErrors on success
+            ctx.emitter.instruction("cmp rdx, 1");                              // status 1 reports a negative length
+            ctx.emitter.instruction(&format!("jne {}", bad_offset));            // status 2 reports an out-of-range offset
+        }
+    }
+    super::super::exceptions::emit_value_error(ctx, SUBSTR_COMPARE_NEGATIVE_LENGTH_MESSAGE);
+    ctx.emitter.label(&bad_offset);
+    super::super::exceptions::emit_value_error(ctx, SUBSTR_COMPARE_OFFSET_MESSAGE);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `strspn()` (`complement` false) and `strcspn()` (`complement` true).
+///
+/// The subject, the character list, the raw `$offset` and the raw `$length` go to
+/// `__rt_strspn`, which owns the window arithmetic. An omitted or null `$length` is passed
+/// as `i64::MAX`, which that arithmetic clamps to the subject end.
+pub(crate) fn lower_strspn(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    complement: bool,
+) -> Result<()> {
+    let name = if complement { "strcspn" } else { "strspn" };
+    if inst.operands.len() < 2 || inst.operands.len() > 4 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 2 to 4 args, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    let length_kind = optional_null_length_kind(ctx, inst, 3)?;
+    let subject = expect_operand(inst, 0)?;
+    let characters = expect_operand(inst, 1)?;
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rax", "rdx"),
+    };
+    let int_result = abi::int_result_reg(ctx.emitter);
+    load_value_as_string_to_regs(ctx, subject, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_value_as_string_to_regs(ctx, characters, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    if inst.operands.len() >= 3 {
+        let offset = expect_operand(inst, 2)?;
+        load_as_int(ctx, offset, name)?;
+    } else {
+        abi::emit_load_int_immediate(ctx.emitter, int_result, 0);
+    }
+    abi::emit_push_reg(ctx.emitter, int_result);
+    load_length_or_max(ctx, inst, 3, name, length_kind)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x6, x0");                              // pass the raw segment length limit
+            abi::emit_pop_reg(ctx.emitter, "x5");
+            abi::emit_pop_reg_pair(ctx.emitter, "x3", "x4");
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+            abi::emit_load_int_immediate(ctx.emitter, "x7", i64::from(complement));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r9, rax");                             // pass the raw segment length limit
+            abi::emit_pop_reg(ctx.emitter, "r8");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdx", "rcx");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+            abi::emit_load_int_immediate(ctx.emitter, "r10", i64::from(complement));
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_strspn");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers a borrow-only `strstr()`-family search without storing the boxed result.
 pub(super) fn lower_strstr_no_store(
     ctx: &mut FunctionContext<'_>,

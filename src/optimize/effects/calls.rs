@@ -28,16 +28,22 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
                 span: crate::span::Span::dummy(),
             };
             let effects = crate::builtins::semantics::resolve_builtin_effects(def, &input);
-            if let Some((callback_index, intrinsic_effects)) = builtin_callback_effects(def) {
-                let callback_effect = args
-                    .get(callback_index)
-                    .map(|callback| {
-                        // The builtin binds each runtime value through the callable invoker's
-                        // scalar checks, exactly as a call through a callable value does.
-                        expr_call_effect(callback)
-                            .combine(super::callable_value_binding_effect(callback, args))
+            if let Some((callback_indices, intrinsic_effects)) = builtin_callback_effects(def) {
+                // A set operation with a value and a key comparator runs both.
+                let callback_effect = callback_indices
+                    .into_iter()
+                    .map(|callback_index| {
+                        args.get(callback_index)
+                            .map(|callback| {
+                                // The builtin binds each runtime value through the callable
+                                // invoker's scalar checks, exactly as a call through a
+                                // callable value does.
+                                expr_call_effect(callback)
+                                    .combine(super::callable_value_binding_effect(callback, args))
+                            })
+                            .unwrap_or_else(conservative_call_effect)
                     })
-                    .unwrap_or_else(conservative_call_effect);
+                    .fold(Effect::PURE, |effect, callback| effect.combine(callback));
                 let mut intrinsic = Effect::from_eir(intrinsic_effects);
                 // `array_map()` throws only when a source array arrives boxed (`mixed`/union)
                 // and the lowering's array guard rejects it. Literal sources cannot reach that
@@ -92,19 +98,18 @@ pub(super) fn callback_binding_may_throw(callback: &Expr) -> bool {
     })
 }
 
-/// Returns the callback operand and callback-free intrinsic effects for a typed runtime builtin.
+/// Returns the callback operands and callback-free intrinsic effects for a typed runtime builtin.
 fn builtin_callback_effects(
     def: &crate::builtins::registry::BuiltinDef,
-) -> Option<(usize, crate::ir::Effects)> {
+) -> Option<(Vec<usize>, crate::ir::Effects)> {
     let crate::builtins::semantics::BuiltinLowering::Runtime(
         crate::ir::RuntimeCallTarget::Function(target),
     ) = def.spec.semantics.lowering
     else {
         return None;
     };
-    target
-        .string_callback_operand_index()
-        .map(|index| (index, target.intrinsic_effects()))
+    let indices: Vec<usize> = target.string_callback_operand_indices().collect();
+    (!indices.is_empty()).then(|| (indices, target.intrinsic_effects()))
 }
 
 /// Returns the full conservative barrier used for an unresolved callable target.

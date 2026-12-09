@@ -1270,9 +1270,9 @@ echo array_any([1, 2], "gt2") ? "y" : "n";
 fn test_array_all() {
     let out = compile_and_run(
         r#"<?php
-function pos($x) { return $x > 0; }
-echo array_all([1, 2, 3], "pos") ? "y" : "n";
-echo array_all([1, -2, 3], "pos") ? "y" : "n";
+function is_positive($x) { return $x > 0; }
+echo array_all([1, 2, 3], "is_positive") ? "y" : "n";
+echo array_all([1, -2, 3], "is_positive") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "yn");
@@ -1284,10 +1284,10 @@ echo array_all([1, -2, 3], "pos") ? "y" : "n";
 fn test_array_find_any_all_case_insensitive() {
     let out = compile_and_run(
         r#"<?php
-function pos($x) { return $x > 0; }
-echo Array_Find([3, 6], "pos");
-echo Array_Any([0, 0], "pos") ? "y" : "n";
-echo Array_All([1, 2], "pos") ? "y" : "n";
+function is_positive($x) { return $x > 0; }
+echo Array_Find([3, 6], "is_positive");
+echo Array_Any([0, 0], "is_positive") ? "y" : "n";
+echo Array_All([1, 2], "is_positive") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "3ny");

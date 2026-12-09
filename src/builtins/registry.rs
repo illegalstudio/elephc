@@ -193,6 +193,65 @@ pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     registry().get(&lower)
 }
 
+/// Returns PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin
+/// whose contract deprecation is active under the selected PHP profile.
+///
+/// Direct calls raise it while lowering the call, and the callable wrapper raises it for
+/// every dynamic call form, so both read the message from here.
+pub(crate) fn active_deprecation_message(
+    def: &BuiltinDef,
+    profile: crate::php_version::PhpVersion,
+) -> Option<String> {
+    let deprecation = def.spec.deprecation?;
+    let since = deprecation.since?;
+    if !deprecation.is_active_for(profile) {
+        return None;
+    }
+    Some(format!(
+        "Function {}() is deprecated since {}, {}",
+        def.name, since, deprecation.message
+    ))
+}
+
+/// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
+///
+/// An eval host registers the callable wrapper of every builtin in
+/// `elephc_builtin_contract::eval_runtime_bridge_names()`, and each wrapper references the
+/// bridge entry points its builtin calls. The usage scan sees only the calls the program
+/// itself writes, so the host links these libraries because eval is linked. A
+/// source-dependent resolver is asked with an empty argument list, the conservative branch
+/// it already answers for a non-literal argument.
+pub fn eval_runtime_bridge_libraries() -> Vec<&'static str> {
+    let mut libraries = Vec::new();
+    for name in elephc_builtin_contract::eval_runtime_bridge_names() {
+        let Some(def) = lookup(name) else {
+            continue;
+        };
+        let requirements = match def.spec.semantics.requirements {
+            crate::builtins::semantics::BuiltinRequirements::Static(requirements) => {
+                requirements.to_vec()
+            }
+            crate::builtins::semantics::BuiltinRequirements::Shared(resolve) => {
+                resolve(&crate::builtins::semantics::BuiltinRequirementInput { args: &[] })
+            }
+        };
+        for requirement in requirements {
+            match requirement {
+                crate::builtins::semantics::BuiltinRequirement::Bridge(library)
+                | crate::builtins::semantics::BuiltinRequirement::BridgeIdentity(library)
+                | crate::builtins::semantics::BuiltinRequirement::SystemLibrary(library) => {
+                    libraries.push(library);
+                }
+                crate::builtins::semantics::BuiltinRequirement::MacOsLibrary(_)
+                | crate::builtins::semantics::BuiltinRequirement::RuntimeFeature(_) => {}
+            }
+        }
+    }
+    libraries.sort_unstable();
+    libraries.dedup();
+    libraries
+}
+
 /// Looks up the AOT binding for a boxed-runtime builtin without PHP-name dispatch.
 ///
 /// The map is derived from the same shared contract ID used by Magician. Implemented
@@ -1185,6 +1244,9 @@ mod tests {
             ("json_decode", BuiltinArgumentLowering::JsonSource),
             ("json_validate", BuiltinArgumentLowering::JsonSource),
             ("getenv", BuiltinArgumentLowering::Getenv),
+            ("strtok", BuiltinArgumentLowering::PreserveNullable),
+            ("http_build_query", BuiltinArgumentLowering::PreserveNullable),
+            ("version_compare", BuiltinArgumentLowering::PreserveNullable),
             ("pcntl_exec", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_signal", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_wait", BuiltinArgumentLowering::PcntlPreserveOmitted),
