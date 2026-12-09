@@ -4989,7 +4989,6 @@ var_export( Suit::cases() );
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_bug66218() {
     let out = run_case(r#"<?php
 $r = new ReflectionExtension('standard');
@@ -5079,7 +5078,6 @@ var_dump($extension->getClassNames());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getclasses_basic() {
     let out = run_case(r#"<?php
 $ext = new ReflectionExtension('reflection');
@@ -5090,7 +5088,6 @@ var_dump($ext->getClasses());
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionextension_getdependencies_variation2() {
     let out = run_case(r#"<?php
 $standard = new ReflectionExtension('standard');
@@ -10396,7 +10393,6 @@ try {
 
 /// Replays php-src `ext/reflection/tests/test.phpt`.
 #[test]
-    #[ignore = "reflection php-src parity pending (elephc-gg6b)"]
 fn test_php_src_reflection_reflectionzendextension() {
     let out = run_case(r#"<?php
 $reflection = new ReflectionZendExtension('Zend OPcache');

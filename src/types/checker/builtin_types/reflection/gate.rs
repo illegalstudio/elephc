@@ -34,6 +34,7 @@ pub(crate) const REFLECTION_CLASS_NAMES: &[&str] = &[
     "ReflectionEnumUnitCase",
     "ReflectionEnumBackedCase",
     "ReflectionExtension",
+    "ReflectionZendExtension",
 ];
 
 /// Returns whether `program` can reach any builtin Reflection class.

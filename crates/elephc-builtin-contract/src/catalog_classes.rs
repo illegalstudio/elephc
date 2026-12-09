@@ -265,6 +265,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("ReflectionEnumBackedCase", "reflectionenumbackedcase", Class, Reflection, CheckerInjected, since: Php81),
     class!("ReflectionEnumUnitCase", "reflectionenumunitcase", Class, Reflection, CheckerInjected, since: Php81),
     class!("ReflectionExtension", "reflectionextension", Class, Reflection, CheckerInjected),
+    class!("ReflectionZendExtension", "reflectionzendextension", Class, Reflection, CheckerInjected),
     class!("ReflectionException", "reflectionexception", Class, Reflection, CheckerInjected),
     class!("ReflectionFunction", "reflectionfunction", Class, Reflection, CheckerInjected),
     class!("ReflectionFunctionAbstract", "reflectionfunctionabstract", Class, Reflection, CheckerInjected),

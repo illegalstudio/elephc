@@ -13,6 +13,7 @@ use super::*;
 struct ExtensionDescriptor {
     display_name: &'static str,
     class_names: &'static [&'static str],
+    function_names: &'static [&'static str],
     dependencies: &'static [(&'static str, &'static str)],
 }
 
@@ -62,16 +63,19 @@ fn extension_descriptor(name: &str) -> Option<ExtensionDescriptor> {
         "reflection" => Some(ExtensionDescriptor {
             display_name: "Reflection",
             class_names: REFLECTION_CLASSES,
+            function_names: &[],
             dependencies: &[],
         }),
         "standard" => Some(ExtensionDescriptor {
             display_name: "standard",
             class_names: STANDARD_CLASSES,
+            function_names: &["dl"],
             dependencies: &[("uri", "Required"), ("session", "Optional")],
         }),
         "ctype" => Some(ExtensionDescriptor {
             display_name: "ctype",
             class_names: &[],
+            function_names: &[],
             dependencies: &[],
         }),
         _ => None,
@@ -101,6 +105,11 @@ pub(super) fn reflection_extension_metadata(
             .iter()
             .map(|name| (*name).to_string())
             .collect(),
+        function_names: descriptor
+            .function_names
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect(),
         dependencies: descriptor
             .dependencies
             .iter()
@@ -108,6 +117,31 @@ pub(super) fn reflection_extension_metadata(
             .collect(),
         is_persistent: true,
         is_temporary: false,
+    });
+    Ok(metadata)
+}
+
+/// Resolves `new ReflectionZendExtension(name)` metadata.
+pub(super) fn reflection_zend_extension_metadata(
+    ctx: &FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<ReflectionOwnerMetadata> {
+    let Some(name_operand) = inst.operands.first().copied() else {
+        return Ok(empty_reflection_metadata());
+    };
+    let name = const_required_string_operand(ctx, name_operand, "ReflectionZendExtension")?;
+    if !name.trim_start_matches('\\').eq_ignore_ascii_case("Zend OPcache") {
+        return Ok(empty_reflection_metadata());
+    }
+    let mut metadata = empty_reflection_metadata();
+    metadata.reflected_name = Some("Zend OPcache".to_string());
+    metadata.zend_extension = Some(ReflectionZendExtensionMetadata {
+        author: "Zend Technologies".to_string(),
+        copyright: "Copyright (c)".to_string(),
+        url: "http://www.zend.com/".to_string(),
+        version: crate::codegen::compile_php_version()
+            .version_string()
+            .to_string(),
     });
     Ok(metadata)
 }

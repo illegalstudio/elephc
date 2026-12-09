@@ -42,6 +42,7 @@ mod type_classes;
 mod class_model;
 mod enum_methods;
 mod extension_class;
+mod zend_extension_class;
 mod class_scalar_methods;
 mod class_relations;
 mod class_collections;
@@ -73,6 +74,7 @@ use class_model::*;
 #[allow(unused_imports)]
 use enum_methods::*;
 use extension_class::*;
+use zend_extension_class::*;
 #[allow(unused_imports)]
 use class_scalar_methods::*;
 #[allow(unused_imports)]

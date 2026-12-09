@@ -46,6 +46,7 @@ pub(crate) fn inject_builtin_reflection(
         "ReflectionEnumUnitCase",
         "ReflectionEnumBackedCase",
         "ReflectionExtension",
+        "ReflectionZendExtension",
     ] {
         let builtin_key = php_symbol_key(builtin_name);
         if interface_map
@@ -151,6 +152,10 @@ pub(crate) fn inject_builtin_reflection(
     class_map.insert(
         "ReflectionExtension".to_string(),
         builtin_reflection_extension(),
+    );
+    class_map.insert(
+        "ReflectionZendExtension".to_string(),
+        builtin_reflection_zend_extension(),
     );
     class_map.insert("ReflectionFunction".to_string(), builtin_reflection_function());
     class_map.insert(

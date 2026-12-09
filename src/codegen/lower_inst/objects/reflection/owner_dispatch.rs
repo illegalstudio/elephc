@@ -24,6 +24,7 @@ pub(in crate::codegen::lower_inst::objects) fn is_reflection_owner_class(class_n
             | "ReflectionEnumUnitCase"
             | "ReflectionEnumBackedCase"
             | "ReflectionExtension"
+            | "ReflectionZendExtension"
     )
 }
 

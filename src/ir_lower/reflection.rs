@@ -41,6 +41,7 @@ const BUILTIN_REFLECTION_CLASS_NAMES: &[&str] = &[
     "ReflectionUnionType",
     "ReflectionIntersectionType",
     "ReflectionExtension",
+    "ReflectionZendExtension",
 ];
 
 /// Reflection slots codegen fills with a freshly built Reflection object of another class.

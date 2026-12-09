@@ -167,6 +167,17 @@ struct ReflectionOwnerMetadata {
     doc_comment: Option<String>,
     /// Compile-time extension metadata for `ReflectionExtension`.
     extension: Option<ReflectionExtensionMetadata>,
+    /// Compile-time metadata for `ReflectionZendExtension`.
+    zend_extension: Option<ReflectionZendExtensionMetadata>,
+}
+
+/// Compile-time metadata behind one `ReflectionZendExtension` object.
+#[derive(Clone)]
+struct ReflectionZendExtensionMetadata {
+    author: String,
+    copyright: String,
+    url: String,
+    version: String,
 }
 
 /// Compile-time metadata behind one `ReflectionExtension` object.
@@ -174,6 +185,7 @@ struct ReflectionOwnerMetadata {
 struct ReflectionExtensionMetadata {
     version: String,
     class_names: Vec<String>,
+    function_names: Vec<String>,
     dependencies: Vec<(String, String)>,
     is_persistent: bool,
     is_temporary: bool,

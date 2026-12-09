@@ -54,6 +54,7 @@ pub(super) fn empty_reflection_metadata() -> ReflectionOwnerMetadata {
         is_anonymous: false,
         is_closure: false,
         extension: None,
+        zend_extension: None,
         is_instantiable: false,
         is_cloneable: false,
         is_iterable: false,

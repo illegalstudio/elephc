@@ -13,12 +13,30 @@ use super::*;
 pub(super) fn patch_reflection_class_object(class_name: &str, class_info: &mut ClassInfo) {
             if class_name == "ReflectionExtension" {
                 for (property_name, property_type) in &mut class_info.properties {
-                    if property_name == "__dependencies" {
+                    if property_name == "__classes" {
                         *property_type = PhpType::AssocArray {
                             key: Box::new(PhpType::Str),
-                            value: Box::new(PhpType::Str),
+                            value: Box::new(PhpType::Object("ReflectionClass".to_string())),
                         };
                     }
+                    if property_name == "__functions" {
+                        *property_type = PhpType::AssocArray {
+                            key: Box::new(PhpType::Str),
+                            value: Box::new(PhpType::Object("ReflectionFunction".to_string())),
+                        };
+                    }
+                }
+                if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("getClasses")) {
+                    sig.return_type = PhpType::AssocArray {
+                        key: Box::new(PhpType::Str),
+                        value: Box::new(PhpType::Object("ReflectionClass".to_string())),
+                    };
+                }
+                if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("getFunctions")) {
+                    sig.return_type = PhpType::AssocArray {
+                        key: Box::new(PhpType::Str),
+                        value: Box::new(PhpType::Object("ReflectionFunction".to_string())),
+                    };
                 }
                 if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("getDependencies")) {
                     sig.return_type = PhpType::AssocArray {

@@ -117,19 +117,49 @@ pub(super) fn emit_reflection_class_array(ctx: &mut FunctionContext<'_>, names: 
     );
     for name in names {
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        let metadata = reflection_class_metadata_for_name(ctx, name)?;
-        emit_reflection_owner_object(ctx, "ReflectionClass", &metadata)?;
-        emit_reflection_class_hash_insert(ctx, name);
+        let mut metadata = reflection_class_metadata_for_name(ctx, name)?;
+        if metadata.reflected_name.is_none() {
+            metadata.reflected_name = Some(name.clone());
+        }
+        let object_class = if name == "PropertyHookType" {
+            "ReflectionEnum"
+        } else {
+            "ReflectionClass"
+        };
+        emit_reflection_owner_object(ctx, object_class, &metadata)?;
+        emit_reflection_object_hash_insert(ctx, name, object_class);
     }
     Ok(())
 }
 
-/// Inserts the current ReflectionClass object into the stacked associative array.
-pub(super) fn emit_reflection_class_hash_insert(ctx: &mut FunctionContext<'_>, key: &str) {
+/// Allocates a string-keyed map of populated ReflectionFunction objects.
+pub(super) fn emit_reflection_function_array(
+    ctx: &mut FunctionContext<'_>,
+    names: &[String],
+) -> Result<()> {
+    emit_reflection_assoc_array_to_result(
+        ctx,
+        &PhpType::Object("ReflectionFunction".to_string()),
+        names.len(),
+    );
+    for name in names {
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        let mut metadata = reflection_function_metadata_for_name(ctx, name)?;
+        if metadata.reflected_name.is_none() {
+            metadata.reflected_name = Some(name.clone());
+        }
+        emit_reflection_owner_object(ctx, "ReflectionFunction", &metadata)?;
+        emit_reflection_function_hash_insert(ctx, name);
+    }
+    Ok(())
+}
+
+/// Inserts the current ReflectionFunction object into the stacked associative array.
+pub(super) fn emit_reflection_function_hash_insert(ctx: &mut FunctionContext<'_>, key: &str) {
     let (key_label, key_len) = ctx.data.add_string(key.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x3, x0");                              // pass the ReflectionClass object as the hash payload
+            ctx.emitter.instruction("mov x3, x0");                              // pass the ReflectionFunction object as the hash payload
             ctx.emitter.instruction("mov x4, xzr");                             // object hash payloads do not use the high word
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
@@ -137,12 +167,12 @@ pub(super) fn emit_reflection_class_hash_insert(ctx: &mut FunctionContext<'_>, k
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 "x5",
-                runtime_value_tag(&PhpType::Object("ReflectionClass".to_string())) as i64,
+                runtime_value_tag(&PhpType::Object("ReflectionFunction".to_string())) as i64,
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rcx, rax");                            // pass the ReflectionClass object as the hash payload
+            ctx.emitter.instruction("mov rcx, rax");                            // pass the ReflectionFunction object as the hash payload
             ctx.emitter.instruction("xor r8, r8");                              // object hash payloads do not use the high word
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
@@ -150,7 +180,50 @@ pub(super) fn emit_reflection_class_hash_insert(ctx: &mut FunctionContext<'_>, k
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 "r9",
-                runtime_value_tag(&PhpType::Object("ReflectionClass".to_string())) as i64,
+                runtime_value_tag(&PhpType::Object("ReflectionFunction".to_string())) as i64,
+            );
+            abi::emit_call_label(ctx.emitter, "__rt_hash_set");
+        }
+    }
+}
+
+/// Inserts the current ReflectionClass object into the stacked associative array.
+pub(super) fn emit_reflection_class_hash_insert(ctx: &mut FunctionContext<'_>, key: &str) {
+    emit_reflection_object_hash_insert(ctx, key, "ReflectionClass");
+}
+
+/// Inserts the current object into a stacked associative array with its runtime class tag.
+pub(super) fn emit_reflection_object_hash_insert(
+    ctx: &mut FunctionContext<'_>,
+    key: &str,
+    class_name: &str,
+) {
+    let php_type = PhpType::Object(class_name.to_string());
+    let (key_label, key_len) = ctx.data.add_string(key.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x3, x0");                              // pass the reflection object as the hash payload
+            ctx.emitter.instruction("mov x4, xzr");                             // object hash payloads do not use the high word
+            abi::emit_pop_reg(ctx.emitter, "x0");
+            abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                "x5",
+                runtime_value_tag(&php_type) as i64,
+            );
+            abi::emit_call_label(ctx.emitter, "__rt_hash_set");
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rcx, rax");                            // pass the reflection object as the hash payload
+            ctx.emitter.instruction("xor r8, r8");                              // object hash payloads do not use the high word
+            abi::emit_pop_reg(ctx.emitter, "rdi");
+            abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                "r9",
+                runtime_value_tag(&php_type) as i64,
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }

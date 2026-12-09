@@ -285,6 +285,34 @@ pub(super) fn emit_reflection_owner_metadata(
                 )?;
             }
         }
+        if owner_class_name == "ReflectionZendExtension" {
+            if let Some(extension) = metadata.zend_extension.as_ref() {
+                emit_reflection_owner_string_property_by_name(
+                    ctx,
+                    class_name,
+                    "__author",
+                    &extension.author,
+                )?;
+                emit_reflection_owner_string_property_by_name(
+                    ctx,
+                    class_name,
+                    "__copyright",
+                    &extension.copyright,
+                )?;
+                emit_reflection_owner_string_property_by_name(
+                    ctx,
+                    class_name,
+                    "__url",
+                    &extension.url,
+                )?;
+                emit_reflection_owner_string_property_by_name(
+                    ctx,
+                    class_name,
+                    "__version",
+                    &extension.version,
+                )?;
+            }
+        }
         if owner_class_name == "ReflectionExtension" {
             if let Some(extension) = metadata.extension.as_ref() {
                 emit_reflection_owner_string_property_by_name(
@@ -299,12 +327,19 @@ pub(super) fn emit_reflection_owner_metadata(
                     "__class_names",
                     &extension.class_names,
                 )?;
-                emit_reflection_string_assoc_property_by_name(
+                emit_reflection_class_array_property_by_name(
                     ctx,
                     class_name,
-                    "__dependencies",
-                    &extension.dependencies,
+                    "__classes",
+                    &extension.class_names,
                 )?;
+                emit_reflection_function_array_property_by_name(
+                    ctx,
+                    class_name,
+                    "__functions",
+                    &extension.function_names,
+                )?;
+                let _ = &extension.dependencies;
                 emit_reflection_owner_bool_property(
                     ctx,
                     class_name,

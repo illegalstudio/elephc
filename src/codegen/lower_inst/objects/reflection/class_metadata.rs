@@ -24,6 +24,7 @@ pub(super) fn reflection_owner_metadata(
         "ReflectionParameter" => reflection_parameter_metadata(ctx, inst),
         "ReflectionClassConstant" => reflection_class_constant_metadata(ctx, inst),
         "ReflectionExtension" => reflection_extension_metadata(ctx, inst),
+        "ReflectionZendExtension" => reflection_zend_extension_metadata(ctx, inst),
         "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase" => {
             reflection_enum_case_metadata(ctx, class_name, inst)
         }
@@ -168,6 +169,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_anonymous: is_reflection_anonymous_class_name(class_name),
             is_closure: false,
             extension: None,
+            zend_extension: None,
             is_instantiable,
             is_cloneable,
             is_iterable,
@@ -245,6 +247,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_anonymous: false,
             is_closure: false,
             extension: None,
+            zend_extension: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,
@@ -328,6 +331,7 @@ pub(super) fn reflection_class_metadata_for_name(
             is_anonymous: false,
             is_closure: false,
             extension: None,
+            zend_extension: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,
