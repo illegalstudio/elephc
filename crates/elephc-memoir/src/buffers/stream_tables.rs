@@ -706,6 +706,15 @@ pub fn emit_borrow_wrapper_owner_from_fd(
     emitter.emit_branch_if_zero_wide(receiver, missing);
 }
 
+/// Branches when a descriptor does not carry the user-wrapper marker.
+pub fn emit_branch_if_not_wrapper_fd(emitter: &mut impl Emitter, fd: &str, ordinary: &str) {
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction(&format!("tst {fd}, #{WRAPPER_FD_BASE:#x}")), // test the synthetic wrapper bit
+        Arch::X86_64 => emitter.instruction(&format!("test {fd}, {WRAPPER_FD_BASE:#x}")),   // test the synthetic wrapper bit
+    }
+    emitter.emit_branch_if_equal_wide(ordinary);
+}
+
 /// Locates a synthetic handle slot and rejects values outside the wrapper table.
 pub(super) fn emit_check_wrapper_index(
     emitter: &mut impl Emitter, fd: &str, missing: &str,

@@ -8685,6 +8685,39 @@ echo "n=" . $n . " kept=" . count($r);
     assert_eq!(out, "n=1 kept=1");
 }
 
+/// Rejected wrapper casts and compacted Mixed slots are released while a ready stream stays live.
+#[test]
+fn test_stream_select_retires_cast_results_and_dropped_slots() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class SelectDiscardMixed {
+    public $context;
+    public function stream_open($path, $mode, $options, &$opened): bool { return true; }
+    public function stream_cast(int $mode): mixed { return str_repeat("mixed", 100 + $mode); }
+}
+class SelectDiscardString extends SelectDiscardMixed {
+    public function stream_cast(int $mode): string { return str_repeat("raw", 100 + $mode); }
+}
+stream_wrapper_register("discardmixed", "SelectDiscardMixed");
+stream_wrapper_register("discardstring", "SelectDiscardString");
+$mixed = fopen("discardmixed://x", "r");
+$string = fopen("discardstring://x", "r");
+$file = tmpfile();
+fwrite($file, "ready");
+rewind($file);
+$read = [$mixed, $string, $file]; $write = []; $except = [];
+echo stream_select($read, $write, $except, 0), "|", count($read), "|", fread($read[0], 5);
+fclose($mixed); fclose($string); fclose($file);
+unset($mixed, $string, $file, $read, $write, $except);
+stream_wrapper_unregister("discardmixed");
+stream_wrapper_unregister("discardstring");
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1|1|ready", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// A userspace wrapper that does not implement `stream_cast` cannot be
 /// represented as a select()-able descriptor, so `stream_select` excludes its
 /// synthetic fd (matching PHP) and drops it from the ready set without crashing.

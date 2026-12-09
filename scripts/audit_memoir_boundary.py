@@ -918,10 +918,23 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/codegen_support/runtime/io/user_wrapper_cast.rs": {
         "required": (
-            "UserWrapperMethod::StreamCast",
-            "emit_load_user_wrapper_method(",
+            "pub use elephc_memoir::buffers::wrapper_results::emit_user_wrapper_stream_cast;",
         ),
-        "forbidden": ("const VTABLE_SLOT_CAST",),
+        "production_forbidden": ("fn emit_user_wrapper_stream_cast(", "emit_branch_outside_heap("),
+    },
+    "crates/elephc-memoir/src/buffers/wrapper_results.rs": {
+        "required": (
+            "UserWrapperMethod::StreamCast", "emit_load_user_wrapper_cast_result_tag(",
+            "emit_retire_stacked_owned_box_preserving_result(",
+        ),
+    },
+    "src/codegen_support/runtime/io/stream_select.rs": {
+        "required": (
+            "stream_tables::emit_branch_if_not_wrapper_fd(",
+            "packed_slots::emit_transfer_word_for_compaction(",
+            "packed_slots::emit_drop_mixed_word_for_compaction(",
+        ),
+        "production_forbidden": ("0x40000000", "__rt_decref_mixed", "emit_store_indexed_word("),
     },
     "src/codegen_support/runtime/io/user_wrapper_set_option.rs": {
         "required": (
