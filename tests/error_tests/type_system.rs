@@ -4029,3 +4029,45 @@ fn test_error_strict_types_rejects_union_scalar_binding() {
         "`declare(strict_types=1)` is active in this file",
     );
 }
+
+/// A local initialized to `null` that a branch may assign keeps the fall-through in the join:
+/// `if ($flag) { $c = new Conn(); }` leaves `$c` `Conn|null`, so returning an int from `$c->n`
+/// is refused instead of reaching the EIR backend with a `Void` receiver (#2696). The same
+/// holds when the branch guard is a boolean chain.
+#[test]
+fn test_error_null_local_assigned_in_branch_joins_fall_through() {
+    for condition in ["$flag", "$c === null && $flag"] {
+        expect_error(
+            &format!(
+                "<?php
+class Conn {{ public int $n = 0; }}
+function f(bool $flag): int {{
+    $c = null;
+    if ({condition}) {{ $c = new Conn(); }}
+    return $c->n;
+}}
+echo f(false);
+"
+            ),
+            "Function 'f' return type expects int, got int|null",
+        );
+    }
+}
+
+/// A branch that returns leaves no fall-through to join: the other path still sees `$c` null,
+/// so the property read stays refused (#2696).
+#[test]
+fn test_error_null_local_assigned_in_returning_branch_keeps_refusal() {
+    expect_error(
+        "<?php
+class Conn { public int $n = 0; }
+function f(bool $flag): int {
+    $c = null;
+    if ($flag) { $c = new Conn(); return 1; }
+    return $c->n;
+}
+echo f(false);
+",
+        "Property access requires an object or typed pointer",
+    );
+}
