@@ -123,7 +123,9 @@ var_dump(eval('return escapeshellarg("it\'s") . escapeshellcmd("a;b");'));
 /// Verifies the `sysconf(_SC_ARG_MAX)` limits: a source longer than `limit - 3` and an
 /// escaped result longer than `limit + 1` raise PHP's `ValueError`s, and a source of exactly
 /// `limit - 3` plain bytes is still escaped. The first two calls go through a function name
-/// known only at run time.
+/// known only at run time. The inputs and escaped results are each about `limit` bytes, so
+/// the heap is sized from it: a 16 MiB stack limit gives a 4 MiB `limit`, and several such
+/// strings no longer fit in the default 8 MiB test heap.
 #[test]
 fn test_escapeshell_functions_enforce_the_arg_max_limits() {
     let limit = cmd_max_len();
@@ -141,7 +143,7 @@ echo strlen(escapeshellcmd(str_repeat("a", {longest}))), "\n";
         semicolons = limit / 2 + 1,
         longest = limit - 3,
     );
-    let out = compile_and_run(&source);
+    let out = compile_and_run_with_heap_size(&source, (limit * 8).max(8_388_608));
     assert_eq!(
         out,
         format!(
