@@ -108,3 +108,34 @@ return true;"#,
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// A failed dynamic readiness writeback retires the result and the rejected replacement.
+#[test]
+fn dynamic_stream_select_discards_result_after_failed_writeback() {
+    let mut values = FakeOps::default();
+    let mut context = ElephcEvalContext::new();
+    let mut args = Vec::new();
+    for name in ["read", "write", "except"] {
+        args.push(EvaluatedCallArg {
+            evaluation_owner: None,
+            name: None,
+            value: values.array_new(0).unwrap(),
+            ref_target: Some(EvalReferenceTarget::Variable {
+                scope: std::ptr::null_mut(),
+                name: name.into(),
+            }),
+        });
+    }
+    args.push(EvaluatedCallArg {
+        evaluation_owner: None,
+        name: None,
+        value: values.int(0).unwrap(),
+        ref_target: None,
+    });
+    let owners_before: usize = values.cell_owners.values().sum();
+    assert_eq!(
+        eval_mutating_builtin_with_call_array_args("stream_select", &args, &mut context, &mut values),
+        Err(EvalStatus::RuntimeFatal),
+    );
+    assert_eq!(values.cell_owners.values().sum::<usize>(), owners_before);
+}
