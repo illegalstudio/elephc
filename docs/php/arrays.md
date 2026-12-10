@@ -765,7 +765,9 @@ compares the decimal spelling, so non-negative integers come out in numeric orde
 integers sort before them by magnitude: `[-2, -10, -1, 3]` orders as `-1, -2, -10, 3`. A
 string-valued associative array still reports a clear unsupported-feature error for those four
 sorts. `uksort()` over string keys does too: the comparator receives each key as a string, which
-the hash user-sort ABI does not pass yet.
+the hash user-sort ABI does not pass yet. A hash whose keys mix integers and strings (such as
+`['b' => 1, 5 => 2]`) has `mixed` keys, so `uksort()` hands its comparator each key as a `mixed`
+value: an integer key arrives as an `int` and a string key as a `string`, as in PHP.
 
 The type checker decides where a packed list becomes an int-keyed hash, and the compiled code
 converts it at exactly that call, so every later use of the variable reads the hash. The list
