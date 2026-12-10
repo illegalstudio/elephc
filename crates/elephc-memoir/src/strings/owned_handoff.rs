@@ -13,6 +13,35 @@
 use crate::{abi, Arch, Emitter, FrameOffset, RecordOffset, ValueTag, data::StaticStorage};
 use crate::{frame_owners, owner_layout::EvalResultWords};
 
+/// Native result shape protected while a stacked byte owner is retired.
+#[derive(Clone, Copy)]
+pub enum PreservedResult {
+    /// One integer or pointer result register.
+    Word,
+    /// The canonical string pointer and length result pair.
+    String,
+}
+
+/// Retires the byte owner in the caller's top stack slot while preserving the current result.
+pub fn emit_retire_stacked_bytes_preserving_result(
+    emitter: &mut impl Emitter,
+    shape: PreservedResult,
+) {
+    let result = emitter.int_result_reg();
+    let (pointer, length) = emitter.string_result_regs();
+    match shape {
+        PreservedResult::Word => emitter.emit_push_reg(result),
+        PreservedResult::String => emitter.emit_push_reg_pair(pointer, length),
+    }
+    emitter.emit_load_temporary_stack_slot(result, 16);
+    emitter.emit_call_label("__rt_heap_free_safe");
+    match shape {
+        PreservedResult::Word => emitter.emit_pop_reg(result),
+        PreservedResult::String => emitter.emit_pop_reg_pair(pointer, length),
+    }
+    emitter.emit_release_temporary_stack(16);
+}
+
 /// Clears an ABI result consisting of a byte pointer, length and optional independent owner.
 pub fn emit_clear_native_string_result(emitter: &mut impl Emitter, out: &str) {
     if emitter.arch() == Arch::AArch64 {

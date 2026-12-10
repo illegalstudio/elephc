@@ -260,11 +260,7 @@ fn emit_intdiv_overflow_throw(ctx: &mut FunctionContext<'_>) {
                 "x9",
                 "x0",
             );
-            ctx.emitter.adrp("x9", &msg_label);
-            ctx.emitter.add_lo12("x9", "x9", &msg_label);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            ctx.emitter.instruction(&format!("mov x9, #{}", msg_len));          // materialize the static ArithmeticError message length
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_local_static_message(ctx.emitter, &msg_label, msg_len as i64);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0"); // publish the active ArithmeticError object
             ctx.emitter.instruction("b __rt_throw_current");                    // enter the standard exception unwinder
@@ -282,11 +278,7 @@ fn emit_intdiv_overflow_throw(ctx: &mut FunctionContext<'_>) {
                 "r10",
                 "rax",
             );
-            ctx.emitter.instruction(&format!("lea r10, [rip + {}]", msg_label)); // materialize the static ArithmeticError message pointer
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            ctx.emitter.instruction(
-                &format!("mov QWORD PTR [rax + 16], {}", msg_len)
-            );                                                                  // store the exception message length
+            throwable_storage::emit_local_static_message(ctx.emitter, &msg_label, msg_len as i64);
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax"); // publish the active ArithmeticError object
             ctx.emitter.instruction("mov rsp, rbp");                            // release the helper frame before throwing

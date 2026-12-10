@@ -16,9 +16,8 @@
 //! - A null input pointer (the read already failed) passes straight through untouched, so the
 //!   original "Failed to open stream" warning stays the only diagnostic.
 
-use elephc_memoir::buffers::owned_bytes;
-use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::{buffers::owned_bytes, strings::concat_owners};
 
 /// The message fragment php-src writes before the requested seek position.
 const SEEK_FAILED_PREFIX: &str = "Warning: file_get_contents(): Failed to seek to position ";
@@ -94,14 +93,20 @@ pub fn emit_file_get_contents_range(emitter: &mut Emitter) {
     owned_bytes::emit_release(emitter, "x0");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the requested seek position for the message
     emitter.instruction("bl __rt_itoa");                                        // render the requested position as decimal digits
-    emitter.instruction("mov x3, x1");                                          // move the digits into the concat right operand
-    emitter.instruction("mov x4, x2");                                          // move the digit count into the concat right operand
-    abi::emit_symbol_address(emitter, "x1", FILE_GET_CONTENTS_SEEK_MESSAGES[0].0);
-    emitter.instruction(&format!("mov x2, #{}", SEEK_FAILED_PREFIX.len()));     // pass the warning prefix byte length to the concat helper
-    emitter.instruction("bl __rt_concat");                                      // build "…Failed to seek to position <n>"
-    abi::emit_symbol_address(emitter, "x3", FILE_GET_CONTENTS_SEEK_MESSAGES[1].0);
-    emitter.instruction(&format!("mov x4, #{}", SEEK_FAILED_SUFFIX.len()));     // pass the warning suffix byte length to the concat helper
-    emitter.instruction("bl __rt_concat");                                      // append " in the stream\n" to the warning text
+    concat_owners::emit_prepend_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[0].0,
+        SEEK_FAILED_PREFIX.len(),
+        "x3",
+        "x4",
+    );
+    concat_owners::emit_append_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[1].0,
+        SEEK_FAILED_SUFFIX.len(),
+        "x3",
+        "x4",
+    );
     emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the unreachable-seek warning
     emitter.instruction("mov x1, #0");                                          // a null string pointer asks the caller's boxer for PHP false
     emitter.instruction("mov x2, #0");                                          // clear the unused failure length
@@ -162,14 +167,20 @@ fn emit_file_get_contents_range_x86_64(emitter: &mut Emitter) {
     owned_bytes::emit_release(emitter, "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the requested seek position for the message
     emitter.instruction("call __rt_itoa");                                      // render the requested position as decimal digits
-    emitter.instruction("mov rdi, rax");                                        // move the digits into the concat right operand
-    emitter.instruction("mov rsi, rdx");                                        // move the digit count into the concat right operand
-    abi::emit_symbol_address(emitter, "rax", FILE_GET_CONTENTS_SEEK_MESSAGES[0].0);
-    emitter.instruction(&format!("mov rdx, {}", SEEK_FAILED_PREFIX.len()));     // pass the warning prefix byte length to the concat helper
-    emitter.instruction("call __rt_concat");                                    // build "…Failed to seek to position <n>"
-    abi::emit_symbol_address(emitter, "rdi", FILE_GET_CONTENTS_SEEK_MESSAGES[1].0);
-    emitter.instruction(&format!("mov rsi, {}", SEEK_FAILED_SUFFIX.len()));     // pass the warning suffix byte length to the concat helper
-    emitter.instruction("call __rt_concat");                                    // append " in the stream\n" to the warning text
+    concat_owners::emit_prepend_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[0].0,
+        SEEK_FAILED_PREFIX.len(),
+        "rdi",
+        "rsi",
+    );
+    concat_owners::emit_append_static(
+        emitter,
+        FILE_GET_CONTENTS_SEEK_MESSAGES[1].0,
+        SEEK_FAILED_SUFFIX.len(),
+        "rdi",
+        "rsi",
+    );
     emitter.instruction("mov rdi, rax");                                        // pass the warning text pointer to the diagnostic helper
     emitter.instruction("mov rsi, rdx");                                        // pass the warning text length to the diagnostic helper
     emitter.instruction("call __rt_diag_warning");                              // emit or suppress the unreachable-seek warning

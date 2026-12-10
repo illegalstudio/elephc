@@ -268,13 +268,7 @@ pub(super) fn emit_throw_iterator_iterator_downcast_logic_exception(ctx: &mut Fu
             abi::emit_symbol_address(ctx.emitter, "x9", "_spl_logic_exception_class_id");
             ctx.emitter.instruction("ldr x9, [x9]");                            // load LogicException's runtime class id
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", "_iterator_iterator_downcast_msg");
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            ctx.emitter.instruction(&format!(                                   // materialize the exception message length
-                "mov x9, #{}",
-                ITERATOR_ITERATOR_DOWNCAST_MESSAGE.len()
-            ));                                                                 // load static exception message length
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_static_message(ctx.emitter, "_iterator_iterator_downcast_msg", ITERATOR_ITERATOR_DOWNCAST_MESSAGE.len() as i64, throwable_storage::LengthStore::Register);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0"); // publish the active exception object
             ctx.emitter.instruction("b __rt_throw_current");                    // enter the standard exception unwinder
@@ -287,13 +281,9 @@ pub(super) fn emit_throw_iterator_iterator_downcast_logic_exception(ctx: &mut Fu
             ctx.emitter
                 .instruction("mov r10, QWORD PTR [rip + _spl_logic_exception_class_id]"); // load LogicException's runtime class id
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
-            ctx.emitter
-                .instruction("lea r10, [rip + _iterator_iterator_downcast_msg]"); // materialize static exception message pointer
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            ctx.emitter.instruction(&format!(                                   // store the exception message length
-                "mov QWORD PTR [rax + 16], {}",
-                ITERATOR_ITERATOR_DOWNCAST_MESSAGE.len()
-            ));                                                                 // store static exception message length
+            throwable_storage::emit_local_static_message(
+                ctx.emitter, "_iterator_iterator_downcast_msg", ITERATOR_ITERATOR_DOWNCAST_MESSAGE.len() as i64,
+            );
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax"); // publish the active exception object
             ctx.emitter.instruction("mov rsp, rbp");                            // release helper frame before throwing

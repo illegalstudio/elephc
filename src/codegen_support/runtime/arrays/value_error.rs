@@ -47,10 +47,7 @@ pub(in crate::codegen_support::runtime) fn emit_throw_static_message_aarch64(
     abi::emit_symbol_address(emitter, "x9", class_id_symbol);
     emitter.instruction("ldr x9, [x9]");                                        // load the Throwable's runtime class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
-    abi::emit_symbol_address(emitter, "x9", message_symbol);
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-    emitter.instruction(&format!("mov x9, #{}", message_len));                  // load static ValueError message length
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_static_message(emitter, message_symbol, message_len as i64, throwable_storage::LengthStore::Register);
     throwable_storage::emit_default_fields(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // publish the active exception object
@@ -91,9 +88,7 @@ pub(in crate::codegen_support::runtime) fn emit_throw_static_message_x86_64(
     throwable_storage::emit_allocate(emitter);
     abi::emit_load_symbol_to_reg(emitter, "r10", class_id_symbol, 0);           // load the Throwable's runtime class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-    abi::emit_symbol_address(emitter, "r10", message_symbol);                   // materialize static ValueError message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    emitter.instruction(&format!("mov QWORD PTR [rax + {}], {}", throwable_storage::ThrowableField::MessageLength.offset(), message_len)); // store static ValueError message length
+    throwable_storage::emit_static_message(emitter, message_symbol, message_len as i64, throwable_storage::LengthStore::Immediate);
     throwable_storage::emit_default_fields(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");             // publish the active exception object
     emitter.instruction("mov rsp, rbp");                                        // release helper frame before throwing

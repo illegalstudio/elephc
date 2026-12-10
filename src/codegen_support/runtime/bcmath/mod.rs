@@ -156,7 +156,7 @@ fn emit_throw_dynamic_bcmath_error_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x9]");                                        // load the selected program-local exception class id
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     emitter.instruction("ldp x10, x11, [sp, #24]");                             // reload the owned dynamic message pair
-    emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::ThrowableField::MessagePointer.offset())); // install the throwable message pointer and length
+    throwable_storage::emit_message_pair_aarch64(emitter, "x10", "x11");
     crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
     emitter.instruction("str x0, [x9]");                                        // publish the active BCMath throwable
@@ -193,10 +193,7 @@ fn emit_throw_dynamic_bcmath_error_x86_64(emitter: &mut Emitter) {
     );
     emitter.label("__rt_bcmath_throw_class_ready_x86_64");
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the owned dynamic message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the owned dynamic message length
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_frame_message(emitter, elephc_memoir::FrameOffset::new(32));
     crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");          // publish the active BCMath throwable
     emitter.instruction("mov rsp, rbp");                                        // release the dynamic-error frame before unwinding
