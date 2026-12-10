@@ -35,7 +35,9 @@ pub(super) fn eval_debug_backtrace(
     }
     let mut native_index = 0;
     while limit >= 0 && (limit == 0 || frame_limit + native_index < limit as usize) {
-        let Some(frame) = result.values().runtime_backtrace_entry(native_index, options)? else { break };
+        let Some(frame) = result.with_values(|values| values.runtime_backtrace_entry(native_index, options))? else {
+            break;
+        };
         result.index(frame_limit + native_index, |_| Ok(frame))?;
         native_index += 1;
     }
@@ -188,16 +190,17 @@ fn build_backtrace_args(
         result.index(position, |values| {
             let value = eval_current_function_arg(position, frame, scope, values)?;
             if !frame.is_sensitive(position) { return Ok(value); }
-            let object = values.new_object("SensitiveParameterValue")?;
-            let initialized = eval_native_constructor_with_evaluated_args(
-                "SensitiveParameterValue", object,
-                vec![EvaluatedCallArg { evaluation_owner: None, name: None, value, ref_target: None }], context, values,
-            );
-            let released = values.release(value);
-            match initialized.and(released) {
-                Ok(()) => Ok(object),
-                Err(status) => { let _ = values.release(object); Err(status) }
-            }
+            with_eval_cell_replacement(value, context, values, |value, context, values| {
+                with_collection_result(values, |values, object| {
+                    object.publish(values.new_object("SensitiveParameterValue")?);
+                    let argument = EvaluatedCallArg {
+                        evaluation_owner: None, name: None, value, ref_target: None,
+                    };
+                    eval_native_constructor_with_evaluated_args(
+                        "SensitiveParameterValue", object.borrowed(), vec![argument], context, values,
+                    )
+                }).map(Some)
+            })?.ok_or(EvalStatus::RuntimeFatal)
         })?;
     }
     Ok(result.finish())
