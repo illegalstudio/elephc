@@ -9,9 +9,9 @@
 
 use super::*;
 use crate::interpreter::builtins::collection_builder::{
-    EvalArrayBuilder, with_collection_cells,
+    EvalArrayBuilder, with_collection_call, with_collection_cells, with_collection_result,
 };
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
 
 /// Returns the runtime-visible class name for a non-eval object receiver.
 pub(in crate::interpreter) fn runtime_object_class_name(
@@ -247,35 +247,36 @@ pub(super) fn eval_reflection_attribute_new_instance_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let args = eval_reflection_attribute_evaluated_args(attribute, values)?;
-    if let Some(class) = context.class(attribute.name()).cloned() {
-        let mut scope = ElephcEvalScope::new();
-        return eval_dynamic_class_new_object(&class, args, context, &mut scope, values);
-    }
-    let class_name = context
-        .resolve_class_name(attribute.name())
-        .unwrap_or_else(|| attribute.name().trim_start_matches('\\').to_string());
-    if !values.class_exists(&class_name)? {
-        return values.null();
-    }
-    let object = values.new_object(&class_name)?;
-    if let Err(err) = eval_native_constructor_with_evaluated_args(
-        &class_name,
-        object,
-        args,
-        context,
-        values,
-    ) {
-        let _ = values.release(object);
-        return Err(err);
-    }
-    Ok(object)
+    with_collection_call(context, values, |context, values, owners, result| {
+        let args = eval_reflection_attribute_evaluated_args(attribute, values, owners)?;
+        let object = if let Some(class) = context.class(attribute.name()).cloned() {
+            let mut scope = ElephcEvalScope::new();
+            eval_dynamic_class_new_object(&class, args, context, &mut scope, values)?
+        } else {
+            let class_name = context
+                .resolve_class_name(attribute.name())
+                .unwrap_or_else(|| attribute.name().trim_start_matches('\\').to_string());
+            if values.class_exists(&class_name)? {
+                with_collection_result(values, |values, object| {
+                    object.publish(values.new_object(&class_name)?);
+                    eval_native_constructor_with_evaluated_args(
+                        &class_name, object.borrowed(), args, context, values,
+                    )
+                })?
+            } else {
+                values.null()?
+            }
+        };
+        result.publish(object);
+        Ok(())
+    })
 }
 
-/// Materializes eval attribute literal arguments as evaluated constructor args.
-pub(super) fn eval_reflection_attribute_evaluated_args(
+/// Publishes each materialized literal before preparing the next constructor argument.
+fn eval_reflection_attribute_evaluated_args(
     attribute: &EvalAttribute,
     values: &mut impl RuntimeValueOps,
+    owners: &StagedRuntimeOwners,
 ) -> Result<Vec<EvaluatedCallArg>, EvalStatus> {
     let Some(args) = attribute.args() else {
         return Err(EvalStatus::RuntimeFatal);
@@ -285,7 +286,7 @@ pub(super) fn eval_reflection_attribute_evaluated_args(
             Ok(EvaluatedCallArg {
                 evaluation_owner: None,
                 name: arg.name().map(str::to_string),
-                value: eval_reflection_attribute_arg_value(arg.value(), values)?,
+                value: owners.stage(eval_reflection_attribute_arg_value(arg.value(), values)?).borrowed(),
                 ref_target: None,
             })
         })
