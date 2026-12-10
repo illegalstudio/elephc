@@ -12,6 +12,23 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 pub use crate::RawIntegerWidth;
 
+/// Borrows an aligned native range after checking its length and address.
+///
+/// # Safety
+/// A nonempty accepted range must hold initialized values within one allocation. The borrow
+/// must not outlive that allocation or overlap any mutation of its contents.
+#[inline]
+pub unsafe fn borrow_slice<'a, T>(pointer: *const T, length: usize) -> Option<&'a [T]> {
+    if length == 0 {
+        return Some(&[]);
+    }
+    let bytes = core::mem::size_of::<T>().checked_mul(length)?;
+    if pointer.is_null() || !pointer.is_aligned() || bytes > isize::MAX as usize {
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(pointer, length) })
+}
+
 /// One atomic slot that publishes borrowed native storage without acquiring its allocation.
 pub struct AtomicBorrowedPointer<T> {
     pointer: AtomicPtr<T>,
@@ -181,6 +198,19 @@ pub unsafe fn load_or_initialize_atomic_u64(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Native ranges distinguish an empty vector from invalid nonempty storage.
+    #[test]
+    fn borrowed_native_slice_checks_geometry() {
+        let rows = [[1_i64, 2, 3], [4, 5, 6]];
+        let pointer = rows.as_ptr();
+        assert_eq!(unsafe { borrow_slice(pointer, rows.len()) }, Some(rows.as_slice()));
+        assert_eq!(unsafe { borrow_slice::<i64>(core::ptr::null(), 0) }, Some(&[][..]));
+        assert!(unsafe { borrow_slice::<i64>(core::ptr::null(), 1) }.is_none());
+        assert!(unsafe { borrow_slice(pointer, usize::MAX) }.is_none());
+        let misaligned = pointer.cast::<u8>().wrapping_add(1).cast::<i64>();
+        assert!(unsafe { borrow_slice(misaligned, 1) }.is_none());
+    }
 
     /// Integer access preserves width, native byte order and signed 64-bit payloads.
     #[test]

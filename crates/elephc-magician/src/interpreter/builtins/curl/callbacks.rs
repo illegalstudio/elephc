@@ -619,11 +619,11 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
             let handle = owners.stage(values.curl_handle(table_id)?);
             let mut args = vec![handle.borrowed()];
             let argc = usize::try_from(spec.argc).unwrap_or(0);
-            for index in 0..argc {
-                // SAFETY: the bridge guarantees `argv` points at `argc` `CallArg`s for the duration
-                // of the call (`crates/elephc-curl/src/callbacks.rs`'s trampolines build them on
-                // their own stacks).
-                let arg = unsafe { &*spec.argv.add(index) };
+            // SAFETY: the bridge's trampoline holds these initialized arguments on its stack
+            // throughout this call, including during any nested transfer.
+            let native_args = unsafe { elephc_memoir::runtime_pointer::borrow_slice(spec.argv, argc) }
+                .ok_or(EvalStatus::RuntimeFatal)?;
+            for arg in native_args {
                 let cell = match arg.tag {
                     ffi::CALL_TAG_INT => values.int(arg.lo)?,
                     ffi::CALL_TAG_NULL => values.null()?,

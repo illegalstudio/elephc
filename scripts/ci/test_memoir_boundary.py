@@ -553,6 +553,18 @@ class MigratedSourceContractTests(unittest.TestCase):
         )
         self.assertEqual(audit_raw_ffi_slice_construction("src/compiler.rs", source), [])
 
+    def test_raw_ffi_c_string_borrow_is_memoir_only(self):
+        """Reject foreign C-string borrows in production Magician code."""
+        path = "crates/elephc-magician/src/ffi/context.rs"
+        fixture = """
+            fn native() { unsafe { std::ffi::CStr::from_ptr(pointer) }; }
+            fn central() { unsafe { runtime_bytes::copy_c_string(pointer) }; }
+            #[cfg(test)]
+            fn fixture() { unsafe { CStr::from_ptr(pointer) }; }
+        """
+        findings = audit_raw_ffi_slice_construction(path, fixture)
+        self.assertEqual([finding.code for finding in findings], ["raw-c-string-borrow"])
+
     def test_raw_ffi_byte_writes_are_memoir_only(self):
         """Reject production raw pointer copies while ignoring test fixtures."""
         source = "unsafe { std::ptr::copy_nonoverlapping(source, destination, length) };"

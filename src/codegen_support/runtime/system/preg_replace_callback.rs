@@ -28,6 +28,7 @@
 //! - Growth publishes the new output base into its stack slot before returning, so
 //!   the throw path releases that block rather than a register `setjmp` restored.
 
+use elephc_memoir::buffers::offset_pairs;
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::strings::regex_callback_storage::{CallbackOwners, OwnedOutputWindow};
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -173,9 +174,9 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     owners.emit_load_pairs(emitter, "x3");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_pos_off));        // load the previous match end
     emitter.instruction("sub x9, x9, x1");                                      // turn it into the search start offset
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("cbnz x0, __rt_preg_replace_callback_tail");            // copy the remaining subject when there are no more matches
@@ -185,7 +186,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
 
     // -- remember unmatched prefix length before this match --
     owners.emit_load_pairs(emitter, "x14");
-    emitter.instruction("ldr x9, [x14]");                                       // load full-match signed-64-bit start
+    offset_pairs::Field::Start.emit_load(emitter, "x9", "x14");
     owners.emit_load_subject(emitter, "x10");
     emitter.instruction("add x9, x9, x10");                                     // address of the match start
     emitter.instruction(&format!("ldr x10, [sp, #{}]", current_pos_off));       // load the previous match end
@@ -196,10 +197,10 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x12, [sp, #{}]", nmatch_off));            // reload dynamic regmatch count
     emitter.instruction("sub x12, x12, #1");                                    // start scanning from the last compiled capture slot
     emitter.label("__rt_preg_replace_callback_scan");
-    emitter.instruction("lsl x14, x12, #4");                                    // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x14", "x12");
     owners.emit_load_pairs(emitter, "x15");
     emitter.instruction("add x14, x15, x14");                                   // compute address of this offset pair
-    emitter.instruction("ldr x13, [x14]");                                      // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "x13", "x14");
     emitter.instruction("cmp x13, #0");                                         // check whether this capture participated
     emitter.instruction("b.ge __rt_preg_replace_callback_scan_found");          // use this as the last emitted capture
     emitter.instruction("cbz x12, __rt_preg_replace_callback_scan_found");      // keep at least the full-match slot
@@ -221,11 +222,11 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x13, [sp, #{}]", max_group_off));         // reload highest capture index
     emitter.instruction("cmp x12, x13");                                        // have all required captures been materialized?
     emitter.instruction("b.gt __rt_preg_replace_callback_call");                // invoke callback after the highest populated capture
-    emitter.instruction("lsl x14, x12, #4");                                    // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x14", "x12");
     owners.emit_load_pairs(emitter, "x17");
     emitter.instruction("add x14, x17, x14");                                   // compute address of this offset pair
-    emitter.instruction("ldr x15, [x14]");                                      // load signed-64-bit capture start
-    emitter.instruction("ldr x16, [x14, #8]");                                  // load signed-64-bit capture end
+    offset_pairs::Field::Start.emit_load(emitter, "x15", "x14");
+    offset_pairs::Field::End.emit_load(emitter, "x16", "x14");
     emitter.instruction("cmp x15, #0");                                         // check whether this capture was populated
     emitter.instruction("b.lt __rt_preg_replace_callback_empty_capture");       // emit an empty string for interior unmatched captures
     emitter.instruction("sub x2, x16, x15");                                    // compute capture byte length
@@ -297,7 +298,7 @@ pub(crate) fn emit_preg_replace_callback(emitter: &mut Emitter) {
     owners.emit_retire_result(emitter);
     output.emit_load_cursor(emitter, "x11");
     owners.emit_load_pairs(emitter, "x14");
-    emitter.instruction("ldr x9, [x14, #8]");                                   // load full-match signed-64-bit end
+    offset_pairs::Field::End.emit_load(emitter, "x9", "x14");
     owners.emit_load_subject(emitter, "x10");
     emitter.instruction("add x10, x10, x9");                                    // address of the match end
     emitter.instruction(&format!("str x10, [sp, #{}]", current_pos_off));       // unreplaced text resumes at the match end
@@ -508,9 +509,9 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     owners.emit_load_pairs(emitter, "rcx");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_pos_off)); // load the previous match end
     emitter.instruction("sub r9, rsi");                                         // turn it into the search start offset
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("test eax, eax");                                       // did the exec find another match?
@@ -519,7 +520,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
 
     // -- remember unmatched prefix length before this match --
     owners.emit_load_pairs(emitter, "r10");
-    emitter.instruction("mov r9, QWORD PTR [r10]");                             // load full-match signed-64-bit start
+    offset_pairs::Field::Start.emit_load(emitter, "r9", "r10");
     owners.emit_load_subject(emitter, "r10");
     emitter.instruction("add r9, r10");                                         // address of the match start
     emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", current_pos_off)); // prefix length = match start - previous match end
@@ -529,10 +530,10 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r9, 1");                                           // start scanning from the last compiled capture slot
     emitter.label("__rt_preg_replace_callback_scan_linux_x86_64");
     emitter.instruction("mov r10, r9");                                         // copy capture index before scaling
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r10", "r10");
     owners.emit_load_pairs(emitter, "r12");
     emitter.instruction("add r10, r12");                                        // compute address of this offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
     emitter.instruction("cmp r11, 0");                                          // check whether this capture participated
     emitter.instruction("jge __rt_preg_replace_callback_scan_found_linux_x86_64"); // use this as the highest emitted capture
     emitter.instruction("test r9, r9");                                         // have we reached the full-match slot?
@@ -553,11 +554,11 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", max_group_off)); // reload highest capture index
     emitter.instruction("cmp r10, r9");                                         // have all required captures been materialized?
     emitter.instruction("jg __rt_preg_replace_callback_call_linux_x86_64");     // invoke callback after highest populated capture
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r10", "r10");
     owners.emit_load_pairs(emitter, "r12");
     emitter.instruction("add r10, r12");                                        // compute address of this offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
-    emitter.instruction("mov rcx, QWORD PTR [r10 + 8]");                        // load signed-64-bit capture end
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
+    offset_pairs::Field::End.emit_load(emitter, "rcx", "r10");
     emitter.instruction("cmp r11, 0");                                          // check whether this capture was populated
     emitter.instruction("jl __rt_preg_replace_callback_empty_capture_linux_x86_64"); // emit an empty string for interior unmatched captures
     emitter.instruction("sub rcx, r11");                                        // compute capture byte length
@@ -631,7 +632,7 @@ fn emit_preg_replace_callback_linux_x86_64(emitter: &mut Emitter) {
     owners.emit_retire_result(emitter);
     output.emit_load_cursor(emitter, "r11");
     owners.emit_load_pairs(emitter, "r10");
-    emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load full-match signed-64-bit end
+    offset_pairs::Field::End.emit_load(emitter, "r9", "r10");
     owners.emit_load_subject(emitter, "r10");
     emitter.instruction("add r9, r10");                                         // address of the match end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_pos_off)); // unreplaced text resumes at the match end

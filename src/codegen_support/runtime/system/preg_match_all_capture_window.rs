@@ -22,6 +22,7 @@
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
 use elephc_memoir::{
     buffers::native_words::{self, RetireSlot},
+    buffers::offset_pairs,
     values::boxed_offset_row::emit_mixed_header,
 };
 
@@ -174,10 +175,10 @@ fn emit_set_row_limit_arm64(emitter: &mut Emitter, s: &CaptureWindowSlots) {
     emitter.instruction("cmp x13, #1");                                         // the full match is always exposed
     emitter.instruction("b.le __rt_pma_cap_row_limit_done");                    // stop at the full-match slot
     emitter.instruction("sub x12, x13, #1");                                    // index of the last candidate group
-    emitter.instruction("lsl x12, x12, #4");                                    // scale it by the 16-byte pair stride
-    emitter.instruction("ldr x15, [x14, x12]");                                 // load that group's start offset
-    emitter.instruction("cmp x15, #0");                                         // did the group participate?
-    emitter.instruction("b.ge __rt_pma_cap_row_limit_done");                    // it ends the exposed row
+    offset_pairs::emit_scale_index(emitter, "x12", "x12");
+    offset_pairs::emit_branch_if_indexed_start_nonnegative(
+        emitter, "x14", "x12", "x15", "__rt_pma_cap_row_limit_done",
+    );
     emitter.instruction("sub x13, x13, #1");                                    // drop the trailing unmatched group
     emitter.instruction("b __rt_pma_cap_row_limit_scan");                       // keep scanning backwards
     emitter.label("__rt_pma_cap_row_limit_done");
@@ -197,9 +198,10 @@ fn emit_set_row_limit_x86_64(emitter: &mut Emitter, s: &CaptureWindowSlots) {
     emitter.instruction("jle __rt_pma_cap_row_limit_done_linux_x86_64");        // stop at the full-match slot
     emitter.instruction("mov r11, r9");                                         // copy the current limit
     emitter.instruction("sub r11, 1");                                          // index of the last candidate group
-    emitter.instruction("shl r11, 4");                                          // scale it by the 16-byte pair stride
-    emitter.instruction("cmp QWORD PTR [r10 + r11], 0");                        // did the group participate?
-    emitter.instruction("jge __rt_pma_cap_row_limit_done_linux_x86_64");        // it ends the exposed row
+    offset_pairs::emit_scale_index(emitter, "r11", "r11");
+    offset_pairs::emit_branch_if_indexed_start_nonnegative(
+        emitter, "r10", "r11", "r11", "__rt_pma_cap_row_limit_done_linux_x86_64",
+    );
     emitter.instruction("sub r9, 1");                                           // drop the trailing unmatched group
     emitter.instruction("jmp __rt_pma_cap_row_limit_scan_linux_x86_64");        // keep scanning backwards
     emitter.label("__rt_pma_cap_row_limit_done_linux_x86_64");
