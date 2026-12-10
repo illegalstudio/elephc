@@ -186,6 +186,14 @@ impl<'f> Builder<'f> {
         local.php_type = storage_type;
     }
 
+    /// Updates a local slot's logical PHP payload type without changing its frame representation.
+    ///
+    /// Reference-cell locals keep a pointer word in the frame; only the type read through the
+    /// cell changes when an alias stores a new value.
+    pub fn set_local_payload_php_type(&mut self, slot: LocalSlotId, php_type: PhpType) {
+        self.func.locals[slot.as_raw() as usize].php_type = php_type;
+    }
+
     /// Returns the storage type a slot WOULD have after widening with `php_type`, unchanged.
     ///
     /// The store lowering decides whether a slot needs a release from the widened type but

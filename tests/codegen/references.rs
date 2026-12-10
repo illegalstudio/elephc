@@ -1894,3 +1894,144 @@ var_dump($r->p);
     );
     assert_eq!(out, "Cannot indirectly modify readonly property R::$p\nint(1)\n");
 }
+
+/// A write through a plain local reference alias reaches the source name at runtime and in its
+/// static type: `$r = &$c; $r = 1;` must make `var_dump($c)` print int(1), and an object store
+/// through the alias must let the source read the object (#2700).
+#[test]
+fn test_local_reference_alias_write_updates_source_value_and_type() {
+    let out = compile_and_run(
+        r#"<?php
+class AliasObject { public int $n = 1; }
+
+$c = null;
+$r = &$c;
+$r = 1;
+var_dump($c);
+
+$o = null;
+$p = &$o;
+$p = new AliasObject();
+var_dump($o instanceof AliasObject, $o->n);
+
+$a = 1;
+$b = &$a;
+$transitive = &$a;
+$transitive = 2;
+echo $a, $b, $transitive, "\n";
+"#,
+    );
+    assert_eq!(out, "int(1)\nbool(true)\nint(1)\n222\n");
+}
+
+/// A fresh `$target =& $source` rebinds only the target: the target's previous cell and the
+/// names still bound to it keep their value (#2700 review).
+#[test]
+fn test_reference_alias_rebinding_leaves_previous_cell_untouched() {
+    let out = compile_and_run(
+        r#"<?php
+$a = null;
+$b = null;
+$r = &$a;
+$r = &$b;
+$r = 1;
+var_dump($a, $b);
+
+$left = "left";
+$right = "right";
+$alias = &$left;
+$alias = &$right;
+$alias = "changed";
+var_dump($left, $right);
+"#,
+    );
+    assert_eq!(
+        out,
+        "NULL\nint(1)\nstring(4) \"left\"\nstring(7) \"changed\"\n"
+    );
+}
+
+/// `unset($alias)` detaches that name only; the remaining name keeps the shared cell (#2700
+/// review).
+#[test]
+fn test_reference_alias_unset_detaches_only_the_unset_name() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$r = &$c;
+unset($r);
+$r = 1;
+var_dump($c, $r);
+"#,
+    );
+    assert_eq!(out, "NULL\nint(1)\n");
+}
+
+/// An alias store inside a branch or loop is visible through the other name after the merge, and
+/// a store on a path that does not run is not (#2700 review).
+#[test]
+fn test_reference_alias_store_inside_control_flow_is_visible_after_merge() {
+    let out = compile_and_run(
+        r#"<?php
+$c = null;
+$r = &$c;
+if ($argc > 0) {
+    $r = 1;
+}
+var_dump($c);
+
+$d = null;
+$s = &$d;
+if ($argc > 100) {
+    $s = "unreachable";
+}
+var_dump($d);
+
+$e = null;
+$t = &$e;
+for ($i = 0; $i < $argc; $i++) {
+    $t = 3;
+}
+var_dump($e);
+
+$f = null;
+$u = &$f;
+if ($argc > 0) {
+    $u = "ran";
+}
+var_dump($f);
+"#,
+    );
+    assert_eq!(out, "int(1)\nNULL\nint(3)\nstring(3) \"ran\"\n");
+}
+
+/// A null source retyped to a string through the alias stores and reads a real string payload;
+/// the old typed-cell path copied uninitialized registers and crashed (#2700 review).
+#[test]
+fn test_reference_alias_null_source_accepts_string_payload() {
+    let out = compile_and_run(
+        r#"<?php
+$d = null;
+$s = &$d;
+$s = "x";
+var_dump($d, $s);
+"#,
+    );
+    assert_eq!(out, "string(1) \"x\"\nstring(1) \"x\"\n");
+}
+
+/// `$b = &$b` is a no-op on an existing alias; the group must survive and keep publishing to
+/// the other name (#2700 review).
+#[test]
+fn test_reference_alias_self_binding_keeps_the_group() {
+    let out = compile_and_run(
+        r#"<?php
+$a = null;
+$b = &$a;
+$b = &$b;
+$b = 1;
+var_dump($a);
+"#,
+    );
+    assert_eq!(out, "int(1)\n");
+}

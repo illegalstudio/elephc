@@ -4029,3 +4029,20 @@ fn test_error_strict_types_rejects_union_scalar_binding() {
         "`declare(strict_types=1)` is active in this file",
     );
 }
+
+/// A reference alias that nulls the source after a null guard makes the source nullable again;
+/// a closure returning it as `int` is refused at compile time instead of deferring the fatal
+/// to runtime (#2700).
+#[test]
+fn test_error_invalid_reference_alias_snapshot_closure_return() {
+    expect_error(
+        "<?php
+function invalidSnapshot(?int $value): Closure {
+    $alias = &$value;
+    if ($value !== null) { $alias = null; return fn(): int => $value; }
+    return fn(): int => 0;
+}
+",
+        "Closure return type expects int, got int|null",
+    );
+}
