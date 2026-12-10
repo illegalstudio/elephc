@@ -444,6 +444,14 @@ pub(super) fn check_ref_assign(
         }
         _ => false,
     };
+    // Whether `$target =& $source` lands on a cell this body owns must be decided BEFORE the
+    // alias bookkeeping below marks the source reference-aliased. A cell created here can be
+    // widened to a dynamic `Mixed` cell by a later type-changing store; a property, element,
+    // parameter or captured cell cannot.
+    let source_cell_is_local = match &source.kind {
+        ExprKind::Variable(source_name) => checker.ref_alias_cell_source_is_local(source_name),
+        _ => false,
+    };
     // `=&` always replaces the target binding. Preserve provenance only when the new source is
     // itself the same managed Mixed cell, never from a prior binding of this name.
     checker.invalidate_boxed_ref_alias_binding(target);
@@ -614,6 +622,7 @@ pub(super) fn check_ref_assign(
         poison_unbound_local(env, target);
         return Err(error);
     }
+    checker.record_ref_alias_cell_provenance(target, source_cell_is_local);
     if crate::names::append_update_alias_kind(target).is_some() {
         // The parser's writable-cell lease is representation-neutral, not a value snapshot.
         env.insert(target.to_string(), PhpType::Mixed);
@@ -691,6 +700,23 @@ fn is_nullable_widening_of(existing: &PhpType, candidate: &PhpType) -> bool {
         && existing_members.iter().all(|member| without_null.contains(member))
 }
 
+/// Returns whether a store of `value` into a reference-alias cell holding `existing` keeps the
+/// cell's payload layout.
+///
+/// Mirrors EIR's storage-compatibility rule: `int`/`bool`/`null` share one integer word, indexed
+/// and associative arrays share one container pointer, and two object types share one pointer.
+/// Every other combination (including numeric `int|float` widening, which the checker's type
+/// merge accepts) changes the words the cell stores, so the shared cell must become dynamic.
+fn ref_alias_store_keeps_cell_layout(existing: &PhpType, value: &PhpType) -> bool {
+    let value_repr = value.codegen_repr();
+    // `null` retires the previous payload and stores the canonical null word; every concrete
+    // cell representation can hold it without changing layout.
+    if matches!(value_repr, PhpType::Void | PhpType::Never) {
+        return true;
+    }
+    crate::ir::local_load_types_share_storage(&existing.codegen_repr(), &value_repr)
+}
+
 /// Rebinds a local by reference while preserving the source slot's type and alias metadata.
 fn check_ref_assign_variable(
     checker: &mut Checker,
@@ -706,7 +732,7 @@ fn check_ref_assign_variable(
         return Ok(());
     }
     env.insert(target.to_string(), source_ty.clone());
-    checker.union_ref_alias_group(target, source);
+    checker.union_ref_alias_group(target, source, span);
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
         copy_callable_metadata(checker, target, source);
@@ -1304,6 +1330,15 @@ fn merge_local_assignment_type(
         return Ok(());
     }
     if let Some(existing) = env.get(name) {
+        // A store whose value cannot inhabit the shared cell's current payload layout needs the
+        // dynamic `Mixed` representation — `int`/`float`, `int`/`string`, scalar/array/object,
+        // a callable becoming anything else, and so on. Numeric widening in particular MERGES
+        // cleanly (`int` + `float` is `int|float`), so without this the cell would keep its
+        // concrete layout and the store would reinterpret the new value through it. Authorize
+        // the widening at the alias site that created the cell; EIR promotes it there.
+        if !ref_alias_store_keeps_cell_layout(existing, ty) {
+            checker.authorize_ref_alias_cell_retype(name);
+        }
         let merged_ty = checker.merged_assignment_type(existing, ty).or_else(|| {
             // An inferred boolean flag can widen into a scalar union that already contains
             // every bool value. Its ordinary local slot can become boxed; declared or
@@ -1471,6 +1506,22 @@ fn merge_local_assignment_type(
             // the variable could already hold. Broader widenings remain reassignment errors.
             if is_nullable_widening_of(existing, ty) {
                 env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
+            // A store through an explicit `$target =& $source` group changes the value of the
+            // ONE cell every member shares; it does not re-bind `$name` itself. PHP keeps that
+            // cell dynamically typed, so either name may store any value and the other name
+            // observes it. Accept the store and publish the new type to every member instead of
+            // refusing a PHP-valid type change. EIR lowers the matching dynamic `Mixed` cell at
+            // the alias site that created it, where the representation can still be chosen.
+            // `--strict-locals` keeps the store a hard error, like every other incompatible
+            // local retype.
+            if !checker.strict_locals && checker.authorize_ref_alias_cell_retype(name) {
+                for member in checker.ref_alias_group_member_names(name) {
+                    if !env.contains_key(&member) { continue; }
+                    env.insert(member.clone(), ty.clone());
+                    checker.definitely_bound_locals.insert(member);
+                }
                 return Ok(());
             }
             return Err(CompileError::new(

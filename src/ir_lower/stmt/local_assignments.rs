@@ -437,6 +437,13 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
             // cell: `=&` stores and reads may cross branches, where no concrete payload layout is
             // valid on every path.
             ctx.union_ref_aliases(target, source_name);
+            // The checker recorded a type-changing store through this group, so the cell must be
+            // dynamic from its creation. The authorization is keyed by the `=&` site that
+            // created the cell: a reference cell cannot change its payload layout afterwards,
+            // and a conditional retype would leave two layouts on two runtime paths.
+            if ctx.ref_alias_cell_dynamic_authorized(target, source_name, span) {
+                ctx.promote_local_ref_cell_dynamic(source_name, Some(span));
+            }
             ctx.alias_local_ref_cell(target, source_name, Some(span));
             if let Some(sig) = fiber_start_sig {
                 ctx.bind_fiber_start_sig(target, sig);

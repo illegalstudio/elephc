@@ -2090,6 +2090,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .is_some_and(|names| names.contains(name))
     }
 
+    /// Returns whether this `=&` site must promote its group into a dynamic `Mixed` cell.
+    ///
+    /// The checker authorizes the widening at the alias site that CREATED the shared cell when a
+    /// later store through the group changes its type. Both names of the alias are consulted:
+    /// the target is the member being added and the source is the local whose cell the group
+    /// adopts (or creates).
+    pub(crate) fn ref_alias_cell_dynamic_authorized(
+        &self,
+        target: &str,
+        source: &str,
+        span: Span,
+    ) -> bool {
+        self.boxed_reference_promotion_is_authorized(target, span)
+            || self.boxed_reference_promotion_is_authorized(source, span)
+    }
+
     /// Returns the frame slot whose Mixed cell a `foreach` key binding may rewrite in place.
     ///
     /// Only a plain PHP local stored as one boxed Mixed cell qualifies: the binding is about to
@@ -4375,6 +4391,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             return;
         }
         self.promote_local_ref_cell_typed(name, span);
+    }
+
+    /// Promotes a local into a dynamic `Mixed` cell even when its current payload is concrete.
+    ///
+    /// Called at the `=&` site that created an explicit alias group when the checker recorded a
+    /// later type-changing store through that group (`boxed_reference_promotion_sites`). The
+    /// cell has to be dynamic from its creation: a reference cell cannot switch payload layout
+    /// once it exists, and a store inside a branch may run on only one runtime path, which would
+    /// otherwise leave a concrete layout on the other path. A source that is already
+    /// reference-bound joins a cell an earlier `=&` promoted, so it needs no second promotion.
+    pub(crate) fn promote_local_ref_cell_dynamic(&mut self, name: &str, span: Option<Span>) {
+        if self.is_ref_bound_local(name) || self.ref_cell_owner_slot(name).is_some() {
+            return;
+        }
+        self.promote_local_mixed_ref_cell(name, span);
     }
 
     /// Promotes a local into a ref-cell using its current frame payload representation.

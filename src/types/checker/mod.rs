@@ -722,6 +722,22 @@ pub(crate) struct Checker {
     /// Alias-group root for every local joined by an explicit `$target =& $source`, so a store
     /// through one name publishes its type to every local sharing the cell.
     pub ref_alias_groups: HashMap<String, String>,
+    /// Locals whose explicit `$target =& $source` group owns a cell this body created.
+    ///
+    /// Only such a cell may be widened to a dynamic `Mixed` cell by a type-changing store
+    /// through one of its members. An external cell — a property, an array element, a
+    /// by-reference parameter, a by-reference capture or an escaped reference — keeps the
+    /// representation its owner declared, so a type change through it stays the ordinary
+    /// reassignment error.
+    pub local_ref_alias_cells: HashSet<String>,
+    /// Span of the `=&` statement that created the shared cell of each explicit alias group,
+    /// keyed by every member.
+    ///
+    /// A store that changes the cell's type authorizes its dynamic `Mixed` representation at
+    /// this site: a reference cell cannot switch payload layout once it exists, and EIR can
+    /// only choose the representation while promoting it. Kept when a control-flow construct
+    /// closes the group, because the physical cell outlives that group view.
+    pub ref_alias_group_cell_spans: HashMap<String, Span>,
     /// Locals bound by `$local =& $object->property`.
     ///
     /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
@@ -984,6 +1000,8 @@ pub(crate) struct SavedLocalBindingScope {
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
     ref_alias_groups: HashMap<String, String>,
+    local_ref_alias_cells: HashSet<String>,
+    ref_alias_group_cell_spans: HashMap<String, Span>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
@@ -1209,6 +1227,8 @@ impl Checker {
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
             ref_alias_groups: std::mem::take(&mut self.ref_alias_groups),
+            local_ref_alias_cells: std::mem::take(&mut self.local_ref_alias_cells),
+            ref_alias_group_cell_spans: std::mem::take(&mut self.ref_alias_group_cell_spans),
             non_builtin_ref_aliased: std::mem::take(
                 &mut self.non_builtin_ref_aliased_locals,
             ),
@@ -1262,6 +1282,8 @@ impl Checker {
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
         self.ref_alias_groups = saved.ref_alias_groups;
+        self.local_ref_alias_cells = saved.local_ref_alias_cells;
+        self.ref_alias_group_cell_spans = saved.ref_alias_group_cell_spans;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
@@ -1582,8 +1604,12 @@ impl Checker {
     /// Removes `name` from its explicit alias group, leaving the other members sharing the cell.
     ///
     /// A fresh `$target =& $source` rebinds only the target, and `unset($name)` removes only that
-    /// name; neither operation joins or splits the other members' cell.
+    /// name; neither operation joins or splits the other members' cell. The detached name also
+    /// drops its cell provenance: a later binding of the same name creates or joins a different
+    /// cell, which must not inherit the old cell's creation site.
     pub(crate) fn detach_ref_alias_group(&mut self, name: &str) {
+        self.local_ref_alias_cells.remove(name);
+        self.ref_alias_group_cell_spans.remove(name);
         let Some(root) = self.ref_alias_groups.remove(name) else { return; };
         if root == name {
             let mut survivors: Vec<String> = self.ref_alias_groups
@@ -1605,11 +1631,16 @@ impl Checker {
     /// Joins `target` and `source` into one explicit `$target =& $source` alias group.
     ///
     /// Every member maps directly to one root so a later store through either name can publish
-    /// its type to the others (see [`Checker::propagate_ref_alias_group_type`]).
-    pub(crate) fn union_ref_alias_group(&mut self, target: &str, source: &str) {
+    /// its type to the others (see [`Checker::propagate_ref_alias_group_type`]). `span` is the
+    /// `=&` statement being checked: when `source` has no group yet it is a raw local, so this
+    /// site CREATES the shared cell and becomes the cell's creation span for every member. A
+    /// source already in a group contributes that group's creation span instead, because the
+    /// target moves onto the existing cell.
+    pub(crate) fn union_ref_alias_group(&mut self, target: &str, source: &str, span: Span) {
         if target == source {
             return;
         }
+        let source_cell_span = self.ref_alias_group_cell_spans.get(source).copied();
         // `$target =& $source` rebinds the target; it leaves the target's previous cell alone.
         self.detach_ref_alias_group(target);
         let target_root = self
@@ -1636,7 +1667,18 @@ impl Checker {
         self.ref_alias_groups.insert(source_root, target_root.clone());
         self.ref_alias_groups.insert(target_root.clone(), target_root.clone());
         self.ref_alias_groups.insert(target.to_string(), target_root.clone());
-        self.ref_alias_groups.insert(source.to_string(), target_root);
+        self.ref_alias_groups.insert(source.to_string(), target_root.clone());
+        // Every member now names the source's cell (or the one this alias creates), so all of
+        // them resolve the same creation site.
+        let cell_span = source_cell_span.unwrap_or(span);
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == target_root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            self.ref_alias_group_cell_spans.insert(member, cell_span);
+        }
     }
 
     /// Publishes an assignment through one reference alias to every local sharing its cell.
@@ -1656,6 +1698,109 @@ impl Checker {
             env.insert(member.clone(), ty.clone());
             self.definitely_bound_locals.insert(member);
         }
+    }
+
+    /// Returns `true` when `source` is a plain local whose `=&` creates a cell this body owns.
+    ///
+    /// A name already recorded as a local alias cell keeps that fact even after a control-flow
+    /// construct closed its group view. Every other reference shape — a by-reference parameter,
+    /// a `global`/`static` binding, a by-reference capture, a property or array-element alias, or
+    /// an escaped reference — names storage another owner declared, so widening its payload
+    /// representation would break that owner's contract.
+    pub(crate) fn ref_alias_cell_source_is_local(&self, source: &str) -> bool {
+        self.local_ref_alias_cells.contains(source)
+            || (!self.ref_aliased_locals.contains(source)
+                && !self.active_ref_params.contains(source)
+                && !self.active_globals.contains(source)
+                && !self.static_local_names.contains(source)
+                && !self.top_level_binding_is_program_global(source)
+                && !self.name_is_seeded_program_storage(source)
+                && !self.typed_local_names.contains_key(source)
+                && !self.by_ref_captured_locals.contains(source))
+    }
+
+    /// Records the cell provenance of the group `target` just joined.
+    ///
+    /// `cell_local` comes from [`Checker::ref_alias_cell_source_is_local`] evaluated BEFORE
+    /// `check_ref_assign` marks the source reference-aliased. A local cell marks every member;
+    /// an external cell drops the target's provenance so a later re-binding into a local group
+    /// starts from a fresh cell. The creation span itself is recorded by
+    /// [`Checker::union_ref_alias_group`], which knows which side owned the cell.
+    pub(crate) fn record_ref_alias_cell_provenance(&mut self, target: &str, cell_local: bool) {
+        if !cell_local {
+            self.local_ref_alias_cells.remove(target);
+            self.ref_alias_group_cell_spans.remove(target);
+            return;
+        }
+        for member in self.ref_alias_group_member_names(target) {
+            self.local_ref_alias_cells.insert(member);
+        }
+    }
+
+    /// Authorizes one type-changing store through an explicit alias group.
+    ///
+    /// PHP keeps the cell a `$target =& $source` pair shares dynamically typed: either name may
+    /// store any value and the other observes it. That is not a re-binding of `name`, so the
+    /// store must not be refused as a local reassignment. The physical cell cannot switch its
+    /// payload layout once it exists, and a store inside a branch may only run on one runtime
+    /// path, so the widening is authorized at the `=&` site that CREATED the cell instead: EIR
+    /// promotes that cell into a dynamic `Mixed` cell there, before any read or conditional
+    /// store can observe a path-dependent layout.
+    ///
+    /// Returns `false` for a group whose cell is external (property, array element, by-reference
+    /// parameter or capture), for a declared-type local, and for an `eval()` body; those keep the
+    /// representation their owner declared. `--strict-locals` is NOT consulted here: a store the
+    /// checker already accepts (numeric widening, a `mixed` value) still needs the dynamic cell
+    /// to be read back correctly. The stricter mode only refuses the incompatible retype the
+    /// caller accepts through this authorization.
+    pub(crate) fn authorize_ref_alias_cell_retype(&mut self, name: &str) -> bool {
+        if self.body_contains_eval
+            || !self.ref_alias_groups.contains_key(name)
+        {
+            return false;
+        }
+        let members = self.ref_alias_group_member_names(name);
+        if members.is_empty() {
+            return false;
+        }
+        let local_cell = members.iter().all(|member|
+            self.local_ref_alias_cells.contains(member)
+                && !self.typed_local_names.contains_key(member)
+                && !self.active_globals.contains(member)
+                && !self.static_local_names.contains(member)
+                && !self.top_level_binding_is_program_global(member)
+                && !self.name_is_seeded_program_storage(member)
+                && !self.by_ref_captured_locals.contains(member)
+                && !self.property_ref_aliased_locals.contains(member));
+        if !local_cell {
+            return false;
+        }
+        let Some(cell_span) = self.ref_alias_group_cell_spans.get(name).copied() else {
+            return false;
+        };
+        if !cell_span.identifies_a_node() {
+            return false;
+        }
+        // The store's own span is deliberately NOT the key: EIR has to widen the cell where it
+        // promotes it, which is the alias site recorded above.
+        self.boxed_reference_promotion_sites
+            .entry((self.current_loop_storage_scope.clone(), cell_span))
+            .or_default()
+            .extend(members);
+        true
+    }
+
+    /// Returns every local sharing the explicit alias group `name` belongs to, sorted.
+    pub(crate) fn ref_alias_group_member_names(&self, name: &str) -> Vec<String> {
+        let Some(root) = self.ref_alias_groups.get(name).cloned() else { return Vec::new(); };
+        let mut members: Vec<String> = self
+            .ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        members.sort();
+        members
     }
 
     /// Closes every alias group after an `if`/`switch`/`try`/loop.

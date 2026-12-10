@@ -2035,3 +2035,70 @@ var_dump($a);
     );
     assert_eq!(out, "int(1)\n");
 }
+
+/// PHP keeps the cell an explicit `$b = &$a` group shares dynamically typed, so a store through
+/// either name may change its type. Elephc used to refuse both directions with `cannot reassign`
+/// and, for the numeric widenings it accepted, reinterpreted the new value through the old
+/// concrete cell layout (#2731).
+#[test]
+fn test_reference_alias_store_retypes_the_shared_cell() {
+    let out = compile_and_run(
+        r#"<?php
+$a = 1;
+$b = &$a;
+$b = "s";
+var_dump($a, $b);
+
+$c = "s";
+$d = &$c;
+$d = 1;
+var_dump($c, $d);
+
+$e = [1, 2];
+$f = &$e;
+$f = "array to string";
+var_dump($e);
+
+$j = 1;
+$k = &$j;
+$k = 2.5;
+var_dump($j);
+
+$m = 1;
+$n = &$m;
+$o = &$n;
+$o = "chained";
+var_dump($m, $n, $o);
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"s\"\nstring(1) \"s\"\nint(1)\nint(1)\n\
+         string(15) \"array to string\"\nfloat(2.5)\n\
+         string(7) \"chained\"\nstring(7) \"chained\"\nstring(7) \"chained\"\n"
+    );
+}
+
+/// The dynamic cell is chosen where the alias CREATES it, not at the store: a retype inside a
+/// branch may run on only one path, and the cell layout cannot depend on which path executed.
+#[test]
+fn test_reference_alias_branch_retype_promotes_the_cell_before_the_branch() {
+    let out = compile_and_run(
+        r#"<?php
+$a = 1;
+$b = &$a;
+if ($argc > 0) {
+    $b = "branch";
+}
+var_dump($a);
+
+$c = [1];
+$d = &$c;
+if ($argc > 0) {
+    $d = 7;
+}
+var_dump($c);
+"#,
+    );
+    assert_eq!(out, "string(6) \"branch\"\nint(7)\n");
+}

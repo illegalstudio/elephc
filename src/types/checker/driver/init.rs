@@ -190,6 +190,8 @@ impl Checker {
             next_guard_binding_revision: 0,
             ref_aliased_locals: HashSet::new(),
             ref_alias_groups: HashMap::new(),
+            local_ref_alias_cells: HashSet::new(),
+            ref_alias_group_cell_spans: HashMap::new(),
             property_ref_aliased_locals: HashSet::new(),
             non_builtin_ref_aliased_locals: HashSet::new(),
             ref_assign_aliased_locals: HashSet::new(),
