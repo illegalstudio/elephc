@@ -491,14 +491,18 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_preg_match_capture_compile_fail_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // empty array capacity for the failed call
-    emitter.instruction("mov esi, 16");                                         // empty matches array still uses string slot metadata
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate empty indexed string matches array
     emitter.instruction("mov rdx, rax");                                        // return empty matches array pointer in rdx
     emitter.instruction("mov rax, -1");                                         // failure sentinel: PHP false
     emitter.instruction("jmp __rt_preg_match_capture_ret_linux_x86_64");        // return the false sentinel and empty matches
     emitter.label("__rt_preg_match_capture_empty_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // empty array capacity for the no-match path
-    emitter.instruction("mov esi, 16");                                         // empty matches array still uses string slot metadata
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate empty indexed string matches array
     emitter.instruction("mov rdx, rax");                                        // return empty matches array pointer in rdx
     emitter.instruction("xor eax, eax");                                        // report no match

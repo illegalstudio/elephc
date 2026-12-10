@@ -275,7 +275,9 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     // -- allocate an (argc + 1)-slot argument array --
     emitter.instruction("mov rdi, QWORD PTR [rdx + 0]");                        // spec.argc
     emitter.instruction("add rdi, 1");                                          // capacity = argc + 1 (slot 0 is $ch)
-    emitter.instruction("mov esi, 8");                                          // boxed Mixed slots store one pointer each
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // rax = indexed array backing storage
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the args array pointer
 

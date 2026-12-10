@@ -88,8 +88,8 @@ DIRECT_PACKED_PAYLOAD_CONSUMERS = {
     "src/codegen_support/runtime/arrays/keyed_kernels.rs",
 }
 PACKED_SLOT_WIDTH_LITERAL = re.compile(
-    r'\bmov\s+(?P<register>x1|rsi),\s*#?(?:8|16)\b'
-    r'|\bemit_load_int_immediate\([^\n]*(?:"x1"|"rsi"|int_arg_reg_name\(1\))'
+    r'\bmov\s+(?:x1|w1|rsi|esi),\s*#?(?:8|16)\b'
+    r'|\bemit_load_int_immediate\([^\n]*(?:"(?:x1|w1|rsi|esi)"|int_arg_reg_name\(1\))'
     r'[^\n]*,\s*(?:8|16)\s*\)'
 )
 PACKED_SLOT_WIDTH_VARIABLE = re.compile(

@@ -142,7 +142,9 @@ pub(super) fn emit_bad_offset_exit(emitter: &mut Emitter, s: &CaptureWindowSlots
                 RetireSlot::Keep,
             );
             emitter.instruction("xor edi, edi");                                // empty-array capacity
-            emitter.instruction("mov esi, 8");                                  // Mixed slots store boxed pointers
+            elephc_memoir::values::packed_slots::emit_load_slot_width(
+                emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction("call __rt_array_new");                         // allocate the empty $matches array
             emit_mixed_header(emitter, "rax");
             emitter.instruction("mov rdx, rax");                                // return the empty array in rdx
