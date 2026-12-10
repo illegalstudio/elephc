@@ -20,8 +20,12 @@ pub(super) fn lower_local_value(
     // A branch-local view must not reinterpret a two-word frame slot as a raw scalar.
     let checked = ctx.local_value_read_types.get(&(ctx.loop_storage_scope.clone(), span, name.to_string()));
     let boxed_read = checked == Some(&PhpType::Mixed);
+    // A nullable by-reference parameter keeps its tagged payload ABI. An explicit `=&` group
+    // cell is dynamically typed, so its current logical view (published by the last store)
+    // decides the read instead of the checker's span type.
     let reference_view = checked.filter(|ty| ty.codegen_repr() == PhpType::TaggedScalar
-        && ctx.is_ref_bound_local(name)).cloned();
+        && ctx.is_ref_bound_local(name)
+        && ctx.local_type(name).codegen_repr() == PhpType::TaggedScalar).cloned();
     let physical = reference_view.or_else(|| ctx.local_slots.get(name).and_then(|slot| {
         let local = &ctx.builder.function().locals[slot.as_raw() as usize];
         (local.ir_type == IrType::TaggedScalar).then(|| local.php_type.clone())

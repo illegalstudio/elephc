@@ -382,6 +382,17 @@ $f(5);         // int(5)
 
 A local is monomorphic by default, but three shapes let it change type anyway. `unset($a)` ends the binding, and the next assignment re-binds `$a` at any type with no diagnostic. A plain straight-line reassignment (`$a = 0; $a = "ciao";`) re-binds `$a` to a fresh slot of the new type and warns. A branch-divergent assignment (`if (…) { $a = 0; } else { $a = "ciao"; }`) compiles the local as boxed `mixed` storage for the whole body and warns — a performance signal as much as a correctness one, since every read of it then goes through the box.
 
+A fourth shape is PHP's explicit reference alias. `$b = &$a` gives both names one dynamically typed cell, so either name may store a value of any type and the other observes it. The cell is widened to boxed `mixed` storage at the `=&` that created it, so the later store is neither a re-binding nor an error, and it may sit inside a branch:
+
+```php
+$a = 1;
+$b = &$a;
+$b = "s";
+var_dump($a);   // string(1) "s"
+```
+
+Only a cell the alias chain created is widened this way. An alias of a typed property, an array element, a by-reference parameter or a by-reference closure capture keeps the representation its owner declared, so a type-changing store through it remains a compile error; so does an incompatible type-changing alias store under `--strict-locals`.
+
 A `for` initializer is straight-line code too: it runs exactly once whenever the loop statement does, so `for ($i = 0; …) { … } $i = "done";` re-binds `$i` with the same warning as `$i = 0; for (; …) { … } $i = "done";`.
 
 The same straight-line re-bind also happens silently, with no warning, when a numeric local is reassigned a different numeric type, so a counter name reused by a later loop gets a slot of its own in each loop:

@@ -752,6 +752,15 @@ compile error:
   of a `Mixed`-storage local goes through boxed dispatch instead of a plain
   register/stack slot for the rest of the body.
 
+A fourth, separate shape is the explicit reference alias: `$b = &$a` gives both
+names one shared cell, and a later store through either name that changes the
+cell's type widens that cell to boxed `Mixed` at the `=&` that created it. PHP
+allows the same program, and the store is not a re-binding of the name. Under
+`--strict-locals` an incompatible alias store (e.g. `int` then `string`) stays
+a hard error, like the warning shapes above. See
+[Local retyping](../php/types.md#local-retyping) for the exact
+scope (only a cell the alias chain itself created is widened).
+
 All three shapes require the name to be **never reference-aliased** — no `=&`
 target or source, no `use (&$x)` capture, no by-reference parameter (including
 a variadic `&...$xs`), and neither name a by-reference `foreach` touches:

@@ -28,6 +28,10 @@ fn test_nullable_object_lazy_local_join_rejects_nullable_exits() {
         let error = check_source(&source).expect_err(branch);
         assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
     }
+    // An explicit `=&` group makes the shared cell dynamically typed: the checker accepts the
+    // return with a `Mixed` view instead of a `Service|null` diagnostic.
+    check_source("<?php class Service { public function poke(): void {} }
+function get(?Service $service, ?Service $replacement, bool $flag, bool $other): Service { if ($service === null) { $service = new Service(); } elseif ($flag) { $r = &$service; $r = null; } return $service; }").unwrap();
 }
 
 /// Keeps guarded union writes within the original contract and isolates contracts between function frames.
@@ -485,7 +489,6 @@ fn test_nullable_lazy_local_elseif_join_rejects_nullable_exits() {
         "if ($service === null) { } elseif ($flag) { $service->poke(); }",
         // The null guard sits on a later clause: the first clause's exit keeps null.
         "if ($flag) { echo 1; } elseif ($service === null) { $service = new Service(); }",
-        "if ($service === null) { $service = new Service(); } elseif ($flag) { $r = &$service; $r = null; }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { wipe($service); }",
         "if ($service === null) { $service = new Service(); } elseif (wipe($service) === null) { echo 1; }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { unset($service); }",
@@ -539,12 +542,14 @@ fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
         "<?php declare(strict_types=1); final class W { public bool $ok = true; public function __construct(?string &$x) { $x = null; } } function g(?string $x): string { if ($x === null || !(new W($x))->ok) { return ''; } return $x; }",
         "<?php declare(strict_types=1); function maybe(): ?string { return null; } function g(?string $x): string { if ($x === null || !is_string($x = maybe())) { return ''; } return $x; }",
         "<?php declare(strict_types=1); function maybe(): ?string { return null; } function ok(?string $s): bool { return true; } function g(?string $x): string { if ($x === null || !ok($x = maybe())) { return ''; } return $x; }",
-        "<?php declare(strict_types=1); function g(?string $x): string { $alias = &$x; if ($x === null || !is_dir($x)) { return ''; } return $x; }",
         "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
         "<?php declare(strict_types=1); final class Box { public ?string $v = null; } function poke(Box $b): bool { $b->v = null; return true; } function g(Box $b): string { if ($b->v === null || !poke($b)) { return ''; } return $b->v; }",
     ] {
         expect_error(source, "return type expects string, got string|null");
     }
+    // An explicit `=&` alias makes the shared local dynamically typed, so the checker accepts
+    // the return instead of requiring a `string|null` diagnostic.
+    check_source("<?php declare(strict_types=1); function g(?string $x): string { $alias = &$x; if ($x === null || !is_dir($x)) { return ''; } return $x; }").unwrap();
 }
 
 /// `unset` is a language construct whose signature has no by-reference parameter, yet it ends
