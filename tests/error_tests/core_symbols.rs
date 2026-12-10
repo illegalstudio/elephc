@@ -143,6 +143,45 @@ fn test_core_symbols_enum_case_errors_precede_interface_errors() {
     }
 }
 
+/// Case value errors wait for the rest of the declaration: PHP raises them at first use,
+/// after every body and interface error; expectations follow PHP 8.6's measured order.
+#[test]
+fn test_core_symbols_enum_interface_errors_precede_case_value_errors() {
+    let cases = [
+        (
+            "enum E: int implements UnitEnum { case A = 1; case B = 1; }",
+            "Enum E cannot implement previously implemented interface UnitEnum",
+        ),
+        (
+            "enum E: int implements BackedEnum { case A = 'x'; }",
+            "Enum E cannot implement previously implemented interface BackedEnum",
+        ),
+        (
+            "enum E: string implements UnitEnum { case A = 1; }",
+            "Enum E cannot implement previously implemented interface UnitEnum",
+        ),
+        (
+            "interface F extends BackedEnum {} enum E: int implements F, BackedEnum { case A = 1; case B = 1; }",
+            "Enum E cannot implement previously implemented interface BackedEnum",
+        ),
+        ("enum E: int { case A = 'x'; case B; }", "Backed enum cases must declare a value"),
+        ("enum E: int { case A = 1; case B = 1; case A = 2; }", "Duplicate enum case: E::A"),
+        (
+            "enum E: int { case A = 1; case B = 1; const A = 2; }",
+            "Enum constant E::A conflicts with enum case",
+        ),
+        ("enum E: int { case A = 1; case B = 1; }", "Duplicate value in enum E for cases A and B"),
+        (
+            "enum E: int { case A = 'x'; case B = 1; case C = 1; }",
+            "Enum case type string does not match enum backing type int",
+        ),
+    ];
+    for (source, expected) in cases {
+        let source = format!("<?php {source}");
+        assert_eq!(check_source(&source).unwrap_err(), expected, "Source: {source}");
+    }
+}
+
 /// Namespaced implementers and imported mixed-case builtin names retain canonical diagnostics.
 #[test]
 fn test_core_symbols_enum_interface_misuse_namespaced() {

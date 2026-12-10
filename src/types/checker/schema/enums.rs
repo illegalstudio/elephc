@@ -9,7 +9,8 @@
 //! - Declaration metadata must align with name resolution, inheritance flattening, and runtime/codegen expectations.
 //! - A backed case value of the wrong type or repeating an earlier case's value is an
 //!   `EnumBuildError::CaseValue`: PHP only evaluates the cases when the enum is first used, so
-//!   the driver reports it after every declaration error.
+//!   it is returned only when the rest of the declaration, `implements` list included, is valid,
+//!   and the driver reports it after every declaration error.
 
 use std::collections::{HashMap, HashSet};
 
@@ -221,6 +222,9 @@ pub(crate) fn build_enum_info(
     let mut seen_int_values: HashMap<i64, String> = HashMap::new();
     let mut seen_string_values: HashMap<String, String> = HashMap::new();
     let mut enum_cases = Vec::new();
+    // The first case value error waits until the declaration is otherwise valid: PHP reports
+    // every body and interface error at compile time, and a case value only at first use.
+    let mut case_value_error: Option<CompileError> = None;
     for case in cases {
         if !seen_case_names.insert(case.name.clone()) {
             return Err(CompileError::new(
@@ -254,7 +258,8 @@ pub(crate) fn build_enum_info(
                 // php-src accepts the deprecated constant as an int backing value and
                 // raises `E_DEPRECATED` when the case is first fetched.
                 if let Some(first) = seen_int_values.insert(1, case.name.clone()) {
-                    return Err(EnumBuildError::CaseValue(duplicate_backing_value(name, &first, case)));
+                    case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
+                    continue;
                 }
                 deprecated_mt_rand_php = true;
                 Some(EnumCaseValue::Int(1))
@@ -264,22 +269,30 @@ pub(crate) fn build_enum_info(
             ) {
                 Some(FoldedBacking::Int(value)) => {
                     if let Some(first) = seen_int_values.insert(value, case.name.clone()) {
-                        return Err(EnumBuildError::CaseValue(duplicate_backing_value(name, &first, case)));
+                        case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
+                        continue;
                     }
                     Some(EnumCaseValue::Int(value))
                 }
-                folded => return Err(EnumBuildError::CaseValue(mismatched_backing_value(name, case, folded, "int"))),
+                folded => {
+                    case_value_error.get_or_insert_with(|| mismatched_backing_value(name, case, folded, "int"));
+                    continue;
+                }
             },
             (Some(PhpType::Str), Some(expr)) => match fold_backing_value(
                 checker, global_constants, name, expr,
             ) {
                 Some(FoldedBacking::Str(value)) => {
                     if let Some(first) = seen_string_values.insert(value.clone(), case.name.clone()) {
-                        return Err(EnumBuildError::CaseValue(duplicate_backing_value(name, &first, case)));
+                        case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
+                        continue;
                     }
                     Some(EnumCaseValue::Str(value))
                 }
-                folded => return Err(EnumBuildError::CaseValue(mismatched_backing_value(name, case, folded, "string"))),
+                folded => {
+                    case_value_error.get_or_insert_with(|| mismatched_backing_value(name, case, folded, "string"));
+                    continue;
+                }
             },
             _ => unreachable!("enum backing type already validated"),
         };
@@ -305,6 +318,9 @@ pub(crate) fn build_enum_info(
 
     // PHP compiles the enum body before linking its interfaces.
     validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
+    if let Some(error) = case_value_error {
+        return Err(EnumBuildError::CaseValue(error));
+    }
 
     insert_enum_metadata(
         name,
