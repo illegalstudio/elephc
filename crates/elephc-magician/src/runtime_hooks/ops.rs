@@ -86,6 +86,21 @@ impl RuntimeValueOps for ElephcRuntimeOps {
         Ok(())
     }
 
+    /// Hands a default-path diagnostic to the host's `error_get_last()` record.
+    fn record_last_error(&mut self, level: i64, message: &str, file: &str, line: i64) -> Result<(), EvalStatus> {
+        unsafe {
+            __elephc_eval_record_last_error(
+                level,
+                message.as_ptr(),
+                message.len() as u64,
+                file.as_ptr(),
+                file.len() as u64,
+                line,
+            );
+        }
+        Ok(())
+    }
+
     /// Reads suspended AOT frame metadata through the shared activation reader ABI.
     fn runtime_backtrace_entry(&mut self, index: usize, options: i64) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
         let cell = unsafe { __elephc_eval_backtrace_entry(index as u64, options) };

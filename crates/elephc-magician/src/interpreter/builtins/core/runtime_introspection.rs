@@ -332,6 +332,7 @@ pub(in crate::interpreter) fn eval_display_php_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
+    record_last_error(message, level, None, None, context, values)?;
     let reporting_mask = match values.runtime_error_reporting(None) {
         Ok(mask) => mask,
         Err(EvalStatus::UnsupportedConstruct) => context.error_reporting_mask(),
@@ -341,6 +342,24 @@ pub(in crate::interpreter) fn eval_display_php_error(
         values.warning_unhandled(&format_user_error(message, level, None, None, context))?;
     }
     Ok(())
+}
+
+/// Records one default-path diagnostic for `error_get_last()` at the site it reports.
+///
+/// php-src's `php_error_cb` stores the last error before it consults `error_reporting` or
+/// `@`, so this runs ahead of the reporting mask.
+fn record_last_error(
+    message: &str,
+    level: i64,
+    file: Option<&str>,
+    line: Option<usize>,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let (call_file, _, call_line, _) = context.call_site();
+    let file = file.unwrap_or(&call_file);
+    let line = line.map_or(call_line, |line| line as i64);
+    values.record_last_error(level, message, file, line)
 }
 
 /// Dispatches one PHP diagnostic whose source location may differ from the call site.
@@ -357,6 +376,9 @@ pub(in crate::interpreter) fn eval_dispatch_php_error_at(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let handled = dispatch_user_error_handler(message, level, file, line, context, values)?;
+    if !handled {
+        record_last_error(message, level, file, line, context, values)?;
+    }
     let reporting_mask = match values.runtime_error_reporting(None) {
         Ok(mask) => mask,
         Err(EvalStatus::UnsupportedConstruct) => context.error_reporting_mask(),

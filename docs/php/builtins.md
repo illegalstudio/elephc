@@ -1097,7 +1097,10 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`debug_print_backtrace()`](./builtins/misc/debug_print_backtrace.md) | `(int $options = 0, int $limit = 0): void` | `void` | ✓ | ✓ |
 | [`define()`](./builtins/misc/define.md) | `(string $constant_name, mixed $value): bool` | `bool` | ✓ | ✓ |
 | [`defined()`](./builtins/misc/defined.md) | `(string $constant_name): bool` | `bool` | ✓ | ✓ |
+| [`dl()`](./builtins/misc/dl.md) | `(string $extension_filename): bool` | `bool` | ✓ | ✓ |
 | [`empty()`](./builtins/misc/empty.md) | `(mixed $value): bool` | `bool` | ✓ | ✓ |
+| [`error_clear_last()`](./builtins/misc/error_clear_last.md) | `(): void` | `void` | ✓ | ✓ |
+| [`error_get_last()`](./builtins/misc/error_get_last.md) | `(): ?array` | `?array` | ✓ | ✓ |
 | [`error_reporting()`](./builtins/misc/error_reporting.md) | `(mixed $error_level = null): int` | `int` | ✓ | ✓ |
 | [`extension_loaded()`](./builtins/misc/extension_loaded.md) | `(string $extension): bool` | `bool` | ✓ | ✓ |
 | [`func_get_arg()`](./builtins/misc/func_get_arg.md) | `(int $position): mixed` | `mixed` | ✓ | ✓ |

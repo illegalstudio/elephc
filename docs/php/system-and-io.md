@@ -28,6 +28,9 @@ sidebar:
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
 | `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
 | `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op except for `memory_limit`, see below |
+| `error_get_last()` | `error_get_last(): ?array` | The last error that reached PHP's default error path, as `["type", "message", "file", "line"]`, or `null`. As in php-src, an error is recorded under `@` and when `error_reporting()` masks its level, and when a handler from `set_error_handler()` returns `false`, but not when the handler handles it. Diagnostics raised inside `eval()` are recorded too. The record is cleared at the end of every `--web` request |
+| `error_clear_last()` | `error_clear_last(): void` | Forget the last error, so `error_get_last()` returns `null` until the next one |
+| `dl()` | `dl(string $extension_filename): bool` | A compiled program has no PHP extension to load at runtime (extensions are linked at build time), so it answers as php-src does with `enable_dl` off: the warning `dl(): Dynamically loaded extensions aren't enabled` and `false` |
 | `exec()` | `exec($command): string` | Execute command, return output |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
 | `system()` | `system($command): string` | Execute, output to stdout |

@@ -255,7 +255,9 @@ mod tests {
         // +1: `strcoll`, which calls libc's function.
         // +3: `http_build_query`, `unpack` and `get_html_translation_table`.
         // +2: `escapeshellarg` and `escapeshellcmd`, which classify bytes with libc `mblen()`.
-        assert_eq!(contracts().len(), 1926 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
+        // +2: `error_get_last` and `error_clear_last`, on the error the diagnostics record.
+        // +1: `dl`, which answers as php-src does with `enable_dl` off.
+        assert_eq!(contracts().len(), 1929 + crate::catalog_sysv::CONTRACTS.len() + curl_surface);
         assert_eq!(lookup("STRLEN").map(|contract| contract.name), Some("strlen"));
         assert_eq!(lookup("\\parse_url").map(|contract| contract.name), Some("parse_url"));
     }

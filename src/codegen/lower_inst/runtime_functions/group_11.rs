@@ -52,6 +52,15 @@ pub(super) fn lower(
         RuntimeFnId::Getenv => Some({
             crate::codegen::lower_inst::builtins::system::lower_getenv(ctx, inst)
         }),
+        RuntimeFnId::Dl => Some({
+            crate::codegen::lower_inst::builtins::system::lower_dl(ctx, inst)
+        }),
+        RuntimeFnId::ErrorClearLast => Some({
+            crate::codegen::lower_inst::builtins::system::lower_error_clear_last(ctx, inst)
+        }),
+        RuntimeFnId::ErrorGetLast => Some({
+            crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
+        }),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),

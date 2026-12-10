@@ -355,6 +355,9 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "array_uintersect_uassoc",
     "convert_uudecode",
     "convert_uuencode",
+    "dl",
+    "error_clear_last",
+    "error_get_last",
     "escapeshellarg",
     "escapeshellcmd",
     "get_html_translation_table",
@@ -539,8 +542,8 @@ mod tests {
         // `array_change_key_case`, `array_find_key`, the eight keyed callback set operations,
         // the twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd` run in eval on
-        // their compiled runtime routine.
-        assert_eq!(eval_runtime_bridge, 39);
+        // their compiled runtime routine, and so do `error_get_last`, `error_clear_last` and `dl`.
+        assert_eq!(eval_runtime_bridge, 42);
         assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
         // The shared mbstring catalog adds sixty-four registry contracts, including
         // its internal INI helper, to the prior compiler registry surface; the eleven
@@ -566,8 +569,9 @@ mod tests {
         // `array_change_key_case`, the eight keyed callback set operations and the
         // twenty-seven ext/standard string functions from `strrchr` to
         // `get_html_translation_table` are registry builtins on native runtime helpers, and
-        // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr` and `strpbrk`.
-        assert_eq!(aot_registry, 1092);
+        // so are `escapeshellarg`, `escapeshellcmd`, `str_rot13`, `stristr`, `strpbrk`,
+        // `error_get_last`, `error_clear_last` and `dl`.
+        assert_eq!(aot_registry, 1095);
         // Compiler transforms, constructs, dedicated syntax, preludes (now including
         // `preg_grep`, the filter surface, `pack`, the sodium and password surfaces,
         // the ten deprecated `zip_*` procedures, the 36 `ftp_*` functions, the 13
@@ -672,8 +676,9 @@ mod tests {
         // have no eval execution route either. Nor do `uniqid`, `get_debug_type` and
         // `array_find_key`, nor `array_change_key_case`, the eight keyed callback set
         // operations, the twenty-seven ext/standard string functions from `strrchr` to
-        // `get_html_translation_table`, and `escapeshellarg` / `escapeshellcmd`.
-        assert_eq!(unsupported, 800);
+        // `get_html_translation_table`, `escapeshellarg` / `escapeshellcmd`, nor
+        // `error_get_last`, `error_clear_last` and `dl`.
+        assert_eq!(unsupported, 803);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {
