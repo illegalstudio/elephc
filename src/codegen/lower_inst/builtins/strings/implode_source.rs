@@ -278,8 +278,14 @@ fn emit_implode_object_type_error(ctx: &mut FunctionContext<'_>, name: &str, pre
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, result, object);
     super::super::types::emit_dynamic_object_class_name(ctx, "get_class");
+    let (ptr, len) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
     emit_implode_error_concat_prefix(ctx, &format!("{name}(): {prefix}"));
     emit_implode_error_concat_suffix(ctx, " given");
+    elephc_memoir::strings::owned_handoff::emit_retire_stacked_bytes_preserving_result(
+        ctx.emitter,
+        elephc_memoir::strings::owned_handoff::PreservedResult::String,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_type_error_from_string_result(ctx);
 }

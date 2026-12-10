@@ -9,7 +9,8 @@
 //! - Refreshes require a component-level diff against current main before accepting intentional deltas.
 //! - The current reference includes exact eval-scope owner visits, centralized metadata geometry,
 //!   PHP 8.5.13 hydration ownership, the corrected 32-bit eval-scope flags load, alias-safe
-//!   packed-slot addressing, and the reviewed Memoir assembly comments.
+//!   packed-slot addressing, transient concat retirement, and the reviewed Memoir assembly
+//!   comments.
 //! - The fingerprints cover internal labels, emitted instructions and buffer storage declarations.
 
 use super::{arrays, data, eval_bridge, eval_scope, exceptions, io, system};

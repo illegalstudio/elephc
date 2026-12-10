@@ -426,7 +426,7 @@ fn emit_invoker_exception_boundary_push(
             TryRecord::Frame(FrameOffset::new(handler_base))
                 .emit_publish_and_address_buffer(emitter);
             emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
-            emitter.instruction(&format!("cbnz x0, {}", escape_label));         // non-zero setjmp result means a callable Throwable escaped
+            abi::emit_branch_if_int_result_nonzero(emitter, escape_label);       // reach the callable Throwable tail even past the conditional range
         }
         Arch::X86_64 => {
             elephc_memoir::activation_records::emit_save_frame_try_prefix(emitter, "r10", handler_base);
@@ -4081,6 +4081,8 @@ mod tests {
         assert!(output.matches("    sub x9, x29, #").count() >= 5);
         assert!(output.contains("    str x10, [x9]\n"));
         assert!(output.contains("    ldr x10, [x9]\n"));
+        assert!(output.contains("    cbz x0, 1f\n    b invoker_escape\n1:\n"));
+        assert!(!output.contains("    cbnz x0, invoker_escape\n"));
         assert!(!output.contains("stur x10, [x29, #-3"));
         assert!(!output.contains("ldur x10, [x29, #-3"));
     }
