@@ -541,6 +541,10 @@ impl Checker {
                             // assignment must establish fresh cell provenance for the new binding.
                             self.definitely_bound_locals.remove(var);
                             self.invalidate_boxed_ref_alias_binding(var);
+                            // `unset($var)` ends this name's explicit alias-group membership
+                            // even inside a conditional body or when an escaped alias keeps the
+                            // name in `ref_aliased_locals`; the other members keep their cell.
+                            self.detach_ref_alias_group(var);
                             // Detaching a promoted reference is separate from killing its type
                             // binding: escaped aliases still prohibit incompatible reassignments.
                             if arg.span.identifies_a_node() {

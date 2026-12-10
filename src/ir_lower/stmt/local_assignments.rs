@@ -433,6 +433,10 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
     match &source.kind {
         ExprKind::Variable(source_name) => {
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);
+            // Form the group before promotion so the source becomes a dynamically typed Mixed
+            // cell: `=&` stores and reads may cross branches, where no concrete payload layout is
+            // valid on every path.
+            ctx.union_ref_aliases(target, source_name);
             ctx.alias_local_ref_cell(target, source_name, Some(span));
             if let Some(sig) = fiber_start_sig {
                 ctx.bind_fiber_start_sig(target, sig);

@@ -719,6 +719,9 @@ pub(crate) struct Checker {
     /// A reference can escape through a callee, so the alias is permanent for the rest of the
     /// body.
     pub ref_aliased_locals: HashSet<String>,
+    /// Alias-group root for every local joined by an explicit `$target =& $source`, so a store
+    /// through one name publishes its type to every local sharing the cell.
+    pub ref_alias_groups: HashMap<String, String>,
     /// Locals bound by `$local =& $object->property`.
     ///
     /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
@@ -980,6 +983,7 @@ pub(crate) struct SavedLocalBindingScope {
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
+    ref_alias_groups: HashMap<String, String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
@@ -1204,6 +1208,7 @@ impl Checker {
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
+            ref_alias_groups: std::mem::take(&mut self.ref_alias_groups),
             non_builtin_ref_aliased: std::mem::take(
                 &mut self.non_builtin_ref_aliased_locals,
             ),
@@ -1256,6 +1261,7 @@ impl Checker {
         self.loop_flow_frames = saved.loop_flow_frames;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
+        self.ref_alias_groups = saved.ref_alias_groups;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
@@ -1571,6 +1577,125 @@ impl Checker {
         if let ExprKind::Variable(name) = &current.kind {
             self.ref_assign_aliased_locals.insert(name.clone());
         }
+    }
+
+    /// Removes `name` from its explicit alias group, leaving the other members sharing the cell.
+    ///
+    /// A fresh `$target =& $source` rebinds only the target, and `unset($name)` removes only that
+    /// name; neither operation joins or splits the other members' cell.
+    pub(crate) fn detach_ref_alias_group(&mut self, name: &str) {
+        let Some(root) = self.ref_alias_groups.remove(name) else { return; };
+        if root == name {
+            let mut survivors: Vec<String> = self.ref_alias_groups
+                .iter()
+                .filter(|(_, parent)| **parent == name)
+                .map(|(member, _)| member.clone())
+                .collect();
+            // Keep the promoted root deterministic across compilations; every survivor keeps
+            // the same cell, so any of them is a valid root.
+            survivors.sort();
+            if let Some(new_root) = survivors.first().cloned() {
+                for member in survivors {
+                    self.ref_alias_groups.insert(member, new_root.clone());
+                }
+            }
+        }
+    }
+
+    /// Joins `target` and `source` into one explicit `$target =& $source` alias group.
+    ///
+    /// Every member maps directly to one root so a later store through either name can publish
+    /// its type to the others (see [`Checker::propagate_ref_alias_group_type`]).
+    pub(crate) fn union_ref_alias_group(&mut self, target: &str, source: &str) {
+        if target == source {
+            return;
+        }
+        // `$target =& $source` rebinds the target; it leaves the target's previous cell alone.
+        self.detach_ref_alias_group(target);
+        let target_root = self
+            .ref_alias_groups
+            .get(target)
+            .cloned()
+            .unwrap_or_else(|| target.to_string());
+        let source_root = self
+            .ref_alias_groups
+            .get(source)
+            .cloned()
+            .unwrap_or_else(|| source.to_string());
+        if target_root == source_root {
+            return;
+        }
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == source_root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            self.ref_alias_groups.insert(member, target_root.clone());
+        }
+        self.ref_alias_groups.insert(source_root, target_root.clone());
+        self.ref_alias_groups.insert(target_root.clone(), target_root.clone());
+        self.ref_alias_groups.insert(target.to_string(), target_root.clone());
+        self.ref_alias_groups.insert(source.to_string(), target_root);
+    }
+
+    /// Publishes an assignment through one reference alias to every local sharing its cell.
+    ///
+    /// `$r = &$c; $r = 1` changes the runtime value of both names; without this, a later
+    /// `$c->prop` or `var_dump($c)` is checked against the pre-alias `null` type.
+    pub(crate) fn propagate_ref_alias_group_type(&mut self, name: &str, env: &mut TypeEnv) {
+        let Some(ty) = env.get(name).cloned() else { return; };
+        let Some(root) = self.ref_alias_groups.get(name).cloned() else { return; };
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            if !env.contains_key(&member) { continue; }
+            env.insert(member.clone(), ty.clone());
+            self.definitely_bound_locals.insert(member);
+        }
+    }
+
+    /// Closes every alias group after an `if`/`switch`/`try`/loop.
+    ///
+    /// Alias membership is not path-merged across branches or loop iterations, so a member's
+    /// type after the construct is not the type one path published. Every visible member becomes
+    /// dynamic (`Mixed`), which is sound for all runtime paths, and the group is forgotten so a
+    /// later store cannot publish a path-local type to the others.
+    ///
+    /// `members_before` names the members present before the construct: a branch may have
+    /// detached one of them (`unset`), which removes it from the map but must still widen the
+    /// names bound on the other path.
+    pub(crate) fn widen_ref_alias_groups_for_control_flow(
+        &mut self,
+        members_before: &[String],
+        env: &mut TypeEnv,
+    ) {
+        if self.ref_alias_groups.is_empty() && members_before.is_empty() { return; }
+        let mut members = members_before.to_vec();
+        members.extend(self.ref_alias_groups.keys().cloned());
+        members.sort();
+        members.dedup();
+        for member in members {
+            // Only a dynamically typed binding needs a dynamic post-merge view. A concrete
+            // binding keeps its representation: replacing it would change the storage chosen
+            // for values produced before the construct (array literals in particular).
+            let dynamic = env.get(&member).is_some_and(|ty| matches!(ty.codegen_repr(),
+                PhpType::Void | PhpType::Never | PhpType::Mixed | PhpType::Union(_)));
+            if dynamic {
+                env.insert(member, PhpType::Mixed);
+            }
+        }
+        self.ref_alias_groups.clear();
+    }
+
+    /// Returns the locals currently sharing an explicit alias group.
+    pub(crate) fn ref_alias_group_members(&self) -> Vec<String> {
+        let mut members: Vec<String> = self.ref_alias_groups.keys().cloned().collect();
+        members.sort();
+        members
     }
 
     /// Records the local root of a reference-producing expression and its origin category.

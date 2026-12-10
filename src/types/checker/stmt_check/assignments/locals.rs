@@ -129,6 +129,7 @@ pub(super) fn check_assign(
     {
         checker.record_promotable_array_local(name);
     }
+    checker.propagate_ref_alias_group_type(name, env);
     Ok(())
 }
 
@@ -705,6 +706,7 @@ fn check_ref_assign_variable(
         return Ok(());
     }
     env.insert(target.to_string(), source_ty.clone());
+    checker.union_ref_alias_group(target, source);
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
         copy_callable_metadata(checker, target, source);
@@ -750,7 +752,10 @@ impl Checker {
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let result = check_assign_value_type(self, name, value, span, env, false);
-        if result.is_ok() { self.definitely_bound_locals.insert(name.to_string()); }
+        if result.is_ok() {
+            self.definitely_bound_locals.insert(name.to_string());
+            self.propagate_ref_alias_group_type(name, env);
+        }
         result
     }
 }
