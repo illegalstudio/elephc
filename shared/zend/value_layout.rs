@@ -2,7 +2,8 @@
 //! Lists the value-layout facts shared by the emulated engine and real-host SDK probes.
 //!
 //! Called from:
-//! - `super::values::value_layout_facts()` and Elephc's PHP extension SDK probe generator.
+//! - `elephc_zend::abi::values::value_layout_facts()` and the compiler's PHP extension SDK probe
+//!   generator (`src/phpext/probe.rs`), which both include this file by path.
 //!
 //! Key details:
 //! - Contains no allocator, engine globals, version constants, or host bindings.

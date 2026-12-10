@@ -712,6 +712,12 @@ crates/
 ├── elephc-zend/               PHP extension ABI implementation for hosted PECL/PIE extensions
 ├── elephc-xml/                XML, XMLWriter, and SimpleXML bridge over the catalog's static libxml2
 └── elephc-zip/                ZipArchive and procedural zip bridge over the managed libzip package
+
+shared/                        Files the compiler embeds and a bridge crate also reads, kept outside
+│                              every crate so the published compiler crate carries them
+├── tz/                        Baked tz tables and their generator (elephc-tz, Magician, compiler)
+└── zend/                      Extension macros, header list and value layout (elephc-zend), plus
+                               committed snapshots of its generated ABI header and layout facts
 ```
 
 ## ARM64 calling conventions

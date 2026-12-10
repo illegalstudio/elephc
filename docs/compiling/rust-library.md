@@ -15,12 +15,22 @@ in the result, and a failure comes back as an error value.
 
 ## Adding the dependency
 
-Until the crate is published, depend on the repository:
+Depend on a released version, or on the repository:
 
 ```toml
 [dependencies]
-elephc = { git = "https://github.com/illegalstudio/elephc" }
+elephc = "0.28"
+# or: elephc = { git = "https://github.com/illegalstudio/elephc", tag = "v0.28.0" }
 ```
+
+The compiler is published with the nine crates it builds with, all at its own version and
+required exactly, so one `elephc` version always compiles with the same parser, contracts and
+runtime pieces. The crates.io compiler downloads the
+[bridge bundle](../internals/bridge-bundles.md) of its release when a program needs a bridge.
+A compiler built from a git checkout builds the host's bridges from that checkout instead, and
+takes other targets' bridges from `Bridges::Directories` (see
+[Bridge libraries](#bridge-libraries)): a release tag points at the commit before the release's
+version bump, so its sources do not name the release's version.
 
 The machine that runs the compilation needs the same tools as the command line: the system
 assembler and C toolchain (`as`, `cc`/`ld`, or Xcode's tools on macOS). `Compiler::preflight()`

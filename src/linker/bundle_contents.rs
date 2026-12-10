@@ -7,9 +7,9 @@
 //! - `crate::bundles`, which packs, validates and resolves bundles against this list.
 //!
 //! Key details:
-//! - The iOS set is declared once here. Gate tests hold `ci-build-ios.yml` and the release
-//!   workflow's iOS bundle build to exactly this set, so a bridge added to one is not silently
-//!   missing from the others.
+//! - The iOS set is declared once here. A gate test holds `ci-build-ios.yml`, which builds the
+//!   archives for both CI and the release's iOS bundles, to exactly this set, so a bridge added
+//!   to one is not silently missing from the other.
 //! - The curl-aware magician build ships as its own archive beside the plain one on the
 //!   targets that carry the magician bridge.
 
@@ -138,17 +138,22 @@ mod tests {
     fn ci_cross_builds_exactly_the_ios_bundle_set() {
         let rel = ".github/workflows/ci-build-ios.yml";
         let body = workflow(rel);
-        let built = built_crates(&body, "cargo build --locked --target \"$triple\"", rel);
+        let built = built_crates(&body, "cargo build --locked --profile \"$cargo_profile\" --target \"$triple\"", rel);
         assert_eq!(built, declared_ios_crates(), "{rel} drifted from IOS_BRIDGE_LIBS");
     }
 
-    /// The release builds the iOS bundles from exactly the declared iOS set.
+    /// The release builds its iOS bundles through that same producer, in the release profile,
+    /// so the bundles carry exactly the declared iOS set.
     #[test]
-    fn release_builds_the_ios_bundles_from_the_declared_set() {
+    fn release_builds_the_ios_bundles_through_the_ci_producer() {
         let rel = ".github/workflows/release.yml";
         let body = workflow(rel);
-        let built = built_crates(&body, "cargo build --locked --release --target \"$triple\"", rel);
-        assert_eq!(built, declared_ios_crates(), "{rel} drifted from IOS_BRIDGE_LIBS");
+        let call = body
+            .find("uses: ./.github/workflows/ci-build-ios.yml")
+            .unwrap_or_else(|| panic!("{rel} does not build iOS archives through ci-build-ios.yml"));
+        let with = &body[call..body[call..].find("\n\n").map_or(body.len(), |end| call + end)];
+        assert!(with.contains("profile: release"), "{rel} must build the iOS archives in the release profile");
+        assert!(!body.contains("cargo build"), "{rel} must not build bridge archives itself");
     }
 
     /// A host bundle carries every bridge plus the curl-aware magician; an iOS bundle carries

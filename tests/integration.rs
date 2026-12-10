@@ -100,6 +100,8 @@ mod opcache_restrict_api_tests;
 mod opcache_runtime_cache_tests;
 #[path = "opcache_strict_invalidate_tests.rs"]
 mod opcache_strict_invalidate_tests;
+#[path = "package_contents_tests.rs"]
+mod package_contents_tests;
 #[path = "parser_tests.rs"]
 mod parser_tests;
 #[path = "php_ext_tests.rs"]
@@ -128,6 +130,8 @@ mod resource_id_and_hash_context_tests;
 mod runtime_promoted_array_reader_tests;
 #[path = "runtime_string_capacity_tests.rs"]
 mod runtime_string_capacity_tests;
+#[path = "shared_snapshot_tests.rs"]
+mod shared_snapshot_tests;
 #[path = "static_property_string_ownership_tests.rs"]
 mod static_property_string_ownership_tests;
 #[path = "test_dir_tests.rs"]

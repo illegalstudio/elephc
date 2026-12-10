@@ -1180,12 +1180,12 @@ fn rewrite_date_procedural_alias(
         }),
         // Reports the IANA release the bundled timezone-introspection data was
         // baked from. The value is read at Rust compile time from the same
-        // version.data that crates/elephc-tz/data/generate.php writes alongside
+        // version.data that shared/tz/generate.php writes alongside
         // the transitions/location/abbreviations tables, so it stays in lockstep
         // with the data the compiler embeds instead of a hand-maintained literal.
         "timezone_version_get" if args.is_empty() => {
             Some(ExprKind::StringLiteral(
-                include_str!("../../crates/elephc-tz/data/version.data").trim().to_string(),
+                include_str!("../../shared/tz/version.data").trim().to_string(),
             ))
         }
         "date_interval_create_from_date_string" if args.len() == 1 => {

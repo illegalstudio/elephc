@@ -26,8 +26,8 @@ checkout.
 The host targets (`macos-aarch64`, `linux-x86_64`, `linux-aarch64`) carry every bridge of
 the table in `src/linker/bridges.rs`, plus the curl-aware magician build. The iOS
 targets carry the bridges `ci-build-ios.yml` cross-builds, declared once as
-`IOS_BRIDGE_LIBS` in `src/linker/bundle_contents.rs`; gate tests hold that workflow and
-the release's iOS job to exactly that list. A library build for iOS that needs another
+`IOS_BRIDGE_LIBS` in `src/linker/bundle_contents.rs`; a gate test holds that workflow to
+exactly that list, and another requires the release to build its iOS archives through it. A library build for iOS that needs another
 bridge fails with a missing-bridge error saying the bridge is not built for the target.
 
 The manifest (format 1, `src/bundles/manifest.rs`):
@@ -62,9 +62,10 @@ only when it carries every archive that compiler expects for that target.
    <target> --archives target/release ...`. Packing fails when an archive the target
    needs is missing. The tar is deterministic: sorted entries, zero timestamps and owners,
    fixed modes.
-2. `build-ios-bundles` cross-builds the iOS set for `aarch64-apple-ios` and
-   `aarch64-apple-ios-sim` on macOS and packs it with the released macOS compiler, so the
-   manifest names the same build.
+2. `build-ios` runs `ci-build-ios.yml` in the release profile on the version-bump commit,
+   cross-building the iOS set for `aarch64-apple-ios` and `aarch64-apple-ios-sim`; then
+   `pack-ios-bundles` packs each with the released macOS compiler, so the manifest names the
+   same build.
 3. `index-bundles` runs `elephc bridges index` over the five bundles, writing
    `elephc-bridges-v<version>.json` (the release index) and
    `elephc-bridges-v<version>-SHA256SUMS`, and attests the bundles and the index with

@@ -242,6 +242,23 @@ has no catalog dependencies, and a missing package fails closed with the
 reports each pairing as a `native:<package>` field, and the release probe adds exactly
 those packages, so a new pairing needs no edit in `scripts/verify-release-artifact.sh`.
 
+### Published crates and `shared/`
+
+The compiler is also a library (`src/api/`, see `docs/compiling/rust-library.md`) published
+to crates.io with the nine workspace crates it depends on: `builtin-contract`, `chopper`,
+`generics`, `monitoring-contract`, `pcntl`, `phar`, `probe`, `process-context` and
+`reference`. They share `[workspace.package] version` and require each other exactly through
+`[workspace.dependencies]`; `scripts/ci/set_workspace_version.py` is the only thing that
+changes that version. Every other crate stays `publish = false`.
+
+The published compiler crate carries only what `include` in the root `Cargo.toml` lists, and
+Cargo never packages files of a nested crate. Non-test code under `src/` must therefore not
+`include_str!`/`include_bytes!`/`#[path]` into `crates/`: a file both the compiler and a bridge
+need lives under `shared/` (`tests/package_contents_tests.rs` enforces this). Generated files
+the compiler embeds from elephc-zend are committed snapshots in `shared/zend/`; after an ABI
+change, refresh them with `ELEPHC_UPDATE_SNAPSHOTS=1 cargo test --test integration
+shared_snapshot_tests::`.
+
 ### Codegen layout
 
 - `src/ir_lower/` is the active high-level lowering layer. Add PHP-visible semantics there.
