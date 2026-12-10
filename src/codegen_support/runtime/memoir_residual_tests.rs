@@ -5,7 +5,8 @@
 //! - Compiler assembly regression tests.
 //!
 //! Key details:
-//! - The current baseline includes reviewed publication fixes component-diffed against merge base 151d0b78.
+//! - The current baseline includes reviewed publication fixes and transient concat retirement
+//!   component-diffed against the pre-centralization assembly.
 //! - Covers all five supported targets and six emitter configurations.
 
 use super::{arrays, handler_state, io, strings, system};
