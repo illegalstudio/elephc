@@ -39,7 +39,9 @@ sidebar:
 active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte
 that starts no valid character is dropped. A compiled program starts with PHP's
 `LC_CTYPE=C.UTF-8` (or `C` where the C library has no such locale), so UTF-8 text survives
-and stray bytes such as `"\xFF"` disappear until `setlocale()` selects another locale. Both
+and stray bytes such as `"\xFF"` disappear until `setlocale()` selects another locale. On
+macOS, as for PHP there, `mblen()` keeps a sequence that a string ends in the middle of and
+joins it with the first bytes the next call classifies; glibc starts every call afresh. Both
 throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
 `ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
 

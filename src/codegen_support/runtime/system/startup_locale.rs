@@ -16,7 +16,8 @@
 //!   `setlocale(LC_CTYPE, 0)` reports the same name.
 //! - glibc classifies every single byte identically under `"C"` and `"C.UTF-8"`, so the
 //!   `ctype_*` functions and the PCRE2 character tables built from the current locale do not
-//!   change on Linux.
+//!   change on Linux. Darwin's `C.UTF-8` classifies 0x80-0xFF as Latin-1 characters, as PHP
+//!   sees them there (php-src skips its `lc_ctype_inheritance` test on macOS 15).
 //! - Library entries (cdylib, staticlib, PHP extension) never call it: the host process
 //!   owns its locale.
 //! - Clobbers every caller-saved register.

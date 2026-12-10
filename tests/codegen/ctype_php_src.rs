@@ -165,6 +165,21 @@ pub(crate) fn test_locales_required() -> bool {
     std::env::var_os("ELEPHC_REQUIRE_TEST_LOCALES").is_some_and(|value| value == "1")
 }
 
+/// Reports whether the host runs macOS 15 (Darwin 24) or later, the condition under which
+/// php-src skips its `lc_ctype_inheritance` case ("macOS 15 inherits LC_CTYPE into the
+/// thread locale"). There the startup `C.UTF-8` classifies the bytes 0x80-0xFF as Latin-1
+/// characters, so `ctype_lower("\xe4")` is true for PHP and for a compiled program alike.
+pub(crate) fn darwin_15_or_later() -> bool {
+    cfg!(target_os = "macos")
+        && Command::new("uname")
+            .arg("-r")
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .and_then(|release| release.trim().split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 24)
+}
+
 /// Runs one inline php-src ctype fixture and returns its merged output.
 ///
 /// `ini` mirrors the fixture's `--INI--` compile-time overrides; `env` mirrors `--ENV--`

@@ -10,7 +10,7 @@
 //! - Fixtures are derived from php-src 8.5.10 `ext/ctype/tests` (PHP License 3.01).
 //! - Locale-dependent cases are guarded at run time instead of using a skip block.
 
-use super::{assert_format, locale_available, run_case};
+use super::{assert_format, darwin_15_or_later, locale_available, run_case};
 
 /// Covers php-src's `001` case.
 #[test]
@@ -4887,6 +4887,10 @@ bool(false)"#);
 /// Covers php-src's `lc_ctype_inheritance` case.
 #[test]
 fn test_php_src_ctype_lc_ctype_inheritance() {
+    if darwin_15_or_later() {
+        eprintln!("skip: macOS 15 inherits LC_CTYPE into the thread locale");
+        return;
+    }
     if !locale_available(&["de_DE", "de-DE"]) {
         eprintln!("skip: de_DE locale unavailable");
         return;

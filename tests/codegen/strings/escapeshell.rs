@@ -38,11 +38,16 @@ var_dump($startup === ($utf8 === false ? "C" : "C.UTF-8"), $numeric);
 
 /// Verifies `escapeshellarg()` quotes, escapes single quotes, keeps valid multibyte
 /// characters and drops invalid bytes under the startup locale.
+///
+/// `"x\xC3"` comes last among the non-ASCII sources: it ends inside a UTF-8 sequence, and
+/// Darwin's `mblen()`, like PHP's there, keeps that pending byte and joins it with the next
+/// call's first bytes (`"\u{20ac} ok"` would become `'\x82 ok'`), while glibc starts every
+/// call afresh. Only the ASCII sources that skip `mblen()` follow it.
 #[test]
 fn test_escapeshellarg_matches_php() {
     let out = compile_and_run(
         r#"<?php
-foreach (["", "abc", "it's", "a'b'c", "caff\u{e8}", "a\xFFb", "x\xC3", '$HOME `id` "q" \\\\', "\u{20ac} ok"] as $s) {
+foreach (["", "abc", "it's", "a'b'c", "caff\u{e8}", "a\xFFb", '$HOME `id` "q" \\\\', "\u{20ac} ok", "x\xC3"] as $s) {
     var_dump(escapeshellarg($s));
 }
 var_dump(escapeshellarg(arg: "n'a"), array_map('escapeshellarg', ["a b", "'"]), (escapeshellarg(...))("f"));
@@ -56,9 +61,9 @@ var_dump(escapeshellarg(arg: "n'a"), array_map('escapeshellarg', ["a b", "'"]), 
          string(13) \"'a'\\''b'\\''c'\"\n\
          string(8) \"'caff\u{e8}'\"\n\
          string(4) \"'ab'\"\n\
-         string(3) \"'x'\"\n\
          string(19) \"'$HOME `id` \"q\" \\\\'\"\n\
          string(8) \"'\u{20ac} ok'\"\n\
+         string(3) \"'x'\"\n\
          string(8) \"'n'\\''a'\"\n\
          array(2) {\n  [0]=>\n  string(5) \"'a b'\"\n  [1]=>\n  string(6) \"''\\'''\"\n}\n\
          string(3) \"'f'\"\n"

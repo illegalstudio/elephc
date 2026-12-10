@@ -18,6 +18,9 @@
 //!   starts in PHP's `C.UTF-8` (`__rt_startup_locale`), so valid UTF-8 survives and a lone
 //!   `0xFF` disappears, as in PHP. ASCII bytes skip the libc call: every locale charset a
 //!   libc accepts encodes them as one-byte characters.
+//! - Like php-src, the helpers never reset `mblen()`'s hidden state. glibc starts every call
+//!   afresh; Darwin keeps a sequence a source ends in the middle of and joins it with the next
+//!   non-ASCII byte it classifies, in this call or a later one, as PHP does there.
 //! - The limit is PHP's `cmd_max_len`, `sysconf(_SC_ARG_MAX)` or `_POSIX_ARG_MAX` (4096) when
 //!   that fails. php-src reads it at module startup; the helpers read it on first use and
 //!   keep it in `_rt_cmd_max_len`, which differs only if the program changed its stack
