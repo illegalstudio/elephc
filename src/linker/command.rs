@@ -11,7 +11,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::{self, Command};
+use std::process::Command;
 
 use crate::codegen::platform::{AppleVariant, Platform, Target};
 use crate::codegen::Emit;
@@ -121,14 +121,14 @@ pub(super) fn render_link_command(
     }
 }
 
-/// Executes a rendered linker command and exits on failure.
-pub(super) fn execute_link_command(rendered: RenderedCommand) {
+/// Executes a rendered linker command, returning the failure diagnostic instead of exiting.
+pub(super) fn execute_link_command(rendered: RenderedCommand) -> Result<(), String> {
     let mut command = rendered.into_command();
-    run_tool("Linker", &mut command);
+    run_tool("Linker", &mut command)
 }
 
 /// Executes a macOS link, through the flat libSystem stub where it applies (see
-/// `libsystem_stub`), and exits on failure like [`execute_link_command`].
+/// `libsystem_stub`), and returns the failure diagnostic like [`execute_link_command`].
 ///
 /// A failed stub link is retried against the real SDK, whose output is what gets reported.
 pub(super) fn execute_macos_link(
@@ -137,50 +137,105 @@ pub(super) fn execute_macos_link(
     sdk_version: &str,
     eligible: bool,
     bin: &Path,
-) {
+) -> Result<(), String> {
     let run = |root: &OsStr, out: &Path| {
         rendered.with_syslibroot_and_output(root, out).into_command().output()
     };
-    let result = super::libsystem_stub::link_with_stub(
+    let output = super::libsystem_stub::link_with_stub(
         super::libsystem_stub::StubMode::from_env(),
         eligible,
         sdk_path,
         sdk_version,
         bin,
         &run,
-    );
-    match result {
-        Ok(output) => {
-            let mut sink = std::io::stderr();
-            let _ = std::io::Write::write_all(&mut sink, &output.stdout);
-            let _ = std::io::Write::write_all(&mut sink, &output.stderr);
-            if !output.status.success() {
-                eprintln!("Linker failed with exit code {}", output.status);
-                process::exit(1);
-            }
+    )
+    .map_err(|message| format!("Failed to run Linker: {message}"))?;
+    finish_captured_tool("Linker", output.status, &output.stdout, &output.stderr)
+}
+
+/// Reports the output a finished tool left in `stdout` and `stderr` as [`run_tool`] does: on
+/// the terminal's stderr from the command line, or kept while the library API collects output
+/// (appended to the failure message, or a warning line when the tool succeeded).
+fn finish_captured_tool(
+    name: &str,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<(), String> {
+    let failure = || format!("{name} failed with exit code {status}");
+    if !crate::errors::sink::is_collecting() {
+        let mut sink = std::io::stderr();
+        let _ = std::io::Write::write_all(&mut sink, stdout);
+        let _ = std::io::Write::write_all(&mut sink, stderr);
+        return if status.success() { Ok(()) } else { Err(failure()) };
+    }
+    let mut text = String::from_utf8_lossy(stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(stderr));
+    let tool_output = text.trim_end();
+    if status.success() {
+        if !tool_output.is_empty() {
+            crate::errors::sink::emit_line(
+                crate::errors::sink::LineSeverity::Warning,
+                tool_output.to_string(),
+            );
         }
-        Err(message) => {
-            eprintln!("Failed to run Linker: {message}");
-            process::exit(1);
-        }
+        Ok(())
+    } else {
+        Err(with_tool_output(failure(), tool_output))
     }
 }
 
-/// Executes a prepared external tool and exits with a concise failure diagnostic.
+/// Executes a prepared external tool and returns a concise failure diagnostic.
 ///
 /// Tool output is captured and forwarded to stderr: stdout belongs to the compiled program
 /// (especially under `elephc run`), so a driver or linker note must never be written there.
-pub(super) fn run_tool(name: &str, command: &mut Command) {
-    match execute_tool(command, &mut std::io::stderr()) {
-        Ok(status) if status.success() => {}
-        Ok(status) => {
-            eprintln!("{name} failed with exit code {status}");
-            process::exit(1);
+/// While the library API collects output, the tool's text is kept instead: appended to the
+/// failure message, or reported as a warning line when the tool succeeded.
+pub(super) fn run_tool(name: &str, command: &mut Command) -> Result<(), String> {
+    let collecting = crate::errors::sink::is_collecting();
+    let mut captured = Vec::new();
+    let status = if collecting {
+        execute_tool(command, &mut captured)
+    } else {
+        execute_tool(command, &mut std::io::stderr())
+    };
+    let tool_output = String::from_utf8_lossy(&captured).trim_end().to_string();
+    match status {
+        Ok(status) if status.success() => {
+            if !tool_output.is_empty() {
+                crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, tool_output);
+            }
+            Ok(())
         }
-        Err(error) => {
-            eprintln!("Failed to run {name}: {error}");
-            process::exit(1);
-        }
+        Ok(status) => Err(with_tool_output(
+            format!("{name} failed with exit code {status}"),
+            &tool_output,
+        )),
+        Err(error) => Err(format!("Failed to run {name}: {error}")),
+    }
+}
+
+/// Appends a tool's captured output to its failure message, when there is any.
+fn with_tool_output(message: String, tool_output: &str) -> String {
+    if tool_output.is_empty() {
+        message
+    } else {
+        format!("{tool_output}\n{message}")
+    }
+}
+
+/// Runs `command` and returns its exit status, with its output captured into the returned
+/// text while the library API collects output, or inherited by the terminal otherwise.
+pub(crate) fn status_capturing_when_collecting(
+    command: &mut Command,
+) -> std::io::Result<(std::process::ExitStatus, String)> {
+    if crate::errors::sink::is_collecting() {
+        let output = command.output()?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        Ok((output.status, text.trim_end().to_string()))
+    } else {
+        Ok((command.status()?, String::new()))
     }
 }
 
@@ -861,9 +916,11 @@ mod tests {
     fn a_failing_sink_keeps_the_tool_status() {
         struct FailingSink;
         impl std::io::Write for FailingSink {
+            /// Refuses every write, like a closed pipe.
             fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
                 Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
             }
+            /// Has nothing buffered to flush.
             fn flush(&mut self) -> std::io::Result<()> {
                 Ok(())
             }

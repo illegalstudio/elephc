@@ -409,7 +409,10 @@ fn startup_memory_limit_quantity(value: &str) -> (Option<usize>, Option<String>)
 pub fn parse_startup_memory_limit_bytes(value: &str) -> Result<Option<usize>, String> {
     let (bytes, diagnostic) = startup_memory_limit_quantity(value);
     if let Some(diagnostic) = diagnostic {
-        eprintln!("Warning: Invalid \"memory_limit\" setting. {diagnostic}");
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Warning,
+            format!("Warning: Invalid \"memory_limit\" setting. {diagnostic}"),
+        );
     }
     Ok(bytes)
 }

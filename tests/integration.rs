@@ -70,6 +70,8 @@ mod inlined_concat_reset_tests;
 mod ir_backend_smoke_test;
 #[path = "lexer_tests.rs"]
 mod lexer_tests;
+#[path = "library_api_tests.rs"]
+mod library_api_tests;
 #[path = "nan_bool_coercion_tests.rs"]
 mod nan_bool_coercion_tests;
 #[path = "native_pcre2_shim_tests.rs"]

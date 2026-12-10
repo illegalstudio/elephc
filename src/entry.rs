@@ -120,48 +120,58 @@ fn report_exec_failure(path: &std::path::Path, error: std::io::Error) -> ! {
 /// reads. A manifest that cannot be used stops the compile: its directives would otherwise be
 /// dropped without a word. `elephc repl` and `elephc test` apply it to their own configs too.
 pub(crate) fn apply_project_ini(config: &mut cli::CliConfig) {
-    match project_ini::project_ini_overrides(std::path::Path::new(&config.filename)) {
-        Ok(mut entries) => {
-            entries.append(&mut config.ini_overrides);
-            config.ini_overrides = entries;
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            std::process::exit(1);
-        }
+    if let Err(message) = try_apply_project_ini(config) {
+        eprintln!("error: {message}");
+        std::process::exit(1);
     }
+}
+
+/// Merges the project's `[ini]` table as [`apply_project_ini`] does, returning the message of
+/// an unusable manifest instead of exiting.
+pub(crate) fn try_apply_project_ini(config: &mut cli::CliConfig) -> Result<(), String> {
+    let mut entries = project_ini::project_ini_overrides(std::path::Path::new(&config.filename))?;
+    entries.append(&mut config.ini_overrides);
+    config.ini_overrides = entries;
+    Ok(())
 }
 
 /// Fills what the command line left unset from the project's `elephc.toml` `[monitoring]` and
 /// `[apm]` tables (with the entry file's `[entry."<path>"]` overrides), and says what the
 /// manifest turned on. A manifest that cannot be used stops the compile, as for `[ini]`.
 fn apply_project_monitoring(config: &mut cli::CliConfig) {
+    if let Err(message) = try_apply_project_monitoring(config) {
+        eprintln!("error: {message}");
+        std::process::exit(1);
+    }
+}
+
+/// Applies the project's monitoring tables as [`apply_project_monitoring`] does, returning the
+/// message of an unusable manifest instead of exiting. Warnings and notes go through the
+/// diagnostic sink, so the library API collects them.
+pub(crate) fn try_apply_project_monitoring(config: &mut cli::CliConfig) -> Result<(), String> {
+    use crate::errors::sink::{emit_line, LineSeverity};
     let source = std::path::PathBuf::from(&config.filename);
-    let outcome = project_monitoring::discover(&source).and_then(|found| {
+    let notes = project_monitoring::discover(&source).and_then(|found| {
         let Some(found) = found else {
             return Ok(Vec::new());
         };
         let (monitoring, apm, warnings) = found.settings.for_entry(&found.root, &source);
         for warning in warnings {
-            eprintln!("warning: {}: {warning}", found.manifest.display());
+            emit_line(
+                LineSeverity::Warning,
+                format!("warning: {}: {warning}", found.manifest.display()),
+            );
         }
         config.apm_include = apm.include.clone().unwrap_or_default();
         config.apm_exclude = apm.exclude.clone().unwrap_or_default();
         project_monitoring::apply_to_build(config, &monitoring, &apm, &found.manifest.display().to_string())
-    });
-    match outcome {
-        Ok(notes) => {
-            if !config.quiet {
-                for note in notes {
-                    eprintln!("  note: {note}");
-                }
-            }
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            std::process::exit(1);
+    })?;
+    if !config.quiet {
+        for note in notes {
+            emit_line(LineSeverity::Note, format!("  note: {note}"));
         }
     }
+    Ok(())
 }
 
 /// Executes a parsed native command and maps its captured output to process streams/status.
@@ -233,6 +243,9 @@ pub(crate) fn emit_ini_override_warnings(config: &cli::CliConfig) {
         config.php_version.version_id(),
         &config.ini_overrides,
     ) {
-        eprintln!("Warning: {warning}");
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Warning,
+            format!("Warning: {warning}"),
+        );
     }
 }

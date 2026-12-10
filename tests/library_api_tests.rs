@@ -1,0 +1,193 @@
+//! Purpose:
+//! End-to-end tests of the library API (`elephc::Compiler`): checking, EIR, assembly and
+//! artifact builds from files and in-memory code, with every message returned as a value.
+//!
+//! Called from:
+//! - `cargo test --test integration library_api_tests::` through Rust's test harness.
+//!
+//! Key details:
+//! - The compiler runs in this test process, as an embedding program would run it; nothing it
+//!   reports may reach the process streams, and a failure must return instead of exiting.
+//! - Builds target the host and run the produced program; outputs go to a per-test directory.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use elephc::{
+    ArtifactKind, CompileOptions, Compiler, FailureKind, Mode, Severity, Source, Target,
+};
+
+static TEST_ID: AtomicUsize = AtomicUsize::new(0);
+
+/// Creates an empty directory unique to one test, across threads and processes.
+fn test_dir(name: &str) -> PathBuf {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_library_api_{name}_{}_{id}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create the test directory");
+    dir
+}
+
+/// Checking valid in-memory code succeeds and writes nothing.
+#[test]
+fn check_accepts_valid_code_and_writes_nothing() {
+    let dir = test_dir("check_ok");
+    let source = Source::code_at("<?php echo strlen('abc');", dir.join("main.php"));
+    let output = Compiler::new().check(&source).expect("valid code checks");
+    assert!(output.artifact.is_none() && output.assembly.is_none() && output.ir.is_none());
+    assert_eq!(fs::read_dir(&dir).expect("read the test directory").count(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A source error is returned with its kind, file, line and column instead of exiting.
+#[test]
+fn source_errors_are_returned_with_their_location() {
+    let dir = test_dir("check_error");
+    let path = dir.join("broken.php");
+    fs::write(&path, "<?php\n$x = 1;\n$y = ;\n").expect("write the fixture");
+    let failure = Compiler::new()
+        .check(&Source::file(&path))
+        .expect_err("a syntax error must fail");
+    assert_eq!(failure.kind, FailureKind::Source);
+    let error = failure.error().expect("the failure carries its error");
+    assert_eq!(error.severity, Severity::Error);
+    assert_eq!(error.line, Some(3));
+    assert!(error.column.is_some());
+    assert_eq!(error.file.as_deref(), Some(path.as_path()));
+    assert!(error.rendered().contains("broken.php:3:"), "{}", error.rendered());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The EIR text is returned in the output rather than printed.
+#[test]
+fn emit_ir_returns_the_program_text() {
+    let output = Compiler::new()
+        .compile(&Source::code("<?php function twice(int $n): int { return $n * 2; } echo twice($argc);"), Mode::Ir)
+        .expect("EIR lowering succeeds");
+    let ir = output.ir.expect("the EIR text is returned");
+    assert!(ir.contains("twice"), "{ir}");
+}
+
+/// An assembly-only run writes the assembly into the output directory and stops there.
+#[test]
+fn emit_assembly_writes_into_the_output_directory() {
+    let dir = test_dir("asm");
+    let out = dir.join("out");
+    let compiler = Compiler::with_options(CompileOptions::new().output_dir(&out));
+    let output = compiler
+        .emit_assembly(&Source::code_at("<?php echo 'hi';", dir.join("hello.php")))
+        .expect("assembly generation succeeds");
+    let assembly = output.assembly.expect("the assembly path is reported");
+    assert_eq!(assembly, out.join("hello.s"));
+    assert!(assembly.is_file());
+    assert!(output.artifact.is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Options the command line refuses together are refused with the same message.
+#[test]
+fn incompatible_options_are_a_configuration_failure() {
+    let options = CompileOptions::new()
+        .target(Target::parse("ios-arm64").expect("ios-arm64 is a target"))
+        .artifact(ArtifactKind::Executable);
+    let failure = Compiler::with_options(options)
+        .build(&Source::code("<?php echo 1;"))
+        .expect_err("iOS executables are refused");
+    assert_eq!(failure.kind, FailureKind::Configuration);
+    assert!(failure.to_string().contains("iOS targets do not emit standalone executables"));
+}
+
+/// A host executable built from in-memory code runs and prints its output; compiler warnings
+/// are returned as diagnostics.
+#[test]
+fn build_produces_a_runnable_executable() {
+    let dir = test_dir("build_exe");
+    let out = dir.join("bin");
+    let compiler = Compiler::with_options(CompileOptions::new().output_dir(&out));
+    let output = compiler
+        .build(&Source::code_at("<?php echo 'sum=' . (20 + $argc);", dir.join("app.php")))
+        .expect("the executable builds");
+    let artifact = output.artifact.expect("the executable path is reported");
+    assert_eq!(artifact, out.join("app"));
+    let run = Command::new(&artifact).output().expect("run the executable");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "sum=21");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A static library build reports the archive and its C header.
+#[test]
+fn build_static_library_reports_archive_and_header() {
+    let dir = test_dir("build_staticlib");
+    let options = CompileOptions::new()
+        .artifact(ArtifactKind::StaticLibrary)
+        .output_dir(dir.join("lib"));
+    let source = Source::code_at(
+        "<?php #[Export] function add(int $a, int $b): int { return $a + $b; }",
+        dir.join("math.php"),
+    );
+    let output = Compiler::with_options(options).build(&source).expect("the archive builds");
+    let archive = output.artifact.expect("the archive path is reported");
+    let header = output.header.expect("the header path is reported");
+    assert_eq!(archive, dir.join("lib").join("libmath.a"));
+    assert!(archive.is_file() && header.is_file());
+    let header_text = fs::read_to_string(&header).expect("read the header");
+    assert!(header_text.contains("add"), "{header_text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Compilations in one process do not leak state into each other: a strict-PHP refusal, a
+/// different PHP profile and a library kind in between leave a plain compilation unchanged.
+#[test]
+fn consecutive_compilations_do_not_share_state() {
+    let code = "<?php function f(int $x): int { return $x + 1; } echo f($argc), PHP_VERSION_ID > 0 ? 'y' : 'n';";
+    let plain = || {
+        Compiler::new()
+            .emit_ir(&Source::code(code))
+            .expect("the plain program lowers")
+            .ir
+            .expect("EIR text")
+    };
+    let before = plain();
+    let extension = Source::code("<?php $p = ptr_null(); echo ptr_is_null($p) ? 'null' : 'set';");
+    let strict = Compiler::with_options(CompileOptions::new().strict_php(true).php_version("8.1"))
+        .check(&extension);
+    assert!(strict.is_err(), "strict PHP must refuse an elephc extension");
+    Compiler::new()
+        .check(&extension)
+        .expect("strict mode must not outlive the compilation that asked for it");
+    let library = Compiler::with_options(
+        CompileOptions::new().artifact(ArtifactKind::StaticLibrary).php_version("8.0"),
+    )
+    .emit_ir(&Source::code(code));
+    assert!(library.is_ok());
+    assert_eq!(plain(), before);
+}
+
+/// Several compilations run in parallel from different threads, each with its own result.
+#[test]
+fn parallel_compilations_stay_separate() {
+    let handles: Vec<_> = (0..4)
+        .map(|index| {
+            std::thread::spawn(move || {
+                let code = format!("<?php function value_{index}(): int {{ return {index}; }} echo value_{index}();");
+                Compiler::new()
+                    .emit_ir(&Source::code(code))
+                    .expect("each program lowers")
+                    .ir
+                    .expect("EIR text")
+            })
+        })
+        .collect();
+    for (index, handle) in handles.into_iter().enumerate() {
+        let ir = handle.join().expect("the compiling thread finishes");
+        assert!(ir.contains(&format!("value_{index}")), "{ir}");
+        for other in (0..4).filter(|other| *other != index) {
+            assert!(!ir.contains(&format!("value_{other}")), "compilation {index} saw {other}");
+        }
+    }
+}

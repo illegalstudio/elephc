@@ -1,0 +1,90 @@
+---
+title: "Library mode internals"
+description: "How the compiler runs inside another Rust program: returned failures, collected diagnostics, one thread per compilation, and the shared option checks."
+sidebar:
+  order: 22
+---
+
+The `elephc` binary and the library API ([Using elephc from Rust](../compiling/rust-library.md))
+run the same pipeline. This page explains what makes that pipeline embeddable: it returns its
+failures and messages instead of printing them and exiting, and it keeps each compilation's
+state apart from the next.
+
+## One pipeline, two front ends
+
+`src/pipeline.rs` compiles one entry. Every stage that can fail returns a
+`PipelineResult` (`src/pipeline/outcome.rs`):
+
+- `PipelineFailure::Compile(CompileError)` for a diagnostic tied to the PHP source;
+- `PipelineFailure::Message { kind, text, plain }` for everything else, where `text` is exactly
+  what the command line prints, `plain` an optional shorter text for library callers (without
+  the command line's usage hint), and `kind` the public `FailureKind`;
+- `PipelineOutcome { mode, files, phases, notes }` on success, listing every file written.
+
+The command-line entry points (`pipeline::compile`, `compile_repl`, `compile_test`) pass the
+result to `finish_cli_run`, which prints the EIR text of `--emit ir`, or renders the failure
+with `PipelineFailure::report_to_terminal` and exits with status 1. Those are the only places on
+the compile path that exit the process, and the rendered text is the one each former exit site
+printed, so `tests/cli_tests.rs` sees the same output.
+
+The library calls `pipeline::run_for_library`, which uses `EntryKind::Library { text, output }`:
+`text` is in-memory source compiled under the entry's logical path, `output` the base path
+every output name derives from (the source's file name inside the requested output directory).
+
+The linker helpers follow the same rule. `linker::assemble`, `archive`, `run_tool` and the Apple
+SDK lookup return their diagnostic as a `String`, and a failed linker run becomes
+`LinkError::Tool { message }`. The backend maps each to a `FailureKind` (`Toolchain`, `Io`,
+`MissingBridge`, `NativeDependency`, `Backend`, `Configuration`).
+
+## Collected diagnostics
+
+Warnings and notes do not go to stderr directly. They go through `src/errors/sink.rs`:
+
+- `errors::report_warning` hands structured warnings to `sink::collect_warning`;
+- every other compile-path line (profile notes, linker notes, `--report-generics`, the probe
+  build fingerprint, manifest warnings) uses `sink::emit_line(severity, text)`.
+
+In terminal mode both print exactly as before. While a `CollectGuard` from
+`sink::begin_collecting()` is alive on the thread, they are stored instead, and
+`progress` and `CompileTimings::report` stay silent. External tools follow suit:
+`linker::run_tool` and `status_capturing_when_collecting` capture the tool's output and attach
+it to the failure, or report it as a warning line, instead of forwarding it to stderr.
+
+A new message on the compile path must use the sink. An `eprintln!` there reaches the standard
+error of whatever program embeds the compiler.
+
+## One thread per compilation
+
+The compiler keeps much of its per-compilation state in thread-locals: the target, the PHP
+profile and INI overrides (`codegen_support::compilation_context`), strict mode, the optimizer's
+active contexts, the parser's anonymous-class and namespace state, the source-path registry of
+`Span`, and more (about ninety). A command-line run compiles once and exits, so most of them are
+set at the start of a compilation and never reset.
+
+`Compiler::compile` therefore starts a thread for every compilation and joins it before
+returning. The thread begins with every thread-local at its initial value and drops them all
+when it ends, so nothing one compilation sets is visible to the next, and compilations on
+different threads never share state. Inside the thread the compilation runs under
+`with_compiler_stack` (the stack grows on demand, as on the command line) and `catch_unwind`, so
+a compiler panic becomes `FailureKind::Internal` with the messages collected before it.
+
+The process-wide statics that remain are immutable caches (parsed preludes, the builtin
+registry), counters that only need to be unique (temporary directory and include temporary
+names), and terminal state that is not used while messages are collected (`progress`,
+`terminal_style`). The include-temporary counter makes hidden local names differ between two
+compilations in one process; the programs behave the same.
+
+## Options shared with the command line
+
+`CompileOptions::to_cli_config` (`src/api/options.rs`) builds the same `CliConfig` the command
+line parses, spelling out every field so a new command-line setting does not compile until the
+library decides how to expose it. The rules that refuse option combinations live in
+`cli::check_build_combination`, the capability names in `cli::try_apply_capability`, the heap
+bounds in `cli::check_heap_size`; both front ends call them, so they refuse the same
+combinations with the same messages. `every_build_flag_has_an_option` lists each flag of
+`elephc build --help` with the option that covers it or the reason it has none.
+
+The project manifest (`elephc.toml`, and the PHP version a project declares) is read by the
+library only when `project_manifest(true)` is set; the command line always reads it. Both use
+`entry::try_apply_project_ini`, `entry::try_apply_project_monitoring` and
+`cli::resolve_project_php_profile`.

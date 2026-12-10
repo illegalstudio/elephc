@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - Assembly-only output returns before runtime-object preparation, native resolution, assembly, and linking.
+//! - Every failure is returned as a `PipelineFailure`; the files written are returned in the outcome.
 
 use std::collections::{HashMap, HashSet};
 
@@ -69,7 +70,7 @@ fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
 
 /// Runs the backend half of a build: emit the assembly, assemble it, and link
 /// the result against the runtime and whichever bridge crates were requested.
-pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
+pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     let BackendInputs {
         repl_build,
         announce_success,
@@ -121,15 +122,19 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         let key = match crate::probe_key::build_key() {
             Ok(key) => key,
             Err(error) => {
-                crate::progress::clear();
-                eprintln!(
-                    "Error: --instrument and --apm need a build key and {error}.\n  \
-                     Set ELEPHC_PROBE_KEY to 64 hex characters to supply one."
-                );
-                process::exit(1);
+                return Err(PipelineFailure::message(
+                    FailureKind::Configuration,
+                    format!(
+                        "Error: --instrument and --apm need a build key and {error}.\n  \
+                         Set ELEPHC_PROBE_KEY to 64 hex characters to supply one."
+                    ),
+                ));
             }
         };
-        eprintln!("probe build fingerprint: {}", crate::probe_key::fingerprint(&key));
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Note,
+            format!("probe build fingerprint: {}", crate::probe_key::fingerprint(&key)),
+        );
         ir_module.probe_key = Some(key);
     }
     // The eval catalog exposes the PHP 8.5 URI classes, so linking the interpreter makes its
@@ -214,8 +219,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     }
 
     if emit == Emit::Phpext && (hosted_php_ext.is_some() || !planned_link_libraries.is_empty()) {
-        eprintln!("{PHPEXT_CORE_RUNTIME_ONLY}");
-        process::exit(1);
+        return Err(PipelineFailure::message(FailureKind::Configuration, PHPEXT_CORE_RUNTIME_ONLY));
     }
 
     let requires_elephc_tls = planned_link_libraries
@@ -263,9 +267,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     ) {
         Ok(output) => output,
         Err(err) => {
-            crate::progress::clear();
-            eprintln!("EIR backend error: {}", err);
-            process::exit(1);
+            return Err(PipelineFailure::message(
+                FailureKind::Backend,
+                format!("EIR backend error: {}", err),
+            ));
         }
     };
     runtime_features.handler_state |= generated_user_asm.handler_state;
@@ -279,7 +284,12 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     let user_asm = if emit == Emit::Phpext {
         match crate::phpext::build::assembly(&user_asm, heap_size, target, runtime_features) {
             Ok(asm) => asm,
-            Err(error) => { eprintln!("PHP extension error: {error}"); process::exit(1); }
+            Err(error) => {
+                return Err(PipelineFailure::message(
+                    FailureKind::Backend,
+                    format!("PHP extension error: {error}"),
+                ));
+            }
         }
     } else { user_asm };
     timings.record_since("codegen", phase_started);
@@ -287,10 +297,15 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     crate::progress::phase("write-asm");
     let phase_started = Instant::now();
     if let Err(e) = crate::pipeline::artifact_io::write_artifact(&output_paths.asm, user_asm.as_bytes()) {
-        crate::progress::clear();
-        eprintln!("Error writing '{}': {}", output_paths.asm.display(), e);
-        process::exit(1);
+        return Err(PipelineFailure::message(
+            FailureKind::Io,
+            format!("Error writing '{}': {}", output_paths.asm.display(), e),
+        ));
     }
+    let mut files = ProducedFiles {
+        assembly: Some(output_paths.asm.clone()),
+        ..ProducedFiles::default()
+    };
     timings.record_since("write-asm", phase_started);
 
     if emit_source_map {
@@ -304,11 +319,13 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
                 &output_paths.source_map,
             )
         {
-            crate::progress::clear();
-            eprintln!("Source map error: {}", err);
-            process::exit(1);
+            return Err(PipelineFailure::message(
+                FailureKind::Io,
+                format!("Source map error: {}", err),
+            ));
         }
         timings.record_since("source-map", phase_started);
+        files.source_map = Some(output_paths.source_map.clone());
     }
 
     if emit_asm {
@@ -322,22 +339,24 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             ),
             timings.elapsed(),
         );
-        return;
+        return Ok(PipelineOutcome::new(OutcomeMode::Assembly, files, timings));
     }
 
     if emit == Emit::Phpext {
         crate::progress::phase("php-extension-link");
         let phase_started = Instant::now();
         if let Err(error) = crate::phpext::build::link(&user_asm, exported_functions, exported_constants, exported_classes, target, &output_paths.bin) {
-            crate::progress::clear();
-            eprintln!("PHP extension error: {error}");
-            process::exit(1);
+            return Err(PipelineFailure::message(
+                FailureKind::Toolchain,
+                format!("PHP extension error: {error}"),
+            ));
         }
         timings.record_since("php-extension-link", phase_started);
         crate::progress::clear();
         timings.report();
         crate::progress::finish_ok(&format!("Compiled '{}' -> '{}'", filename, output_paths.bin.display()), timings.elapsed());
-        return;
+        files.artifact = Some(output_paths.bin.clone());
+        return Ok(PipelineOutcome::new(OutcomeMode::Artifact, files, timings));
     }
 
     crate::progress::phase("runtime-cache");
@@ -350,9 +369,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     ) {
         Ok(runtime_object) => runtime_object,
         Err(err) => {
-            crate::progress::clear();
-            eprintln!("Runtime cache error: {}", err);
-            process::exit(1);
+            return Err(PipelineFailure::message(
+                FailureKind::Toolchain,
+                format!("Runtime cache error: {}", err),
+            ));
         }
     };
     timings.record_since("runtime-cache", phase_started);
@@ -387,14 +407,12 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     ) {
         Ok(resolved) => resolved,
         Err(error) => {
-            eprintln!("{error}");
-            process::exit(1);
+            return Err(PipelineFailure::message(FailureKind::NativeDependency, error.to_string()));
         }
     };
     if let Some(hosted) = hosted_php_ext {
         if let Err(error) = append_hosted_extensions(&mut resolved_native, hosted, target) {
-            eprintln!("{error}");
-            process::exit(1);
+            return Err(PipelineFailure::message(FailureKind::MissingBridge, error));
         }
     }
     let link_plan = crate::link_planning::build(crate::link_planning::LinkPlanningInputs {
@@ -420,7 +438,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
 
     crate::progress::phase("assemble");
     let phase_started = Instant::now();
-    linker::assemble(target, &output_paths.asm, &output_paths.obj);
+    if let Err(message) = linker::assemble(target, &output_paths.asm, &output_paths.obj) {
+        return Err(PipelineFailure::message(FailureKind::Toolchain, message));
+    }
     timings.record_since("assemble", phase_started);
 
     for (lib_name, flag_name) in linker::bridges_in(&planned_link_libraries) {
@@ -437,7 +457,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     if matches!(emit, Emit::Staticlib) {
         // The consuming project performs the final link and supplies bridge and
         // managed-native archives alongside this library.
-        linker::archive(&output_paths.bin, &output_paths.obj, &runtime_object.path);
+        if let Err(message) = linker::archive(&output_paths.bin, &output_paths.obj, &runtime_object.path) {
+            return Err(PipelineFailure::message(FailureKind::Toolchain, message));
+        }
     } else {
         let linked = linker::link_with_plan_and_inputs(
             target,
@@ -453,18 +475,27 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
                 let path = output_paths.bin.with_extension("inputs.json");
                 let contents = serde_json::to_vec(&inputs).expect("serializable linker inputs");
                 if let Err(error) = fs::write(&path, contents) {
-                    eprintln!("Cannot record REPL dependencies: {error}");
-                    process::exit(1);
+                    return Err(PipelineFailure::message(
+                        FailureKind::Io,
+                        format!("Cannot record REPL dependencies: {error}"),
+                    ));
                 }
             }
             Ok(_) => {}
+            // A failed tool already printed its own complete diagnostic, without a prefix.
+            Err(linker::LinkError::Tool { message }) => {
+                return Err(PipelineFailure::message(FailureKind::Toolchain, message));
+            }
             Err(error) => {
-                eprintln!("Linker error: {error}");
-                process::exit(1);
+                return Err(PipelineFailure::message(
+                    FailureKind::MissingBridge,
+                    format!("Linker error: {error}"),
+                ));
             }
         }
     }
     timings.record_since("link", phase_started);
+    files.artifact = Some(output_paths.bin.clone());
 
     if let Some(header_path) = &output_paths.header {
         let library_stem = header_path
@@ -476,10 +507,12 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         if let Err(error) =
             crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
         {
-            crate::progress::clear();
-            eprintln!("Error writing '{}': {}", header_path.display(), error);
-            process::exit(1);
+            return Err(PipelineFailure::message(
+                FailureKind::Io,
+                format!("Error writing '{}': {}", header_path.display(), error),
+            ));
         }
+        files.header = Some(header_path.clone());
     }
 
     // With --debug-info the DWARF line tables must be preserved past object
@@ -496,10 +529,15 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     // the symbol table and have no other way to get names.
     if !emit_debug_info && !keep_symbols {
         if let Err(error) = linker::strip_symbols(target, emit, &output_paths.bin) {
-            eprintln!("Warning: could not strip symbols ({error}); keeping the larger binary");
+            crate::errors::sink::emit_line(
+                crate::errors::sink::LineSeverity::Warning,
+                format!("Warning: could not strip symbols ({error}); keeping the larger binary"),
+            );
         }
     }
-    if !keep_obj_for_debug {
+    if keep_obj_for_debug {
+        files.object = Some(output_paths.obj.clone());
+    } else {
         let _ = fs::remove_file(&output_paths.obj);
     }
 
@@ -511,21 +549,30 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             &sidecar,
             crate::probe_key::to_hex(&key).as_bytes(),
         ) {
-            eprintln!("warning: could not write the build key {}: {err}", sidecar.display());
-        } else if let Err(err) = restrict_to_owner(&sidecar) {
-            // Not fatal — the key is still usable — but say it, because the
-            // whole point of the file is that only its owner can read it.
-            eprintln!(
-                "warning: could not restrict {} to its owner: {err}",
-                sidecar.display()
+            crate::errors::sink::emit_line(
+                crate::errors::sink::LineSeverity::Warning,
+                format!("warning: could not write the build key {}: {err}", sidecar.display()),
             );
+        } else {
+            if let Err(err) = restrict_to_owner(&sidecar) {
+                // Not fatal — the key is still usable — but say it, because the
+                // whole point of the file is that only its owner can read it.
+                crate::errors::sink::emit_line(
+                    crate::errors::sink::LineSeverity::Warning,
+                    format!(
+                        "warning: could not restrict {} to its owner: {err}",
+                        sidecar.display()
+                    ),
+                );
+            }
+            files.build_key = Some(sidecar);
         }
     }
 
     crate::progress::clear();
     timings.report();
     if let Some(warning) = post_link_warning {
-        eprintln!("{warning}");
+        crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, warning);
     }
     if announce_success {
         crate::progress::finish_ok(
@@ -533,6 +580,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             timings.elapsed(),
         );
     }
+    Ok(PipelineOutcome::new(OutcomeMode::Artifact, files, timings))
 }
 
 /// Appends each hosted PHP extension's archive to the link, then the engine

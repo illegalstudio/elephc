@@ -186,9 +186,10 @@ fn crossing_symbols(directory: &Path, count: usize, target: Target, symbols: &Ha
 
 /// Runs one tool without exiting the process, so staging cleanup also covers failures.
 fn run(name: &str, command: &mut Command) -> Result<(), String> {
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("{name} failed with {status}")),
+    match super::command::status_capturing_when_collecting(command) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, output)) if output.is_empty() => Err(format!("{name} failed with {status}")),
+        Ok((status, output)) => Err(format!("{output}\n{name} failed with {status}")),
         Err(error) => Err(format!("could not run {name}: {error}")),
     }
 }
@@ -218,7 +219,7 @@ fn assemble_partitioned(target: Target, source: &Path, output: &Path, limit: u64
         writer.flush().map_err(|error| error.to_string())?;
         drop(writer);
         fs::remove_file(body).map_err(|error| error.to_string())?;
-        let mut assembler = super::assembler_command(target);
+        let mut assembler = super::assembler_command(target)?;
         assembler.arg("-o").arg(&object).arg(&input);
         run("Assembler", &mut assembler)?;
         fs::remove_file(input).map_err(|error| error.to_string())?;

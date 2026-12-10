@@ -1,0 +1,165 @@
+---
+title: "Using elephc from Rust"
+description: "Compile PHP from a Rust program with the elephc library API: sources, options, artifacts, diagnostics and failures."
+sidebar:
+  order: 10
+---
+
+The `elephc` crate is the compiler itself, usable as a library. A Rust program can compile PHP
+from a file or from a string into every artifact the command line produces: an executable, a
+static library, a shared library or a PHP extension. It can also stop after checking, after
+EIR lowering or after writing the assembly.
+
+A library compilation never prints and never exits the process. Warnings and notes come back
+in the result, and a failure comes back as an error value.
+
+## Adding the dependency
+
+Until the crate is published, depend on the repository:
+
+```toml
+[dependencies]
+elephc = { git = "https://github.com/illegalstudio/elephc" }
+```
+
+The machine that runs the compilation needs the same tools as the command line: the system
+assembler and C toolchain (`as`, `cc`/`ld`, or Xcode's tools on macOS). Programs that use a
+bridge library (PDO, cURL, XML and the other `--with-<name>` capabilities) look for its archive
+in the same places the command line does (see [linking](linking-and-conditional-compilation.md)).
+
+## A first compilation
+
+```rust
+use elephc::{ArtifactKind, CompileOptions, Compiler, Source};
+
+fn main() -> Result<(), elephc::CompileFailure> {
+    let compiler = Compiler::with_options(
+        CompileOptions::new()
+            .artifact(ArtifactKind::Executable)
+            .output_dir("build"),
+    );
+    let output = compiler.build(&Source::code("<?php echo 'Hello from PHP', PHP_EOL;"))?;
+    for diagnostic in &output.diagnostics {
+        eprintln!("{diagnostic}");
+    }
+    println!("built {}", output.artifact.unwrap().display());
+    Ok(())
+}
+```
+
+## Sources
+
+| Constructor | Meaning |
+|---|---|
+| `Source::file(path)` | A PHP file on disk, compiled as `elephc build path` compiles it. |
+| `Source::code(text)` | PHP text held in memory, compiled as if it were `main.php` in the current directory. |
+| `Source::code_at(text, path)` | PHP text compiled as if it were the file at `path`. |
+
+The path of in-memory code decides what a file's location would: relative `include` and
+`require` targets, `__FILE__` and `__DIR__`, the project's `elephc.toml` and `composer.json`, and,
+without an output directory, where the outputs go. The file itself does not need to exist.
+
+## Where the compilation stops
+
+`Compiler::compile(&source, mode)` takes a `Mode`; each mode also has a shorthand method.
+
+| Mode | Method | Command line | Result |
+|---|---|---|---|
+| `Mode::Check` | `check` | `elephc check` | Parses and type-checks; writes nothing. |
+| `Mode::Ir` | `emit_ir` | `--emit ir` | The EIR text, in `CompileOutput::ir`; writes nothing. |
+| `Mode::Assembly` | `emit_assembly` | `--emit asm` | Writes the assembly for the configured artifact kind. |
+| `Mode::Build` | `build` | `elephc build` | Assembles and links the configured artifact. |
+
+## Options
+
+`CompileOptions` starts from the defaults of a plain `elephc build` for the host, and each
+method sets one option.
+
+| Method | Command line |
+|---|---|
+| `target(Target::parse("linux-aarch64")?)` | `--target` |
+| `artifact(ArtifactKind::StaticLibrary)` | `--emit exe\|staticlib\|cdylib\|phpext` |
+| `output_dir(dir)` | (outputs are written into `dir`, named after the source; created when missing) |
+| `output_file(path)` | `-o` |
+| `php_version("8.4")` | `--php-version` |
+| `capability("pdo")` | `--with-<name>` |
+| `define("FEATURE")` | `--define` |
+| `ini("memory_limit", "256M")` | `--ini` |
+| `heap_size(bytes)` | `--heap-size` |
+| `strict_php(true)` | `--strict-php` |
+| `strict_locals(true)` | `--strict-locals` |
+| `link_library(name)`, `link_path(dir)`, `framework(name)` | `-l`, `-L`, `--framework` |
+| `export_constant(name)` | `--export-constant` |
+| `optimize_ir(false)` | `--ir-opt=off` |
+| `debug_info(true)`, `keep_symbols(true)` | `--debug-info`, `--keep-symbols` |
+| `source_map(true)` | `--source-map` |
+| `timings(true)` | `--timings` (durations land in `CompileOutput::timings`) |
+| `gc_stats(true)`, `heap_debug(true)` | `--gc-stats`, `--heap-debug` |
+| `web(true)` | `--web` |
+| `web_isolation(WebIsolation::Pool)` | `--web-isolation` |
+| `web_application_lifecycle(true)` | `--web-lifecycle application` |
+| `instrument(Instrument::All)`, `instrument(Instrument::Only(names))` | `--instrument`, `--instrument=NAMES` |
+| `counters(true)` | `--counters` |
+| `apm(true)`, `apm_collector(addr)`, `apm_transaction(name)` | `--apm`, `--apm-collector`, `--apm-transaction` |
+| `strict_opcache(true)` | `--strict-opcache` |
+| `report_generics(true)` | `--report-generics` (the report lands in `diagnostics` as notes) |
+| `project_manifest(true)` | (read the project as the command line does; see below) |
+
+`--null-repr` and `--regalloc` are codegen experiments with no library option, and the
+presentation flags (`--quiet`, `--color`, `--ascii`) have nothing to control: a library
+compilation prints nothing.
+
+### The project manifest
+
+The command line reads the project around the source: `elephc.toml` (`[ini]`, `[monitoring]`,
+`[apm]`) and the PHP version the project declares in `composer.json` or `.php-version`. A library
+compilation reads none of them unless `project_manifest(true)` is set, so its result depends
+only on its options. Without it, and without `php_version`, the compiler uses the profile the
+command line falls back to when a project declares none.
+
+Options the command line refuses together are refused here with the same message, as a
+`FailureKind::Configuration` failure. The command line's test-harness environment overrides
+(`ELEPHC_NULL_REPR`, `ELEPHC_REGALLOC`, `ELEPHC_IR_OPT`) do not apply to library compilations.
+
+## Results
+
+A successful compilation returns a `CompileOutput`:
+
+| Field | Content |
+|---|---|
+| `artifact` | The executable, library or PHP extension. |
+| `header` | The C header of a static or shared library. |
+| `assembly` | The assembly file of an assembly-only run. |
+| `source_map`, `object`, `build_key` | The source map, the object kept for debug information, the key of a monitored build. |
+| `ir` | The EIR text of `Mode::Ir`. |
+| `diagnostics` | Warnings, deprecations and notes. |
+| `timings` | Phase durations, when `timings(true)` is set. |
+
+A failure is a `CompileFailure` with a `kind` and the `diagnostics` raised before it, the error
+first. `failure.error()` returns that error; its `file`, `line` and `column` locate it in the PHP
+source, and `rendered()` (or `Display`) gives the text the command line prints.
+
+| `FailureKind` | Cause |
+|---|---|
+| `Source` | The PHP source is invalid. |
+| `Configuration` | The options or the project manifest cannot work together. |
+| `Io` | A file could not be read or written. |
+| `Toolchain` | The assembler, linker, SDK or another external tool failed or is missing. |
+| `MissingBridge` | A bridge library the program needs was not found. |
+| `NativeDependency` | A managed native package is missing or unusable. |
+| `Backend` | Code generation failed. |
+| `Internal` | A compiler bug: the panic was caught and reported instead of unwinding into the caller. |
+
+## Threads and repeated compilations
+
+Every compilation runs on a thread of its own, started by `compile` and joined before it
+returns, so nothing one compilation decides (target, PHP profile, strict mode) carries over to
+the next. A program can compile from several threads at once; give each compilation its own
+output location, as two builds writing the same files would overwrite each other.
+
+## Stability
+
+Only the items exported at the crate root (`Compiler`, `CompileOptions`, `Source`, `Target`,
+`ArtifactKind`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`, `CompileFailure`,
+`FailureKind`) follow semantic versioning. The other public modules of the crate are compiler
+internals, public for the compiler's own integration tests, and change in any release.

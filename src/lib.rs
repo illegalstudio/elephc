@@ -1,14 +1,23 @@
 //! Purpose:
-//! Exposes the compiler modules used by integration tests and library consumers.
-//! Keeps frontend, analysis, optimization, and codegen namespaces available from one crate root.
+//! The crate root: the stable library API ([`Compiler`], [`CompileOptions`], [`Source`] and
+//! their result types), plus the compiler modules integration tests use.
 //!
 //! Called from:
-//! - External crates and Rust integration tests that import `elephc`.
+//! - Rust programs that compile PHP through `elephc::Compiler`.
+//! - The `elephc` binary (`entry::run`) and the Rust integration tests.
 //!
 //! Key details:
-//! - Public module boundaries here are part of the crate-facing compiler API.
+//! - Only the re-exports of `api` are covered by semantic versioning. The other public modules
+//!   are compiler internals, public for the integration tests, and may change in any release.
 
 pub use elephc_chopper::syntax::{compiler_stack, lexer, names, parser, span};
+
+/// The stable library API; its items are re-exported at the crate root.
+pub mod api;
+pub use api::{
+    ArtifactKind, CompileFailure, CompileOptions, CompileOutput, Compiler, Diagnostic, FailureKind,
+    Instrument, Mode, Severity, Source, Target, WebIsolation,
+};
 
 pub mod autoload;
 /// Local Cargo source inputs shared by bridge discovery and integration-test builders.

@@ -1120,23 +1120,25 @@ impl BridgeStaticlib {
     /// here: the PLAIN magician archive may be present and fine — only the curl-aware
     /// build is missing, so the message should say so and suggest the fix).
     fn magician_curl_missing_error(&self) -> LinkError {
-        let LinkError::MissingBridge {
-            archive,
-            env_var,
-            searched,
-            override_dir,
-            ..
-        } = self.missing_archive_error(&self.magician_curl_archive_filename());
-        LinkError::MissingBridge {
-            name: format!(
-                "{} (curl-aware build for eval()+curl programs — run elephc from an elephc \
-                 source checkout to have it built automatically)",
-                self.lib_name
-            ),
-            archive,
-            env_var,
-            searched,
-            override_dir,
+        match self.missing_archive_error(&self.magician_curl_archive_filename()) {
+            LinkError::MissingBridge {
+                archive,
+                env_var,
+                searched,
+                override_dir,
+                ..
+            } => LinkError::MissingBridge {
+                name: format!(
+                    "{} (curl-aware build for eval()+curl programs — run elephc from an elephc \
+                     source checkout to have it built automatically)",
+                    self.lib_name
+                ),
+                archive,
+                env_var,
+                searched,
+                override_dir,
+            },
+            other => other,
         }
     }
 
@@ -1462,11 +1464,14 @@ impl BridgeStaticlib {
                 && self.sources_are_newer_than(&workspace, &archive)
                 && self.warn_once_about_unrebuildable_archive()
             {
-                eprintln!(
-                    "warning: {} looks stale but sits outside this build's output directory ({}); \
-                     cargo cannot refresh it there, so it is linked as-is",
-                    archive.display(),
-                    rebuild_output_dir(&workspace).display()
+                crate::errors::sink::emit_line(
+                    crate::errors::sink::LineSeverity::Warning,
+                    format!(
+                        "warning: {} looks stale but sits outside this build's output directory ({}); \
+                         cargo cannot refresh it there, so it is linked as-is",
+                        archive.display(),
+                        rebuild_output_dir(&workspace).display()
+                    ),
                 );
             }
             return archive;
@@ -2607,7 +2612,9 @@ mod tests {
         let directories = bridge.archive_search_dirs();
         let archive = directories[1].join(bridge.archive_filename());
         let error = bridge.invalid_discovered_archive_error(&archive);
-        let LinkError::MissingBridge { searched, .. } = &error;
+        let LinkError::MissingBridge { searched, .. } = &error else {
+            panic!("expected a missing-bridge error, got {error}");
+        };
         assert_eq!(
             searched,
             &directories[..=1]
@@ -2745,7 +2752,9 @@ mod tests {
             let error = bridge
                 .validate_override_archive(&filename, &directory)
                 .expect_err("an invalid override entry must fail");
-            let LinkError::MissingBridge { archive: reported, .. } = &error;
+            let LinkError::MissingBridge { archive: reported, .. } = &error else {
+                panic!("expected a missing-bridge error, got {error}");
+            };
             assert_eq!(reported.as_deref(), Some(archive.display().to_string().as_str()), "{case}");
             let rendered = error.to_string();
             assert!(rendered.contains(&format!("needs: {}", archive.display())), "{case}:\n{rendered}");
@@ -2815,7 +2824,9 @@ mod tests {
         };
         let _ = std::fs::remove_dir_all(&base);
 
-        let LinkError::MissingBridge { archive, searched, override_dir, .. } = &error;
+        let LinkError::MissingBridge { archive, searched, override_dir, .. } = &error else {
+            panic!("expected a missing-bridge error, got {error}");
+        };
         assert_eq!(archive.as_deref(), Some(dangling.display().to_string().as_str()));
         assert_eq!(
             searched,

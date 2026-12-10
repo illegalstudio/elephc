@@ -13,6 +13,9 @@ pub use elephc_chopper::syntax::errors::{
 };
 
 mod report;
+pub(crate) use report::{plain_error, plain_warning};
+/// Terminal or collected routing of warnings and note lines.
+pub(crate) mod sink;
 
 thread_local! {
     /// Warnings raised by per-file frontend passes whose results carry no diagnostics channel.
@@ -54,7 +57,12 @@ pub fn report(error: &CompileError) {
 }
 
 /// Prints the warning message to stderr with file:line:col formatting when available.
+///
+/// While the library API collects this thread's output, the warning is stored instead.
 pub fn report_warning(warning: &CompileWarning) {
+    if sink::collect_warning(warning) {
+        return;
+    }
     report::print_warning(warning);
 }
 
