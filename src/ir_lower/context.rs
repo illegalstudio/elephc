@@ -331,6 +331,8 @@ pub(crate) struct LoweringSnapshot {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Alias-group root for every reference-bound local (`$r = &$c` shares one cell).
+    ref_alias_groups: HashMap<String, String>,
     reference_marker_array_locals: HashSet<String>,
     borrowed_element_ref_locals: HashSet<String>,
     ref_cell_owner_locals: HashMap<String, LocalSlotId>,
@@ -651,6 +653,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Alias-group root for every reference-bound local (`$r = &$c` shares one cell).
+    ref_alias_groups: HashMap<String, String>,
     /// Array locals that may contain invoker reference markers, including copies of a
     /// by-reference variadic collector. Their string-key writes must use the storage-aware
     /// writer instead of consuming the container through indexed-to-hash promotion.
@@ -899,6 +903,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: HashMap::new(),
             fiber_start_sigs: HashMap::new(),
             ref_bound_locals: HashSet::new(),
+            ref_alias_groups: HashMap::new(),
             reference_marker_array_locals: HashSet::new(),
             borrowed_element_ref_locals: HashSet::new(),
             ref_cell_owner_locals: HashMap::new(),
@@ -995,6 +1000,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: self.reflection_arg_array_locals.clone(),
             fiber_start_sigs: self.fiber_start_sigs.clone(),
             ref_bound_locals: self.ref_bound_locals.clone(),
+            ref_alias_groups: self.ref_alias_groups.clone(),
             reference_marker_array_locals: self.reference_marker_array_locals.clone(),
             borrowed_element_ref_locals: self.borrowed_element_ref_locals.clone(),
             ref_cell_owner_locals: self.ref_cell_owner_locals.clone(),
@@ -1113,6 +1119,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reflection_arg_array_locals = snapshot.reflection_arg_array_locals;
         self.fiber_start_sigs = snapshot.fiber_start_sigs;
         self.ref_bound_locals = snapshot.ref_bound_locals;
+        self.ref_alias_groups = snapshot.ref_alias_groups;
         self.reference_marker_array_locals = snapshot.reference_marker_array_locals;
         self.borrowed_element_ref_locals = snapshot.borrowed_element_ref_locals;
         self.ref_cell_owner_locals = snapshot.ref_cell_owner_locals;
@@ -1848,6 +1855,124 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     pub(crate) fn unmark_ref_bound_local(&mut self, name: &str) {
         self.ref_bound_locals.remove(name);
         self.borrowed_element_ref_locals.remove(name);
+        self.detach_ref_alias_group(name);
+    }
+
+    /// Removes one name from its explicit alias group; the survivors keep sharing one cell.
+    fn detach_ref_alias_group(&mut self, name: &str) {
+        let Some(root) = self.ref_alias_groups.remove(name) else { return; };
+        if root == name {
+            let mut survivors: Vec<String> = self.ref_alias_groups
+                .iter()
+                .filter(|(_, parent)| **parent == name)
+                .map(|(member, _)| member.clone())
+                .collect();
+            // Keep the promoted root deterministic across compilations; every survivor keeps
+            // the same cell, so any of them is a valid root.
+            survivors.sort();
+            if let Some(new_root) = survivors.first().cloned() {
+                for member in survivors {
+                    self.ref_alias_groups.insert(member, new_root.clone());
+                }
+            }
+        }
+    }
+
+    /// Joins two locals into one reference-alias group (`$target =& $source`).
+    pub(crate) fn union_ref_aliases(&mut self, target: &str, source: &str) {
+        if target == source {
+            return;
+        }
+        // `$target =& $source` rebinds the target; it leaves the target's previous cell alone.
+        self.detach_ref_alias_group(target);
+        let target_root = self
+            .ref_alias_groups
+            .get(target)
+            .cloned()
+            .unwrap_or_else(|| target.to_string());
+        let source_root = self
+            .ref_alias_groups
+            .get(source)
+            .cloned()
+            .unwrap_or_else(|| source.to_string());
+        if target_root == source_root {
+            return;
+        }
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == source_root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            self.ref_alias_groups.insert(member, target_root.clone());
+        }
+        self.ref_alias_groups.insert(source_root, target_root.clone());
+        self.ref_alias_groups.insert(target_root.clone(), target_root.clone());
+        self.ref_alias_groups.insert(target.to_string(), target_root.clone());
+        self.ref_alias_groups.insert(source.to_string(), target_root);
+    }
+
+    /// Publishes a store through one reference alias to every local sharing the cell.
+    ///
+    /// `$r = &$c; $r = 1` changes both names' runtime value. Without this, a later read of `$c`
+    /// is still typed with its pre-alias `null` fact, so `echo`/`var_dump` take the null path.
+    fn set_ref_alias_group_type(&mut self, name: &str, ty: PhpType) {
+        let Some(root) = self.ref_alias_groups.get(name).cloned() else { return; };
+        let members: Vec<String> = self.ref_alias_groups
+            .iter()
+            .filter(|(_, parent)| **parent == root)
+            .map(|(member, _)| member.clone())
+            .collect();
+        for member in members {
+            self.local_types.insert(member.clone(), ty.clone());
+            // A dynamically typed cell keeps its boxed payload on every path. A concrete cell
+            // follows the new representation; the slot and owner metadata both describe the
+            // payload representation used by later stores and loads.
+            let owner = self.ref_cell_owner_slot(&member).map(|owner| self.builder.local_php_type(owner));
+            if owner.is_some_and(|owner| owner.codegen_repr() != PhpType::Mixed) {
+                if let Some(slot) = self.local_slots.get(&member).copied() {
+                    self.builder.set_local_payload_php_type(slot, ty.clone());
+                }
+                if let Some(owner) = self.ref_cell_owner_slot(&member) {
+                    self.builder.set_local_payload_php_type(owner, ty.clone());
+                }
+            }
+        }
+    }
+
+    /// Closes every explicit alias group after an `if`/`switch`/`try`/loop.
+    ///
+    /// Alias membership is not path-merged across branches or loop iterations. The cell is
+    /// dynamically typed (`Mixed`), so only the logical view becomes dynamic; the group is
+    /// forgotten so a later store cannot publish a path-local type to the others.
+    ///
+    /// `members_before` names the members present before the construct: a branch may have
+    /// detached one of them (`unset`), which removes it from the map but must still widen the
+    /// names bound on the other path.
+    pub(crate) fn widen_ref_alias_groups_for_control_flow(&mut self, members_before: &[String]) {
+        if self.ref_alias_groups.is_empty() && members_before.is_empty() { return; }
+        let mut members = members_before.to_vec();
+        members.extend(self.ref_alias_groups.keys().cloned());
+        members.sort();
+        members.dedup();
+        for member in members {
+            let dynamic_view = matches!(self.local_type(&member).codegen_repr(),
+                PhpType::Void | PhpType::Never | PhpType::Mixed | PhpType::Union(_));
+            let mixed_cell = self.ref_cell_owner_slot(&member).is_some_and(|owner|
+                self.builder.local_php_type(owner).codegen_repr() == PhpType::Mixed);
+            if !dynamic_view && !mixed_cell {
+                continue;
+            }
+            self.set_local_logical_type(&member, PhpType::Mixed);
+        }
+        self.ref_alias_groups.clear();
+    }
+
+    /// Returns the locals currently sharing an explicit alias group.
+    pub(crate) fn ref_alias_group_members(&self) -> Vec<String> {
+        let mut members: Vec<String> = self.ref_alias_groups.keys().cloned().collect();
+        members.sort();
+        members
     }
 
     /// Records that an array local can carry invoker reference-marker cells.
@@ -3344,7 +3469,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             let store_type = ref_cell_store_type
                 .expect("a ref-bound local has a physical store type");
             let value = self.box_typed_array_for_mixed_ref_cell(value, &store_type, span);
-            self.store_ref_cell_slot(slot, value, store_type, ref_store_source_owner, span);
+            self.store_ref_cell_slot(slot, value, store_type.clone(), ref_store_source_owner, span);
+            let group_type = if php_type.codegen_repr() == PhpType::Mixed
+                && store_type.codegen_repr() != PhpType::Mixed
+            {
+                store_type
+            } else {
+                php_type.clone()
+            };
+            self.set_ref_alias_group_type(name, group_type);
         } else {
             self.store_slot_with_op(slot, value, op, span);
         }
@@ -3706,6 +3839,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             (true, _) => {
                 let store_type = self.ref_cell_store_type(name, &php_type);
                 self.store_ref_cell_slot(slot, value, store_type, None, span);
+                self.set_ref_alias_group_type(name, php_type);
             }
             (false, LocalKind::StaticLocal) => {
                 self.store_slot_with_op(slot, value, Op::StoreStaticLocal, span);
@@ -4214,9 +4348,45 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Emits an idempotent promotion of an initialized local into an owned fallback ref-cell.
+    ///
+    /// A member of an explicit `$target =& $source` group is promoted into a dynamically typed
+    /// `Mixed` cell: the group's stores and reads can cross branches, so no single concrete
+    /// payload layout is valid on every path.
     pub(crate) fn promote_local_ref_cell(&mut self, name: &str, span: Option<Span>) {
+        let current = self.local_type(name).codegen_repr();
+        // A null-initialized (or already dynamic) local can later receive any value through the
+        // alias. Promote it into a dynamically typed `Mixed` cell so a string, pointer or object
+        // store does not reinterpret the previous payload. A concrete typed cell — a parameter
+        // or an already-typed local — keeps its declared representation instead.
+        let dynamic_group_cell = self.ref_cell_owner_slot(name).is_none()
+            && self.ref_alias_groups.contains_key(name)
+            && matches!(
+                current,
+                PhpType::Void | PhpType::Never | PhpType::Mixed | PhpType::Union(_)
+            );
+        if dynamic_group_cell {
+            // The entry promotion of a parameter that a later `=&` aliases used its declared
+            // type. Retag the shared cell as Mixed before boxing the current view, so every
+            // later store and load through the group uses the dynamic representation.
+            if let Some(owner) = self.ref_cell_owner_slot(name) {
+                self.builder.set_local_payload_php_type(owner, PhpType::Mixed);
+            }
+            self.promote_local_mixed_ref_cell(name, span);
+            return;
+        }
+        self.promote_local_ref_cell_typed(name, span);
+    }
+
+    /// Promotes a local into a ref-cell using its current frame payload representation.
+    fn promote_local_ref_cell_typed(&mut self, name: &str, span: Option<Span>) {
         let slot = self.declare_local(name, self.local_type(name));
-        let fallback_ty = self.builder.local_php_type(slot);
+        // An existing cell fixes its representation at first promotion. Re-derive from the
+        // owner, never from a later value type: flipping a live tagged cell to boxed (or the
+        // reverse) would make its stored payload unreadable.
+        let fallback_ty = match self.ref_cell_owner_slot(name) {
+            Some(owner) => self.builder.local_php_type(owner),
+            None => self.builder.local_php_type(slot),
+        };
         let owner_slot = self.declare_ref_cell_owner(name, fallback_ty.clone());
         self.builder.emit_with_effects(
             Op::PromoteLocalRefCell,
@@ -4285,7 +4455,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             let slot = self.declare_local(name, PhpType::Mixed);
             self.builder.widen_local_storage_type(slot, PhpType::Mixed);
             self.set_local_type(name, PhpType::Mixed);
-            self.promote_local_ref_cell(name, span);
+            self.promote_local_ref_cell_typed(name, span);
             return;
         }
         if self.local_type(name).codegen_repr() != PhpType::Mixed {
@@ -4305,7 +4475,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.store_local(name, boxed, PhpType::Mixed, span);
         }
         if !self.is_ref_bound_local(name) {
-            self.promote_local_ref_cell(name, span);
+            self.promote_local_ref_cell_typed(name, span);
         }
     }
 
@@ -4329,22 +4499,36 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
             return;
         }
-        // An existing reference can point into an object property whose payload remains raw.
-        // Reboxing that shared cell here would make property reads treat a box as an object.
-        let source_repr = self.local_type(source).codegen_repr();
-        if !self.is_ref_bound_local(source)
-            && (matches!(source_repr, PhpType::Object(_))
-                || (self.eval_reference_snapshots && matches!(source_repr,
-                    PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
-        {
+        // `$target =& $source` on a name this frame never materialized starts as `null`: PHP
+        // creates the variable. main's entry type map is the checker's FINAL environment, so it
+        // can already describe a later store through the alias (`$r = &$c; $r = 1`); promoting
+        // from that entry type would read an uninitialized typed slot as a live value. A dynamic
+        // cell holds the null and whatever representation the alias stores next.
+        let creates_source = !self.has_local_slot(source)
+            && !self.local_uses_global_storage(source)
+            && !self.should_load_from_eval_scope(source);
+        if creates_source {
             self.promote_local_mixed_ref_cell(source, span);
+        } else {
+            // An existing reference can point into an object property whose payload remains raw.
+            // Reboxing that shared cell here would make property reads treat a box as an object.
+            let source_repr = self.local_type(source).codegen_repr();
+            if !self.is_ref_bound_local(source)
+                && (matches!(source_repr, PhpType::Object(_))
+                    || (self.eval_reference_snapshots && matches!(source_repr,
+                        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
+            {
+                self.promote_local_mixed_ref_cell(source, span);
+            }
+            // `is_ref_bound_local` is intentionally conservative across lowered
+            // branches, so a source marked by a conditional predecessor may still
+            // be raw on another runtime path. An idempotent promotion here gives
+            // every alias operation a cell on all incoming paths.
+            self.promote_local_ref_cell(source, span);
         }
+        // An explicit group promotes its members into dynamically typed Mixed cells, so the
+        // target must describe the cell's actual payload rather than the source's pre-alias view.
         let source_ty = self.local_type(source);
-        // `is_ref_bound_local` is intentionally conservative across lowered
-        // branches, so a source marked by a conditional predecessor may still
-        // be raw on another runtime path. An idempotent promotion here gives
-        // every alias operation a cell on all incoming paths.
-        self.promote_local_ref_cell(source, span);
         self.clear_static_callable_local(target);
         self.clear_reflection_class_local(target);
         self.clear_reflection_function_local(target);

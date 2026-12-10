@@ -129,6 +129,7 @@ pub(super) fn check_assign(
     {
         checker.record_promotable_array_local(name);
     }
+    checker.propagate_ref_alias_group_type(name, env);
     Ok(())
 }
 
@@ -691,20 +692,31 @@ fn is_nullable_widening_of(existing: &PhpType, candidate: &PhpType) -> bool {
 }
 
 /// Rebinds a local by reference while preserving the source slot's type and alias metadata.
+///
+/// A source that is not bound yet is CREATED by the reference assignment: PHP binds both names
+/// to one cell holding `null` (`$r = &$c; $r = 1;` prints `int(1)` for `$c`). Recording that
+/// null binding lets the first store through either name publish its type to the whole group
+/// instead of leaving the source name undefined (#2732).
 fn check_ref_assign_variable(
     checker: &mut Checker,
     target: &str,
     source: &str,
-    span: Span,
+    _span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    let source_ty = env.get(source).cloned().ok_or_else(|| {
-        CompileError::new(span, &format!("Undefined variable: ${}", source))
-    })?;
+    let source_ty = match env.get(source).cloned() {
+        Some(ty) => ty,
+        None => {
+            env.insert(source.to_string(), PhpType::Void);
+            checker.definitely_bound_locals.insert(source.to_string());
+            PhpType::Void
+        }
+    };
     if target == source {
         return Ok(());
     }
     env.insert(target.to_string(), source_ty.clone());
+    checker.union_ref_alias_group(target, source);
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
         copy_callable_metadata(checker, target, source);
@@ -750,7 +762,10 @@ impl Checker {
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let result = check_assign_value_type(self, name, value, span, env, false);
-        if result.is_ok() { self.definitely_bound_locals.insert(name.to_string()); }
+        if result.is_ok() {
+            self.definitely_bound_locals.insert(name.to_string());
+            self.propagate_ref_alias_group_type(name, env);
+        }
         result
     }
 }

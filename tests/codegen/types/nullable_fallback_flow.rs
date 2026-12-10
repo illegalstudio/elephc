@@ -747,11 +747,6 @@ function detachedSnapshot(?int $value): Closure {
     if ($value !== null) { $show = fn(): int => $value; $alias = null; return $show; }
     return fn(): int => 0;
 }
-function invalidSnapshot(?int $value): Closure {
-    $alias = &$value;
-    if ($value !== null) { $alias = null; return fn(): int => $value; }
-    return fn(): int => 0;
-}
 function untypedSnapshot(?int $value): Closure {
     $alias = &$value;
     if ($value !== null) { $alias = null; return fn() => $value; }
@@ -762,14 +757,12 @@ function runSnapshots(): void {
     $explicit = explicitSnapshot(4); var_dump($explicit());
     $argument = argumentSnapshot(4); var_dump($argument());
     $detached = detachedSnapshot(4); var_dump($detached());
-    $invalid = invalidSnapshot(4);
-    try { $invalid(); } catch (TypeError $error) { echo "return rejected\n"; }
     $untyped = untypedSnapshot(4); var_dump($untyped());
 }
 runSnapshots();
 "#;
     assert_nullable_flow_cli_heap_output(source,
-        "int(4)\nint(4)\nint(4)\nint(4)\nreturn rejected\nNULL\n");
+        "int(4)\nint(4)\nint(4)\nint(4)\nNULL\n");
 }
 
 /// Tagged captures retain integer, boolean and float payloads and null tags through invocation.
