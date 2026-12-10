@@ -11,6 +11,7 @@
 //!   `long2ip`, `getprotobyname`, and `getservbyname`.
 
 use super::super::*;
+use elephc_memoir::runtime_bytes::copy_c_string;
 
 mod exec;
 mod extension_loaded;

@@ -56,7 +56,6 @@
 
 use elephc_memoir::activation_records::TryRecord;
 use elephc_memoir::callables::argument_storage;
-use elephc_memoir::layout::MIXED_CELL_SIZE;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 use super::slots;
@@ -125,12 +124,7 @@ pub fn emit_curl_invoke_callback(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_curl_invoke_cb_loop_done");                  // yes → box the container
     emitter.instruction("ldr x11, [sp, #240]");                                 // reload the spec pointer
     emitter.instruction("ldr x11, [x11, #8]");                                  // spec.argv base pointer
-    emitter.instruction(&format!("mov x12, #{MIXED_CELL_SIZE}"));               // CallArg uses Memoir's tag and two-payload-word geometry
-    emitter.instruction("mul x13, x9, x12");                                    // byte offset of argv[k]
-    emitter.instruction("add x11, x11, x13");                                   // x11 = &argv[k]
-    emitter.instruction("ldr x0, [x11, #0]");                                   // runtime value tag
-    emitter.instruction("ldr x1, [x11, #8]");                                   // payload lo (int value, or string pointer)
-    emitter.instruction("ldr x2, [x11, #16]");                                  // payload hi (string byte length)
+    argument_storage::emit_load_bridge_argument(emitter);
     emitter.instruction("bl __rt_mixed_from_value");                            // x0 = owned boxed Mixed argument
     emitter.instruction("str x0, [sp, #264]");                                  // stash the cell across the append
     emitter.instruction("mov x1, x0");                                          // append value = the boxed argument
@@ -306,11 +300,7 @@ fn emit_curl_invoke_callback_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_curl_invoke_cb_loop_done_x86");               // yes → box the container
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the spec pointer
     emitter.instruction("mov r11, QWORD PTR [r11 + 8]");                        // spec.argv base pointer
-    emitter.instruction(&format!("imul rax, r9, {MIXED_CELL_SIZE}"));           // byte offset of argv[k]
-    emitter.instruction("add r11, rax");                                        // r11 = &argv[k]
-    emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                        // payload lo (int value, or string pointer)
-    emitter.instruction("mov rsi, QWORD PTR [r11 + 16]");                       // payload hi (string byte length)
-    emitter.instruction("mov rax, QWORD PTR [r11 + 0]");                        // runtime value tag
+    argument_storage::emit_load_bridge_argument(emitter);
     emitter.instruction("call __rt_mixed_from_value");                          // rax = owned boxed Mixed argument
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // stash the cell across the append
     emitter.instruction("mov rsi, rax");                                        // append value = the boxed argument

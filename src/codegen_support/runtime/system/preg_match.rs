@@ -25,7 +25,7 @@ pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pair_off = match_slot_count_off + 8;
-    let pattern_ptr_off = match_pair_off + 16;
+    let pattern_ptr_off = match_pair_off + offset_pairs::PAIR_SIZE;
     let pattern_len_off = pattern_ptr_off + 8;
     let subject_ptr_off = pattern_len_off + 8;
     let subject_len_off = subject_ptr_off + 8;
@@ -86,7 +86,7 @@ pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
     emitter.instruction(&format!("add x3, sp, #{}", match_pair_off));           // receive one fixed signed-64-bit offset pair
     emitter.instruction(&format!("str xzr, [sp, #{}]", match_pair_off));        // start the REG_STARTEND range at byte zero
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_len_off));        // load the explicit subject length
-    emitter.instruction(&format!("str x9, [sp, #{}]", match_pair_off + 8));     // bound the match at the final subject byte, NULs included
+    emitter.instruction(&format!("str x9, [sp, #{}]", offset_pairs::Field::End.stack_offset(match_pair_off)));     // bound the match at the final subject byte, NULs included
     emitter.instruction("mov x4, #128");                                        // REG_STARTEND keeps every subject byte in range
     super::preg_error_state::emit_exec_call(emitter);                           // execute without exposing PCRE2-owned layouts
     emitter.instruction(&format!("str x0, [sp, #{}]", regexec_result_off));     // save regexec result
@@ -182,9 +182,9 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x2, [sp, #{}]", nmatch_off));             // request one regmatch slot for every capture group
     emitter.instruction(&format!("ldr x3, [sp, #{}]", regmatches_ptr_off));     // pass dynamic fixed offset-pair buffer
     emitter.instruction(&format!("ldr x9, [sp, #{}]", regmatches_ptr_off));     // load the capture pair vector
-    emitter.instruction("str xzr, [x9]");                                       // start the REG_STARTEND range at byte zero
+    offset_pairs::Field::Start.emit_zero(emitter, "x9");
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_len_off));       // load the explicit subject length
-    emitter.instruction("str x10, [x9, #8]");                                   // bound the match at the final subject byte, NULs included
+    offset_pairs::Field::End.emit_store(emitter, "x9", "x10");
     emitter.instruction("mov x4, #128");                                        // REG_STARTEND keeps every subject byte in range
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction(&format!("str x0, [sp, #{}]", regexec_result_off));     // save regexec status across cleanup
@@ -197,10 +197,10 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x12, [sp, #{}]", nmatch_off));            // reload the dynamic regmatch count
     emitter.instruction("sub x12, x12, #1");                                    // start scanning from the last compiled capture slot
     emitter.label("__rt_preg_match_capture_scan");
-    emitter.instruction("lsl x14, x12, #4");                                    // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x14", "x12");
     emitter.instruction(&format!("ldr x15, [sp, #{}]", regmatches_ptr_off));    // load dynamic offset-pair buffer base
     emitter.instruction("add x14, x15, x14");                                   // compute address of this offset pair
-    emitter.instruction("ldr x13, [x14]");                                      // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "x13", "x14");
     emitter.instruction("cmp x13, #0");                                         // check whether this capture participated
     emitter.instruction("b.ge __rt_preg_match_capture_scan_found");             // use this as the last emitted capture
     emitter.instruction("cbz x12, __rt_preg_match_capture_scan_found");         // keep at least the full match slot after a successful regexec
@@ -220,11 +220,11 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x13, [sp, #{}]", max_group_off));         // reload highest capture index
     emitter.instruction("cmp x12, x13");                                        // have all required captures been materialized?
     emitter.instruction("b.gt __rt_preg_match_capture_success");                // finish after the highest populated capture
-    emitter.instruction("lsl x14, x12, #4");                                    // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x14", "x12");
     emitter.instruction(&format!("ldr x17, [sp, #{}]", regmatches_ptr_off));    // load dynamic offset-pair buffer base
     emitter.instruction("add x14, x17, x14");                                   // compute address of this offset pair
-    emitter.instruction("ldr x15, [x14]");                                      // load signed-64-bit capture start
-    emitter.instruction("ldr x16, [x14, #8]");                                  // load signed-64-bit capture end
+    offset_pairs::Field::Start.emit_load(emitter, "x15", "x14");
+    offset_pairs::Field::End.emit_load(emitter, "x16", "x14");
     emitter.instruction("cmp x15, #0");                                         // detect unmatched captures before the highest populated slot
     emitter.instruction("b.lt __rt_preg_match_capture_empty_string");           // emit PHP's empty string for an interior unmatched capture
     emitter.instruction("sub x2, x16, x15");                                    // capture length = rm_eo - rm_so
@@ -286,7 +286,7 @@ fn emit_preg_match_linux_x86_64(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pair_off = match_slot_count_off + 8;
-    let subject_ptr_off = match_pair_off + 16;
+    let subject_ptr_off = match_pair_off + offset_pairs::PAIR_SIZE;
     let subject_len_off = subject_ptr_off + 8;
     let flags_off = subject_len_off + 8;
     let pattern_body_ptr_off = flags_off + 8;
@@ -331,7 +331,7 @@ fn emit_preg_match_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("lea rcx, [rsp + {}]", match_pair_off));       // receive one fixed signed-64-bit offset pair
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", match_pair_off)); // start the REG_STARTEND range at byte zero
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_len_off)); // load the explicit subject length
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", match_pair_off + 8)); // bound the match at the final subject byte, NULs included
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", offset_pairs::Field::End.stack_offset(match_pair_off))); // bound the match at the final subject byte, NULs included
     emitter.instruction("mov r8d, 128");                                        // REG_STARTEND keeps every subject byte in range
     super::preg_error_state::emit_exec_call(emitter);                           // execute without exposing PCRE2-owned layouts
     emitter.instruction(&format!("mov DWORD PTR [rsp + {}], eax", regexec_result_off)); // preserve the regexec() result code across the mandatory regfree() cleanup call
@@ -411,9 +411,9 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", nmatch_off)); // request one regmatch slot for every capture group
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load the capture pair vector
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // start the REG_STARTEND range at byte zero
+    offset_pairs::Field::Start.emit_zero(emitter, "r10");
     emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", subject_len_off)); // load the explicit subject length
-    emitter.instruction("mov QWORD PTR [r10 + 8], r11");                        // bound the match at the final subject byte, NULs included
+    offset_pairs::Field::End.emit_store(emitter, "r10", "r11");
     emitter.instruction("mov r8d, 128");                                        // REG_STARTEND keeps every subject byte in range
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction(&format!("mov DWORD PTR [rsp + {}], eax", regexec_result_off)); // save regexec status across regfree
@@ -427,10 +427,10 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r9, 1");                                           // start scanning from the last compiled capture slot
     emitter.label("__rt_preg_match_capture_scan_linux_x86_64");
     emitter.instruction("mov r10, r9");                                         // copy capture index before scaling
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r10", "r10");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic offset-pair buffer base
     emitter.instruction("add r10, r12");                                        // compute address of this offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
     emitter.instruction("cmp r11, 0");                                          // check whether this capture participated
     emitter.instruction("jge __rt_preg_match_capture_scan_found_linux_x86_64"); // use this as the highest emitted capture
     emitter.instruction("test r9, r9");                                         // have we reached the full-match slot?
@@ -451,11 +451,11 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r9, r8");                                          // have all required captures been materialized?
     emitter.instruction("jg __rt_preg_match_capture_success_linux_x86_64");     // finish after the highest populated capture
     emitter.instruction("mov r10, r9");                                         // copy capture index before scaling
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r10", "r10");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic offset-pair buffer base
     emitter.instruction("add r10, r12");                                        // compute address of this offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
-    emitter.instruction("mov rcx, QWORD PTR [r10 + 8]");                        // load signed-64-bit capture end
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
+    offset_pairs::Field::End.emit_load(emitter, "rcx", "r10");
     emitter.instruction("cmp r11, 0");                                          // detect unmatched captures before the highest populated slot
     emitter.instruction("jl __rt_preg_match_capture_empty_string_linux_x86_64"); // emit PHP's empty string for an interior unmatched capture
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // reload subject C string base
@@ -513,6 +513,33 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
 mod tests {
     use crate::codegen_support::platform::{Arch, Platform, Target};
     use crate::codegen_support::RuntimeFeatures;
+
+    /// Native regex buffers use the same two-word range and capture layout on all targets.
+    #[test]
+    fn preg_native_pair_buffers_keep_the_shim_layout_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = crate::codegen_support::emit::Emitter::new(target);
+            super::emit_preg_match(&mut emitter);
+            super::super::preg_replace::emit_preg_replace(&mut emitter);
+            super::super::preg_match_all_capture::emit_preg_match_all_capture(&mut emitter);
+            let asm = emitter.output();
+            let expected: &[&str] = match target.arch {
+                Arch::AArch64 => &[
+                    "str xzr, [x9]", "str x10, [x9, #8]", "lsl x14, x12, #4",
+                    "ldr x16, [x14, #8]", "ldr x15, [sp, x14]", "add x14, x14, #8",
+                ],
+                Arch::X86_64 => &[
+                    "mov QWORD PTR [r10], 0", "mov QWORD PTR [r10 + 8], r11",
+                    "shl r10, 4", "mov rcx, QWORD PTR [r10 + 8]",
+                    "mov rdi, QWORD PTR [rsp + r10 + 8]",
+                ],
+            };
+            for instruction in expected {
+                assert!(asm.contains(instruction), "{name}: {instruction}");
+            }
+        }
+    }
 
     /// Every supported `preg_match` ABI compiles patterns through the length-aware shim.
     ///

@@ -49,11 +49,7 @@ pub(in crate::interpreter) fn eval_gethostbyaddr_result(
             octets.len() as libc::socklen_t,
             libc::AF_INET,
         );
-        if host.is_null() || (*host).h_name.is_null() {
-            None
-        } else {
-            Some(CStr::from_ptr((*host).h_name).to_bytes().to_vec())
-        }
+        host.as_ref().and_then(|host| copy_c_string(host.h_name))
     };
     match resolved {
         Some(name) if !name.is_empty() => values.string_bytes_value(&name),

@@ -64,6 +64,9 @@ pub mod owner_visitor;
 pub mod pcntl_storage;
 
 #[cfg(any(feature = "codegen", feature = "runtime"))]
+pub mod native_offset_pairs;
+
+#[cfg(any(feature = "codegen", feature = "runtime"))]
 mod raw_pointer_width;
 #[cfg(any(feature = "codegen", feature = "runtime"))]
 pub use raw_pointer_width::{RawFloatWidth, RawIntegerWidth};
