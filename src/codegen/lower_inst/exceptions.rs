@@ -440,10 +440,7 @@ fn emit_static_throwable_owner(
                 "x9",
                 "x0",
             );
-            abi::emit_symbol_address(ctx.emitter, "x9", &message_label);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_static_message(ctx.emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
             throwable_storage::emit_default_code(ctx.emitter, "x0");
             super::objects::throwable_new::emit_throwable_creation_line_aarch64(
                 ctx,
@@ -461,10 +458,7 @@ fn emit_static_throwable_owner(
                 "r10",
                 "rax",
             );
-            abi::emit_symbol_address(ctx.emitter, "r10", &message_label);
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_static_message(ctx.emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
             throwable_storage::emit_default_code(ctx.emitter, "rax");
             super::objects::throwable_new::emit_throwable_creation_line_x86_64(
                 ctx,
@@ -645,10 +639,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
                 "x9",
                 "x0",
             );
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
@@ -662,10 +653,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
                 "r10",
                 "rax",
             );
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");

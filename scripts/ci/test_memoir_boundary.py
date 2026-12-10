@@ -39,6 +39,38 @@ MEMOIR = ROOT / "crates/elephc-memoir"
 MAGICIAN = ROOT / "crates/elephc-magician"
 
 
+class ThrowableStorageTests(unittest.TestCase):
+    """Keep compact Throwable construction and projection on Memoir's semantic operations."""
+
+    def test_direct_field_offsets_are_rejected(self):
+        body = 'abi::emit_store_to_address(e, ptr, object, ThrowableField::MessagePointer.offset());'
+        findings = audit_semantic_memory_transactions("src/runtime.rs", body)
+        self.assertEqual([finding.code for finding in findings], ["throwable-field-layout"])
+
+    def test_message_publication_is_permitted(self):
+        body = 'throwable_storage::emit_message_pair(e, pointer, length);'
+        self.assertEqual(audit_semantic_memory_transactions("src/runtime.rs", body), [])
+
+    def test_multi_fragment_concat_requires_memoir_owner_transaction(self):
+        unsafe = '''
+            emitter.instruction("bl __rt_concat");
+            emitter.instruction("bl __rt_concat");
+        '''
+        findings = audit_semantic_memory_transactions("src/runtime.rs", unsafe)
+        self.assertEqual([finding.code for finding in findings], ["transient-concat-owner"])
+
+        delegated = '''
+            emitter.instruction("bl __rt_concat");
+            concat_owners::emit_replace_temporary_result(emitter, |emitter| {
+                emitter.instruction("bl __rt_concat");
+            });
+        '''
+        self.assertEqual(
+            audit_semantic_memory_transactions("src/runtime.rs", delegated),
+            [],
+        )
+
+
 class RawHeapCallTests(unittest.TestCase):
     """Keep both assembly syntaxes and the portable call adapter on Memoir's buffer API."""
 
@@ -1412,6 +1444,35 @@ for symbol in [
             ),
             [],
         )
+
+    def test_multi_fragment_string_owners_are_guarded(self):
+        """Keep transient concat replacement and stacked byte retirement inside Memoir."""
+        memoir = MIGRATED_SOURCE_CONTRACTS[
+            "crates/elephc-memoir/src/strings/concat_owners.rs"
+        ]["required"]
+        self.assertIn("pub fn emit_replace_temporary_result", memoir)
+        self.assertIn("pub fn emit_append_temporary_fragment", memoir)
+        consumers = {
+            "src/codegen/lower_inst/literal_parameter_guards.rs":
+                "concat_owners::emit_prepend_static(",
+            "src/codegen_support/runtime/system/json_last_error_msg.rs":
+                "concat_owners::emit_append_temporary_fragment(",
+            "src/codegen_support/runtime/system/unserialize/diagnostics.rs":
+                "concat_owners::emit_replace_temporary_result(",
+            "src/codegen_support/runtime/io/file_get_contents_range.rs":
+                "concat_owners::emit_prepend_static(",
+            "src/codegen_support/runtime/strings/parse_url.rs":
+                "concat_owners::emit_prepend_static(",
+            "src/codegen_support/runtime/strings/sprintf_mixed_cast.rs":
+                "concat_owners::emit_append_static(",
+            "src/codegen/lower_inst/string_write_offsets.rs":
+                "concat_owners::emit_append_static(",
+            "src/codegen/lower_inst/builtins/strings/strip_tags.rs":
+                "owned_handoff::emit_retire_stacked_bytes_preserving_result(",
+        }
+        for path, helper in consumers.items():
+            with self.subTest(path=path):
+                self.assertIn(helper, MIGRATED_SOURCE_CONTRACTS[path]["required"])
 
 
 class ArchiveBoundaryTests(unittest.TestCase):

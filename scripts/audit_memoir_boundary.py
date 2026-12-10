@@ -374,6 +374,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "CpuAffinityField::Count.offset()",
             "CPU_CAPACITY",
             "WARNING_BUFFER_BYTES",
+            "concat_owners::emit_append_static(",
+            "concat_owners::emit_prepend_static(",
         ),
         "forbidden": ("const PCNTL_CPU_CAPACITY", "const PCNTL_WARNING_BUFFER_BYTES"),
     },
@@ -1286,6 +1288,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "eval_result.emit_prepare(",
             "eval_result.emit_receive(",
             "output.emit_adopt_native(",
+            "concat_owners::emit_append_static(",
         ),
         "forbidden": (
             'instruction("cmp x0, #11")', 'instruction("cmp rdi, 11")',
@@ -1359,7 +1362,75 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/callables/named_parameter_errors.rs": {
-        "required": ("owner_pair::emit_preserve_result_pair(", "owner_pair::emit_release_staged_bytes("),
+        "required": ("concat_owners::emit_append_static(",),
+    },
+    "src/codegen_support/runtime/io/file_get_contents_range.rs": {
+        "required": (
+            "concat_owners::emit_prepend_static(",
+            "concat_owners::emit_append_static(",
+        ),
+    },
+    "src/codegen_support/runtime/strings/parse_url.rs": {
+        "required": (
+            "concat_owners::emit_prepend_static(",
+            "concat_owners::emit_append_static(",
+        ),
+    },
+    "crates/elephc-memoir/src/strings/concat_owners.rs": {
+        "required": (
+            "pub fn emit_replace_temporary_result",
+            "pub fn emit_append_temporary_fragment",
+            "pub fn emit_append_static(",
+            "pub fn emit_prepend_static(",
+            'emitter.emit_call_label("__rt_heap_free")',
+        ),
+    },
+    "crates/elephc-memoir/src/strings/owned_handoff.rs": {
+        "required": (
+            "pub enum PreservedResult",
+            "pub fn emit_retire_stacked_bytes_preserving_result(",
+        ),
+    },
+    "src/codegen/lower_inst/builtins/strings/strip_tags.rs": {
+        "required": ("owned_handoff::emit_retire_stacked_bytes_preserving_result(",),
+        "production_forbidden": ('abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe")',),
+    },
+    "src/codegen/lower_inst/literal_parameter_guards.rs": {
+        "required": (
+            "concat_owners::emit_prepend_static(",
+            "concat_owners::emit_replace_temporary_result(",
+        ),
+    },
+    "src/codegen/lower_inst/runtime_class_messages.rs": {
+        "required": ("concat_owners::emit_append_static(",),
+    },
+    "src/codegen/lower_inst/conversions.rs": {
+        "required": ("concat_owners::emit_append_static(",),
+    },
+    "src/codegen/lower_inst/builtins/strings/standard.rs": {
+        "required": ("concat_owners::emit_append_static(",),
+    },
+    "src/codegen/lower_inst/builtins/strings/implode_source.rs": {
+        "required": ("concat_owners::emit_append_static(",),
+    },
+    "src/codegen/lower_inst/builtins/arrays/range_size.rs": {
+        "required": (
+            "concat_owners::emit_append_static(",
+            "concat_owners::emit_append_temporary_fragment(",
+            "concat_owners::emit_prepend_static(",
+        ),
+    },
+    "src/codegen/lower_inst/call_argument_unpack.rs": {
+        "required": ("concat_owners::emit_append_static(",),
+    },
+    "src/codegen_support/runtime/system/json_last_error_msg.rs": {
+        "required": (
+            "concat_owners::emit_append_static(",
+            "concat_owners::emit_append_temporary_fragment(",
+        ),
+    },
+    "src/codegen_support/runtime/system/unserialize/diagnostics.rs": {
+        "required": ("concat_owners::emit_replace_temporary_result(",),
     },
     "crates/elephc-memoir/src/reference_cells/canonical.rs": {
         "required": (
@@ -1417,10 +1488,14 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_clear_scanned_creation_line(",
             "pub fn emit_load_creation_line(",
             "pub fn emit_default_fields_with_line<",
+            "pub fn emit_message_pair_aarch64(",
+            "pub fn emit_stack_message(",
+            "pub fn emit_frame_message(",
+            "pub fn emit_local_static_message(",
             "write_line: impl FnOnce(",
             "if pointer == payload {",
         ),
-        "forbidden": ("pub const SCANNED_LOCATION_FLAG:",),
+        "forbidden": ("pub const SCANNED_LOCATION_FLAG:", "pub enum ThrowableField"),
     },
     "src/codegen_support/sentinels.rs": {
         "required": (
@@ -1480,6 +1555,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_compare_value_tag(ctx.emitter, tag_reg, value)",
             "packed_slots::emit_store_packed_word(",
             "packed_slots::emit_publish_length(",
+            "concat_owners::emit_append_static(",
         ),
         "forbidden": ("value: i64,", "24 + index * 8"),
     },
@@ -1581,6 +1657,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "elephc_memoir::ValueTag::NULL",
             "elephc_memoir::emit_compare_value_tag(",
+            "concat_owners::emit_append_static(",
         ),
     },
     "src/codegen/lower_inst/builtins/arrays/boxed_reduce.rs": {
@@ -3643,6 +3720,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_collection_cells(", "owners.stage(result)", "values.echo_bytes(",
             "with_eval_resource_origin(from, context, values,", "with_eval_resource_origin(to, context, values,",
             "eval_dynamic_method_with_staged_values(", "with_temporary_user_wrapper(",
+            "with_consumed_runtime_cell(", "with_eval_cell_replacement(object,",
         ),
         "forbidden": (
             "let bytes = values.string_bytes(result)?;",
@@ -3721,6 +3799,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "with_collection_result(", "result.publish(value)",
             "eval_dynamic_method_with_staged_values(", "owners.stage(values.string(path)?)",
+            "with_consumed_runtime_cell(",
         ),
         "forbidden": (
             "if values.type_tag(result)?",
@@ -4309,6 +4388,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "builtin_diagnostic_frame::emit_snapshot(",
             "builtin_diagnostic_frame::emit_associate(",
             "sentinels::emit_builtin_throwable_default_fields(",
+            "concat_scratch::emit_persist_concat_suffix(",
         ),
     },
     "src/codegen_support/runtime/system/serialize/magic_result.rs": {
@@ -5329,6 +5409,12 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
     """Reject ownership algorithms that must remain behind Memoir's semantic API."""
     findings = []
     production_source = without_cfg_test_items(source)
+    if "ThrowableField::" in production_source:
+        findings.append(Finding(
+            "throwable-field-layout",
+            location,
+            "compact Throwable fields must be accessed through Memoir's message, code and previous-owner operations",
+        ))
     if "output::emit_slot_field_address(" in production_source:
         findings.append(Finding(
             "output-slot-layout",
@@ -5380,6 +5466,29 @@ def audit_semantic_memory_transactions(location: str, source: str) -> list[Findi
             location,
             "retiring a stacked Mixed box while preserving a result must use Memoir",
         ))
+    direct_concat_call = re.compile(
+        r'(?:emit_call_label\((?:[^;\n]*,\s*)?"__rt_concat"\s*\)'
+        r'|instruction\(\s*"(?:bl|call) __rt_concat"\s*\))'
+    )
+    concat_calls = list(direct_concat_call.finditer(production_source))
+    for previous, following in zip(concat_calls, concat_calls[1:]):
+        between = production_source[previous.end():following.start()]
+        if len(between) > 1600:
+            continue
+        if re.search(r"\bfn\s+[A-Za-z_][A-Za-z0-9_]*\s*\(", between):
+            continue
+        if (
+            "concat_owners::" in between
+            or "concat_scratch::emit_persist_concat_suffix(" in between
+        ):
+            continue
+        line = production_source.count("\n", 0, following.start()) + 1
+        findings.append(Finding(
+            "transient-concat-owner",
+            f"{location}:{line}",
+            "multi-fragment concat replacement must retire transient inputs through Memoir",
+        ))
+        break
     direct_fd_storage_access = re.search(
         r"\b(?:emit_fd_slot_(?:grow_)?address|emit_user_filter_instance_pair_address)\s*\(",
         production_source,
@@ -5443,18 +5552,20 @@ def audit_archive_symbols(location: str, symbols: str) -> list[Finding]:
 
 def audit_magician_archive(archive: Path) -> list[Finding]:
     """Inspect Memoir's objects without asking nm to parse unrelated archive members."""
+    archive = archive.resolve()
     result = subprocess.run(["ar", "t", str(archive)], check=True, capture_output=True, text=True)
     memoir_members = [name for name in result.stdout.splitlines()
                       if name.startswith("elephc_memoir-") and name.endswith(".o")]
     symbols = ""
     if memoir_members:
         with tempfile.TemporaryDirectory(prefix="elephc-memoir-symbols-") as directory:
-            objects = []
-            for index, name in enumerate(memoir_members):
-                result = subprocess.run(["ar", "p", str(archive), name], check=True, capture_output=True)
-                obj = Path(directory) / f"{index}.o"
-                obj.write_bytes(result.stdout)
-                objects.append(str(obj))
+            subprocess.run(
+                ["ar", "x", str(archive), *memoir_members],
+                cwd=directory,
+                check=True,
+                capture_output=True,
+            )
+            objects = [str(Path(directory) / name) for name in memoir_members]
             result = subprocess.run(["nm", "-gU", *objects], check=True, capture_output=True, text=True)
             symbols = result.stdout
     return audit_archive_symbols(str(archive), symbols)

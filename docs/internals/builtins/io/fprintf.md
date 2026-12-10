@@ -23,7 +23,7 @@ description: "Compiler internals for fprintf(): lowering path, type checks, and 
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `may_alias_arguments`
+- **Result ownership**: `non_heap`
 - **Effects**: `static (14 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`

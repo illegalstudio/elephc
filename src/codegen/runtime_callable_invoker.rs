@@ -3839,10 +3839,7 @@ fn emit_invoker_throwable(
                 "x9",
                 "x0",
             );
-            abi::emit_symbol_address(emitter, "x9", &message_label);
-            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_int_immediate(emitter, "x9", message_len as i64);
-            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_static_message(emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
             throwable_storage::emit_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // release argument guards and enter PHP exception handling
@@ -3860,10 +3857,7 @@ fn emit_invoker_throwable(
                 "r10",
                 "rax",
             );
-            abi::emit_symbol_address(emitter, "r10", &message_label);
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_int_immediate(emitter, "r10", message_len as i64);
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_static_message(emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
             throwable_storage::emit_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // release argument guards and enter PHP exception handling

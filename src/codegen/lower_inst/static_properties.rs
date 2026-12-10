@@ -1196,10 +1196,7 @@ fn emit_uninitialized_static_property_fatal(
             abi::emit_symbol_address(ctx.emitter, "x9", "_spl_error_class_id");   // load Error's runtime class id symbol
             ctx.emitter.instruction("ldr x9, [x9]");                            // load Error's runtime class id for this program
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
-            abi::emit_symbol_address(ctx.emitter, "x9", &message_label);          // materialize static Error message pointer
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            ctx.emitter.instruction(&format!("mov x9, #{}", message_len));      // load Error message length
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_static_message(ctx.emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Register);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(ctx.emitter, "x9");             // materialize the active exception cell
             ctx.emitter.instruction("str x0, [x9]");                            // publish the active exception object
@@ -1212,11 +1209,7 @@ fn emit_uninitialized_static_property_fatal(
             throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_error_class_id", 0); // load Error's runtime class id for this program
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
-            abi::emit_symbol_address(ctx.emitter, "r10", &message_label);          // materialize static Error message pointer
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            ctx.emitter.instruction(                                            // store Error message length
-                &format!("mov QWORD PTR [rax + 16], {}", message_len)
-            );
+            throwable_storage::emit_static_message(ctx.emitter, &message_label, message_len as i64, throwable_storage::LengthStore::Immediate);
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");   // publish the active exception object
             ctx.emitter.instruction("mov rsp, rbp");                            // release helper frame before throwing

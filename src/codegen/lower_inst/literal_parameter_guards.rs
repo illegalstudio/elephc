@@ -129,7 +129,6 @@ pub(in crate::codegen) fn refuse_invoker_argument_loaded(
     match descriptor_offset {
         Some(offset) => refuse_loaded_type(emitter, data, offset, prefix),
         None => {
-            let (ptr, len) = abi::string_result_regs(emitter);
             let (right_ptr, right_len) = super::runtime_class_messages::concat_right_operand_regs(emitter);
             let (given, given_len) = data.add_string(b" given");
             // -- message: prefix . type name . " given", persisted, then thrown --
@@ -137,11 +136,13 @@ pub(in crate::codegen) fn refuse_invoker_argument_loaded(
             abi::emit_load_int_immediate(emitter, right_len, given_len as i64);
             abi::emit_call_label(emitter, "__rt_concat");
             let (prefix_label, prefix_len) = data.add_string(prefix.as_bytes());
-            abi::emit_reg_move(emitter, right_ptr, ptr);
-            abi::emit_reg_move(emitter, right_len, len);
-            abi::emit_symbol_address(emitter, ptr, &prefix_label);
-            abi::emit_load_int_immediate(emitter, len, prefix_len as i64);
-            abi::emit_call_label(emitter, "__rt_concat");
+            elephc_memoir::strings::concat_owners::emit_prepend_static(
+                emitter,
+                &prefix_label,
+                prefix_len,
+                right_ptr,
+                right_len,
+            );
             abi::emit_call_label(emitter, "__rt_str_persist");
             throw_type_error(emitter);
         }
@@ -192,42 +193,48 @@ fn refuse_loaded_type(
     abi::emit_call_label(emitter, "__rt_concat");
 
     let (prefix_label, prefix_len) = data.add_string(prefix.as_bytes());
-    abi::emit_reg_move(emitter, right_ptr, ptr);
-    abi::emit_reg_move(emitter, right_len, len);
-    abi::emit_symbol_address(emitter, ptr, &prefix_label);
-    abi::emit_load_int_immediate(emitter, len, prefix_len as i64);
-    abi::emit_call_label(emitter, "__rt_concat");
-
-    abi::emit_reg_move(emitter, right_ptr, ptr);
-    abi::emit_reg_move(emitter, right_len, len);
-    let descriptor = abi::symbol_scratch_reg(emitter);
-    abi::load_at_offset(emitter, descriptor, descriptor_offset);
-    crate::codegen_support::callable_descriptor::emit_load_name_pair_from_descriptor(
-        emitter, ptr, len, descriptor,
+    elephc_memoir::strings::concat_owners::emit_prepend_static(
+        emitter,
+        &prefix_label,
+        prefix_len,
+        right_ptr,
+        right_len,
     );
     let (anonymous, anonymous_len) = data.add_string(b"{closure}");
-    let fallback_ptr = abi::symbol_scratch_reg(emitter);
-    let fallback_len = abi::secondary_scratch_reg(emitter);
-    abi::emit_symbol_address(emitter, fallback_ptr, &anonymous);
-    abi::emit_load_int_immediate(emitter, fallback_len, anonymous_len as i64);
-    // -- anonymous descriptors still identify their closure in argument errors --
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {len}, #0"));                     // does the descriptor have a PHP name?
-            emitter.instruction(&format!(
-                "csel {ptr}, {fallback_ptr}, {ptr}, eq"
-            ));                                                                 // select the closure name when absent
-            emitter.instruction(&format!(
-                "csel {len}, {fallback_len}, {len}, eq"
-            ));                                                                 // select the matching byte length
+    elephc_memoir::strings::concat_owners::emit_replace_temporary_result(
+        emitter,
+        |emitter| {
+            abi::emit_reg_move(emitter, right_ptr, ptr);
+            abi::emit_reg_move(emitter, right_len, len);
+            let descriptor = abi::symbol_scratch_reg(emitter);
+            abi::load_at_offset(emitter, descriptor, descriptor_offset);
+            crate::codegen_support::callable_descriptor::emit_load_name_pair_from_descriptor(
+                emitter, ptr, len, descriptor,
+            );
+            let fallback_ptr = abi::symbol_scratch_reg(emitter);
+            let fallback_len = abi::secondary_scratch_reg(emitter);
+            abi::emit_symbol_address(emitter, fallback_ptr, &anonymous);
+            abi::emit_load_int_immediate(emitter, fallback_len, anonymous_len as i64);
+            // -- anonymous descriptors still identify their closure in argument errors --
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction(&format!("cmp {len}, #0"));             // does the descriptor have a PHP name?
+                    emitter.instruction(&format!(
+                        "csel {ptr}, {fallback_ptr}, {ptr}, eq"
+                    ));                                                         // select the closure name when absent
+                    emitter.instruction(&format!(
+                        "csel {len}, {fallback_len}, {len}, eq"
+                    ));                                                         // select the matching byte length
+                }
+                Arch::X86_64 => {
+                    emitter.instruction(&format!("test {len}, {len}"));         // does the descriptor have a PHP name?
+                    emitter.instruction(&format!("cmovz {ptr}, {fallback_ptr}")); // select the closure name when absent
+                    emitter.instruction(&format!("cmovz {len}, {fallback_len}")); // select the matching byte length
+                }
+            }
+            abi::emit_call_label(emitter, "__rt_concat");
         }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("test {len}, {len}"));                 // does the descriptor have a PHP name?
-            emitter.instruction(&format!("cmovz {ptr}, {fallback_ptr}"));       // select the closure name when absent
-            emitter.instruction(&format!("cmovz {len}, {fallback_len}"));       // select the matching byte length
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_concat");
+    );
     abi::emit_call_label(emitter, "__rt_str_persist");
     throw_type_error(emitter);
 }
@@ -241,10 +248,9 @@ fn throw_type_error(emitter: &mut Emitter) {
         Arch::AArch64 => {
             throwable_storage::emit_allocate(emitter);
             abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_type_error_class_id", 0);
-            emitter.instruction("str x9, [x0]");                                // identify the TypeError class
+            elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
             abi::emit_pop_reg_pair(emitter, ptr, len);
-            abi::emit_store_to_address(emitter, "x1", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_store_to_address(emitter, "x2", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_store_message_pair(emitter, "x0", "x1", "x2");
             throwable_storage::emit_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("b __rt_throw_current");                        // unwind argument owners before the PHP catch
@@ -252,16 +258,11 @@ fn throw_type_error(emitter: &mut Emitter) {
         Arch::X86_64 => {
             throwable_storage::emit_allocate_cold(emitter, "eax");
             abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_type_error_class_id", 0);
-            emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the TypeError class
+            elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
             let diagnostic_ptr = abi::symbol_scratch_reg(emitter);
             let diagnostic_len = abi::secondary_scratch_reg(emitter);
             abi::emit_pop_reg_pair(emitter, diagnostic_ptr, diagnostic_len);
-            emitter.instruction(&format!(
-                "mov QWORD PTR [rax + 8], {diagnostic_ptr}"
-            ));                                                                 // transfer the persisted diagnostic pointer
-            emitter.instruction(&format!(
-                "mov QWORD PTR [rax + 16], {diagnostic_len}"
-            ));                                                                 // store the diagnostic byte length
+            throwable_storage::emit_message_pair(emitter, diagnostic_ptr, diagnostic_len);
             throwable_storage::emit_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("jmp __rt_throw_current");                      // unwind argument owners before the PHP catch

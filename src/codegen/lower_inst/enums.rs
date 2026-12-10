@@ -407,17 +407,17 @@ fn emit_concat_static_prefix_with_preserved_string(ctx: &mut FunctionContext<'_>
 /// Concatenates the current string result with a static suffix.
 pub(super) fn emit_concat_current_string_with_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x3", &suffix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "x4", suffix_len as i64);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rdi", &suffix_label);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", suffix_len as i64);
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    let (right_pointer, right_length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_pointer,
+        right_length,
+    );
 }
 
 /// Allocates a `ValueError` from the current persisted string result and throws it.
@@ -435,10 +435,7 @@ fn emit_throw_value_error_from_string_result_aarch64(ctx: &mut FunctionContext<'
     throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_spl_value_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-    abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-    abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_stack_message(ctx.emitter, 0);
     throwable_storage::emit_default_fields(ctx.emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -450,10 +447,7 @@ fn emit_throw_value_error_from_string_result_x86_64(ctx: &mut FunctionContext<'_
     throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_value_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-    abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-    abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_stack_message(ctx.emitter, 0);
     throwable_storage::emit_default_fields(ctx.emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -681,10 +675,7 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
             throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_spl_type_error_class_id", 0);
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 0);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
-            abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
             throwable_storage::emit_default_fields(ctx.emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -694,10 +685,7 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
             throwable_storage::emit_allocate(ctx.emitter);
             abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_type_error_class_id", 0);
             elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 0);
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
-            abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_stack_message(ctx.emitter, 0);
             throwable_storage::emit_default_fields(ctx.emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
             abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -715,10 +703,7 @@ fn emit_throw_enum_from_type_error_aarch64(
     throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_spl_type_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
-    abi::emit_symbol_address(ctx.emitter, "x9", message_label);
-    abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-    abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
-    abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_static_message(ctx.emitter, message_label, message_len as i64, throwable_storage::LengthStore::Register);
     throwable_storage::emit_default_fields(ctx.emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0");
     abi::emit_jump(ctx.emitter, "__rt_throw_current");
@@ -733,10 +718,7 @@ fn emit_throw_enum_from_type_error_x86_64(
     throwable_storage::emit_allocate(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_type_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
-    abi::emit_symbol_address(ctx.emitter, "r10", message_label);
-    abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
-    abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_static_message(ctx.emitter, message_label, message_len as i64, throwable_storage::LengthStore::Register);
     throwable_storage::emit_default_fields(ctx.emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax");
     abi::emit_jump(ctx.emitter, "__rt_throw_current");

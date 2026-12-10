@@ -30,8 +30,9 @@ consumers do not repeat physical offsets. Hash algorithms and PHP key/value
 policy remain compiler-owned.
 The canonical `ValueTag` type owns the numeric identities shared by AOT and
 eval. Mixed cells, packed-container headers, callable descriptor captures,
-callback environments, callable-binding tags and compact Throwable payload fields are accessed through
-Memoir geometry helpers. The compiler still chooses PHP semantics and target
+callback environments and callable-binding tags are accessed through Memoir
+geometry helpers. Memoir publishes and reads compact Throwable messages, codes
+and previous-error owners. The compiler chooses the PHP diagnostic and target
 ABI frame placement. Magician uses Memoir owner slots, detached batches and an
 owner-aware operand stack, while retaining evaluation order and error policy.
 Displaced scope owners and temporary call receivers remain detached Memoir
@@ -700,6 +701,21 @@ path. Integer and float formatting have dedicated spill rings, so they can
 render during allocation failures. Incremental producers such as `implode()`
 and `stream_get_contents()` can move their existing bytes into a larger heap
 block through `__rt_concat_grow`.
+
+A builder that concatenates three or more fragments replaces one transient result with the
+next through Memoir's concat-owner transactions. The static-fragment form protects the new pair,
+retires the superseded heap fallback, and ignores a predecessor that still lives in scratch. The
+temporary-fragment form additionally retires formatter output such as `__rt_itoa` digits after
+the concatenation consumes them. Diagnostic builders, including Throwable messages, must not
+reproduce either spill and release sequence in compiler emitters.
+
+The printf-family ownership descriptors match that storage boundary. `sprintf()` and
+`vsprintf()` return bytes from a formatter reservation that is independent of every argument;
+the output variants return only a non-heap byte count. This lets EIR publish fresh value
+arguments in Memoir's exceptional owner ledger while `%s` dispatches user `__toString()` code
+or rejects a non-stringable object. A caught conversion error therefore retires the direct
+object, or the temporary values array and its children, through the same cleanup protocol as
+other throwing runtime calls.
 
 A `.` result (and the `__rt_concat_grow` producers) that outgrows the buffer is stamped `CONCAT_TEMP_HEAP_KIND` instead of heap kind 1: like a scratch slice it has no owner that frees it, and the first consumer that persists it, a store or an `Acquire`, adopts the block in place by retagging it as an owned string rather than copying it, which is what keeps `$s .= ...` from duplicating a large accumulator on every append. That takeover is only safe while nothing else will release the same block. A user function that may return its argument hands the block back as its call result, an owning temporary the caller releases, so before such a call the caller claims a fresh transient argument (a `.`, interpolation or scalar-to-string result, never a builtin view such as `substr($s, 0)` or `$s[0]`, which points into a live string) with `EnsureOwned` (`__rt_str_claim`): the block is retagged as owned without a copy, every later persist duplicates it, and the argument is released after the call unless the callee returned it (`ReleaseUnlessAliases`). Without the claim, `$x = id($big . "b")` stored a block that the release of the call result then freed.
 

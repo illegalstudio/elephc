@@ -1153,21 +1153,26 @@ fn emit_setns_integer_value_error(
         stack_offset,
     );
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
     let (right_ptr, right_len) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x3", "x4"),
         Arch::X86_64 => ("rdi", "rsi"),
     };
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    ctx.emitter.instruction(&format!("mov {right_ptr}, {text_ptr}"));           // move the decimal digits into concat's right operand
-    ctx.emitter.instruction(&format!("mov {right_len}, {text_len}"));           // move the digit count into concat's right operand
-    abi::emit_symbol_address(ctx.emitter, text_ptr, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, text_len, prefix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_prepend_static(
+        ctx.emitter,
+        &prefix_label,
+        prefix_len,
+        right_ptr,
+        right_len,
+    );
     let (suffix_label, suffix_len) = ctx.data.add_string(b")");
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     super::super::exceptions::emit_value_error_from_string_result(ctx);

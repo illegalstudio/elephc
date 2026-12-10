@@ -8,9 +8,9 @@
 //! - Helpers preserve PHP error types and unwind the active unserialize context exactly once.
 
 use elephc_memoir::activation_records::TryRecord;
-use crate::codegen_support::abi;
 use elephc_memoir::values::throwable_storage;
 use elephc_memoir::values::incomplete_object::CLASS_ID;
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{
@@ -132,7 +132,10 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             emitter.instruction("ldp x1, x2, [sp, #16]");                       // diagnostic prefix string
             emitter.instruction("bl __rt_concat");                              // append the resolved PHP type name
             emitter.instruction("ldp x3, x4, [sp, #32]");                       // diagnostic suffix string
-            emitter.instruction("bl __rt_concat");                              // append the caller's suffix
+            elephc_memoir::strings::concat_owners::emit_replace_temporary_result(
+                emitter,
+                |emitter| abi::emit_call_label(emitter, "__rt_concat"),
+            );
             emitter.instruction("bl __rt_str_persist");                         // give the Throwable stable message ownership
             emitter.instruction("stp x1, x2, [sp, #56]");                       // preserve message pointer/length across allocation
             throwable_storage::emit_allocate(emitter);
@@ -143,10 +146,7 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
                 0,
             );
             elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
-            emitter.instruction("ldr x9, [sp, #56]");                           // recover the persisted TypeError message pointer
-            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-            emitter.instruction("ldr x9, [sp, #64]");                           // recover the dynamic message byte length
-            abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_stack_message(emitter, 56);
             crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #80]");                     // restore the frame before unwinding
@@ -268,7 +268,10 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
             emitter.instruction("call __rt_concat");                            // append the resolved PHP type name
             emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");               // diagnostic suffix pointer
             emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");               // diagnostic suffix length
-            emitter.instruction("call __rt_concat");                            // append the caller's suffix
+            elephc_memoir::strings::concat_owners::emit_replace_temporary_result(
+                emitter,
+                |emitter| abi::emit_call_label(emitter, "__rt_concat"),
+            );
             emitter.instruction("call __rt_str_persist");                       // give the Throwable stable message ownership
             emitter.instruction("mov QWORD PTR [rbp - 40], rax");               // save persisted message pointer
             emitter.instruction("mov QWORD PTR [rbp - 48], rdx");               // save persisted message length
@@ -280,10 +283,7 @@ pub(super) fn emit_unserialize_type_error_helper(emitter: &mut Emitter) {
                 0,
             );
             elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-            emitter.instruction("mov r10, QWORD PTR [rbp - 40]");               // persisted TypeError message pointer
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            emitter.instruction("mov r10, QWORD PTR [rbp - 48]");               // dynamic TypeError message byte length
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_frame_message(emitter, elephc_memoir::FrameOffset::new(40));
             crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("mov rsp, rbp");                                // release the construction frame before unwinding
@@ -328,14 +328,17 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             emitter.instruction("bl __rt_concat");                              // build `Object of class <Class>`
             crate::codegen_support::abi::emit_symbol_address(emitter, "x3", "_unser_object_string_error_suffix");
             emitter.instruction(&format!("mov x4, #{}", UNSER_OBJECT_STRING_ERROR_SUFFIX.len())); // suffix byte length
-            emitter.instruction("bl __rt_concat");                              // append PHP's conversion failure suffix
+            elephc_memoir::strings::concat_owners::emit_replace_temporary_result(
+                emitter,
+                |emitter| abi::emit_call_label(emitter, "__rt_concat"),
+            );
             emitter.instruction("bl __rt_str_persist");                         // give the Error stable message ownership
             emitter.instruction("stp x1, x2, [sp, #16]");                       // preserve message pair across object allocation
             throwable_storage::emit_allocate(emitter);
             crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_error_class_id", 0);
             elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
             emitter.instruction("ldp x10, x11, [sp, #16]");                     // recover the persisted message pair
-            emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::ThrowableField::MessagePointer.offset())); // store Error message pointer and length
+            throwable_storage::emit_message_pair_aarch64(emitter, "x10", "x11");
             crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "x0");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "x0");
             emitter.instruction("ldp x29, x30, [sp, #48]");                     // restore the caller frame before unwinding
@@ -374,17 +377,17 @@ pub(super) fn emit_unserialize_object_string_error_helper(emitter: &mut Emitter)
             emitter.instruction("call __rt_concat");                            // build `Object of class <Class>`
             emitter.instruction("lea rdi, [rip + _unser_object_string_error_suffix]"); // conversion Error suffix
             emitter.instruction(&format!("mov rsi, {}", UNSER_OBJECT_STRING_ERROR_SUFFIX.len())); // suffix byte length
-            emitter.instruction("call __rt_concat");                            // append PHP's conversion failure suffix
+            elephc_memoir::strings::concat_owners::emit_replace_temporary_result(
+                emitter,
+                |emitter| abi::emit_call_label(emitter, "__rt_concat"),
+            );
             emitter.instruction("call __rt_str_persist");                       // give the Error stable message ownership
             emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // preserve persisted message pointer
             emitter.instruction("mov QWORD PTR [rbp - 32], rdx");               // preserve persisted message length
             throwable_storage::emit_allocate(emitter);
             crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_error_class_id", 0);
             elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-            emitter.instruction("mov r10, QWORD PTR [rbp - 24]");               // recover persisted Error message pointer
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-            emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // recover persisted Error message length
-            abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+            throwable_storage::emit_frame_message(emitter, elephc_memoir::FrameOffset::new(24));
             crate::codegen_support::sentinels::emit_builtin_throwable_default_fields(emitter, "rax");
             elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");
             emitter.instruction("leave");                                       // restore the caller frame before unwinding

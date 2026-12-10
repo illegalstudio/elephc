@@ -305,7 +305,7 @@ pub(super) fn emit_throwable_code_field_aarch64(
         abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
     }
     ctx.emitter.instruction("ldr x9, [sp]");                                    // reload the saved Throwable object for code initialization
-    abi::emit_store_to_address(ctx.emitter, "x1", "x9", throwable_storage::ThrowableField::Code.offset());
+    throwable_storage::emit_store_code(ctx.emitter, "x9", "x1");
     Ok(())
 }
 
@@ -320,7 +320,7 @@ pub(super) fn emit_throwable_code_field_x86_64(
         abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
     }
     ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                        // reload the saved Throwable object for code initialization
-    abi::emit_store_to_address(ctx.emitter, "rax", "r11", throwable_storage::ThrowableField::Code.offset());
+    throwable_storage::emit_store_code(ctx.emitter, "r11", "rax");
     Ok(())
 }
 
@@ -355,7 +355,7 @@ pub(super) fn emit_throwable_previous_field_aarch64(
         ctx.emitter.instruction("mov x0, xzr");                                 // compact payload stores raw null, not the in-band sentinel
         ctx.emitter.label(&store_label);
         ctx.emitter.instruction("ldr x9, [sp]");                                // reload the saved Throwable object for previous initialization
-        abi::emit_store_to_address(ctx.emitter, "x0", "x9", throwable_storage::ThrowableField::Previous.offset());
+        throwable_storage::emit_store_previous(ctx.emitter, "x9", "x0");
     } else {
         // -- initialize an omitted previous Throwable --
         ctx.emitter.instruction("ldr x9, [sp]");                                // reload the saved Throwable object for previous initialization
@@ -385,7 +385,7 @@ pub(super) fn emit_throwable_previous_field_x86_64(
         ctx.emitter.instruction("xor rax, rax");                                // compact payload stores raw null, not the in-band sentinel
         ctx.emitter.label(&store_label);
         ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                    // reload the saved Throwable object for previous initialization
-        abi::emit_store_to_address(ctx.emitter, "rax", "r11", throwable_storage::ThrowableField::Previous.offset());
+        throwable_storage::emit_store_previous(ctx.emitter, "r11", "rax");
     } else {
         // -- initialize an omitted previous Throwable --
         ctx.emitter.instruction("mov r11, QWORD PTR [rsp]");                    // reload the saved Throwable object for previous initialization

@@ -16,6 +16,7 @@ pub mod scoped_stream;
 pub mod str_append;
 
 pub mod concat;
+pub mod concat_owners;
 pub mod capture_buffer;
 
 pub mod strcopy;

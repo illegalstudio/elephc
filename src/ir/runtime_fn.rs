@@ -3108,6 +3108,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::MemoryGetUsage
                 | RuntimeFnId::MemoryResetPeakUsage
                 | RuntimeFnId::IntvalBase
+                // Output formatters answer only the number of bytes written. Their result
+                // cannot keep a temporary format/value operand alive while conversion hooks
+                // throw through Memoir's exceptional owner ledger.
+                | RuntimeFnId::Fprintf
+                | RuntimeFnId::Printf
+                | RuntimeFnId::Vfprintf
+                | RuntimeFnId::Vprintf
                 // File writes return a bare byte count, never either input string.
                 | RuntimeFnId::FilePutContents
                 // The first byte is a scalar integer, independent of its source string.
@@ -3640,6 +3647,11 @@ impl RuntimeFnId {
                 | RuntimeFnId::PhpUname
                 // Repetition uses separate concat storage and cannot alias its subject.
                 | RuntimeFnId::StrRepeat
+                // The string-returning formatters write into the shared format reservation,
+                // never into an argument allocation. Declaring that independence keeps fresh
+                // value operands visible to exceptional cleanup during `%s` user-code hooks.
+                | RuntimeFnId::Sprintf
+                | RuntimeFnId::Vsprintf
                 // The stepped or shuffled copy is written into its own concat reservation.
                 | RuntimeFnId::StrIncrement
                 | RuntimeFnId::Hebrev
@@ -4517,6 +4529,14 @@ mod tests {
             assert_eq!(target.result_ownership(), BuiltinResultOwnership::Fresh);
         }
         for target in [
+            RuntimeFnId::Fprintf,
+            RuntimeFnId::Printf,
+            RuntimeFnId::Vfprintf,
+            RuntimeFnId::Vprintf,
+        ] {
+            assert_eq!(target.result_ownership(), BuiltinResultOwnership::NonHeap);
+        }
+        for target in [
             RuntimeFnId::StrRepeat,
             RuntimeFnId::StrReplace,
             RuntimeFnId::Fread,
@@ -4524,6 +4544,8 @@ mod tests {
             RuntimeFnId::Long2ip,
             RuntimeFnId::Gethostname,
             RuntimeFnId::PhpUname,
+            RuntimeFnId::Sprintf,
+            RuntimeFnId::Vsprintf,
         ] {
             assert_eq!(
                 target.result_ownership(),

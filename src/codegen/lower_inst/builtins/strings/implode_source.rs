@@ -278,15 +278,8 @@ fn emit_implode_object_type_error(ctx: &mut FunctionContext<'_>, name: &str, pre
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, result, object);
     super::super::types::emit_dynamic_object_class_name(ctx, "get_class");
-    let (ptr, len) = abi::string_result_regs(ctx.emitter);
-    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
     emit_implode_error_concat_prefix(ctx, &format!("{name}(): {prefix}"));
     emit_implode_error_concat_suffix(ctx, " given");
-    abi::emit_push_reg_pair(ctx.emitter, ptr, len);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_pop_reg_pair(ctx.emitter, ptr, len);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_type_error_from_string_result(ctx);
 }
@@ -309,9 +302,13 @@ fn emit_implode_error_concat_prefix(ctx: &mut FunctionContext<'_>, prefix: &str)
 fn emit_implode_error_concat_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (right_ptr, right_len) = implode_concat_right_operand_regs(ctx);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// The register pair `__rt_concat` reads its right operand from.
