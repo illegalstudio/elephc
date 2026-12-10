@@ -56,7 +56,7 @@ python3 categorize_results.py results.json
 ## Managed-native cache fingerprint caveat
 
 The native resolver keys artifacts by a toolchain fingerprint that includes
-`PATH` and `TMPDIR`, so artifacts built in another shell/session are not found
+`PATH` (not temporary directories), so artifacts built in another shell/session are not found
 and the compile fails with "native artifact is missing or corrupt". The archives
 themselves are SHA-256-verified, so a cached artifact can be reused under the
 current fingerprint by copying its directory and rewriting only the receipt's

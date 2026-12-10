@@ -941,6 +941,12 @@ jobs:
             --extract-overwrite --no-run \
             -E 'binary(/^codegen_tests_/)'
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target macos-aarch64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl/libssh2/nghttp2/openssl/zlib
         # Cross-run cache keyed on the committed lock plus the recipe sources that
         # decide what gets built; a cold key costs one source build here instead of
@@ -948,9 +954,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/elephc/native/artifacts
-          key: curl-native-macos-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-macos-aarch64-
+            curl-native-macos-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1014,6 +1020,12 @@ jobs:
             --extract-overwrite --no-run \
             -E 'binary(/^codegen_tests_/)'
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl/libssh2/nghttp2/openssl/zlib
         # Cross-run cache keyed on the committed lock plus the recipe sources that
         # decide what gets built; a cold key costs one source build here instead of
@@ -1021,9 +1033,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/elephc/native/artifacts
-          key: curl-native-linux-x86_64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-linux-x86_64-
+            curl-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1087,6 +1099,12 @@ jobs:
             --extract-overwrite --no-run \
             -E 'binary(/^codegen_tests_/)'
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-aarch64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl/libssh2/nghttp2/openssl/zlib
         # Cross-run cache keyed on the committed lock plus the recipe sources that
         # decide what gets built; a cold key costs one source build here instead of
@@ -1094,9 +1112,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.cache/elephc/native/artifacts
-          key: curl-native-linux-aarch64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-linux-aarch64-
+            curl-native-linux-aarch64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1257,13 +1275,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: curl-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-${{ matrix.elephc_target }}-
+            curl-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1330,12 +1354,18 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libxml2 for iOS
         uses: actions/cache@v6
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libxml2
-          key: xml-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
+          key: xml-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/xml/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/libxml2_simplexml.c', 'src/native_deps/recipes/libxml2_simplexml_tree.c', 'src/native_deps/recipes/libxml2_simplexml_dom.c', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1394,14 +1424,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libzip for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: zip-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/util.rs') }}
+          key: zip-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            zip-native-${{ matrix.elephc_target }}-
-            zip-native-
+            zip-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1441,6 +1476,12 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libmagic, pcre2 and libzip
         uses: actions/cache@v6
         with:
@@ -1452,9 +1493,9 @@ jobs:
             ~/.cache/elephc/native/artifacts/xz
             ~/.cache/elephc/native/artifacts/zlib
             ~/.cache/elephc/native/artifacts/openssl
-          key: fileinfo-native-linux-x86_64-${{ hashFiles('examples/fileinfo/elephc.lock', 'examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipe.rs') }}
+          key: fileinfo-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'examples/zip/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/pcre2.rs', 'src/native_deps/recipes/libzip.rs', 'src/native_deps/recipes/bzip2.rs', 'src/native_deps/recipes/xz.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            fileinfo-native-linux-x86_64-
+            fileinfo-native-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
       - name: Restore shared compiler
         uses: ./.github/actions/restore-build-artifact
         with:
@@ -1546,13 +1587,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libmagic for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: fileinfo-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/util.rs') }}
+          key: fileinfo-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/fileinfo/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libmagic.rs', 'src/native_deps/recipes/libxml2.rs', 'src/native_deps/recipes/libxml2_shim.c', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            fileinfo-native-${{ matrix.elephc_target }}-
+            fileinfo-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1590,6 +1637,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native gmp
         # The corpus test is `#[ignore]` so only this dedicated job runs it. Reuse the
         # same managed libgmp cache as the other Linux x86_64 test jobs; a warm run
@@ -1598,9 +1651,9 @@ jobs:
         with:
           path: |
             ~/.cache/elephc/native/artifacts/gmp
-          key: gmp-native-v2-linux-x86_64-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: gmp-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            gmp-native-v2-linux-x86_64-
+            gmp-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Ensure GMP configure dependency
         # The image contract includes m4; provisioning belongs to its build.
@@ -1660,15 +1713,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target linux-x86_64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libsodium
         uses: actions/cache@v6
         with:
           path: |
             ~/.cache/elephc/native/artifacts/libsodium
             ~/.cache/elephc/native/sources
-          key: libsodium-native-v2-linux-x86_64-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            libsodium-native-v2-linux-x86_64-
+            libsodium-native-v2-linux-x86_64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Restore shared compiler
         uses: ./.github/actions/restore-build-artifact
@@ -1745,13 +1804,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native GMP for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: gmp-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: gmp-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/gmp/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/gmp.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            gmp-native-${{ matrix.elephc_target }}-
+            gmp-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
@@ -1807,13 +1872,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libsodium for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native
-          key: libsodium-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
+          key: libsodium-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/sodium/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/sodium.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs') }}
           restore-keys: |
-            libsodium-native-${{ matrix.elephc_target }}-
+            libsodium-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Build and link sodium with the managed libsodium
         env:
@@ -1864,12 +1935,18 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)[matrix.elephc_target] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ${{ matrix.elephc_target }} --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native libtidy for iOS
         uses: actions/cache@v6
         with:
           path: |
             ${{ runner.temp }}/elephc-native/artifacts/libtidy
-          key: libtidy-native-${{ matrix.elephc_target }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
+          key: libtidy-native-${{ matrix.elephc_target }}-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/tidy/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/libtidy.rs', 'src/native_deps/recipes/mod.rs', 'src/native_deps/recipe.rs', 'src/native_deps/recipes/util.rs') }}
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources
