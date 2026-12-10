@@ -3972,6 +3972,37 @@ var_dump($arr);
     );
 }
 
+// --- Issue #2278: var_dump() of a missed object-array read ---
+
+/// Regression for issue #2278: a missed read of an object-typed indexed array carries the
+/// in-band null-container sentinel while the checker keeps the `Object` type. `var_dump` must
+/// print `NULL` for it (direct, through a local, and as a later variadic argument) instead of
+/// handing the sentinel to the object renderer, and a present object still dumps normally.
+#[test]
+fn test_var_dump_missed_object_array_read_prints_null() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class MissBox { public int $value = 1; }
+$objects = [new MissBox()];
+var_dump($objects[7]);
+$o = $objects[8];
+var_dump($o);
+var_dump(1, $objects[9], 2);
+var_dump($objects[0]);
+echo "done\n";
+"#,
+    );
+    assert!(out.success, "program crashed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "NULL\nNULL\nint(1)\nNULL\nint(2)\n\
+object(MissBox)#1 (1) {\n  [\"value\"]=>\n  int(1)\n}\ndone\n"
+    );
+    assert!(out.stderr.contains("Warning: Undefined array key 7"));
+    assert!(out.stderr.contains("Warning: Undefined array key 8"));
+    assert!(out.stderr.contains("Warning: Undefined array key 9"));
+}
+
 /// Verifies an all-null array returned without a precise return type keeps its null and widens on
 /// append. The checker infers `[null]` as `array<void>`: the callee could not build a returned
 /// literal against that `Void` element, and a caller typed `array<void>` took the boxed result
