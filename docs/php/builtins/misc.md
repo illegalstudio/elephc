@@ -111,6 +111,7 @@ sidebar:
 | [`proc_nice()`](./misc/proc_nice.md) | `(int $priority): bool` | `bool` | ✓ | - |
 | [`proc_open()`](./misc/proc_open.md) | `(array|string $command, array $descriptor_spec, mixed &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed` | `mixed` | ✓ | - |
 | [`proc_terminate()`](./misc/proc_terminate.md) | `(mixed $process, int $signal = 15): bool` | `bool` | ✓ | - |
+| [`register_shutdown_function()`](./misc/register_shutdown_function.md) | `(mixed $callback, ...$args): void` | `void` | ✓ | - |
 | [`restore_error_handler()`](./misc/restore_error_handler.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`restore_exception_handler()`](./misc/restore_exception_handler.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`serialize()`](./misc/serialize.md) | `(mixed $value): string` | `string` | ✓ | ✓ |

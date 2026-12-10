@@ -1193,6 +1193,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`proc_nice()`](./builtins/misc/proc_nice.md) | `(int $priority): bool` | `bool` | ✓ | - |
 | [`proc_open()`](./builtins/misc/proc_open.md) | `(array|string $command, array $descriptor_spec, mixed &$pipes, ?string $cwd = null, ?array $env_vars = null, ?array $options = null): mixed` | `mixed` | ✓ | - |
 | [`proc_terminate()`](./builtins/misc/proc_terminate.md) | `(mixed $process, int $signal = 15): bool` | `bool` | ✓ | - |
+| [`register_shutdown_function()`](./builtins/misc/register_shutdown_function.md) | `(mixed $callback, ...$args): void` | `void` | ✓ | - |
 | [`restore_error_handler()`](./builtins/misc/restore_error_handler.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`restore_exception_handler()`](./builtins/misc/restore_exception_handler.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`serialize()`](./builtins/misc/serialize.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
