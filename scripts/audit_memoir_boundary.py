@@ -5655,61 +5655,65 @@ def audit_magician_archive(archive: Path) -> list[Finding]:
     return audit_archive_symbols(str(archive), symbols)
 
 
+def audit_checkout(root: Path) -> list[Finding]:
+    """Audit the checkout with Cargo's authoritative interpretation of its manifests."""
+    result = subprocess.run(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"],
+                            cwd=root, check=True, capture_output=True, text=True)
+    findings = audit_metadata(json.loads(result.stdout), root)
+    memoir_paths = sorted((root / "crates/elephc-memoir/src").rglob("*.rs"))
+    memoir_sources = [path.read_text() for path in memoir_paths]
+    centralized_symbols = discover_centralized_memory_symbols(memoir_sources)
+    for path, source in zip(memoir_paths, memoir_sources):
+        findings.extend(audit_source(path.relative_to(root).as_posix(), source))
+    owner_context = root / "crates/elephc-magician/src/context/core.rs"
+    findings.extend(audit_migrated_owner_fields(
+        owner_context.relative_to(root).as_posix(), owner_context.read_text()))
+    for location, contract in MIGRATED_SOURCE_CONTRACTS.items():
+        path = root / location
+        if not path.is_file():
+            findings.append(Finding(
+                "memoir-delegation", location, "migrated consumer source is missing"))
+            continue
+        findings.extend(audit_migrated_source_contract(location, path.read_text(), contract))
+    for source_root in (root / "src", root / "crates/elephc-magician/src"):
+        for path in sorted(source_root.rglob("*.rs")):
+            location = path.relative_to(root).as_posix()
+            source = path.read_text()
+            if "/tests/" not in location and not location.endswith("tests.rs"):
+                findings.extend(audit_centralized_memory_access(location, source, centralized_symbols))
+            findings.extend(audit_mutable_storage_declarations(location, source))
+            findings.extend(audit_exception_abi_symbols(location, source))
+            findings.extend(audit_protected_callback_geometry(location, source))
+            findings.extend(audit_resumable_exception_ownership(location, source))
+            findings.extend(audit_class_name_table_access(location, source))
+            findings.extend(audit_canonical_value_tags(location, source))
+            findings.extend(audit_raw_runtime_identities(location, source))
+            findings.extend(audit_raw_ffi_box_ownership(location, source))
+            findings.extend(audit_staged_owner_release(location, source))
+            findings.extend(audit_raw_ffi_slice_construction(location, source))
+            findings.extend(audit_raw_ffi_byte_writes(location, source))
+            findings.extend(audit_raw_pointer_access(location, source))
+            findings.extend(audit_coroutine_storage_geometry(location, source))
+            findings.extend(audit_memoir_storage_geometry(location, source))
+            findings.extend(audit_semantic_memory_transactions(location, source))
+            findings.extend(audit_packed_allocation_geometry(location, source))
+    return findings
+
+
 def main() -> int:
-    """Audit this checkout with Cargo's authoritative interpretation of its manifests."""
+    """Run the source audit, the archive audit, or both."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--magician-archive", type=Path, action="append", default=[],
                         help="inspect a built Magician static archive for Memoir symbols")
+    parser.add_argument("--archive-only", action="store_true",
+                        help="inspect only the supplied Magician archives")
     args = parser.parse_args()
-    root = args.root.resolve()
+    if args.archive_only and not args.magician_archive:
+        parser.error("--archive-only requires --magician-archive")
+
     try:
-        result = subprocess.run(["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"],
-                                cwd=root, check=True, capture_output=True, text=True)
-        metadata = json.loads(result.stdout)
-        findings = audit_metadata(metadata, root)
-        memoir_paths = sorted((root / "crates/elephc-memoir/src").rglob("*.rs"))
-        memoir_sources = [path.read_text() for path in memoir_paths]
-        centralized_symbols = discover_centralized_memory_symbols(memoir_sources)
-        for path, source in zip(memoir_paths, memoir_sources):
-            findings.extend(audit_source(path.relative_to(root).as_posix(), source))
-        owner_context = root / "crates/elephc-magician/src/context/core.rs"
-        findings.extend(audit_migrated_owner_fields(
-            owner_context.relative_to(root).as_posix(), owner_context.read_text()))
-        for location, contract in MIGRATED_SOURCE_CONTRACTS.items():
-            path = root / location
-            if not path.is_file():
-                findings.append(Finding(
-                    "memoir-delegation", location, "migrated consumer source is missing"))
-                continue
-            findings.extend(audit_migrated_source_contract(
-                location, path.read_text(), contract))
-        for source_root in (root / "src", root / "crates/elephc-magician/src"):
-            for path in sorted(source_root.rglob("*.rs")):
-                location = path.relative_to(root).as_posix()
-                source = path.read_text()
-                if "/tests/" not in location and not location.endswith("tests.rs"):
-                    findings.extend(audit_centralized_memory_access(
-                        location,
-                        source,
-                        centralized_symbols,
-                    ))
-                findings.extend(audit_mutable_storage_declarations(location, source))
-                findings.extend(audit_exception_abi_symbols(location, source))
-                findings.extend(audit_protected_callback_geometry(location, source))
-                findings.extend(audit_resumable_exception_ownership(location, source))
-                findings.extend(audit_class_name_table_access(location, source))
-                findings.extend(audit_canonical_value_tags(location, source))
-                findings.extend(audit_raw_runtime_identities(location, source))
-                findings.extend(audit_raw_ffi_box_ownership(location, source))
-                findings.extend(audit_staged_owner_release(location, source))
-                findings.extend(audit_raw_ffi_slice_construction(location, source))
-                findings.extend(audit_raw_ffi_byte_writes(location, source))
-                findings.extend(audit_raw_pointer_access(location, source))
-                findings.extend(audit_coroutine_storage_geometry(location, source))
-                findings.extend(audit_memoir_storage_geometry(location, source))
-                findings.extend(audit_semantic_memory_transactions(location, source))
-                findings.extend(audit_packed_allocation_geometry(location, source))
+        findings = [] if args.archive_only else audit_checkout(args.root.resolve())
         for archive in args.magician_archive:
             findings.extend(audit_magician_archive(archive))
     except subprocess.CalledProcessError as error:
@@ -5727,7 +5731,10 @@ def main() -> int:
         print(f"{finding.location}: [{finding.code}] {finding.message}", file=sys.stderr)
     if findings:
         return 1
-    print("Memoir boundary: isolated compiler codegen and Magician runtime features; no separate native ABI.")
+    if not args.archive_only:
+        print("Memoir boundary: isolated compiler codegen and Magician runtime features; no separate native ABI.")
+    if args.magician_archive:
+        print("Memoir archive boundary: Magician contains the buffer runtime and no compiler emitters.")
     return 0
 
 

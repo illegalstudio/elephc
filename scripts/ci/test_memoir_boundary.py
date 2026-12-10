@@ -1,10 +1,14 @@
 """Regression cases for Memoir Cargo features, source and linked bridge contents."""
 import ast
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from math import prod
 from pathlib import Path
 import unittest
+from unittest.mock import call, patch
 
 from scripts.audit_memoir_boundary import (
+    Finding,
     MIGRATED_OWNER_FIELDS,
     MIGRATED_SOURCE_CONTRACTS,
     audit_archive_symbols,
@@ -30,6 +34,7 @@ from scripts.audit_memoir_boundary import (
     audit_source,
     audit_staged_owner_release,
     discover_centralized_memory_symbols,
+    main,
     rust_tokens,
     without_cfg_test_items,
 )
@@ -1510,6 +1515,36 @@ class ArchiveBoundaryTests(unittest.TestCase):
     def test_archive_rejects_codegen_even_with_the_runtime(self):
         symbols = self.runtime + "\n00000000 T _ZN13elephc_memoir12codegen_root10heap_alloc"
         self.assertEqual({f.code for f in audit_archive_symbols("libelephc_magician.a", symbols)}, {"archive-codegen"})
+
+    def test_archive_only_requires_at_least_one_archive(self):
+        with patch("sys.argv", ["audit_memoir_boundary", "--archive-only"]):
+            with redirect_stderr(StringIO()) as stderr, self.assertRaises(SystemExit) as exc:
+                main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--archive-only requires --magician-archive", stderr.getvalue())
+
+    def test_archive_only_checks_both_variants_and_reports_failures(self):
+        args = ["audit_memoir_boundary", "--archive-only", "--magician-archive", "plain.a",
+                "--magician-archive", "curl.a"]
+        missing = Finding("archive-runtime", "curl.a", "missing runtime symbol")
+        with patch("sys.argv", args), redirect_stderr(StringIO()) as stderr:
+            with patch("scripts.audit_memoir_boundary.audit_checkout") as checkout:
+                with patch("scripts.audit_memoir_boundary.audit_magician_archive",
+                           side_effect=[[], [missing]]) as archives:
+                    self.assertEqual(main(), 1)
+        checkout.assert_not_called()
+        self.assertEqual(archives.call_args_list, [call(Path("plain.a")), call(Path("curl.a"))])
+        self.assertIn("curl.a: [archive-runtime] missing runtime symbol", stderr.getvalue())
+
+    def test_archive_argument_still_checks_the_checkout_by_default(self):
+        args = ["audit_memoir_boundary", "--root", str(ROOT), "--magician-archive", "plain.a"]
+        with patch("sys.argv", args), redirect_stdout(StringIO()):
+            with patch("scripts.audit_memoir_boundary.audit_checkout", return_value=[]) as checkout:
+                with patch("scripts.audit_memoir_boundary.audit_magician_archive",
+                           return_value=[]) as archives:
+                    self.assertEqual(main(), 0)
+        checkout.assert_called_once_with(ROOT.resolve())
+        archives.assert_called_once_with(Path("plain.a"))
 
 
 if __name__ == "__main__":
