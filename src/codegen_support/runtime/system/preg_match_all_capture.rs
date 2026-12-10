@@ -151,9 +151,9 @@ fn emit_preg_match_all_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_cstr_off));       // reload the search cursor
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass the original subject to preserve regex context
     emitter.instruction("sub x9, x9, x1");                                      // compute the absolute starting offset
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_len_off));        // load the complete C-string subject length
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested absolute offset pair
     emitter.instruction("cbnz x0, __rt_pma_cap_done");                          // stop when the shim reports no further match
@@ -429,10 +429,10 @@ fn emit_preg_match_all_capture_box_cell_arm64(
     let done = format!("__rt_pma_cap_box_done_{suffix}");
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load the offset-pair buffer
     emitter.instruction(&format!("ldr x12, [sp, #{}]", group_idx_off));         // load the current group index
-    emitter.instruction("lsl x15, x12, #4");                                    // scale the group index by the 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x15", "x12");
     emitter.instruction("add x14, x14, x15");                                   // compute this group's offset pair
-    emitter.instruction("ldr x15, [x14]");                                      // load signed-64-bit capture start
-    emitter.instruction("ldr x16, [x14, #8]");                                  // load signed-64-bit capture end
+    offset_pairs::Field::Start.emit_load(emitter, "x15", "x14");
+    offset_pairs::Field::End.emit_load(emitter, "x16", "x14");
     emitter.instruction("cmp x15, #0");                                         // unmatched captures report a negative start
     emitter.instruction(&format!("b.lt {unmatched}"));                          // emit PHP's unmatched cell
     emitter.instruction("mov x9, x15");                                         // use the shim's absolute capture offset
@@ -610,11 +610,11 @@ fn emit_preg_match_all_capture_linux_x86_64(emitter: &mut Emitter) {
         &format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)
     );
     emitter.instruction("sub r9, rsi");                                         // compute the absolute starting offset
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(                                                        // load the complete C-string subject length
         &format!("mov r9, QWORD PTR [rsp + {}]", subject_len_off)
     );
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested absolute offset pair
     emitter.instruction("test eax, eax");                                       // did the shim find another match?
@@ -865,10 +865,10 @@ fn emit_preg_match_all_capture_box_cell_linux_x86_64(
     let done = format!("__rt_pma_cap_box_done_{suffix}_linux_x86_64");
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load the offset-pair buffer
     emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", group_idx_off)); // load the current group index
-    emitter.instruction("shl r11, 4");                                          // scale the group index by the 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r11", "r11");
     emitter.instruction("add r10, r11");                                        // compute this group's offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
-    emitter.instruction("mov rcx, QWORD PTR [r10 + 8]");                        // load signed-64-bit capture end
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
+    offset_pairs::Field::End.emit_load(emitter, "rcx", "r10");
     emitter.instruction("cmp r11, 0");                                          // unmatched captures report a negative start
     emitter.instruction(&format!("jl {unmatched}"));                            // emit PHP's unmatched cell
     emitter.instruction("mov r9, r11");                                         // use the shim's absolute capture offset

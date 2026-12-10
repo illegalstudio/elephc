@@ -145,9 +145,9 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_elephc_off));     // load the previous match end
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load the elephc subject start
     emitter.instruction("sub x9, x9, x10");                                     // turn the previous match end into an offset
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("cbnz x0, __rt_preg_split_last");                       // no more matches means the trailing segment remains
@@ -157,7 +157,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
 
     // -- add segment before match to array --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair for the pre-match extent
-    emitter.instruction("ldr x9, [x14]");                                       // load full-match signed-64-bit start
+    offset_pairs::Field::Start.emit_load(emitter, "x9", "x14");
     emitter.instruction(&format!("ldr x1, [sp, #{}]", current_elephc_off));     // the segment starts at the previous match end
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load original subject start
     emitter.instruction("sub x3, x1, x10");                                     // absolute byte offset of the segment
@@ -201,7 +201,7 @@ pub(crate) fn emit_preg_split(emitter: &mut Emitter) {
 
     // -- the next piece starts at this match end --
     emitter.instruction(&format!("ldr x14, [sp, #{}]", regmatches_ptr_off));    // load dynamic full-match pair for cursor advancement
-    emitter.instruction("ldr x9, [x14, #8]");                                   // load full-match signed-64-bit end
+    offset_pairs::Field::End.emit_load(emitter, "x9", "x14");
     emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_ptr_off));       // load the elephc subject start
     emitter.instruction("add x10, x10, x9");                                    // address of the match end
     emitter.instruction(&format!("str x10, [sp, #{}]", current_elephc_off));    // save the next piece start
@@ -413,12 +413,12 @@ fn emit_preg_split_capture_loop_arm64(
     emitter.instruction("cmp x9, x10");                                         // stop after all compiled capture groups
     emitter.instruction("b.ge __rt_preg_split_captures_done");                  // finish capture processing
     emitter.instruction(&format!("ldr x11, [sp, #{}]", regmatches_ptr_off));    // load dynamic offset-pair buffer base
-    emitter.instruction("lsl x10, x9, #4");                                     // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "x10", "x9");
     emitter.instruction("add x11, x11, x10");                                   // address this capture group's offset pair
-    emitter.instruction("ldr x12, [x11]");                                      // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "x12", "x11");
     emitter.instruction("cmp x12, #0");                                         // unmatched captures have negative rm_so
     emitter.instruction("b.lt __rt_preg_split_capture_next");                   // skip unmatched capture groups
-    emitter.instruction("ldr x13, [x11, #8]");                                  // load signed-64-bit capture end
+    offset_pairs::Field::End.emit_load(emitter, "x13", "x11");
     emitter.instruction("sub x2, x13, x12");                                    // compute captured delimiter length
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_ptr_off));        // load original subject start
     emitter.instruction("add x1, x1, x12");                                     // captured delimiter pointer = subject + absolute start
@@ -535,9 +535,9 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_elephc_off)); // load the previous match end
     emitter.instruction(&format!("sub r9, QWORD PTR [rsp + {}]", subject_ptr_off)); // turn the previous match end into an offset
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
     emitter.instruction("test eax, eax");                                       // did the exec find another separator?
@@ -545,7 +545,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add QWORD PTR [rsp + {}], 1", match_count_off)); // later execs continue after this match
 
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair for the pre-match extent
-    emitter.instruction("mov r9, QWORD PTR [r12]");                             // load full-match signed-64-bit start
+    offset_pairs::Field::Start.emit_load(emitter, "r9", "r12");
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", current_elephc_off)); // the segment starts at the previous match end
     emitter.instruction("mov rcx, rsi");                                        // copy the segment start for offset calculation
     emitter.instruction(&format!("sub rcx, QWORD PTR [rsp + {}]", subject_ptr_off)); // absolute byte offset of the segment
@@ -588,7 +588,7 @@ fn emit_preg_split_linux_x86_64(emitter: &mut Emitter) {
     );
 
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic full-match pair for cursor advancement
-    emitter.instruction("mov r9, QWORD PTR [r12 + 8]");                         // load full-match signed-64-bit end
+    offset_pairs::Field::End.emit_load(emitter, "r9", "r12");
     emitter.instruction(&format!("add r9, QWORD PTR [rsp + {}]", subject_ptr_off)); // address of the match end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_elephc_off)); // save the next piece start
     emitter.instruction("jmp __rt_preg_split_loop_linux_x86_64");               // PCRE2 picks the next offset, retrying after an empty match
@@ -793,13 +793,13 @@ fn emit_preg_split_capture_loop_x86_64(
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", nmatch_off));  // reload dynamic regmatch slot count
     emitter.instruction("cmp r10, r9");                                         // stop after all compiled capture groups
     emitter.instruction("jge __rt_preg_split_captures_done_linux_x86_64");      // finish capture processing
-    emitter.instruction("shl r10, 4");                                          // scale capture index by the fixed 16-byte pair stride
+    offset_pairs::emit_scale_index(emitter, "r10", "r10");
     emitter.instruction(&format!("mov r12, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load dynamic offset-pair buffer base
     emitter.instruction("add r10, r12");                                        // address this capture group's offset pair
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // load signed-64-bit capture start
+    offset_pairs::Field::Start.emit_load(emitter, "r11", "r10");
     emitter.instruction("cmp r11, 0");                                          // unmatched captures have negative rm_so
     emitter.instruction("jl __rt_preg_split_capture_next_linux_x86_64");        // skip unmatched capture groups
-    emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // load signed-64-bit capture end
+    offset_pairs::Field::End.emit_load(emitter, "r9", "r10");
     emitter.instruction("mov rdx, r9");                                         // seed captured delimiter end offset
     emitter.instruction("sub rdx, r11");                                        // compute captured delimiter length
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_ptr_off)); // load original subject start

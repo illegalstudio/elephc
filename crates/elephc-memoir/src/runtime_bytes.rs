@@ -10,6 +10,7 @@
 //! - Thread-local borrowed output keeps its allocation and pointer lifetime in one slot.
 
 use std::cell::Cell;
+use std::ffi::{CStr, c_char};
 
 /// A borrowed view into a [`BorrowedBytesSlot`], valid until that slot is mutated or dropped.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,14 +105,7 @@ pub unsafe fn borrow<'a>(
     pointer: *const u8,
     length: impl TryInto<usize>,
 ) -> Option<&'a [u8]> {
-    let length = length.try_into().ok()?;
-    if length == 0 {
-        return Some(&[]);
-    }
-    if pointer.is_null() || length > isize::MAX as usize {
-        return None;
-    }
-    Some(unsafe { std::slice::from_raw_parts(pointer, length) })
+    unsafe { crate::runtime_pointer::borrow_slice(pointer, length.try_into().ok()?) }
 }
 
 /// Copies bytes into caller-owned writable storage.
@@ -141,6 +135,19 @@ pub unsafe fn copy_borrowed(pointer: *const u8, length: impl TryInto<usize>) -> 
     unsafe { borrow(pointer, length) }.map(<[u8]>::to_vec)
 }
 
+/// Copies a borrowed NUL-terminated native string without taking ownership of its storage.
+///
+/// # Safety
+/// A non-null pointer must satisfy the contract of [`CStr::from_ptr`] for the duration of the copy.
+#[allow(unsafe_code)]
+#[inline]
+pub unsafe fn copy_c_string(pointer: *const c_char) -> Option<Vec<u8>> {
+    if pointer.is_null() {
+        return None;
+    }
+    Some(unsafe { CStr::from_ptr(pointer) }.to_bytes().to_vec())
+}
+
 /// Copies a transferred native span and returns its ownership to the producing allocator.
 ///
 /// # Safety
@@ -160,6 +167,18 @@ pub unsafe fn copy_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Null and empty strings stay distinct and the result owns the original non-UTF-8 bytes.
+    #[test]
+    #[allow(unsafe_code)]
+    fn c_string_copy_preserves_raw_bytes_and_distinguishes_null() {
+        let mut bytes = [0xffu8, b'x', 0, b'y'];
+        let copied = unsafe { copy_c_string(bytes.as_ptr().cast()) };
+        bytes.fill(0);
+        assert_eq!(copied, Some(vec![0xff, b'x']));
+        assert_eq!(unsafe { copy_c_string(bytes.as_ptr().cast()) }, Some(vec![]));
+        assert_eq!(unsafe { copy_c_string(std::ptr::null()) }, None);
+    }
 
     /// The original allocator receives a transferred pointer even when its length is rejected.
     #[test]

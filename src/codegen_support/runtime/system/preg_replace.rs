@@ -13,6 +13,7 @@
 //!   is probed too, and no subject byte is skipped. Offsets are absolute, so `^`, `\b`
 //!   and lookbehind see the original subject.
 
+use elephc_memoir::buffers::offset_pairs;
 use elephc_memoir::strings::scratch_window::ScratchWindow;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -31,7 +32,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pairs_off = match_slot_count_off + 8;
-    let match_pairs_size = 16 * PREG_REPLACE_NMATCH;
+    let match_pairs_size = offset_pairs::PAIR_SIZE * PREG_REPLACE_NMATCH;
     let pattern_ptr_off = match_pairs_off + match_pairs_size;
     let pattern_len_off = pattern_ptr_off + 8;
     let replacement_ptr_off = pattern_len_off + 8;
@@ -112,9 +113,9 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x2, #{}", PREG_REPLACE_NMATCH));          // capture full match plus replacement backreference groups
     emitter.instruction(&format!("add x3, sp, #{}", match_pairs_off));          // receive fixed signed-64-bit offset pairs
     emitter.instruction(&format!("ldr x9, [sp, #{}]", current_pos_off));        // the search starts at the previous match end
-    emitter.instruction("str x9, [x3]");                                        // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "x3", "x9");
     emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_end_off));        // load the subject end offset
-    emitter.instruction("str x9, [x3, #8]");                                    // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "x3", "x9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize all requested pairs
     emitter.instruction("cbnz x0, __rt_preg_replace_tail");                     // no more matches, copy rest
@@ -225,11 +226,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     emitter.instruction("mov x8, #5");                                          // ${nn} consumes marker, brace, two digits and closing brace
     emitter.label("__rt_preg_replace_backref_parsed");
     emitter.instruction(&format!("str x8, [sp, #{}]", backref_consume_off));    // save how many replacement bytes this backreference consumed
-    emitter.instruction("lsl x14, x14, #4");                                    // scale group index by the fixed 16-byte pair stride
-    emitter.instruction(&format!("add x14, x14, #{}", match_pairs_off));        // address the selected offset pair in the frame
-    emitter.instruction("ldr x15, [sp, x14]");                                  // load signed-64-bit capture start
-    emitter.instruction("add x14, x14, #8");                                    // address the capture end field
-    emitter.instruction("ldr x16, [sp, x14]");                                  // load signed-64-bit capture end
+    offset_pairs::emit_load_stack_indexed(emitter, match_pairs_off, "x14", "x15", "x16");
     emitter.instruction("cmp x15, #0");                                         // capture was matched ?
     emitter.instruction("b.lt __rt_preg_replace_backref_consume");              // unmatched captures expand to an empty string
     emitter.instruction("sub x16, x16, x15");                                   // capture length = rm_eo - rm_so
@@ -256,7 +253,7 @@ pub(crate) fn emit_preg_replace(emitter: &mut Emitter) {
     // -- advance past match --
     emitter.label("__rt_preg_replace_advance");
     emitter.instruction(&format!("str x11, [sp, #{}]", output_write_off));      // save output write pos
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", match_pairs_off + 8));    // load full-match signed-64-bit end
+    emitter.instruction(&format!("ldr x9, [sp, #{}]", offset_pairs::Field::End.stack_offset(match_pairs_off)));    // load full-match signed-64-bit end
     emitter.instruction(&format!("str x9, [sp, #{}]", current_pos_off));        // unreplaced text resumes at the match end
     emitter.instruction("b __rt_preg_replace_loop");                            // PCRE2 picks the next offset, retrying after an empty match
 
@@ -334,7 +331,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     let handle_off = 0;
     let match_slot_count_off = handle_off + 8;
     let match_pairs_off = match_slot_count_off + 8;
-    let match_pairs_size = 16 * PREG_REPLACE_NMATCH;
+    let match_pairs_size = offset_pairs::PAIR_SIZE * PREG_REPLACE_NMATCH;
     let pattern_ptr_off = match_pairs_off + match_pairs_size;
     let pattern_len_off = pattern_ptr_off + 8;
     let replacement_ptr_off = pattern_len_off + 8;
@@ -399,9 +396,9 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov edx, {}", PREG_REPLACE_NMATCH));          // capture full match plus replacement backreference groups
     emitter.instruction(&format!("lea rcx, [rsp + {}]", match_pairs_off));      // receive fixed signed-64-bit offset pairs
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", current_pos_off)); // the search starts at the previous match end
-    emitter.instruction("mov QWORD PTR [rcx], r9");                             // publish the input range start
+    offset_pairs::Field::Start.emit_store(emitter, "rcx", "r9");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_end_off)); // load the subject end offset
-    emitter.instruction("mov QWORD PTR [rcx + 8], r9");                         // publish the input range end
+    offset_pairs::Field::End.emit_store(emitter, "rcx", "r9");
     super::preg_match_all::emit_global_iteration_flags(emitter, match_count_off);
     super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize all requested pairs
     emitter.instruction("test eax, eax");                                       // did the exec find another match?
@@ -513,10 +510,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, 4");                                          // ${n} consumes marker, brace, digit and closing brace
     emitter.label("__rt_preg_replace_backref_parsed_linux_x86_64");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r12", backref_consume_off)); // save how many replacement bytes this backreference consumed
-    emitter.instruction("shl r10, 4");                                          // scale group index by the fixed 16-byte pair stride
-    emitter.instruction(&format!("add r10, {}", match_pairs_off));              // address the selected offset pair in the frame
-    emitter.instruction("mov rsi, QWORD PTR [rsp + r10]");                      // load signed-64-bit capture start
-    emitter.instruction("mov rdi, QWORD PTR [rsp + r10 + 8]");                  // load signed-64-bit capture end
+    offset_pairs::emit_load_stack_indexed(emitter, match_pairs_off, "r10", "rsi", "rdi");
     emitter.instruction("cmp rsi, 0");                                          // capture was matched ?
     emitter.instruction("jl __rt_preg_replace_backref_consume_linux_x86_64");   // unmatched captures expand to an empty string
     emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", subject_cstr_off)); // reload the subject start
@@ -541,7 +535,7 @@ fn emit_preg_replace_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_preg_replace_advance_linux_x86_64");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r11", output_write_off)); // preserve the updated replacement output write cursor before advancing the subject cursor
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", match_pairs_off + 8)); // load full-match signed-64-bit end
+    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", offset_pairs::Field::End.stack_offset(match_pairs_off))); // load full-match signed-64-bit end
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", current_pos_off)); // unreplaced text resumes at the match end
     emitter.instruction("jmp __rt_preg_replace_loop_linux_x86_64");             // PCRE2 picks the next offset, retrying after an empty match
 

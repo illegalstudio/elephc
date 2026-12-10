@@ -23,6 +23,7 @@ use std::marker::PhantomData;
 
 use super::super::super::EvalStatus;
 use crate::regex_provider::{regex_provider, shared_preg_last_error_slot, RegexProvider};
+use elephc_memoir::native_offset_pairs::NativeOffsetPairs;
 use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
 
 const REG_ICASE: c_int = 0x0001;
@@ -183,14 +184,13 @@ impl Regex {
     fn exec_subject<'a>(
         &self, subject: &'a [u8], subject_c: &CStr, start: usize, continuation: bool,
     ) -> Option<Captures<'a>> {
-        let mut offset_pairs = vec![-1_i64; self.captures_len().checked_mul(2)?];
-        offset_pairs[0] = i64::try_from(start).ok()?;
-        offset_pairs[1] = i64::try_from(subject.len()).ok()?;
+        let mut offset_pairs =
+            NativeOffsetPairs::with_search_range(self.captures_len(), start, subject.len())?;
         let status = unsafe {
             (self.provider.exec)(
                 self.handle.as_ptr(),
                 subject_c.as_ptr(),
-                u64::try_from(self.captures_len()).ok()?,
+                offset_pairs.pair_count(),
                 offset_pairs.as_mut_ptr(),
                 REG_STARTEND as u32 | if continuation { ELEPHC_PCRE2_GLOBAL_NEXT } else { 0 },
             )
@@ -202,10 +202,7 @@ impl Regex {
             return None;
         }
         Some(Captures {
-            matches: offset_pairs
-                .chunks_exact(2)
-                .map(|pair| offsets(pair[0], pair[1]))
-                .collect(),
+            matches: offset_pairs.ranges().collect(),
             _subject: PhantomData,
         })
     }
@@ -264,11 +261,6 @@ impl<'a> Iterator for CapturesIter<'_, 'a> {
         self.continuation = true;
         next
     }
-}
-
-/// Converts one provider offset pair to an optional Rust byte range.
-fn offsets(start: i64, end: i64) -> Option<(usize, usize)> {
-    Some((usize::try_from(start).ok()?, usize::try_from(end).ok()?))
 }
 
 /// One regex match span.
