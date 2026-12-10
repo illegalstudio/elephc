@@ -278,3 +278,116 @@ fn missing_native_packages_carry_their_recovery_command() {
     assert!(recovery.to_string().ends_with("&& elephc native add pcre2"), "{recovery}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The `elephc` binary built with these tests.
+fn elephc_bin() -> PathBuf {
+    if let Some(path) = std::env::var_os("CARGO_BIN_EXE_elephc").map(PathBuf::from) {
+        if path.exists() {
+            return path;
+        }
+    }
+    let mut path = std::env::current_exe().expect("test executable");
+    path.pop();
+    if path.ends_with("deps") {
+        path.pop();
+    }
+    path.join("elephc")
+}
+
+/// The host's real crypto bridge archive, built through the source tree when it is missing.
+fn host_crypto_archive() -> PathBuf {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|dir| if dir.is_relative() { root.join(dir) } else { dir })
+        .unwrap_or_else(|| root.join("target"));
+    let find = || {
+        ["debug", "release"]
+            .iter()
+            .map(|profile| target_dir.join(profile).join("libelephc_crypto.a"))
+            .find(|path| path.is_file())
+    };
+    if let Some(found) = find() {
+        return found;
+    }
+    let dir = test_dir("crypto_build");
+    let source = Source::code_at("<?php echo hash('crc32b', 'x');", dir.join("build.php"));
+    Compiler::with_options(CompileOptions::new().output_dir(dir.join("out")))
+        .build(&source)
+        .unwrap_or_else(|failure| panic!("building the crypto bridge failed: {failure}"));
+    let _ = fs::remove_dir_all(&dir);
+    find().expect("the crypto bridge archive after a source-tree build")
+}
+
+/// Runs the `elephc` binary with `args` and returns its stdout, failing the test on error.
+fn elephc_ok(args: &[&std::ffi::OsStr]) -> String {
+    let output = Command::new(elephc_bin()).args(args).output().expect("spawn elephc");
+    assert!(
+        output.status.success(),
+        "elephc {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// A host bundle packed by `elephc bridges pack` (the real crypto bridge, placeholders for the
+/// rest) and indexed by `elephc bridges index` is fetched from a `file://` mirror by
+/// `Bridges::Release`, links a hashing program, and is reported by `fetch_bridges`; offline with
+/// an empty cache, the same build fails with the fetch command as recovery.
+#[test]
+fn release_bundles_link_programs_from_a_mirror() {
+    let dir = test_dir("release_bundle");
+    let archives = dir.join("archives");
+    let mirror = dir.join("mirror");
+    fs::create_dir_all(&archives).expect("create archives");
+    let host = Target::host().name();
+    let expected = elephc_ok(&["bridges".as_ref(), "list".as_ref(), "--target".as_ref(), host.as_ref()]);
+    assert!(expected.lines().any(|name| name == "libelephc_crypto.a"), "{expected}");
+    for name in expected.lines() {
+        fs::write(archives.join(name), b"!<arch>\n").expect("write placeholder");
+    }
+    fs::copy(host_crypto_archive(), archives.join("libelephc_crypto.a")).expect("copy crypto");
+    elephc_ok(&[
+        "bridges".as_ref(),
+        "pack".as_ref(),
+        "--target".as_ref(),
+        host.as_ref(),
+        "--archives".as_ref(),
+        archives.as_os_str(),
+        "--out".as_ref(),
+        mirror.as_os_str(),
+    ]);
+    let bundle = fs::read_dir(&mirror)
+        .expect("read mirror")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| path.to_string_lossy().ends_with(".tar.gz"))
+        .expect("a packed bundle");
+    elephc_ok(&["bridges".as_ref(), "index".as_ref(), "--out".as_ref(), mirror.as_os_str(), bundle.as_os_str()]);
+
+    let options = CompileOptions::new()
+        .output_dir(dir.join("out"))
+        .bridges(elephc::Bridges::Release)
+        .bridge_cache_dir(dir.join("cache"))
+        .bridge_bundle_url(format!("file://{}", mirror.display()));
+    let source = Source::code_at("<?php echo hash('crc32b', 'elephc');", dir.join("digest.php"));
+    let output = Compiler::with_options(options.clone())
+        .build(&source)
+        .unwrap_or_else(|failure| panic!("the bundle should provide the crypto bridge: {failure}"));
+    let run = Command::new(output.artifact.expect("an executable")).output().expect("run");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "94af1b2a");
+    let fetched = Compiler::with_options(options).fetch_bridges().expect("installed bundle");
+    assert!(fetched.archives.contains(&fetched.directory.join("libelephc_crypto.a")));
+
+    let offline = Compiler::with_options(
+        CompileOptions::new()
+            .output_dir(dir.join("out"))
+            .bridges(elephc::Bridges::Offline)
+            .bridge_cache_dir(dir.join("empty-cache")),
+    )
+    .build(&source)
+    .expect_err("nothing is cached");
+    assert_eq!(offline.kind, FailureKind::MissingBridge, "{offline}");
+    let recovery = offline.recovery.expect("a recovery command");
+    assert_eq!(recovery.command, format!("elephc bridges fetch --target {host}"));
+    let _ = fs::remove_dir_all(&dir);
+}

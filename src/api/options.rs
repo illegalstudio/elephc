@@ -100,9 +100,16 @@ pub enum ArtifactKind {
 pub enum Bridges {
     /// Let the compiler find them: when this compiler was built from its source tree (a
     /// checkout or a git dependency) and the target is the host, the tree's Cargo build
-    /// output, built on demand.
+    /// output, built on demand; otherwise [`Bridges::Release`].
     #[default]
     Auto,
+    /// The bridge bundle published with this compiler's release for the compilation's target:
+    /// from the bundle cache, downloaded and verified the first time a program needs it. Only
+    /// a compiler built from the released sources has one.
+    Release,
+    /// Like [`Bridges::Release`], from the bundle cache only; a bundle that is not cached is a
+    /// [`FailureKind::MissingBridge`] failure whose recovery is `elephc bridges fetch`.
+    Offline,
     /// Only these directories, in order; each holds archives built for the compilation's
     /// target.
     Directories(Vec<PathBuf>),
@@ -116,8 +123,12 @@ impl Bridges {
         Self::Directories(vec![dir.into()])
     }
 
-    /// The compiler's locator for this choice and `target`.
-    fn locator(&self, target: crate::codegen::platform::Target) -> crate::linker::BridgeLocator {
+    /// The compiler's locator for this choice, `target` and bundle settings.
+    fn locator(
+        &self,
+        target: crate::codegen::platform::Target,
+        settings: crate::bundles::BundleSettings,
+    ) -> crate::linker::BridgeLocator {
         use crate::linker::BridgeLocator;
         match self {
             Self::Auto if target == crate::codegen::platform::Target::detect_host()
@@ -125,7 +136,12 @@ impl Bridges {
             {
                 BridgeLocator::SourceTree
             }
-            Self::Auto | Self::Disabled => BridgeLocator::Unavailable,
+            Self::Auto | Self::Release => BridgeLocator::Bundle { target, settings },
+            Self::Offline => BridgeLocator::Bundle {
+                target,
+                settings: crate::bundles::BundleSettings { offline: true, ..settings },
+            },
+            Self::Disabled => BridgeLocator::Unavailable,
             Self::Directories(directories) => BridgeLocator::Directories(directories.clone()),
         }
     }
@@ -220,6 +236,8 @@ pub struct CompileOptions {
     bridges: Bridges,
     cache_dir: Option<PathBuf>,
     native_cache_dir: Option<PathBuf>,
+    bridge_cache_dir: Option<PathBuf>,
+    bridge_bundle_url: Option<String>,
 }
 
 impl Default for CompileOptions {
@@ -262,6 +280,8 @@ impl Default for CompileOptions {
             bridges: Bridges::Auto,
             cache_dir: None,
             native_cache_dir: None,
+            bridge_cache_dir: None,
+            bridge_bundle_url: None,
         }
     }
 }
@@ -483,6 +503,11 @@ impl CompileOptions {
         self.artifact
     }
 
+    /// Where bridge libraries are found.
+    pub fn configured_bridges(&self) -> &Bridges {
+        &self.bridges
+    }
+
     /// Chooses where bridge libraries are found; see [`Bridges`].
     pub fn bridges(mut self, bridges: Bridges) -> Self {
         self.bridges = bridges;
@@ -494,6 +519,34 @@ impl CompileOptions {
     pub fn cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cache_dir = Some(dir.into());
         self
+    }
+
+    /// Keeps bridge bundles under `dir` instead of `ELEPHC_BRIDGE_CACHE` or the user cache
+    /// (`~/.cache/elephc/bridges`).
+    pub fn bridge_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.bridge_cache_dir = Some(dir.into());
+        self
+    }
+
+    /// Fetches bridge bundles from `url` (an `https://` or `file://` location holding the
+    /// release assets) instead of `ELEPHC_BRIDGE_BUNDLE_URL` or the GitHub release.
+    pub fn bridge_bundle_url(mut self, url: impl Into<String>) -> Self {
+        self.bridge_bundle_url = Some(url.into());
+        self
+    }
+
+    /// The bundle settings these options select: the options first, then the environment
+    /// (`ELEPHC_BRIDGE_CACHE`, `ELEPHC_BRIDGE_BUNDLE_URL`, `ELEPHC_BRIDGE_OFFLINE`), then the
+    /// defaults.
+    pub(crate) fn bundle_settings(&self) -> crate::bundles::BundleSettings {
+        let mut settings = crate::bundles::BundleSettings::from_environment();
+        if let Some(dir) = &self.bridge_cache_dir {
+            settings.cache_root = dir.clone();
+        }
+        if let Some(url) = &self.bridge_bundle_url {
+            settings.base_url = url.trim_end_matches('/').to_string();
+        }
+        settings
     }
 
     /// Looks for managed native packages (`elephc native`) under `dir` instead of
@@ -646,7 +699,7 @@ impl CompileOptions {
             // and `quiet` would also drop the manifest's notes the caller should receive.
             quiet: false,
             ini_overrides: self.ini.clone(),
-            bridge_locator: self.bridges.locator(target),
+            bridge_locator: self.bridges.locator(target, self.bundle_settings()),
             runtime_cache_dir: self.cache_dir.clone(),
             native_cache_dir: self.native_cache_dir.clone(),
         })
@@ -813,7 +866,8 @@ mod tests {
     }
 
     /// The bridge choice becomes the compiler's locator: the source tree only for the host,
-    /// explicit directories as given, nothing when disabled; the cache roots pass through.
+    /// the release bundle otherwise or on request (offline when asked), explicit directories as
+    /// given, nothing when disabled; the cache roots and the bundle location pass through.
     #[test]
     fn bridge_and_cache_choices_reach_the_configuration() {
         use crate::linker::BridgeLocator;
@@ -822,17 +876,31 @@ mod tests {
                 .to_cli_config("main.php".to_string(), Mode::Check)
                 .unwrap_or_else(|failure| panic!("valid options were refused: {failure}"))
         };
-        // A CI shard runs tests away from the tree they were built in, so the source tree may
-        // be absent there; the host default then has nothing to fall back to.
-        let host_default = if crate::linker::source_tree_has_bridges() {
-            BridgeLocator::SourceTree
-        } else {
-            BridgeLocator::Unavailable
+        let bundled = |options: CompileOptions| {
+            let BridgeLocator::Bundle { target, settings } = config(options).bridge_locator else {
+                panic!("expected the bundle locator");
+            };
+            (target, settings)
         };
-        assert_eq!(config(CompileOptions::new()).bridge_locator, host_default);
+        // A CI shard runs tests away from the tree they were built in, so the source tree may
+        // be absent there; the host default then falls back to the release bundle.
+        if crate::linker::source_tree_has_bridges() {
+            assert_eq!(config(CompileOptions::new()).bridge_locator, BridgeLocator::SourceTree);
+        }
         let other = if Target::host().name() == "linux-x86_64" { "linux-aarch64" } else { "linux-x86_64" };
-        let cross = config(CompileOptions::new().target(Target::parse(other).expect("target")));
-        assert_eq!(cross.bridge_locator, BridgeLocator::Unavailable);
+        let (target, settings) = bundled(
+            CompileOptions::new()
+                .target(Target::parse(other).expect("target"))
+                .bridge_cache_dir("/tmp/bridges")
+                .bridge_bundle_url("file:///mirror/"),
+        );
+        assert_eq!(target.as_str(), other);
+        assert_eq!(settings.cache_root, PathBuf::from("/tmp/bridges"));
+        assert_eq!(settings.base_url, "file:///mirror");
+        let (_, release) = bundled(CompileOptions::new().bridges(Bridges::Release));
+        let (_, offline) = bundled(CompileOptions::new().bridges(Bridges::Offline));
+        assert!(offline.offline);
+        assert_eq!(release.cache_root, offline.cache_root);
         let explicit = config(
             CompileOptions::new()
                 .bridges(Bridges::directory("/opt/bridges"))

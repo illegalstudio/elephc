@@ -500,6 +500,17 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             Err(linker::LinkError::Tool { message }) => {
                 return Err(PipelineFailure::message(FailureKind::Toolchain, message));
             }
+            Err(error @ linker::LinkError::Bundle { .. }) => {
+                let recovery = match &error {
+                    linker::LinkError::Bundle { recovery, .. } => recovery.clone(),
+                    _ => None,
+                };
+                return Err(PipelineFailure::message(
+                    FailureKind::MissingBridge,
+                    format!("Linker error: {error}"),
+                )
+                .with_recovery(recovery.map(|command| (command, None))));
+            }
             Err(error) => {
                 return Err(PipelineFailure::message(
                     FailureKind::MissingBridge,

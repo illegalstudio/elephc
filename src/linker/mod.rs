@@ -12,6 +12,7 @@
 
 mod archive_dedup;
 mod bridges;
+mod bundle_contents;
 mod chunked_assembly;
 mod command;
 pub mod in_tree;
@@ -35,6 +36,7 @@ use crate::codegen::Emit;
 use crate::link_plan::{LinkItem, LinkPlan};
 
 use self::command::{LinkPaths, MacSdk};
+pub(crate) use self::bundle_contents::bundle_archives;
 pub(crate) use self::command::status_capturing_when_collecting;
 pub(crate) use self::locator::{set_active as set_bridge_locator, source_tree_has_bridges, BridgeLocator};
 
@@ -68,6 +70,16 @@ pub enum LinkError {
     Tool {
         /// The tool's failure diagnostic, including its captured output in library mode.
         message: String,
+    },
+    /// The bridge bundle a library compilation resolves archives from could not be used, or
+    /// does not carry the bridge for the compilation's target.
+    Bundle {
+        /// The bridge linker name that was needed.
+        name: String,
+        /// Why the bundle could not provide it.
+        message: String,
+        /// A command that resolves it.
+        recovery: Option<String>,
     },
 }
 
@@ -141,6 +153,9 @@ impl std::fmt::Display for LinkError {
                 }
             }
             Self::Tool { message } => formatter.write_str(message),
+            Self::Bundle { name, message, .. } => {
+                write!(formatter, "required Elephc bridge `{name}` is not available: {message}")
+            }
         }
     }
 }

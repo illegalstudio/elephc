@@ -17,11 +17,17 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use crate::bundles::{BundleError, BundleSettings};
+use crate::codegen::platform::Target;
+
 /// Where bridge archives are looked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BridgeLocator {
     /// The command line: the per-bridge environment override, the executable's directory and
     /// its sibling `lib/`, the build tree, and an automatic `cargo build` in a source checkout.
+    /// When the bridge bundle of the compilation's target is installed in the bundle cache,
+    /// its `lib/` is one more directory: searched first for another target (the directories
+    /// next to the binary hold host archives), after them for the host (decision D8).
     #[default]
     Discover,
     /// Only the source tree this compiler was built from: its Cargo output directories, and an
@@ -29,6 +35,14 @@ pub(crate) enum BridgeLocator {
     SourceTree,
     /// Only these directories, in order; they hold the archives for the compilation's target.
     Directories(Vec<PathBuf>),
+    /// The release bridge bundle of `target`, from the cache or downloaded as `settings` allow,
+    /// resolved the first time the compilation needs a bridge.
+    Bundle {
+        /// The compilation's target.
+        target: Target,
+        /// Cache, mirror and download policy.
+        settings: BundleSettings,
+    },
     /// No bridge archive is available; a program that needs one fails to link.
     Unavailable,
 }
@@ -36,11 +50,42 @@ pub(crate) enum BridgeLocator {
 thread_local! {
     /// The locator of the compilation running on this thread.
     static ACTIVE: RefCell<BridgeLocator> = const { RefCell::new(BridgeLocator::Discover) };
+    /// The outcome of resolving the `Bundle` locator, kept for the rest of the compilation so
+    /// every bridge it links asks the cache (or the network) once.
+    static RESOLVED_BUNDLE: RefCell<Option<Result<PathBuf, BundleError>>> = const { RefCell::new(None) };
+    /// The installed bundle the command line found for the compilation's target, looked up the
+    /// first time discovery runs.
+    static COMMAND_LINE_BUNDLE: RefCell<Option<Option<(PathBuf, bool)>>> = const { RefCell::new(None) };
 }
 
 /// Installs the locator the compilation on this thread uses.
 pub(crate) fn set_active(locator: BridgeLocator) {
     ACTIVE.with(|active| *active.borrow_mut() = locator);
+    RESOLVED_BUNDLE.with(|resolved| *resolved.borrow_mut() = None);
+    COMMAND_LINE_BUNDLE.with(|bundle| *bundle.borrow_mut() = None);
+}
+
+/// The installed bundle's `lib/` for the compilation's target, and whether discovery searches
+/// it first (another target than the host), when the bundle cache has one.
+pub(crate) fn command_line_bundle() -> Option<(PathBuf, bool)> {
+    if let Some(found) = COMMAND_LINE_BUNDLE.with(|bundle| bundle.borrow().clone()) {
+        return found;
+    }
+    let target = crate::codegen_support::compile_target();
+    let found = crate::bundles::installed_lib_dir(target, &BundleSettings::from_environment())
+        .map(|lib_dir| (lib_dir, target != Target::detect_host()));
+    COMMAND_LINE_BUNDLE.with(|bundle| *bundle.borrow_mut() = Some(found.clone()));
+    found
+}
+
+/// The `lib/` directory of the bundle the `Bundle` locator names, installing it on first use.
+pub(crate) fn bundle_lib_dir(target: Target, settings: &BundleSettings) -> Result<PathBuf, BundleError> {
+    if let Some(resolved) = RESOLVED_BUNDLE.with(|resolved| resolved.borrow().clone()) {
+        return resolved;
+    }
+    let resolved = crate::bundles::ensure(target, settings);
+    RESOLVED_BUNDLE.with(|slot| *slot.borrow_mut() = Some(resolved.clone()));
+    resolved
 }
 
 /// Returns the locator of the compilation on this thread.

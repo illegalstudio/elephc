@@ -868,6 +868,33 @@ fn validate_archive_path(name: &str, archive: PathBuf) -> Result<PathBuf, LinkEr
     }
 }
 
+/// The command line's search directories: the executable's directory and its sibling `lib/`,
+/// then `CARGO_TARGET_DIR` and `target/`, debug before release.
+fn command_line_search_dirs() -> Vec<PathBuf> {
+    let Some(executable_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|executable| executable.parent().map(Path::to_path_buf))
+    else {
+        return vec![PathBuf::from("target/debug"), PathBuf::from("target/release")];
+    };
+    let mut candidates = vec![
+        executable_dir.clone(),
+        executable_dir
+            .parent()
+            .map(|parent| parent.join("lib"))
+            .unwrap_or_default(),
+    ];
+    if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
+        if !target_dir.is_empty() {
+            candidates.push(PathBuf::from(&target_dir).join("debug"));
+            candidates.push(PathBuf::from(target_dir).join("release"));
+        }
+    }
+    candidates.push(PathBuf::from("target/debug"));
+    candidates.push(PathBuf::from("target/release"));
+    candidates
+}
+
 /// Returns the first `directory/filename` entry present in `directories`, in order.
 ///
 /// Presence is the directory entry itself, read without following symbolic links, so a
@@ -1125,6 +1152,31 @@ impl BridgeStaticlib {
             BridgeLocator::Directories(directories) => {
                 Some(self.archive_in_directories(filename, &directories))
             }
+            BridgeLocator::Bundle { target, settings } => {
+                let carried = super::bundle_archives(target)
+                    .iter()
+                    .any(|archive| archive.file_name == filename);
+                if !carried {
+                    return Some(Err(LinkError::Bundle {
+                        name: self.lib_name.to_string(),
+                        message: format!(
+                            "the {} bridge bundle does not carry {filename}: this bridge is not \
+                             built for {}",
+                            target.as_str(),
+                            target.as_str()
+                        ),
+                        recovery: None,
+                    }));
+                }
+                Some(match locator::bundle_lib_dir(target, &settings) {
+                    Ok(lib_dir) => self.archive_in_directories(filename, &[lib_dir]),
+                    Err(error) => Err(LinkError::Bundle {
+                        name: self.lib_name.to_string(),
+                        message: error.message,
+                        recovery: error.recovery,
+                    }),
+                })
+            }
             BridgeLocator::Unavailable => Some(Err(LinkError::MissingBridge {
                 name: self.lib_name.to_string(),
                 archive: Some(filename.to_string()),
@@ -1172,7 +1224,7 @@ impl BridgeStaticlib {
 
     /// The curl-aware magician archive's own filename — distinct from
     /// `archive_filename()`'s plain `libelephc_magician.a`.
-    fn magician_curl_archive_filename(&self) -> String {
+    pub(super) fn magician_curl_archive_filename(&self) -> String {
         format!("lib{}_curl.a", self.lib_name)
     }
 
@@ -1451,31 +1503,20 @@ impl BridgeStaticlib {
         if let Some(directories) = test_archive_search_dirs() {
             return directories;
         }
-        if locator::active() == BridgeLocator::SourceTree {
-            return locator::source_tree_output_dirs(&locator::compiler_source_tree());
-        }
-        let Some(executable_dir) = std::env::current_exe()
-            .ok()
-            .and_then(|executable| executable.parent().map(Path::to_path_buf))
-        else {
-            return vec![PathBuf::from("target/debug"), PathBuf::from("target/release")];
-        };
-        let mut candidates = vec![
-            executable_dir.clone(),
-            executable_dir
-                .parent()
-                .map(|parent| parent.join("lib"))
-                .unwrap_or_default(),
-        ];
-        if let Ok(target_dir) = std::env::var("CARGO_TARGET_DIR") {
-            if !target_dir.is_empty() {
-                candidates.push(PathBuf::from(&target_dir).join("debug"));
-                candidates.push(PathBuf::from(target_dir).join("release"));
+        match locator::active() {
+            BridgeLocator::SourceTree => {
+                locator::source_tree_output_dirs(&locator::compiler_source_tree())
+            }
+            _ => {
+                let mut directories = command_line_search_dirs();
+                match locator::command_line_bundle() {
+                    Some((lib_dir, true)) => directories.insert(0, lib_dir),
+                    Some((lib_dir, false)) => directories.push(lib_dir),
+                    None => {}
+                }
+                directories
             }
         }
-        candidates.push(PathBuf::from("target/debug"));
-        candidates.push(PathBuf::from("target/release"));
-        candidates
     }
 
     /// Returns the first installed or source-tree candidate containing this archive.

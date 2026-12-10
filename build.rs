@@ -11,6 +11,8 @@
 //!   against, from the elephc-zend crate's Rust source with that crate's own generator,
 //!   so `elephc` embeds it without linking the engine.
 //! - Embeds the neutral Rust value-layout facts for fail-closed producer SDK checks.
+//! - Embeds the bridge bundle index the release leaves in `release/bridge-bundles.json`, or an
+//!   empty one in a checkout.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,4 +81,11 @@ fn main() {
     let layout = abi::values::value_layout_facts();
     fs::write(out.join("elephc_zend_value_layout.rs"), format!("{layout:?}"))
         .expect("write elephc_zend_value_layout.rs");
+
+    // The release writes the bridge bundle index here before publishing the crate, so a
+    // published compiler verifies bundles against checksums it carries (see `crate::bundles`).
+    // A checkout has no such file and embeds an empty index.
+    println!("cargo:rerun-if-changed=release/bridge-bundles.json");
+    let index = fs::read_to_string("release/bridge-bundles.json").unwrap_or_default();
+    fs::write(out.join("bridge_bundle_index.json"), index).expect("write bridge_bundle_index.json");
 }

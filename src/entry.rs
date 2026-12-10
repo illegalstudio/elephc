@@ -62,6 +62,7 @@ pub fn run() {
         cli::Command::Monitor(command) => std::process::exit(monitor::run(command)),
         cli::Command::Test(command) => std::process::exit(test_command::run(command)),
         cli::Command::Doctor => std::process::exit(crate::doctor::run()),
+        cli::Command::Bridges(command) => std::process::exit(crate::bundles::command::run(command)),
         cli::Command::Init(command) => {
             std::process::exit(crate::init::run(&command.path, command.force))
         }

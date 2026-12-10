@@ -15,12 +15,14 @@
 //! - Options map onto the same configuration the command line builds, and share its option
 //!   checks, so a library build and `elephc build` with the same settings produce the same files.
 
+mod bridges;
 mod compile;
 mod diagnostic;
 mod options;
 mod preflight;
 mod source;
 
+pub use bridges::BridgeBundle;
 pub use compile::{CompileOutput, Compiler, Mode};
 pub use diagnostic::{CompileFailure, Diagnostic, FailureKind, Recovery, Severity};
 pub use options::{ArtifactKind, Bridges, CompileOptions, Instrument, Target, WebIsolation};

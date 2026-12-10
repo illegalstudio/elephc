@@ -132,6 +132,7 @@ How elephc works under the hood — from lexing to code generation and runtime s
 - [Profiling internals](internals/profiling.md) — how the sampler and the exact instrumentation measure a program, and why
 - [Transaction monitoring internals](internals/apm.md) — how transaction monitoring counts, stores and serves what it measures, and why
 - [Library mode internals](internals/embedding.md) — how the compiler runs inside another Rust program: returned failures, collected diagnostics, one thread per compilation
+- [Bridge bundles](internals/bridge-bundles.md) — per-target bridge archives published with a release: format, verification, cache
 
 For compile-time instrumentation and debug artifacts, the CLI also supports `--timings` to print per-phase compiler timings, including the optimizer phases, and `--source-map` to emit a sidecar `.map` file next to generated assembly.
 

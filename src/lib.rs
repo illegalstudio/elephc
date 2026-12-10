@@ -15,9 +15,9 @@ pub use elephc_chopper::syntax::{compiler_stack, lexer, names, parser, span};
 /// The stable library API; its items are re-exported at the crate root.
 pub mod api;
 pub use api::{
-    ArtifactKind, Bridges, CompileFailure, CompileOptions, CompileOutput, Compiler, Diagnostic,
-    FailureKind, Instrument, Mode, Preflight, Recovery, Severity, Source, Target, ToolCheck,
-    WebIsolation,
+    ArtifactKind, BridgeBundle, Bridges, CompileFailure, CompileOptions, CompileOutput, Compiler,
+    Diagnostic, FailureKind, Instrument, Mode, Preflight, Recovery, Severity, Source, Target,
+    ToolCheck, WebIsolation,
 };
 
 pub mod autoload;
@@ -59,6 +59,8 @@ pub mod generics;
 pub mod goto_lowering;
 /// The program-wide set of names some body declares `global`, shared by the checker and lowering.
 pub(crate) mod global_decls;
+/// Bridge bundles: per-target bridge archives published with a release, fetched and cached.
+pub(crate) mod bundles;
 mod doctor;
 mod init;
 mod progress;

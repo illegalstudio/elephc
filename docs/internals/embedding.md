@@ -98,10 +98,11 @@ extensions) consults it first:
 
 | Locator | Set by | Lookup |
 |---|---|---|
-| `Discover` | the command line | the `ELEPHC_<NAME>_LIB_DIR` override, the executable's directory and `lib/`, the build tree, then `cargo build` in a checkout found from `CARGO_MANIFEST_DIR`, the working directory or the executable |
+| `Discover` | the command line | the `ELEPHC_<NAME>_LIB_DIR` override, the executable's directory and `lib/`, the build tree, then `cargo build` in a checkout found from `CARGO_MANIFEST_DIR`, the working directory or the executable. An installed bundle of the compilation's target joins the search: first for another target, after the build tree for the host (`locator::command_line_bundle`, looked up once per compilation) |
 | `SourceTree` | `Bridges::Auto`, host target, compiler built from a tree with its bridge crates | the tree's `target/{debug,release}` (or `CARGO_TARGET_DIR`), then `cargo build` in that tree only; no environment override, working directory or executable path |
+| `Bundle` | `Bridges::Auto` otherwise, `Bridges::Release`, `Bridges::Offline` | the release bundle of the target, installed by `bundles::ensure` on first need and kept for the compilation; a bridge the target's bundle does not carry, or a bundle that cannot be used, is `LinkError::Bundle` |
 | `Directories` | `Bridges::Directories` | the given directories in order; no override, no build |
-| `Unavailable` | `Bridges::Disabled`, or `Auto` without a usable tree | none: `LinkError::MissingBridge` without searching |
+| `Unavailable` | `Bridges::Disabled` | none: `LinkError::MissingBridge` without searching |
 
 The runtime-object directory (`runtime_cache::set_object_dir_override`) and the native-package
 cache root (`BackendInputs::native_cache_dir`, resolved through

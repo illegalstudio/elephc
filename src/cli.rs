@@ -163,6 +163,7 @@ OBSERVE:
 MANAGE:
   native <COMMAND>        Native dependency management
   extension <COMMAND>     Hosted PHP extension management
+  bridges <COMMAND>       Fetch, locate and prune bridge bundles
   capabilities            List the optional capabilities this binary can link
   doctor                  Diagnose the toolchain and nearest project manifest
   init [PATH]             Write an elephc.toml template (`--force` to overwrite)
@@ -495,6 +496,8 @@ pub(crate) enum Command {
     Test(crate::test_command::TestCommand),
     /// One `elephc doctor` toolchain/project report.
     Doctor,
+    /// One validated `elephc bridges` bundle command.
+    Bridges(crate::bundles::command::BridgesCommand),
     /// One `elephc init` manifest write.
     Init(InitCommand),
 }
@@ -606,6 +609,17 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
             config,
             program_args,
         });
+    }
+    if args.get(1).map(String::as_str) == Some("bridges") {
+        use crate::bundles::command::{parse_bridges_args, BridgesParseOutcome, BRIDGES_HELP};
+        return match parse_bridges_args(&args[2..]) {
+            Ok(BridgesParseOutcome::Command(command)) => Command::Bridges(command),
+            Ok(BridgesParseOutcome::Help) => print_help_for("bridges", &args[2..]),
+            Err(error) => {
+                eprint!("{error}\n\n{BRIDGES_HELP}");
+                process::exit(1);
+            }
+        };
     }
     if args.get(1).map(String::as_str) == Some("doctor") {
         if wants_help(&args[2..]) {
@@ -1608,6 +1622,9 @@ fn advanced_help(topic: Option<&str>) -> Option<&'static str> {
         Some("init") => Some(
             "Advanced:\n  The template documents [ini], [monitoring], [apm] and [budgets] as commented tables.\n  Parent directories are created for an explicit PATH.\n  An existing file is never changed without --force.\n",
         ),
+        Some("bridges") => Some(
+            "Advanced:\n  A bundle matches one compiler build: the release index names it, and a compiler built from other sources refuses the download.\n  build looks in the bundle cache for a target whose archives are not installed beside the binary.\n  Installation is locked per version and target and published by an atomic rename.\n",
+        ),
         None | Some("-h" | "--help" | "help") => Some(
             "Advanced:\n  Global presentation flags are accepted by every command and stop at a standalone `--`.\n  --version beats --print-capabilities, which beats --help.\n  --color/--ascii apply to help, diagnostics, progress and timing output.\n",
         ),
@@ -1677,6 +1694,7 @@ fn help_for_with(topic: Option<&str>, all: bool) -> Option<String> {
         Some("capabilities") => Some(CAPABILITIES_HELP.to_string()),
         Some("doctor") => Some(DOCTOR_HELP.to_string()),
         Some("init") => Some(INIT_HELP.to_string()),
+        Some("bridges") => Some(crate::bundles::command::BRIDGES_HELP.to_string()),
         Some(_) => None,
     }?;
     if all {

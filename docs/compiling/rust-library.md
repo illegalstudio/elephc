@@ -116,6 +116,8 @@ method sets one option.
 | `bridges(Bridges::...)` | (where bridge libraries are found; see below) |
 | `cache_dir(dir)` | `ELEPHC_RUNTIME_CACHE_DIR` (prepared runtime objects) |
 | `native_cache_dir(dir)` | `ELEPHC_NATIVE_CACHE` (managed native packages) |
+| `bridge_cache_dir(dir)` | `ELEPHC_BRIDGE_CACHE` (bridge bundles) |
+| `bridge_bundle_url(url)` | `ELEPHC_BRIDGE_BUNDLE_URL` (where bundles are downloaded from) |
 
 `--null-repr` and `--regalloc` are codegen experiments with no library option, and the
 presentation flags (`--quiet`, `--color`, `--ascii`) have nothing to control: a library
@@ -140,12 +142,33 @@ the compiler, and what it links must not depend on where it runs from. Instead
 
 | Choice | Where archives come from |
 |---|---|
-| `Bridges::Auto` (default) | When the compiler was built from its source tree (a git or path dependency) and the target is the host: that tree's Cargo output, built on demand like the command line does in a checkout. Otherwise none. |
+| `Bridges::Auto` (default) | When the compiler was built from its source tree (a git or path dependency) and the target is the host: that tree's Cargo output, built on demand like the command line does in a checkout. Otherwise `Bridges::Release`. |
+| `Bridges::Release` | The [bridge bundle](../internals/bridge-bundles.md) published with this compiler's release for the target: from the bundle cache, downloaded and verified the first time a program needs it. |
+| `Bridges::Offline` | The same bundle, from the cache only. |
 | `Bridges::directory(dir)`, `Bridges::Directories(dirs)` | Only these directories, in order. They hold the archives for the compilation's target; nothing is built. |
 | `Bridges::Disabled` | None. |
 
 A program that needs a bridge that is not available fails with `FailureKind::MissingBridge`,
-naming the archive and the directories searched. Programs that use no bridge never look for one.
+naming the archive and the directories searched, or why the bundle could not be used.
+Programs that use no bridge never look for one, and never touch the bundle cache.
+
+A bundle exists only for a released compiler: its manifest names the compiler build that
+packed it, and a compiler built from other sources (a git dependency on an untagged
+commit, a local change) refuses it before downloading. Such a compiler builds the bridges
+from its source tree for the host, or takes them from `Bridges::Directories`.
+
+`Compiler::fetch_bridges()` installs the bundle of the configured target ahead of a build
+and returns a `BridgeBundle` with its directory and archive paths. A `build.rs` that
+builds a static library from PHP uses it to link the bridges the library needs into the
+host program:
+
+```rust
+let compiler = elephc::Compiler::with_options(
+    elephc::CompileOptions::new().artifact(elephc::ArtifactKind::StaticLibrary),
+);
+let bundle = compiler.fetch_bridges()?;
+println!("cargo:rustc-link-search=native={}", bundle.directory.display());
+```
 
 The two caches the compiler writes default to the command line's: prepared runtime objects under
 `ELEPHC_RUNTIME_CACHE_DIR` or `~/.cache/elephc`, managed native packages (`elephc native`) under
@@ -179,7 +202,8 @@ source, and `rendered()` (or `Display`) gives the text the command line prints.
 When the compiler knows the command that fixes the failure, `failure.recovery` carries it as
 data: a managed native package the program needs and the project does not declare gives
 `Recovery { command: "elephc native add pcre2", directory: Some(<project or source dir>) }`.
-Its `Display` is the paste-ready form, `cd -- <directory> && <command>`.
+Its `Display` is the paste-ready form, `cd -- <directory> && <command>`. A bundle that is
+not cached under `Bridges::Offline` gives `elephc bridges fetch --target <target>`.
 
 | `FailureKind` | Cause |
 |---|---|
@@ -202,6 +226,7 @@ output location, as two builds writing the same files would overwrite each other
 ## Stability
 
 Only the items exported at the crate root (`Compiler`, `CompileOptions`, `Source`, `Target`,
-`ArtifactKind`, `Bridges`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`, `CompileFailure`,
-`FailureKind`, `Recovery`, `Preflight`, `ToolCheck`) follow semantic versioning. The other public modules of the crate are compiler
+`ArtifactKind`, `Bridges`, `BridgeBundle`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`,
+`CompileFailure`, `FailureKind`, `Recovery`, `Preflight`, `ToolCheck`) follow semantic
+versioning. The other public modules of the crate are compiler
 internals, public for the compiler's own integration tests, and change in any release.

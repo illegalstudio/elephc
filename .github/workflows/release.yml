@@ -294,6 +294,24 @@ jobs:
             shasum -a 256 "$TARBALL" > "$TARBALL.sha256"
           fi
 
+      # The bridge bundle of this host target: the same archives the tarball carries, with a
+      # manifest naming this compiler build, for library users and for cross-target builds
+      # (`elephc bridges fetch`). `bridges pack` refuses to pack when an archive the target
+      # needs is missing, so a bundle never lacks a bridge the compiler advertises.
+      - name: Pack the bridge bundle
+        run: |
+          case "${{ matrix.target }}" in
+            aarch64-apple-darwin) php_target=macos-aarch64 ;;
+            x86_64-unknown-linux-gnu) php_target=linux-x86_64 ;;
+            aarch64-unknown-linux-gnu) php_target=linux-aarch64 ;;
+            *) echo "Unsupported release host: ${{ matrix.target }}" >&2; exit 1 ;;
+          esac
+          target/release/elephc bridges pack --target "$php_target" \
+            --archives target/release \
+            --notices mbstring=target/release/mbstring-notices \
+            --notices fileinfo=target/release/fileinfo-notices \
+            --out target/release
+
       - name: Verify packaged macOS signature
         if: runner.os == 'macOS'
         env:
@@ -312,6 +330,126 @@ jobs:
           path: |
             target/release/elephc-*.tar.gz
             target/release/elephc-*.tar.gz.sha256
+          retention-days: 1
+          if-no-files-found: error
+
+  # The iOS bridge bundles. iOS has no compiler of its own: the archives are cross-built on
+  # macOS for the device and the Simulator, from exactly the set `ci-build-ios.yml` builds
+  # (IOS_BRIDGE_LIBS in src/linker/bundle_contents.rs; a gate test holds both lists to it),
+  # and packed by the released macOS compiler so the manifest names the same build.
+  build-ios-bundles:
+    name: Build ${{ matrix.target }} bridge bundle
+    permissions:
+      contents: read
+    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    runs-on: macos-15
+    timeout-minutes: 60
+    needs:
+      - prepare
+      - build
+    strategy:
+      matrix:
+        target: [ios-arm64, ios-sim-arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Download the released macOS compiler
+        uses: actions/download-artifact@v8
+        with:
+          name: release-aarch64-apple-darwin
+          path: dist
+
+      - name: Cross-build and pack the iOS bridge set
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          case "$TARGET" in
+            ios-arm64) triple=aarch64-apple-ios ;;
+            ios-sim-arm64) triple=aarch64-apple-ios-sim ;;
+            *) exit 1 ;;
+          esac
+          cargo build --locked --release --target "$triple" \
+            -p elephc-crypto -p elephc-curl -p elephc-xml -p elephc-tidy -p elephc-fileinfo -p elephc-gmp -p elephc-sodium -p elephc-password \
+            -p elephc-tokenizer -p elephc-phar -p elephc-tls -p elephc-uri -p elephc-zip \
+            -p elephc-ftp -p elephc-readline -p elephc-pgsql -p elephc-mbstring
+          compiler_dir="$RUNNER_TEMP/elephc-compiler"
+          mkdir -p "$compiler_dir" notices/mbstring notices/fileinfo
+          tar xzf "dist/elephc-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz" -C "$compiler_dir" elephc
+          cp crates/elephc-fileinfo/NOTICE.md notices/fileinfo/
+          cp crates/elephc-mbstring/NOTICE.md notices/mbstring/
+          cp crates/elephc-mbstring/src/unicode/data/LICENSE-UNICODE notices/mbstring/
+          cp crates/elephc-mbstring/src/detect/data/LICENSE-PHP notices/mbstring/
+          "$compiler_dir/elephc" bridges pack --target "$TARGET" \
+            --archives "target/$triple/release" \
+            --notices mbstring=notices/mbstring \
+            --notices fileinfo=notices/fileinfo \
+            --out bridge-bundle
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle-${{ matrix.target }}
+          path: bridge-bundle/elephc-bridges-*
+          retention-days: 1
+          if-no-files-found: error
+
+  # Index and attest every bridge bundle before anything is published. The index
+  # (`elephc-bridges-v<version>.json`) is what a compiler checks before it downloads a bundle:
+  # it names the compiler build the bundles belong to and each bundle's size and SHA-256.
+  index-bundles:
+    name: Index and attest bridge bundles
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    if: github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v')
+    runs-on: ubuntu-22.04
+    needs:
+      - build
+      - build-ios-bundles
+    steps:
+      - name: Download the bundles and the Linux compiler
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Write the index and SHA256SUMS
+        run: |
+          compiler_dir="$RUNNER_TEMP/elephc-compiler"
+          mkdir -p "$compiler_dir" bundles
+          tar xzf "dist/elephc-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz" -C "$compiler_dir" elephc
+          "$compiler_dir/elephc" bridges index --out bundles dist/elephc-bridges-*.tar.gz
+          cp dist/elephc-bridges-*.tar.gz dist/elephc-bridges-*.tar.gz.sha256 bundles/
+          ls -l bundles
+          test "$(ls bundles/elephc-bridges-*.tar.gz | wc -l)" -eq 5
+
+      # Pinned to a full commit SHA (v4.2.2): this step holds an OIDC token that signs
+      # provenance for the published bundles.
+      - name: Attest the bundles
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            bundles/elephc-bridges-*.tar.gz
+            bundles/elephc-bridges-*.json
+
+      # The bundles themselves reach the release through their own `release-*` artifacts.
+      - name: Upload the index
+        uses: actions/upload-artifact@v7
+        with:
+          name: bundle-index
+          path: |
+            bundles/elephc-bridges-*.json
+            bundles/elephc-bridges-*-SHA256SUMS
           retention-days: 1
           if-no-files-found: error
 
@@ -406,6 +544,9 @@ jobs:
       - name: Verify the tarball is complete
         run: python3 "$RUNNER_TEMP/elephc-image-shell.py" command ./scripts/verify-release-artifact.sh "dist/elephc-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz"
 
+      - name: Verify the bridge bundle
+        run: python3 "$RUNNER_TEMP/elephc-image-shell.py" command ./scripts/verify-bridge-bundle.sh "dist/elephc-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" dist
+
   release:
     name: Publish release
     # Creates the GitHub release and uploads its assets.
@@ -416,12 +557,19 @@ jobs:
     needs:
       - build
       - verify-artifact
+      - index-bundles
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
+          path: dist
+
+      - name: Download the bridge bundle index
+        uses: actions/download-artifact@v8
+        with:
+          name: bundle-index
           path: dist
 
       - name: Create GitHub Release
