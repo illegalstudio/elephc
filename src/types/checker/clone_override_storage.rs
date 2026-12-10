@@ -1,6 +1,6 @@
 //! Purpose:
 //! Gives untyped properties reached by runtime-shaped mutation the boxed storage their PHP
-//! semantics require, currently clone overrides and property `unset()`.
+//! semantics require: clone overrides, dynamic-name property writes, and property `unset()`.
 //!
 //! Called from:
 //! - `crate::builtins::callables::clone`'s check hook, which records the destination classes.
@@ -61,6 +61,15 @@ pub struct CloneOverrideDestinations {
     pub any_class: bool,
     /// Statically known destination class names, before subclass expansion.
     pub classes: BTreeSet<String>,
+}
+
+/// Dynamic-name property writes (`$o->{$name} = $v`) and the value type each one stores.
+///
+/// A write only widens an untyped slot whose inferred type cannot already hold its value, so a
+/// slot refined to `string` keeps its unboxed storage when only strings are written by name.
+#[derive(Debug, Default, Clone)]
+pub struct DynamicPropertyWriteDestinations {
+    sites: Vec<(CloneOverrideDestinations, PhpType)>,
 }
 
 /// Untyped fixed property slots that a reachable `unset()` can remove.
@@ -150,6 +159,25 @@ pub(in crate::types::checker) fn record_callable_clone_override_destination(
     Ok(())
 }
 
+/// Records the widening a dynamic-name property write (`$o->{$name} = $v`) can reach.
+///
+/// The name is only known at runtime, so the write may hit any untyped declared slot of the
+/// receiver's class (or, for a boxed receiver, of any user class), with any value. Those slots
+/// get the same `mixed` storage a clone override needs; `fetch_object()` / PDO `FETCH_CLASS`
+/// hydration is the typical caller.
+pub(in crate::types::checker) fn record_dynamic_property_write_destination(
+    checker: &mut Checker,
+    object_ty: &PhpType,
+    value_ty: &PhpType,
+) {
+    let mut destination = CloneOverrideDestinations::default();
+    destination.record(object_ty);
+    checker
+        .dynamic_property_write_destinations
+        .sites
+        .push((destination, value_ty.clone()));
+}
+
 /// Records the widening a runtime string or boxed callable invocation can reach.
 ///
 /// `$f = 'clone'; $f($object, [...])` resolves its callee at runtime, so neither the builtin check
@@ -168,10 +196,62 @@ pub(in crate::types::checker) fn record_runtime_callable_clone_override_destinat
     checker: &mut Checker,
     args: &[Expr],
 ) {
-    if !clone_call_may_carry_overrides(args) {
-        return;
+    if runtime_call_may_carry_clone_overrides(args) {
+        checker.clone_override_destinations.any_class = true;
     }
-    checker.clone_override_destinations.any_class = true;
+}
+
+/// Returns whether an unknown runtime callee can be `clone()` with `withProperties`.
+///
+/// `clone()` needs an object and an array of overrides. A call whose arguments are
+/// syntactically scalars cannot reach a property write, so ordinary runtime calls such as the
+/// tokenizer prelude's `$writer('memory_limit', '-1')` must not charge every class a property
+/// hash. A variable or call argument stays unknown and keeps the conservative widening.
+///
+/// A single unpack is the one shape that may carry BOTH arguments: `$f(...$args)` passes the
+/// object and its overrides through one argument, so the `skip(1)` reading of "only arguments
+/// after the first can be overrides" would miss every property write it reaches.
+fn runtime_call_may_carry_clone_overrides(args: &[Expr]) -> bool {
+    if !clone_call_may_carry_overrides(args) || args.first().is_some_and(definitely_not_object) {
+        return false;
+    }
+    args.iter().enumerate().any(|(index, arg)| match &arg.kind {
+        // Named arguments bind by name, so `withProperties:` can precede the object.
+        ExprKind::NamedArg { name, .. } if name == "withProperties" => {
+            call_argument_may_carry_overrides(arg)
+        }
+        // A positional unpack can carry the object AND its overrides.
+        ExprKind::Spread(_) => true,
+        _ => index != 0 && !definitely_not_array(arg),
+    })
+}
+
+/// Returns whether one syntactic argument can carry `clone()` property overrides.
+fn call_argument_may_carry_overrides(arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::Spread(_) => true,
+        ExprKind::NamedArg { name, value } => {
+            name == "withProperties" && !definitely_not_array(value)
+        }
+        _ => !definitely_not_array(arg),
+    }
+}
+
+/// Returns whether an expression is syntactically incapable of holding an array.
+fn definitely_not_array(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::StringLiteral(_)
+            | ExprKind::IntLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Null
+    )
+}
+
+/// Returns whether an expression is syntactically incapable of holding an object.
+fn definitely_not_object(expr: &Expr) -> bool {
+    definitely_not_array(expr) || matches!(expr.kind, ExprKind::ArrayLiteral(_))
 }
 
 /// Returns whether a `clone()` call site can carry the optional `withProperties` overrides.
@@ -194,12 +274,43 @@ fn clone_call_may_carry_overrides(args: &[Expr]) -> bool {
 /// a per-span record.
 pub(super) fn widen_clone_override_property_storage(checker: &mut Checker) {
     let destinations = std::mem::take(&mut checker.clone_override_destinations);
+    widen_untyped_destination_slots(checker, &destinations, true);
+    // A dynamic-name write widens the same untyped slots but reserves no property hash: a
+    // name that misses every declared slot still takes the ordinary dynamic-property path
+    // (deprecation, or `Cannot create dynamic property` on a readonly class).
+    let dynamic_writes = std::mem::take(&mut checker.dynamic_property_write_destinations);
+    for (destination, value_ty) in &dynamic_writes.sites {
+        widen_untyped_destination_slots_for(checker, destination, false, Some(value_ty));
+    }
+}
+
+/// Widens every untyped slot `destinations` can reach to `mixed`, optionally reserving the
+/// per-instance property hash a clone override's undeclared key needs.
+fn widen_untyped_destination_slots(
+    checker: &mut Checker,
+    destinations: &CloneOverrideDestinations,
+    reserve_hash: bool,
+) {
+    widen_untyped_destination_slots_for(checker, destinations, reserve_hash, None);
+}
+
+/// Widens the reachable untyped slots; with `stored`, only those whose inferred type cannot
+/// already hold a value of that type (a dynamic-name write of a string into a slot refined to
+/// `string` needs no boxed storage).
+fn widen_untyped_destination_slots_for(
+    checker: &mut Checker,
+    destinations: &CloneOverrideDestinations,
+    reserve_hash: bool,
+    stored: Option<&PhpType>,
+) {
     if destinations.is_empty() {
         return;
     }
-    let sel = destination_classes(checker, &destinations);
-    for class_name in &sel {
-        reserve_property_hash_storage(checker, class_name);
+    let sel = destination_classes(checker, destinations);
+    if reserve_hash {
+        for class_name in &sel {
+            reserve_property_hash_storage(checker, class_name);
+        }
     }
     // The hash reservation stays on the destinations, but the WIDENING has to follow the physical
     // SLOT. One slot is a single piece of storage seen through several `ClassInfo` copies, so
@@ -209,6 +320,17 @@ pub(super) fn widen_clone_override_property_storage(checker: &mut Checker) {
     // child's boxed value back as a raw pointer and a closure-valued slot crashed the process.
     let views = layout_views(checker);
     for (owner, slot) in widened_slots(&views, &sel) {
+        if let Some(stored) = stored {
+            let current = checker
+                .classes
+                .get(&owner)
+                .and_then(|info| info.properties.get(slot))
+                .map(|property| property.1.codegen_repr());
+            let value = stored.codegen_repr();
+            if value != PhpType::Mixed && current.as_ref() == Some(&value) {
+                continue;
+            }
+        }
         for target in slot_inheritors(&views, &owner, slot) {
             if let Some(info) = checker.classes.get_mut(&target) {
                 info.properties[slot].1 = PhpType::Mixed;
@@ -433,11 +555,11 @@ fn reserve_property_hash_storage(checker: &mut Checker, class_name: &str) {
     // Same exclusions as `widen_class`: a checker-injected builtin, a packed class and an enum
     // all own their physical layout together with the code that reads it.
     //
-    // The builtin catalog, NOT `declared_classes`, is the authority for the first of those. The
-    // driver repopulates `declared_classes` from the class map AFTER builtin injection, so that
-    // set contains the injected SPL, Reflection, DateTime and throwable classes too and excludes
-    // nothing here. A user subclass of a builtin is absent from the catalog and stays eligible.
-    if elephc_builtin_contract::lookup_class(class_name).is_some()
+    // The catalog route, not `declared_classes`, is the authority for the first exclusion. The
+    // driver repopulates `declared_classes` from the class map after injection, so that set also
+    // contains prelude classes whose ordinary PHP layouts remain eligible for storage. A user
+    // subclass of a compiler-owned builtin is absent from the catalog and stays eligible too.
+    if super::scope_dynamic_storage::catalog_class_owns_physical_layout(class_name)
         || !checker.declared_classes.contains(class_name)
         || checker.packed_classes.contains_key(class_name)
         || checker.enums.contains_key(class_name)
@@ -507,12 +629,12 @@ fn slot_is_widenable(info: &ClassInfo, slot: usize) -> bool {
 /// runtime-shaped two-argument `clone()` restamped builtin slots and an SPL constructor then
 /// refused to lower its own declared `callable` parameter into its own `Callable` slot.
 ///
-/// The builtin catalog, NOT `declared_classes`, is the authority for the injected classes: the
-/// driver repopulates `declared_classes` from the class map AFTER builtin injection, so that set
-/// contains the injected SPL, Reflection, DateTime and throwable classes too. A user subclass of a
-/// builtin is absent from the catalog and stays eligible.
+/// The catalog route, not `declared_classes`, is the authority for injected classes: the driver
+/// repopulates `declared_classes` from the class map after injection, so that set contains both
+/// compiler-owned classes and prelude declarations. Prelude classes retain ordinary PHP layouts,
+/// while a user subclass of a compiler-owned builtin is absent from the catalog and stays eligible.
 fn owns_physical_layout(checker: &Checker, class_name: &str) -> bool {
-    elephc_builtin_contract::lookup_class(class_name).is_some()
+    super::scope_dynamic_storage::catalog_class_owns_physical_layout(class_name)
         || !checker.declared_classes.contains(class_name)
         || checker.packed_classes.contains_key(class_name)
         || checker.enums.contains_key(class_name)
@@ -565,6 +687,54 @@ mod tests {
             "withProperties",
             Expr::var("overrides")
         )]));
+    }
+
+    /// A single unpack can carry the object AND its overrides, so the conservative widening
+    /// must stay on for a runtime callee called with only `...$args`.
+    #[test]
+    fn runtime_call_with_one_unpack_keeps_the_conservative_widening() {
+        assert!(runtime_call_may_carry_clone_overrides(&[spread(Expr::var("args"))]));
+        assert!(runtime_call_may_carry_clone_overrides(&[
+            Expr::var("object"),
+            spread(Expr::var("args")),
+        ]));
+        assert!(runtime_call_may_carry_clone_overrides(&[
+            Expr::var("object"),
+            Expr::var("overrides"),
+        ]));
+        assert!(!runtime_call_may_carry_clone_overrides(&[]));
+        assert!(!runtime_call_may_carry_clone_overrides(&[Expr::var("object")]));
+    }
+
+    /// PHP binds named arguments by name, so `withProperties:` counts wherever it appears.
+    #[test]
+    fn runtime_call_named_overrides_are_found_in_any_position() {
+        let array = Expr::new(ExprKind::ArrayLiteral(Vec::new()), Span::dummy());
+        assert!(runtime_call_may_carry_clone_overrides(&[
+            named("withProperties", array.clone()),
+            named("object", Expr::var("object")),
+        ]));
+        assert!(runtime_call_may_carry_clone_overrides(&[
+            named("object", Expr::var("object")),
+            named("withProperties", array),
+        ]));
+    }
+
+    /// A runtime callable whose arguments are syntactic scalars cannot be `clone()` with
+    /// property overrides, so it must not reserve a property hash on every class.
+    #[test]
+    fn scalar_runtime_call_arguments_cannot_carry_clone_overrides() {
+        let text = |value: &str| Expr::new(ExprKind::StringLiteral(value.to_string()), Span::dummy());
+        let array = Expr::new(ExprKind::ArrayLiteral(Vec::new()), Span::dummy());
+        assert!(definitely_not_object(&text("memory_limit")));
+        assert!(definitely_not_array(&text("-1")));
+        assert!(!call_argument_may_carry_overrides(&text("-1")));
+        assert!(call_argument_may_carry_overrides(&array));
+        assert!(call_argument_may_carry_overrides(&Expr::var("overrides")));
+        assert!(!runtime_call_may_carry_clone_overrides(&[
+            text("memory_limit"),
+            text("-1"),
+        ]));
     }
 
     /// Builds one layout view whose every slot is widenable.

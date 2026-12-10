@@ -557,8 +557,15 @@ fn emit_stateful_extern_callback_trampoline(
 
 /// Returns the C-visible extern callback parameter types used before PHP boxing.
 fn extern_callback_visible_arg_types(callback_sig: &FunctionSig) -> Vec<PhpType> {
-    callback_sig
-        .params
+    let visible = if callback_sig.variadic.as_deref()
+        == Some(crate::func_args::HIDDEN_ARGS_PARAM)
+    {
+        let end = callback_sig.params.len().saturating_sub(1);
+        &callback_sig.params[..end]
+    } else {
+        &callback_sig.params[..]
+    };
+    visible
         .iter()
         .map(|(_, ty)| match ty.codegen_repr() {
             PhpType::Mixed | PhpType::Union(_) => PhpType::Int,
@@ -583,7 +590,7 @@ fn callable_signature_for_value_seen(
     }
     seen.push(value);
     let signature = value_instruction(ctx, value).and_then(|inst| match inst.op {
-        Op::FirstClassCallableNew => first_class_callable_signature(ctx, inst),
+        Op::FirstClassCallableNew | Op::CallableValueNew | Op::CallableArrayNew => first_class_callable_signature(ctx, inst),
         Op::ClosureNew => capturing_closure_signature(ctx, inst),
         Op::LoadLocal => load_local_callable_signature(ctx, inst, seen),
         Op::Acquire | Op::Move | Op::Borrow => inst

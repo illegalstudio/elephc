@@ -992,6 +992,29 @@ fn test_array_keys() {
     assert_eq!(out, "012");
 }
 
+/// `array_keys()` accepts a union such as `array|false` and defers the false arm to PHP's
+/// runtime TypeError, instead of rejecting the call at compile time.
+#[test]
+fn test_array_keys_accepts_an_array_or_false_union() {
+    let out = compile_and_run(
+        r#"<?php
+function maybe_array(bool $ok): array|false {
+    return $ok ? ["a" => 1, "b" => 2] : false;
+}
+echo implode(",", array_keys(maybe_array(true))), "\n";
+try {
+    array_keys(maybe_array(false));
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "a,b\narray_keys(): Argument #1 ($array) must be of type array, false given\n"
+    );
+}
+
 /// Verifies isset.
 #[test]
 fn test_isset() {
@@ -1330,6 +1353,331 @@ fn test_array_values() {
 fn test_die() {
     let out = compile_and_run("<?php echo \"before\"; die(); echo \"after\";");
     assert_eq!(out, "before");
+}
+
+/// `die("message")` prints the message and exits with status zero, like PHP.
+#[test]
+fn test_die_string_prints_message_and_exits_zero() {
+    let output = compile_and_run_capture("<?php echo \"before\"; die(\"failed: reason\"); echo \"after\";");
+    assert_eq!(output.stdout, "beforefailed: reason");
+    assert!(output.success, "string die must exit successfully");
+}
+
+/// Weak scalar statuses follow PHP's bool/float/null coercion rules.
+#[test]
+fn test_exit_weak_scalar_statuses() {
+    assert!(!compile_and_run_capture("<?php exit(true);").success, "true exits 1");
+    assert!(compile_and_run_capture("<?php exit(false);").success, "false exits 0");
+    let null = compile_and_run_capture("<?php exit(null);");
+    assert!(null.success, "null exits 0");
+    assert!(
+        null.stderr.contains(
+            "Deprecated: exit(): Passing null to parameter #1 ($status) of type string|int is deprecated"
+        ),
+        "null status keeps PHP's deprecation: {}",
+        null.stderr
+    );
+    let fractional = compile_and_run_capture("<?php exit(1.5);");
+    assert!(!fractional.success, "float truncates to 1");
+    assert!(
+        fractional
+            .stderr
+            .contains("Deprecated: Implicit conversion from float 1.5 to int loses precision"),
+        "fractional status keeps PHP's precision deprecation: {}",
+        fractional.stderr
+    );
+    let integral = compile_and_run_capture("<?php exit(1.0);");
+    assert!(!integral.success, "integral float still selects its integer status");
+    assert!(
+        !integral.stderr.contains("Deprecated"),
+        "an exact integral float stays silent: {}",
+        integral.stderr
+    );
+}
+
+/// A boxed `mixed` status dispatches on its runtime tag like PHP's weak coercion.
+#[test]
+fn test_exit_mixed_scalar_statuses() {
+    let integer = compile_and_run_capture(
+        r#"<?php
+function stop(mixed $status): never { exit($status); }
+stop(3);
+"#,
+    );
+    assert_eq!(integer.status.code(), Some(3), "a boxed integer selects the exit code");
+
+    let string = compile_and_run_capture(
+        r#"<?php
+function stop(mixed $status): never { exit($status); }
+stop("bye");
+"#,
+    );
+    assert_eq!(string.stdout, "bye");
+    assert!(string.success);
+
+    let null = compile_and_run_capture(
+        r#"<?php
+function stop(mixed $status): never { exit($status); }
+stop(null);
+"#,
+    );
+    assert!(null.success);
+    assert!(
+        null.stderr.contains("Passing null to parameter #1 ($status) of type string|int is deprecated"),
+        "a boxed null keeps PHP's deprecation: {}",
+        null.stderr
+    );
+
+    let fractional = compile_and_run_capture(
+        r#"<?php
+function stop(mixed $status): never { exit($status); }
+stop(1.5);
+"#,
+    );
+    assert_eq!(fractional.status.code(), Some(1), "a boxed float truncates to its integer status");
+    assert!(
+        fractional.stderr.contains("Implicit conversion from float 1.5 to int loses precision"),
+        "a boxed fractional status keeps PHP's precision deprecation: {}",
+        fractional.stderr
+    );
+
+    // The everyday shape: a heterogeneous hash element reaches exit() as a boxed Mixed cell.
+    let hash_integer = compile_and_run_capture(
+        r#"<?php
+$values = ["code" => 3, "label" => "x"];
+exit($values["code"]);
+"#,
+    );
+    assert_eq!(hash_integer.status.code(), Some(3), "a boxed hash integer selects the exit code");
+
+    let hash_string = compile_and_run_capture(
+        r#"<?php
+$values = ["code" => 3, "label" => "bye"];
+exit($values["label"]);
+"#,
+    );
+    assert_eq!(hash_string.stdout, "bye");
+    assert!(hash_string.success);
+}
+
+/// A boxed non-scalar status raises PHP's catchable `TypeError` instead of terminating.
+#[test]
+fn test_exit_mixed_non_scalar_statuses_raise_type_error() {
+    let out = compile_and_run_capture(
+        r#"<?php
+function stop(mixed $status): never { exit($status); }
+try { stop([1, 2]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { stop(new stdClass()); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo "done";
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        "exit(): Argument #1 ($status) must be of type string|int, array given\n\
+exit(): Argument #1 ($status) must be of type string|int, stdClass given\n\
+done"
+    );
+}
+
+/// A call through a runtime callable keeps its boxed result inside an array literal. The
+/// literal typer used to stamp such an element as `int`, casting (and releasing) the returned
+/// string or array; both associative and indexed literals must preserve it.
+#[test]
+fn test_array_literal_keeps_runtime_callable_results() {
+    let out = compile_and_run(
+        r#"<?php
+$string = fn() => "hello";
+$array = fn() => ["x" => 1];
+$filtered = fn() => filter_var("üso@example.com", FILTER_VALIDATE_EMAIL, FILTER_FLAG_EMAIL_UNICODE);
+$assoc = ["s" => $string(), "a" => $array(), "f" => $filtered()];
+$list = [$string(), $array(), $filtered()];
+echo $assoc["s"], "|", $assoc["a"]["x"], "|", $assoc["f"], "
+";
+echo $list[0], "|", $list[1]["x"], "|", $list[2];
+"#,
+    );
+    assert_eq!(out, "hello|1|üso@example.com
+hello|1|üso@example.com");
+}
+
+/// Weak mode converts a stringable object through `__toString()` and exits successfully.
+#[test]
+fn test_exit_weak_stringable_object_prints_and_exits_zero() {
+    let output = compile_and_run_capture(
+        r#"<?php
+function stop(mixed $status): never { exit($status); }
+stop(new class { public function __toString(): string { return "bye"; } });
+"#,
+    );
+    assert_eq!(output.stdout, "bye");
+    assert!(output.success, "a stringable exit status must exit successfully");
+}
+
+/// A statically typed stringable object is converted in weak mode, exactly like a boxed one.
+#[test]
+fn test_exit_statically_typed_stringable_object_prints_and_exits_zero() {
+    let output = compile_and_run_capture(
+        r#"<?php
+class ExitGreeter { public function __toString(): string { return "bye"; } }
+exit(new ExitGreeter());
+"#,
+    );
+    assert_eq!(output.stdout, "bye");
+    assert!(output.success, "a stringable exit status must exit successfully");
+}
+
+/// A strict call site rejects a statically typed object before trying `__toString()`.
+#[test]
+fn test_exit_strict_statically_typed_object_raises_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+class ExitGreeter { public function __toString(): string { return "bye"; } }
+try { exit(new ExitGreeter()); } catch (TypeError $e) { echo $e->getMessage(); }
+"#,
+    );
+    assert_eq!(out, "exit(): Argument #1 ($status) must be of type string|int, ExitGreeter given");
+}
+
+/// An array status is PHP's catchable `TypeError`, not a compile-time rejection.
+#[test]
+fn test_exit_array_raises_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+try { exit([]); } catch (TypeError $e) { echo $e->getMessage(); }
+"#,
+    );
+    assert_eq!(out, "exit(): Argument #1 ($status) must be of type string|int, array given");
+}
+
+/// A strict call site rejects a boxed status tag that is not `string|int`.
+#[test]
+fn test_exit_strict_mixed_statuses_raise_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function stop(mixed $status): never { exit($status); }
+try { stop(1.5); } catch (TypeError $e) { echo "float: ", $e->getMessage(), "\n"; }
+try { stop(true); } catch (TypeError $e) { echo "true: ", $e->getMessage(), "\n"; }
+try { stop(false); } catch (TypeError $e) { echo "false: ", $e->getMessage(), "\n"; }
+try { stop(null); } catch (TypeError $e) { echo "null: ", $e->getMessage(), "\n"; }
+stop("bye");
+"#,
+    );
+    assert_eq!(
+        out,
+        "float: exit(): Argument #1 ($status) must be of type string|int, float given\n\
+true: exit(): Argument #1 ($status) must be of type string|int, true given\n\
+false: exit(): Argument #1 ($status) must be of type string|int, false given\n\
+null: exit(): Argument #1 ($status) must be of type string|int, null given\n\
+bye"
+    );
+}
+
+/// A strict nullable integer status rejects `null` at the call rather than deprecating it.
+#[test]
+fn test_exit_strict_nullable_int_status_raises_type_error() {
+    let out = compile_and_run_capture(
+        r#"<?php
+declare(strict_types=1);
+function stop(?int $status): never { exit($status); }
+try { stop(null); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+stop(4);
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        "exit(): Argument #1 ($status) must be of type string|int, null given\n"
+    );
+    assert_eq!(out.status.code(), Some(4));
+}
+
+/// A nullable integer status is a tagged scalar: null deprecates, an integer selects the code.
+#[test]
+fn test_exit_nullable_int_status() {
+    let integer = compile_and_run_capture(
+        r#"<?php
+function stop(?int $status): never { exit($status); }
+stop(4);
+"#,
+    );
+    assert_eq!(integer.status.code(), Some(4));
+
+    let null = compile_and_run_capture(
+        r#"<?php
+function stop(?int $status): never { exit($status); }
+stop(null);
+"#,
+    );
+    assert!(null.success);
+    assert!(
+        null.stderr.contains("Passing null to parameter #1 ($status) of type string|int is deprecated"),
+        "a nullable integer null keeps PHP's deprecation: {}",
+        null.stderr
+    );
+}
+
+/// Out-of-range and non-finite float statuses print their PHP string spelling instead of
+/// coercing, matching the weak-mode `string|int` coercion PHP applies.
+#[test]
+fn test_exit_weak_float_statuses_print_as_strings() {
+    for (source, expected) in [
+        ("<?php exit(1e300);", "1.0E+300"),
+        ("<?php exit(-1e300);", "-1.0E+300"),
+        ("<?php exit(INF);", "INF"),
+        ("<?php exit(-INF);", "-INF"),
+    ] {
+        let output = compile_and_run_capture(source);
+        assert_eq!(output.stdout, expected, "{source}");
+        assert!(output.success, "{source} exits 0 through the string path");
+    }
+    let nan = compile_and_run_capture("<?php exit(NAN);");
+    assert_eq!(nan.stdout, "NAN");
+    assert!(nan.success);
+    assert!(
+        nan.stderr.contains("Warning: unexpected NAN value was coerced to string"),
+        "NaN keeps PHP's coercion warning: {}",
+        nan.stderr
+    );
+}
+
+/// Strict `exit()` enforces `string|int`: weak-only scalar statuses raise a catchable TypeError.
+#[test]
+fn test_exit_strict_scalar_statuses_raise_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+try { exit(true); } catch (TypeError $e) { echo "true: ", $e->getMessage(), "\n"; }
+try { exit(false); } catch (TypeError $e) { echo "false: ", $e->getMessage(), "\n"; }
+try { exit(1.5); } catch (TypeError $e) { echo "float: ", $e->getMessage(), "\n"; }
+try { exit(null); } catch (TypeError $e) { echo "null: ", $e->getMessage(), "\n"; }
+$flag = $argc > 0;
+try { exit($flag); } catch (TypeError $e) { echo "var: ", $e->getMessage(), "\n"; }
+$other = $argc > 1;
+try { exit($other); } catch (TypeError $e) { echo "var-false: ", $e->getMessage(), "\n"; }
+echo "done";
+"#,
+    );
+    assert_eq!(
+        out,
+        "true: exit(): Argument #1 ($status) must be of type string|int, true given\n\
+false: exit(): Argument #1 ($status) must be of type string|int, false given\n\
+float: exit(): Argument #1 ($status) must be of type string|int, float given\n\
+null: exit(): Argument #1 ($status) must be of type string|int, null given\n\
+var: exit(): Argument #1 ($status) must be of type string|int, true given\n\
+var-false: exit(): Argument #1 ($status) must be of type string|int, false given\n\
+done"
+    );
+}
+
+/// `exit("message")` flushes active output buffers before terminating.
+#[test]
+fn test_exit_string_flushes_output_buffers() {
+    let output = compile_and_run_capture(
+        "<?php ob_start(); echo \"buffered\"; exit(\" done\");",
+    );
+    assert_eq!(output.stdout, "buffered done");
+    assert!(output.success, "string exit must exit successfully");
 }
 
 // --- Nested control flow ---
@@ -1897,4 +2245,43 @@ echo $sargs[0];
 "#,
     );
     assert_eq!(out, "4|3|[1,2,3]|7");
+}
+
+/// Bug #45161: replacing a CALLABLE stored at a packed array element must release the
+/// descriptor it replaces, and the array must release its own elements when the array dies.
+/// The indexed setter used `__rt_array_set_int`, which overwrites the slot without releasing
+/// the old value and stamps the storage scalar — so every replacement leaked one descriptor
+/// and the array's death leaked the last one.
+#[test]
+fn test_replacing_a_packed_array_callable_element_is_heap_clean() {
+    let out = compile_and_run_with_gc_stats(
+        r#"<?php
+$a = [];
+for ($i = 0; $i < 500; $i++) {
+    $a[0] = function () { return 1; };
+}
+echo count($a);
+"#,
+    );
+    assert_eq!(out.stdout, "1");
+    let (allocs, frees) = parse_gc_stats(&out.stderr);
+    assert_eq!(allocs, frees, "expected clean heap, got: {}", out.stderr);
+}
+
+/// Bug #45161: a callable held at a packed element must be released when the ARRAY dies, not
+/// only on replacement — the value_type stamp the setter writes decides what the array's
+/// destructor releases.
+#[test]
+fn test_packed_array_callable_element_released_on_array_death() {
+    let out = compile_and_run_with_gc_stats(
+        r#"<?php
+for ($i = 0; $i < 100; $i++) {
+    $a = [function () { return 1; }];
+}
+echo "done";
+"#,
+    );
+    assert_eq!(out.stdout, "done");
+    let (allocs, frees) = parse_gc_stats(&out.stderr);
+    assert_eq!(allocs, frees, "expected clean heap, got: {}", out.stderr);
 }

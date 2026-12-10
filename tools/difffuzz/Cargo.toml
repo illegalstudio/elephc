@@ -1,0 +1,11 @@
+[package]
+name = "difffuzz"
+version = "0.1.0"
+edition = "2021"
+description = "Differential fuzzer: runs generated PHP under php and under elephc, reports differences"
+publish = false
+
+# Standalone package: not a member of the root workspace, no third-party dependencies.
+[workspace]
+
+[dependencies]

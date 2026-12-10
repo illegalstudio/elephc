@@ -46,8 +46,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::names::php_symbol_key;
 use crate::parser::ast::{
-    CallableTarget, ClassConst, ClassMethod, ClassProperty, Expr, ExprKind, InstanceOfTarget,
-    Stmt, StmtKind,
+    BinOp, CallableTarget, ClassConst, ClassMethod, ClassProperty, Expr, ExprKind,
+    InstanceOfTarget, StaticReceiver, Stmt, StmtKind,
 };
 
 /// Symbol-reference summary for one AST subtree.
@@ -81,6 +81,9 @@ pub(crate) struct Usage {
     /// The program contains a `yield` or `yield from`, which makes its enclosing function a
     /// generator and materializes a `Generator` object no source line names.
     pub(crate) uses_yield: bool,
+    /// A `password_hash()`/`password_needs_rehash()` call selects Argon2 with PHP's integer
+    /// algorithm selector (2 = argon2i, 3 = argon2id), which needs the sodium prelude.
+    pub(crate) password_integer_argon2: bool,
     /// A `new $c` whose class name this walk cannot resolve to a literal.
     ///
     /// `codegen_support::dynamic_new::supported_dynamic_new_builtin_class_names` lists the
@@ -95,6 +98,16 @@ pub(crate) struct Usage {
     /// something different for the rest of its life. Nothing approximates that, so it disables
     /// pruning outright.
     pub(crate) introspects: bool,
+    /// Introspection that can reach PHP's `FFI` class surface.
+    ///
+    /// Only dynamic class construction can reach FFI without naming it:
+    /// `new $class` may hold the string `FFI`. Every other opaque route — a computed
+    /// function probe, a computed class probe, symbol-table enumeration, opaque eval, and a
+    /// runtime include — does not opt in. FFI code that only exists behind one of those
+    /// needs `--with-ffi`, which keeps the FFI prelude out of ordinary programs. The FFI
+    /// surface is optional exactly like the PDO, curl, and XML preludes, so its classes are
+    /// listed by `get_declared_classes()` only when the program actually links it.
+    pub(crate) ffi_introspects: bool,
     /// Walk state, not a finding: true while the parsed source of a literal `eval` is being
     /// scanned, where an `include` resolves at runtime and names nothing this walk can read.
     pub(crate) scanning_eval_fragment: bool,
@@ -117,6 +130,21 @@ pub(crate) struct Usage {
     callable_current_class: Option<String>,
     /// Extra dispatch metadata is only needed by web environment demand, not ordinary consumers.
     environment_mode: bool,
+    /// Whole-program call sites and escaped declaration identities, before name resolution.
+    callable_parameter_inputs: super::environment_parameters::ParameterInputs,
+    /// Present only in the environment walk, whose local binding facts are scope-isolated.
+    callable_parameter_proof: Option<super::environment_parameters::ParameterProof>,
+    /// Reachable global bindings whose mutation can invalidate top-level callable identities.
+    callable_global_writes: HashSet<String>,
+    /// Function names written as string literals where a user `callable` parameter or return
+    /// keeps them (`apply("gmp_abs")`); a prelude whose wrapper they need treats them as calls.
+    pub(crate) callable_slot_literals: HashSet<String>,
+    /// The program's own `callable` parameter table, built once per collection.
+    user_callable_slots: Option<std::rc::Rc<super::callable_slots::UserCallableSlots>>,
+    /// Walk state: the import aliases in scope, scoped like the name resolver's imports.
+    callable_imports: super::callable_slots::CallableImports,
+    /// Walk state: the callable being scanned declares a `callable` return type.
+    returns_callable: bool,
 }
 
 impl Usage {
@@ -236,7 +264,6 @@ fn record_method(usage: &mut Usage, name: &str) {
 
 /// Records a named static receiver without rooting unrelated classes' same-named methods.
 fn record_static_method(usage: &mut Usage, receiver: &crate::parser::ast::StaticReceiver, method: &str) {
-    use crate::parser::ast::StaticReceiver;
     usage.methods.insert(php_symbol_key(method));
     if !usage.environment_mode { return; }
     let class = match receiver.written_class_receiver() {
@@ -358,16 +385,83 @@ fn record_builtin_callbacks(usage: &mut Usage, name: &str, args: &[Expr]) -> boo
 
 /// Collects direct and literal-indirect function references from a program.
 pub(crate) fn collect(program: &[Stmt]) -> Usage {
-    let mut usage = Usage::default();
-    for stmt in program {
-        scan_stmt(stmt, &mut usage);
-    }
+    let mut usage = Usage { user_callable_slots: user_callable_slots(program), ..Usage::default() };
+    scan_program(program, &mut usage);
     usage
+}
+
+/// Builds the program's `callable` parameter table, or `None` when it declares none.
+fn user_callable_slots(program: &[Stmt]) -> Option<std::rc::Rc<super::callable_slots::UserCallableSlots>> {
+    let slots = super::callable_slots::UserCallableSlots::from_program(program);
+    (!slots.is_empty()).then(|| std::rc::Rc::new(slots))
+}
+
+/// Records the literals one call hands to the program's own `callable` parameters.
+///
+/// Only a target named before types counts: a function, a method or constructor, a first-class
+/// callable of one (`"x" |> apply(...)`, `(apply(...))("x")`) and `(new Box())("x")` through
+/// `__invoke`. A call through a variable (`$f("x")`) has no knowable target here, so its
+/// arguments may be ordinary text and inject nothing.
+fn record_user_callable_slots(expr: &Expr, usage: &mut Usage) {
+    let Some(slots) = usage.user_callable_slots.clone() else {
+        return;
+    };
+    let imports = &usage.callable_imports;
+    let out = &mut usage.callable_slot_literals;
+    match &expr.kind {
+        ExprKind::FunctionCall { name, args } => slots.function_call(name, imports, args, out),
+        ExprKind::StaticMethodCall { receiver: StaticReceiver::Named(class), method, args } => {
+            slots.class_method_call(class, imports, method, args, out);
+        }
+        ExprKind::MethodCall { method, args, .. }
+        | ExprKind::NullsafeMethodCall { method, args, .. }
+        | ExprKind::StaticMethodCall { method, args, .. } => slots.method_call(method, args, out),
+        ExprKind::NewObject { class_name, args } => {
+            slots.class_method_call(class_name, imports, "__construct", args, out);
+        }
+        ExprKind::NewGeneric { args, .. }
+        | ExprKind::NewScopedObject { args, .. } => slots.method_call("__construct", args, out),
+        ExprKind::ExprCall { callee, args } => {
+            record_named_value_call(&slots, imports, callee, args, out);
+        }
+        ExprKind::Pipe { value, callable } => {
+            let args = std::slice::from_ref(value.as_ref());
+            record_named_value_call(&slots, imports, callable, args, out);
+        }
+        _ => {}
+    }
+}
+
+/// Records the literals a call through a syntactically named callee hands to its `callable`
+/// parameters: a first-class callable of a function or method, or a freshly built object.
+fn record_named_value_call(
+    slots: &super::callable_slots::UserCallableSlots,
+    imports: &super::callable_slots::CallableImports,
+    callee: &Expr,
+    args: &[Expr],
+    out: &mut HashSet<String>,
+) {
+    match &callee.kind {
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+            slots.function_call(name, imports, args, out);
+        }
+        ExprKind::FirstClassCallable(
+            CallableTarget::Method { method, .. } | CallableTarget::StaticMethod { method, .. },
+        ) => slots.method_call(method, args, out),
+        ExprKind::NewObject { .. } | ExprKind::NewGeneric { .. } | ExprKind::NewScopedObject { .. } => {
+            slots.method_call("__invoke", args, out);
+        }
+        _ => {}
+    }
 }
 
 /// Collects ordinary usage plus the dispatch metadata needed to exclude unreferenced callbacks.
 pub(crate) fn collect_environment(program: &[Stmt]) -> Usage {
-    let mut usage = Usage { environment_mode: true, ..Usage::default() };
+    let mut usage = Usage {
+        environment_mode: true,
+        user_callable_slots: user_callable_slots(program),
+        ..Usage::default()
+    };
     scan_program(program, &mut usage);
     // A native callback can be the only opaque call, with no source helper to activate the gate.
     if usage.has_constructor_calls && !usage.callable_names.has_unknown_target() {
@@ -386,14 +480,17 @@ pub(crate) fn has_reachable_unknown_callable(program: &[Stmt], all_usage: &Usage
         return true;
     };
     let mut roots = roots.implicit_only(all_usage);
+    let parameters = all_usage.callable_parameter_inputs.prove(&all_usage.literals, &roots, &all_usage.callable_class_edges);
     let constructors = super::environment_callables::ConstructorMetadata::collect(all_usage);
     loop {
         let mut usage = Usage {
             callable_declaration_roots: Some(roots.clone()),
             callable_constructor_metadata: Some(constructors.clone()),
+            callable_parameter_proof: Some(parameters.clone()),
             environment_mode: true, ..Usage::default()
         };
         scan_program(program, &mut usage);
+        for name in &usage.callable_global_writes { usage.callable_names.write(name); }
         let Some(next) = super::environment_callables::declaration_roots(&usage) else { return true; };
         if !roots.expand(next) { return usage.callable_names.has_unknown_target(); }
     }
@@ -434,9 +531,28 @@ fn scan_literal_eval_fragment(source: Option<&Expr>, usage: &mut Usage) -> bool 
     if usage.dynamic_function_call || usage.constructs_dynamic_class {
         usage.introspects = true;
     }
+    if usage.constructs_dynamic_class {
+        usage.ffi_introspects = true;
+    }
     usage.dynamic_function_call |= dynamic_call_before;
     usage.constructs_dynamic_class |= dynamic_class_before;
     true
+}
+
+/// Folds a concatenation tree whose leaves are all string literals.
+///
+/// Returns `None` as soon as one leaf is not a literal, so a partly dynamic expression is
+/// never mistaken for a statically known callable name.
+pub(super) fn folded_concat_literal(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        ExprKind::StringLiteral(text) => Some(text.clone()),
+        ExprKind::BinaryOp { left, right, op: BinOp::Concat } => Some(format!(
+            "{}{}",
+            folded_concat_literal(left)?,
+            folded_concat_literal(right)?
+        )),
+        _ => None,
+    }
 }
 
 /// Records one normalized PHP function name.
@@ -463,10 +579,15 @@ fn record_literal_function(usage: &mut Usage, expr: Option<&Expr>) {
 /// Scans parameter default expressions.
 fn scan_params(
     params: &[(String, Option<crate::parser::ast::TypeExpr>, Option<Expr>, bool)],
+    owner: Option<&str>,
     usage: &mut Usage,
 ) {
-    for (name, ty, default, _) in params {
-        usage.callable_names.write(name);
+    for (index, (name, ty, default, _)) in params.iter().enumerate() {
+        if owner.zip(usage.callable_parameter_proof.as_ref())
+            .is_some_and(|(owner, proof)| proof.contains(owner, index))
+        {
+            usage.callable_names.simple_binding(name);
+        } else { usage.callable_names.write(name); }
         if let Some(ty) = ty {
             scan_type(ty, usage);
         }
@@ -517,6 +638,13 @@ fn scan_property(property: &ClassProperty, usage: &mut Usage) {
 fn scan_method(method: &ClassMethod, usage: &mut Usage, can_exclude: bool) {
     let name = usage.callable_current_class.as_ref()
         .map(|class| format!("{class}::{}", method.name));
+    if usage.environment_mode {
+        // Trait/enum/interface methods may have no lexical class in this scan.
+        usage.callable_parameter_inputs.declaration(
+            name.as_deref().unwrap_or(&method.name), &method.params,
+            can_exclude && method.attributes.is_empty(),
+        );
+    }
     scan_callable(
         name.as_deref().filter(|_| can_exclude && method.attributes.is_empty()),
         &method.params, method.variadic.as_deref(), method.return_type.as_ref(), &method.body, usage,
@@ -537,12 +665,34 @@ fn scan_callable(
         !super::environment_callables::is_referenced(roots, name)
     });
     if exclude { return; }
-    scan_params(params, usage);
+    let outer = enter_callable_scope(usage, &[]);
+    scan_params(params, name, usage);
     if let Some(name) = variadic { usage.callable_names.write(name); }
     if let Some(ty) = return_type {
         scan_type(ty, usage);
     }
+    let outer_returns_callable = std::mem::replace(
+        &mut usage.returns_callable,
+        return_type.is_some_and(crate::parser::ast::TypeExpr::declares_callable),
+    );
     scan_program(body, usage);
+    usage.returns_callable = outer_returns_callable;
+    leave_callable_scope(usage, outer);
+}
+
+/// Separates callable-local bindings while preserving only explicitly captured identities.
+fn enter_callable_scope(usage: &mut Usage, captures: &[String]) -> Option<super::callable_names::CallableNames> {
+    usage.callable_parameter_proof.as_ref()?;
+    let inner = usage.callable_names.captures(captures);
+    Some(std::mem::replace(&mut usage.callable_names, inner))
+}
+
+/// Propagates unresolved child calls without leaking its local identities into its parent.
+fn leave_callable_scope(usage: &mut Usage, outer: Option<super::callable_names::CallableNames>) {
+    if let Some(mut outer) = outer {
+        if usage.callable_names.has_unknown_target() { outer.unknown_call(); }
+        usage.callable_names = outer;
+    }
 }
 
 /// Scans one class constant initializer.
@@ -551,10 +701,15 @@ fn scan_class_const(constant: &ClassConst, usage: &mut Usage) {
 }
 
 /// Scans a statement list into an existing summary.
+///
+/// A `use` inside the list applies to the statements after it and ends with the list, as in the
+/// name resolver, so the import scope is restored on the way out.
 fn scan_program(program: &[Stmt], usage: &mut Usage) {
+    let imports = usage.callable_imports.clone();
     for stmt in program {
         scan_stmt(stmt, usage);
     }
+    usage.callable_imports = imports;
 }
 
 /// Scans every expression-bearing position of one statement.
@@ -564,15 +719,21 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
         | StmtKind::StaticVar { name, init: value } => usage.callable_names.assignment(name, value),
         StmtKind::RefAssign { target, source } => {
             usage.callable_names.write(target);
-            if let ExprKind::Variable(name) = &source.kind { usage.callable_names.write(name); }
+            usage.callable_names.write_target(source);
         }
         StmtKind::ArrayAssign { array, .. } | StmtKind::ArrayPush { array, .. } => usage.callable_names.write(array),
-        StmtKind::Global { vars } | StmtKind::ListUnpack { vars, .. } => {
+        StmtKind::NestedArrayAssign { target, .. } => usage.callable_names.write_target(target),
+        StmtKind::Global { vars } => {
+            for name in vars { usage.callable_names.write(name); }
+            if usage.environment_mode { usage.callable_global_writes.extend(vars.iter().cloned()); }
+        }
+        StmtKind::ListUnpack { vars, .. } => {
             for name in vars { usage.callable_names.write(name); }
         }
-        StmtKind::Foreach { key_var, value_var, .. } => {
+        StmtKind::Foreach { array, key_var, value_var, value_by_ref, .. } => {
             if let Some(name) = key_var { usage.callable_names.write(name); }
             usage.callable_names.write(value_var);
+            if *value_by_ref { usage.callable_names.write_target(array); }
         }
         StmtKind::Try { catches, .. } => {
             for name in catches.iter().filter_map(|catch| catch.variable.as_ref()) {
@@ -601,6 +762,11 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
             usage.storage_variables.extend(catches.iter().filter_map(|c| c.variable.clone()));
         }
         _ => {}
+    }
+    if let StmtKind::Return(Some(expr)) = &stmt.kind {
+        if usage.returns_callable {
+            super::callable_slots::record_literal(expr, &mut usage.callable_slot_literals);
+        }
     }
     match &stmt.kind {
         StmtKind::Echo(expr)
@@ -722,7 +888,10 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
             if usage.scanning_eval_fragment {
                 usage.introspects = true;
             }
-            scan_program(body, usage)
+            // A namespace block starts with no imports.
+            let imports = std::mem::take(&mut usage.callable_imports);
+            scan_program(body, usage);
+            usage.callable_imports = imports;
         }
         StmtKind::Synthetic(body)
         | StmtKind::IncludeOnceGuard { body, .. } => scan_program(body, usage),
@@ -738,6 +907,9 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
             // same name registered, so the interpreter can refuse the duplicate as PHP does.
             if usage.scanning_eval_fragment {
                 record_name(usage, name);
+            }
+            if usage.environment_mode {
+                usage.callable_parameter_inputs.declaration(name, params, stmt.attributes.is_empty());
             }
             scan_callable(
                 stmt.attributes.is_empty().then_some(name.as_str()),
@@ -896,6 +1068,7 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
             if usage.scanning_eval_fragment {
                 usage.introspects = true;
             }
+            usage.callable_imports.register(imports);
             for import in imports {
                 let name = import.name.as_canonical();
                 if usage.environment_mode && import.kind == crate::parser::ast::UseKind::Class {
@@ -905,6 +1078,9 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
                 }
                 record_name(usage, &name);
                 record_class(usage, &name);
+                if usage.environment_mode && import.kind == crate::parser::ast::UseKind::Function {
+                    usage.callable_parameter_inputs.escape(&name, false);
+                }
                 if callable_taking_builtin(&php_symbol_key(&name)) {
                     usage.callable_names.unknown_call();
                 }
@@ -912,7 +1088,10 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
         }
         StmtKind::FunctionVariantGroup { variants, .. } => {
             // The resolver dispatches the public name through any of these internal bodies.
-            for variant in variants { record_name(usage, variant); }
+            for variant in variants {
+                record_name(usage, variant);
+                if usage.environment_mode { usage.callable_parameter_inputs.escape(variant, false); }
+            }
         }
         StmtKind::ExternFunctionDecl { params, .. } => {
             // Native code can retain and invoke an escaped callable without a PHP call site.
@@ -920,14 +1099,19 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
                 usage.callable_names.unknown_call();
             }
         }
-        StmtKind::NamespaceDecl { .. } if usage.scanning_eval_fragment => {
+        StmtKind::NamespaceDecl { .. } => {
             // A namespaced fragment resolves its names through aliases this walk does not perform.
-            usage.introspects = true;
+            if usage.scanning_eval_fragment {
+                usage.introspects = true;
+            }
+            // `namespace X;` drops the imports of the namespace before it.
+            usage.callable_imports = Default::default();
         }
         StmtKind::Return(None)
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
-        | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantMark { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Global { .. }
@@ -939,6 +1123,20 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
 
 /// Scans every child and callable position of one expression.
 fn scan_expr(expr: &Expr, usage: &mut Usage) {
+    if usage.environment_mode {
+        match &expr.kind {
+            ExprKind::FunctionCall { name, args } => usage.callable_parameter_inputs.call(name.as_str(), false, args),
+            ExprKind::StaticMethodCall { receiver, method, args } => usage.callable_parameter_inputs.static_call(
+                receiver, usage.callable_current_class.as_deref(), method, args,
+            ),
+            ExprKind::MethodCall { method, args, .. }
+            | ExprKind::NullsafeMethodCall { method, args, .. } => usage.callable_parameter_inputs.call(method, true, args),
+            ExprKind::FirstClassCallable(CallableTarget::Function(name)) => usage.callable_parameter_inputs.escape(name.as_str(), false),
+            ExprKind::FirstClassCallable(CallableTarget::Method { method, .. }
+                | CallableTarget::StaticMethod { method, .. }) => usage.callable_parameter_inputs.escape(method, true),
+            _ => {}
+        }
+    }
     match &expr.kind {
         ExprKind::FunctionCall { args, .. } | ExprKind::ExprCall { args, .. }
         | ExprKind::ClosureCall { args, .. } | ExprKind::MethodCall { args, .. }
@@ -947,10 +1145,16 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         | ExprKind::NewGeneric { args, .. } | ExprKind::NewDynamic { args, .. }
         | ExprKind::NewDynamicObject { args, .. } | ExprKind::NewScopedObject { args, .. } => {
             usage.callable_names.arguments(args);
+            record_user_callable_slots(expr, usage);
         }
         _ => {}
     }
     match &expr.kind {
+        ExprKind::Runtime(runtime) => {
+            usage.introspects = true;
+            for value in runtime.exprs() { scan_expr(value, usage); }
+        },
+        ExprKind::Reference(inner) => scan_expr(inner, usage),
         ExprKind::IncludeValue { path, .. } => {
             // Like the include statement: a runtime include inside a fragment loads code this
             // walk cannot read.
@@ -962,6 +1166,14 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         ExprKind::FunctionCall { name, args } => {
             let name = php_symbol_key(name.as_str().trim_start_matches('\\'));
             record_name(usage, &name);
+            if matches!(name.as_str(), "password_hash" | "password_needs_rehash")
+                && matches!(
+                    args.get(1).map(|arg| &arg.kind),
+                    Some(ExprKind::IntLiteral(2 | 3))
+                )
+            {
+                usage.password_integer_argon2 = true;
+            }
             if callable_taking_builtin(&name) && !args.is_empty() {
                 usage.callable_names.unknown_call();
             }
@@ -975,6 +1187,9 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                 if literal_first {
                     record_literal_function(usage, args.first());
                 } else {
+                    // A computed FUNCTION probe cannot name FFI: ext/ffi exposes a class, not
+                    // free functions. Widening the callable domain must not drag the whole FFI
+                    // prelude into every `function_exists($name)` / `is_callable($value)`.
                     usage.introspects = true;
                 }
             } else if let Some(probe) = CLASS_PROBES.iter().find(|p| p.name == name) {
@@ -995,6 +1210,10 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                     }
                 } else {
                     // The class it asks about cannot be read, and a wrong answer is silent.
+                    // It still does not opt into FFI: like PDO/curl/XML, FFI is an optional
+                    // prelude, and a name computed from data needs `--with-ffi`. Widening the
+                    // class domain must not make every `get_parent_class($object)` or
+                    // `method_exists($object, 'm')` compile the whole FFI surface.
                     usage.introspects = true;
                 }
                 // `is_a`/`is_subclass_of` accept a class NAME as their subject as well, so that
@@ -1020,9 +1239,17 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                 // Only a runtime-sourced (or unparsable) eval hands the whole symbol table over;
                 // a literal one is scanned as the inline code it is.
                 if !scan_literal_eval_fragment(args.first(), usage) {
+                    // Opaque eval may reach any language construct but does not name the
+                    // FFI surface; --with-ffi remains the explicit opt-in for FFI code
+                    // that only exists inside a runtime-provided eval string.
                     usage.introspects = true;
                 }
             } else if INTROSPECTION_BUILTINS.contains(&name.as_str()) {
+                // Enumerating the symbol table widens the callable/class domains, but it does
+                // not NAME the FFI surface: like every other optional prelude, FFI is present
+                // only when the program uses it or passes `--with-ffi`. Pulling the whole FFI
+                // surface in for `get_declared_classes()` made every introspection program pay
+                // a multi-second compile.
                 usage.introspects = true;
             }
             for arg in args {
@@ -1044,12 +1271,12 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         // declaration the program goes on to use, and the failure surfaces as an undefined
         // class rather than as anything pointing back here.
         ExprKind::FirstClassCallable(CallableTarget::Method { object, method }) => {
-            if method.eq_ignore_ascii_case("fromCallable") { usage.callable_names.unknown_call(); }
+            if method.eq_ignore_ascii_case("fromCallable") || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY { usage.callable_names.unknown_call(); }
             record_method(usage, method);
             scan_expr(object, usage);
         }
         ExprKind::FirstClassCallable(CallableTarget::StaticMethod { receiver, method }) => {
-            if method.eq_ignore_ascii_case("fromCallable") { usage.callable_names.unknown_call(); }
+            if method.eq_ignore_ascii_case("fromCallable") || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY { usage.callable_names.unknown_call(); }
             if let crate::parser::ast::StaticReceiver::Named(name) = receiver {
                 record_class(usage, &name.as_canonical());
             }
@@ -1070,9 +1297,17 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                 scan_expr(arg, usage);
             }
         }
-        ExprKind::BinaryOp { left, right, .. } => {
+        ExprKind::BinaryOp { left, right, op } => {
             scan_expr(left, usage);
             scan_expr(right, usage);
+            // A callable or prelude-visible name assembled from string literals is a constant
+            // expression: the optimizer folds it before lowering, so detection has to see the
+            // folded spelling too (`call_user_func("array" . "_rand", ...)`).
+            if *op == BinOp::Concat {
+                if let Some(folded) = folded_concat_literal(expr) {
+                    usage.literals.insert(php_symbol_key(folded.trim_start_matches('\\')));
+                }
+            }
         }
         ExprKind::InstanceOf { value, target } => {
             scan_expr(value, usage);
@@ -1106,6 +1341,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             scan_expr(default, usage);
         }
         ExprKind::Pipe { value, callable } => {
+            record_user_callable_slots(expr, usage);
             usage.callable_names.expression_call(callable);
             usage.callable_names.arguments(std::slice::from_ref(value.as_ref()));
             scan_expr(value, usage);
@@ -1177,12 +1413,22 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             scan_expr(then_expr, usage);
             scan_expr(else_expr, usage);
         }
-        ExprKind::Closure { params, variadic, body, captures, capture_refs, .. } => {
+        ExprKind::Closure { params, variadic, body, captures, capture_refs, return_type, .. } => {
             for name in capture_refs { usage.callable_names.write(name); }
             usage.storage_variables.extend(captures.iter().chain(capture_refs).cloned());
-            scan_params(params, usage);
+            let mut outer = enter_callable_scope(usage, captures);
+            scan_params(params, None, usage);
             if let Some(name) = variadic { usage.callable_names.write(name); }
+            let outer_returns_callable = std::mem::replace(
+                &mut usage.returns_callable,
+                return_type.as_ref().is_some_and(crate::parser::ast::TypeExpr::declares_callable),
+            );
             scan_program(body, usage);
+            usage.returns_callable = outer_returns_callable;
+            if let Some(outer) = &mut outer {
+                usage.callable_names.propagate_capture_calls(outer, captures);
+            }
+            leave_callable_scope(usage, outer);
         }
         ExprKind::NamedArg { value, .. } => scan_expr(value, usage),
         ExprKind::StaticMethodCall {
@@ -1194,7 +1440,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                 scan_constructor_callbacks(usage, receiver, args);
             }
             // An alias may hide the Closure class before name resolution.
-            if method.eq_ignore_ascii_case("fromCallable") && !args.is_empty()
+            if (method.eq_ignore_ascii_case("fromCallable") || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY) && !args.is_empty()
                 && !args.first().is_some_and(|arg| record_callback_slot(usage, arg, false))
             {
                 usage.callable_names.unknown_call();
@@ -1204,7 +1450,8 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                 record_class(usage, &class);
                 // `Closure::fromCallable('f')` invokes what it names, like `call_user_func`; one
                 // whose argument this walk cannot read is a dynamic call.
-                if php_symbol_key(&class) == "closure" && php_symbol_key(method) == "fromcallable" {
+                if php_symbol_key(&class) == "closure" && (php_symbol_key(method) == "fromcallable"
+                    || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY) {
                     let read = args.iter().fold(false, |seen, arg| {
                         record_literal_callable(usage, arg) || seen
                     });
@@ -1244,6 +1491,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         }
         ExprKind::NewDynamic { name_expr, args } => {
             usage.constructs_dynamic_class = true;
+            usage.ffi_introspects = true;
             usage.callable_names.unknown_call();
             scan_expr(name_expr, usage);
             for arg in args {
@@ -1254,6 +1502,7 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             class_name, args, ..
         } => {
             usage.constructs_dynamic_class = true;
+            usage.ffi_introspects = true;
             usage.callable_names.unknown_call();
             scan_expr(class_name, usage);
             for arg in args {

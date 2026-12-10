@@ -47,8 +47,10 @@ mod stream_buckets;
 mod stream_options;
 mod stream_sockets;
 mod stream_file_ops;
+mod csv;
 mod stream_file_dispatch;
 mod host_directory_process;
+mod proc_resources;
 mod phar_write;
 mod phar_metadata;
 mod filesystem_ops;
@@ -59,10 +61,13 @@ mod wrapper_dispatch;
 mod path_call_helpers;
 mod stream_dispatch_helpers;
 mod filter_helpers;
+mod filter_dispatch;
 mod stream_bucket_arch;
 mod close_crypto_arch;
 mod stream_read_helpers;
 mod context_result_helpers;
+pub(crate) mod pgsql_legacy;
+pub(crate) mod pgsql_weak;
 mod resource_handles;
 mod seek_hash_arch;
 mod boxing_helpers;
@@ -93,7 +98,7 @@ use boxing_helpers::*;
 use string_validation::*;
 
 pub(crate) use phar_read::{
-    lower_file_get_contents, lower_hash_file, lower_readfile, lower_readline,
+    lower_file_get_contents, lower_hash_file, lower_readfile,
 };
 pub(crate) use fopen_core::{
     lower_fopen,
@@ -127,8 +132,9 @@ pub(crate) use stream_file_ops::{
     emit_application_stream_closer,
     lower_fclose, lower_fread, lower_fwrite, lower_fprintf,
     lower_vfprintf, lower_fscanf, lower_fgets, lower_fgetc,
-    lower_fgetcsv, lower_fputcsv, lower_fpassthru,
+    lower_fpassthru,
 };
+pub(crate) use csv::{lower_fgetcsv, lower_fputcsv, lower_str_getcsv};
 pub(crate) use stream_file_dispatch::{
     lower_feof, lower_ftell, lower_fseek, lower_rewind,
     lower_ftruncate, lower_fsync, lower_fflush, lower_fdatasync,
@@ -146,6 +152,7 @@ pub(crate) use phar_write::{
     lower_elephc_phar_set_metadata, lower_elephc_phar_set_stub,
 };
 pub(crate) use phar_metadata::{
+    lower_elephc_phar_archive_error,
     lower_elephc_phar_get_file_metadata, lower_elephc_phar_set_file_metadata, lower_elephc_phar_gzip_archive, lower_elephc_phar_bzip2_archive,
     lower_elephc_phar_decompress_archive, lower_elephc_phar_sign_openssl, lower_elephc_phar_sign_hash, lower_elephc_phar_set_zip_password,
     lower_elephc_phar_get_signature_hash, lower_elephc_phar_get_signature_type, lower_elephc_phar_list_entries,
@@ -167,9 +174,12 @@ pub(crate) use stat_ops::{
     lower_is_file, lower_is_dir, lower_is_readable, lower_is_writable,
     lower_is_writeable, lower_is_executable, lower_is_link,
 };
+pub(crate) use proc_resources::{
+    lower_elephc_fd_stream, lower_elephc_proc_resource, lower_elephc_resource_close,
+    lower_elephc_resource_kind, lower_elephc_resource_payload,
+};
 pub(super) use boxing_helpers::box_owned_string_or_false_result;
-pub(super) use boxing_helpers::box_readline_result;
-pub(super) use resource_handles::load_stream_fd_to_result;
+pub(super) use resource_handles::{load_any_resource_payload_to_result, load_stream_fd_to_result};
 pub(in crate::codegen::lower_inst) use string_validation::load_string_to_result;
 
 /// Emits a literal `file_get_contents("phar://...")` payload through compile-time PHAR extraction.
@@ -183,31 +193,46 @@ fn emit_literal_phar_file_get_contents_bytes(
     persist: bool,
 ) {
     match crate::codegen::phar_stream::extract_phar_entry(path) {
-        Some(payload) => {
-            let (symbol, len) = ctx.data.add_string(&payload);
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    abi::emit_symbol_address(ctx.emitter, "x1", &symbol);
-                    ctx.emitter.instruction(&format!("mov x2, #{}", len));      // embedded phar entry byte length
-                }
-                Arch::X86_64 => {
-                    abi::emit_symbol_address(ctx.emitter, "rax", &symbol);
-                    ctx.emitter.instruction(&format!("mov rdx, {}", len));      // embedded phar entry byte length
-                }
-            }
-            if persist {
-                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            }
+        Some(payload) => emit_embedded_file_get_contents_bytes(ctx, &payload, persist),
+        None => emit_failed_file_get_contents_bytes(ctx),
+    }
+}
+
+/// Emits compile-time bytes as the `file_get_contents()` string result.
+///
+/// The payload lives in read-only `.data`; `persist` copies it into the heap when a following
+/// `$offset`/`$length` window would otherwise trim and free a rodata pointer.
+fn emit_embedded_file_get_contents_bytes(
+    ctx: &mut FunctionContext<'_>,
+    payload: &[u8],
+    persist: bool,
+) {
+    let (symbol, len) = ctx.data.add_string(payload);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x1", &symbol);
+            ctx.emitter.instruction(&format!("mov x2, #{}", len));              // embedded payload byte length
         }
-        None => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("mov x1, #0");                          // null string pointer asks the boxer for PHP false
-                ctx.emitter.instruction("mov x2, #0");                          // clear the unused failure length
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("xor eax, eax");                        // null string pointer asks the boxer for PHP false
-                ctx.emitter.instruction("xor edx, edx");                        // clear the unused failure length
-            }
-        },
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "rax", &symbol);
+            ctx.emitter.instruction(&format!("mov rdx, {}", len));              // embedded payload byte length
+        }
+    }
+    if persist {
+        abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    }
+}
+
+/// Emits the null string result that boxes to PHP `false` for a failed literal read.
+fn emit_failed_file_get_contents_bytes(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x1, #0");                              // null string pointer asks the boxer for PHP false
+            ctx.emitter.instruction("mov x2, #0");                              // clear the unused failure length
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("xor eax, eax");                            // null string pointer asks the boxer for PHP false
+            ctx.emitter.instruction("xor edx, edx");                            // clear the unused failure length
+        }
     }
 }

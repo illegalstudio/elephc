@@ -337,6 +337,27 @@ fn test_error_leading_comma_in_param_list() {
     expect_error("<?php function f(,) {}", "Expected parameter variable");
 }
 
+/// Verifies that a closure `use` list must capture at least one variable: `use ()` and the
+/// lone comma `use (,)` are both rejected, matching PHP.
+#[test]
+fn test_error_closure_use_list_requires_a_capture() {
+    for source in [
+        "<?php $f = function () use () {};",
+        "<?php $f = function () use (,) {};",
+    ] {
+        expect_error(source, "Expected variable in use() capture list");
+    }
+}
+
+/// Verifies that a doubled trailing comma in a closure `use` list is rejected (`use ($a,,)`).
+#[test]
+fn test_error_closure_use_list_double_trailing_comma() {
+    expect_error(
+        "<?php $a = 1; $f = function () use ($a,,) {};",
+        "Expected variable in use() capture list",
+    );
+}
+
 /// Verifies the error diagnostic for break level must be positive.
 #[test]
 fn test_error_break_level_must_be_positive() {
@@ -377,6 +398,22 @@ fn test_error_missing_semicolon() {
     expect_error("<?php echo \"hi\"", "Expected ';'");
 }
 
+/// `exit`/`die` may omit parentheses only when they take no argument. Unlike the bare
+/// close-tag form (`exit ?>`), an argument is a parse error in PHP.
+#[test]
+fn test_bare_exit_argument_requires_parentheses() {
+    expect_error("<?php exit 1;", "Expected ';'");
+    expect_error("<?php die \"bye\";", "Expected ';'");
+}
+
+/// Verifies the close tag's implicit terminator stops at end of input: `?>` ends PHP
+/// mode, so a statement left unterminated AFTER a close tag has no semicolon to rely
+/// on and the next code section re-opens with the same requirement.
+#[test]
+fn test_error_missing_semicolon_before_eof_after_close_tag() {
+    expect_error("<?php echo 1 ?>x<?php echo 2", "Expected ';'");
+}
+
 /// Verifies the error diagnostic for missing equals.
 #[test]
 fn test_error_missing_equals() {
@@ -401,8 +438,9 @@ fn test_error_unexpected_token_in_expr() {
 /// Verifies the error diagnostic for unexpected token in stmt.
 #[test]
 fn test_error_unexpected_token_in_stmt() {
-    // A bare expression statement (e.g., `42;`) in statement position produces "Unexpected token".
-    expect_error("<?php 42;", "Unexpected token");
+    // Bare literal expressions are valid PHP statements and compile as discarded no-ops
+    // (`tests/codegen/control_flow.rs`). A malformed operator still reports "Unexpected token".
+    expect_error("<?php * 1;", "Unexpected token");
 }
 
 /// Verifies the error diagnostic for missing function name.
@@ -480,6 +518,29 @@ fn test_error_foreach_key_by_reference() {
 fn test_error_match_missing_paren() {
     // A `match` expression missing the opening `(` after `match` produces "Expected '(' after 'match'".
     expect_error("<?php $x = match $x {};", "Expected '(' after 'match'");
+}
+
+/// Verifies that a match arm made of a lone comma is rejected (`, => 1`): the trailing comma
+/// PHP allows must follow at least one condition.
+#[test]
+fn test_error_match_arm_lone_comma() {
+    expect_error("<?php echo match (1) { , => 1, default => 2 };", "Unexpected token");
+}
+
+/// Verifies that a doubled trailing comma after a match arm's condition list is rejected
+/// (`1,, => …`), matching PHP.
+#[test]
+fn test_error_match_arm_double_trailing_comma() {
+    expect_error("<?php echo match (1) { 1,, => 1, default => 2 };", "Unexpected token");
+}
+
+/// Verifies that a doubled trailing comma after `default` is rejected (`default,, => …`).
+#[test]
+fn test_error_match_default_double_trailing_comma() {
+    expect_error(
+        "<?php echo match (1) { default,, => 1 };",
+        "Expected '=>' after 'default'",
+    );
 }
 
 /// Verifies the error diagnostic for arrow function missing arrow.
@@ -634,44 +695,147 @@ fn test_error_alternative_if_rejects_brace_else() {
     );
 }
 
-// --- goto (unsupported) ---
+// --- goto ---
 
-/// Verifies `goto` is rejected with a diagnostic that names the construct, not a generic
-/// "unexpected token" error.
+/// Verifies a malformed `goto` names what is missing instead of a generic token error.
 #[test]
-fn test_error_goto_is_not_supported() {
-    expect_error("<?php goto done; done: echo 1;", "`goto` is not supported");
+fn test_error_goto_requires_a_label_name() {
+    expect_error("<?php goto;", "Expected a label name after 'goto'");
+    expect_error("<?php goto $target;", "Expected a label name after 'goto'");
+    expect_error("<?php goto done", "Expected ';'");
 }
 
-/// Verifies a `goto` target label on its own is rejected and names the label.
+/// Verifies a jump to a label that does not exist in the same function or file reports PHP's
+/// diagnostic. A label in another function, or outside a closure, is not in scope.
 #[test]
-fn test_error_goto_label_is_not_supported() {
-    expect_error("<?php done: echo 1;", "`goto` labels are not supported");
-    expect_error("<?php done: echo 1;", "the label `done:`");
-}
-
-// --- References inside array literals ---
-
-/// Verifies `[&$x]` reports the unsupported construct by name instead of "Unexpected token:
-/// Ampersand". elephc arrays hold values, so an element cannot alias a variable's storage.
-#[test]
-fn test_error_reference_element_in_array_literal() {
+fn test_error_goto_undefined_label() {
+    expect_error("<?php goto nope;", "'goto' to undefined label 'nope'");
     expect_error(
-        "<?php $first = 1; $r = [&$first];",
-        "Reference elements in array literals (`[&$x]`) are not supported",
+        "<?php function f() { goto outside; } outside: echo 1;",
+        "'goto' to undefined label 'outside'",
+    );
+    expect_error(
+        "<?php $f = function () { goto outside; }; outside: echo 1;",
+        "'goto' to undefined label 'outside'",
+    );
+    expect_error("<?php goto Done; done: echo 1;", "'goto' to undefined label 'Done'");
+}
+
+/// Verifies a label declared twice in one scope reports PHP's diagnostic.
+#[test]
+fn test_error_goto_duplicate_label() {
+    expect_error("<?php a: echo 1; a: echo 2; goto a;", "Label 'a' already defined");
+}
+
+/// Verifies a jump into a loop or a `switch` from outside it reports PHP's diagnostic.
+#[test]
+fn test_error_goto_into_loop_or_switch() {
+    let message = "'goto' into loop or switch statement is disallowed";
+    expect_error("<?php goto in; while (true) { in: break; }", message);
+    expect_error("<?php goto in; for ($i = 0; $i < 1; $i++) { in: echo $i; }", message);
+    expect_error("<?php goto in; do { in: echo 1; } while (false);", message);
+    expect_error("<?php goto in; foreach ([1] as $v) { in: echo $v; }", message);
+    expect_error("<?php goto in; switch (1) { case 1: in: echo 1; }", message);
+}
+
+/// Verifies jumps into and out of a `finally` block report PHP's diagnostics.
+#[test]
+fn test_error_goto_across_finally() {
+    expect_error(
+        "<?php goto f; try { echo 1; } finally { f: echo 2; }",
+        "jump into a finally block is disallowed",
+    );
+    expect_error(
+        "<?php try { echo 1; } finally { goto out; } out: echo 3;",
+        "jump out of a finally block is disallowed",
     );
 }
 
-/// Verifies the same diagnostic covers a keyed element and the legacy `array(...)` spelling.
+/// Verifies the jump shapes PHP accepts and elephc does not are refused by name instead of
+/// being miscompiled.
 #[test]
-fn test_error_reference_element_in_keyed_and_legacy_array_literals() {
+fn test_error_goto_unsupported_shapes() {
     expect_error(
-        "<?php $a = 1; $r = [\"k\" => &$a];",
-        "Reference elements in array literals (`[&$x]`) are not supported",
+        "<?php goto c; try { echo 1; } catch (Exception $e) { c: echo 2; }",
+        "'goto' into a catch block from outside that block is not supported",
     );
     expect_error(
-        "<?php $a = 1; $r = array(&$a);",
-        "Reference elements in array literals (`[&$x]`) are not supported",
+        "<?php switch ($argc) { case 1: goto two; case 2: two: echo 2; }",
+        "'goto' from one case of a switch statement to a label in another case is not supported",
+    );
+    expect_error(
+        "<?php namespace A; goto x; namespace B; x: echo 1;",
+        "'goto' across a namespace declaration is not supported",
+    );
+}
+
+/// Verifies a `const` that a jump skips or repeats is refused: PHP defines it only when its
+/// statement runs, and elephc would otherwise bind it unconditionally.
+#[test]
+fn test_error_goto_across_const_declaration() {
+    expect_error(
+        "<?php goto end; const X = 1; end: echo defined('X') ? 'yes' : 'no';",
+        "'goto' across a const declaration is not supported",
+    );
+    expect_error(
+        "<?php $i = 0; again: const X = 1; $i++; if ($i < 2) goto again; echo X;",
+        "'goto' across a const declaration is not supported",
+    );
+    expect_error(
+        "<?php if ($argc > 5) { goto end; } const X = 7; end: echo 1;",
+        "'goto' across a const declaration is not supported",
+    );
+}
+
+/// Verifies a repeated label is PHP's error even when no `goto` exists in the file, and that
+/// the braced `namespace` blocks of a file share one label scope.
+#[test]
+fn test_error_goto_duplicate_label_without_goto() {
+    expect_error("<?php a: echo 'one'; a: echo 'two';", "Label 'a' already defined");
+    expect_error(
+        "<?php function f() { a: echo 1; a: echo 2; } f();",
+        "Label 'a' already defined",
+    );
+    expect_error(
+        "<?php namespace A { L: echo 'A'; } namespace B { L: echo 'B'; }",
+        "Label 'L' already defined",
+    );
+}
+
+/// Verifies a jump from one braced `namespace` block to a label in another finds the label
+/// and is refused as a namespace crossing, not reported as undefined.
+#[test]
+fn test_error_goto_between_namespace_blocks() {
+    expect_error(
+        "<?php namespace A { goto L; } namespace B { L: echo 'from-B'; }",
+        "'goto' across a namespace declaration is not supported",
+    );
+}
+
+/// Verifies a `use` that a jump skips or repeats is refused: the import applies only to the
+/// statements written after it, which a dispatch loop cannot express.
+#[test]
+fn test_error_goto_across_use_declaration() {
+    expect_error(
+        "<?php namespace A; const X = 1; namespace B; goto a; back: echo X; return; \
+         use const A\\X; a: echo 'go '; goto back;",
+        "'goto' across a use declaration is not supported",
+    );
+}
+
+/// Verifies a `break` or `continue` that was already out of range stays an error when a
+/// dispatch loop is wrapped around it, and that the diagnostic names the level the program
+/// wrote, not the one renumbered past the synthesized loop.
+#[test]
+fn test_error_goto_does_not_capture_stray_break() {
+    expect_error("<?php again: echo 1; break; goto again;", "Cannot 'break' 1 levels");
+    expect_error(
+        "<?php while ($argc > 9) { again: break 2; goto again; }",
+        "Cannot 'break' 2 levels",
+    );
+    expect_error(
+        "<?php again: echo 1; continue; goto again;",
+        "Cannot 'continue' 1 levels",
     );
 }
 

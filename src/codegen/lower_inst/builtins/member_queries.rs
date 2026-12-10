@@ -39,7 +39,16 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_class_like_exists(
             name
         )));
     }
-    let candidates = class_like_exists_candidates(ctx, name);
+    emit_dynamic_class_name_lookup(ctx, name, value, class_like_exists_candidates(ctx, name))
+}
+
+/// Compares a PHP class string with the classes that satisfy a metadata query.
+fn emit_dynamic_class_name_lookup(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    value: ValueId,
+    candidates: Vec<String>,
+) -> Result<()> {
     if candidates.is_empty() {
         emit_static_bool(ctx, false);
         return Ok(());
@@ -78,8 +87,24 @@ fn class_like_exists_candidates(ctx: &FunctionContext<'_>, name: &str) -> Vec<St
                     .filter(|class_name| !is_internal_synthetic_class_name(class_name))
                     .cloned(),
             );
+            // The written name of a PHPDoc class template, answered by the instantiation that
+            // `new $name()` constructs for it (`ClassInfo::owns_php_name`).
+            candidates.extend(
+                ctx.module
+                    .class_infos
+                    .values()
+                    .filter(|info| info.owns_php_name)
+                    .filter_map(|info| info.php_name.clone()),
+            );
         }
-        "interface_exists" => candidates.extend(ctx.module.interface_infos.keys().cloned()),
+        // A class template's marker interface is not an interface php-src would report.
+        "interface_exists" => candidates.extend(
+            ctx.module
+                .interface_infos
+                .iter()
+                .filter(|(_, info)| !info.reflection_hidden)
+                .map(|(name, _)| name.clone()),
+        ),
         "trait_exists" => candidates.extend(ctx.module.trait_table.names.iter().cloned()),
         "enum_exists" => candidates.extend(ctx.module.enum_infos.keys().cloned()),
         _ => {}
@@ -167,18 +192,24 @@ pub(crate) fn lower_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instructio
         PhpType::Array(_) => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_array");
+            crate::codegen::lower_inst::callables::emit_scope_is_callable_probe(ctx, value, false)?;
         }
         PhpType::AssocArray { .. } => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_assoc");
         }
+        PhpType::Object(name) if name.eq_ignore_ascii_case("FFI\\CData") => {
+            emit_static_bool(ctx, false);
+        }
         PhpType::Object(_) => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_object");
         }
-        PhpType::Mixed | PhpType::Union(_) => {
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_mixed");
+            crate::codegen::lower_inst::callables::emit_scope_is_callable_probe(ctx, value, true)?;
+            emit_active_eval_frame_is_callable_fallback(ctx, value)?;
         }
         PhpType::Iterable => {
             ctx.load_value_to_result(value)?;
@@ -208,6 +239,46 @@ pub(in crate::codegen::lower_inst) fn emit_is_callable_pointer_lookup(ctx: &mut 
         ctx.emitter.instruction("mov rdi, rax");                                // move pointer-shaped value into helper argument 0
     }
     abi::emit_call_label(ctx.emitter, label);
+}
+
+/// Asks the active eval frame about a boxed value the native `is_callable` lookup rejected.
+///
+/// A function that does not own an eval context can still run under `eval()`: a native
+/// function or method called from evaluated code receives callbacks only eval knows, such as
+/// the name of a function declared inside `eval()`. When the module links eval callable
+/// support, a native miss asks `__elephc_eval_object_context` for the active native frame's
+/// eval context and lets Magician answer, as PHP's `is_callable` sees every declared function.
+/// Outside an eval frame the context is null and the native answer (false) stands.
+fn emit_active_eval_frame_is_callable_fallback(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+    if !crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(ctx.module) {
+        return Ok(());
+    }
+    let target = ctx.emitter.target;
+    let done = ctx.next_label("is_callable_eval_frame_done");
+    let (arg0, arg1) = (abi::int_arg_reg_name(target, 0), abi::int_arg_reg_name(target, 1));
+    let result = abi::int_result_reg(ctx.emitter);
+    // -- a native hit stands; a miss asks the active eval frame, when there is one --
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done);
+    abi::emit_load_int_immediate(ctx.emitter, arg0, 0);
+    ctx.load_value_to_reg(value, arg1)?;
+    abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_object_context"));
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    abi::emit_reg_move(ctx.emitter, arg0, result);
+    ctx.load_value_to_reg(value, arg1)?;
+    abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_is_callable"));
+    match target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp w0, #0");                              // test the 32-bit eval callable verdict
+            ctx.emitter.instruction("cset x0, ne");                             // normalize the verdict to a PHP bool
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test eax, eax");                           // test the 32-bit eval callable verdict
+            ctx.emitter.instruction("setne al");                                // set the low byte when eval recognised the value
+            ctx.emitter.instruction("movzx eax, al");                           // normalize the verdict to a PHP bool
+        }
+    }
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Stores the current `is_callable()` call site's builtin visibility for nested runtime helpers.
@@ -259,8 +330,21 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
             static_member_exists_on_class(ctx, &class_name, &member_name, name, true)
         }
         PhpType::Str => {
-            let class_name = const_string_operand(ctx, target)?;
-            static_member_exists_on_class(ctx, &class_name, &member_name, name, false)
+            if let Some(class_name) = maybe_const_string_operand(ctx, target)? {
+                static_member_exists_on_class(ctx, &class_name, &member_name, name, false)
+            } else {
+                let mut candidates: Vec<_> = ctx.module.class_infos.iter()
+                    .filter(|(class, info)| member_exists_on_resolved_class(ctx, class, info, &member_name, name, false))
+                    .flat_map(|(class, info)| {
+                        // The owner of a PHPDoc template's written name answers that name too.
+                        let alias = info.php_name.clone().filter(|_| info.owns_php_name);
+                        std::iter::once(class.clone()).chain(alias)
+                    })
+                    .collect();
+                candidates.sort_unstable();
+                emit_dynamic_class_name_lookup(ctx, name, target, candidates)?;
+                return store_if_result(ctx, inst);
+            }
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -284,16 +368,28 @@ pub(in crate::codegen::lower_inst) fn static_member_exists_on_class(
     let Some((resolved_class, class_info)) = lookup_class_info(ctx, class_name) else {
         return false;
     };
+    member_exists_on_resolved_class(ctx, &resolved_class, class_info, member_name, name, target_is_object)
+}
+
+/// Tests a class already selected from the compiled module's metadata.
+fn member_exists_on_resolved_class(
+    ctx: &FunctionContext<'_>,
+    resolved_class: &str,
+    class_info: &ClassInfo,
+    member_name: &str,
+    name: &str,
+    target_is_object: bool,
+) -> bool {
     match name {
         "method_exists" => static_method_exists_on_class_info(
             ctx,
-            &resolved_class,
+            resolved_class,
             class_info,
             member_name,
             target_is_object,
         ),
         "property_exists" => static_property_exists_on_class_info(
-            &resolved_class,
+            resolved_class,
             class_info,
             member_name,
             target_is_object,
@@ -303,15 +399,24 @@ pub(in crate::codegen::lower_inst) fn static_member_exists_on_class(
 }
 
 /// Looks up class metadata using PHP's case-insensitive class-name semantics.
+///
+/// The written name of a PHPDoc template resolves to the instantiation that owns it
+/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
 pub(in crate::codegen::lower_inst) fn lookup_class_info<'a>(
     ctx: &'a FunctionContext<'_>,
     class_name: &str,
 ) -> Option<(String, &'a ClassInfo)> {
     let class_key = php_symbol_key(class_name.trim_start_matches('\\'));
+    let key_of = |name: &str| php_symbol_key(name.trim_start_matches('\\'));
     ctx.module
         .class_infos
         .iter()
-        .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == class_key)
+        .find(|(candidate, _)| key_of(candidate) == class_key)
+        .or_else(|| {
+            ctx.module.class_infos.iter().find(|(_, info)| {
+                info.owns_php_name && info.php_name.as_deref().is_some_and(|name| key_of(name) == class_key)
+            })
+        })
         .map(|(candidate, class_info)| (candidate.clone(), class_info))
 }
 
@@ -324,9 +429,26 @@ pub(in crate::codegen::lower_inst) fn static_method_exists_on_class_info(
     target_is_object: bool,
 ) -> bool {
     let method_key = php_symbol_key(method_name);
-    if elephc_builtin_contract::lookup_class(resolved_class)
-        .is_some_and(|class| !class.method_is_php_visible(&method_key))
+    // Compiler-owned helpers are never part of the PHP surface, and php-src's internal URI
+    // classes hide their native destructor from `method_exists()` too.
+    let uri_internal = crate::uri_prelude::is_internal_uri_class(resolved_class);
+    if (method_key.starts_with("__elephc_") && uri_internal)
+        || (matches!(method_key.as_str(), "__destruct" | "__clone") && uri_internal)
     {
+        return false;
+    }
+    // A builtin's reviewed surface hides its implementation methods (mysqli's `__destruct`,
+    // `__elephc*` helpers) — also when they are inherited by a user subclass.
+    let declaring_class = class_info
+        .method_declaring_classes
+        .get(&method_key)
+        .or_else(|| class_info.static_method_declaring_classes.get(&method_key))
+        .map(String::as_str)
+        .unwrap_or(resolved_class);
+    if [resolved_class, declaring_class].iter().any(|class_name| {
+        elephc_builtin_contract::lookup_class(class_name)
+            .is_some_and(|class| !class.method_is_php_visible(&method_key))
+    }) {
         return false;
     }
     if class_info.methods.contains_key(&method_key) {
@@ -404,6 +526,7 @@ pub(in crate::codegen::lower_inst) fn static_property_exists_on_class_info(
 ) -> bool {
     if elephc_builtin_contract::lookup_class(resolved_class)
         .is_some_and(|class| class.property_is_hidden(property_name))
+        || crate::codegen_support::runtime::data::is_uri_opaque_handle(resolved_class, property_name)
     {
         return false;
     }
@@ -445,10 +568,7 @@ pub(in crate::codegen::lower_inst) fn static_method_string_is_callable(
     class_name: &str,
     method_name: &str,
 ) -> bool {
-    let class_key = php_symbol_key(class_name.trim_start_matches('\\'));
-    let Some((_, class_info)) = ctx.module.class_infos.iter().find(|(candidate, _)| {
-        php_symbol_key(candidate.trim_start_matches('\\')) == class_key
-    }) else {
+    let Some((_, class_info)) = lookup_class_info(ctx, class_name) else {
         return false;
     };
     let method_key = php_symbol_key(method_name);

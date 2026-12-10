@@ -15,6 +15,7 @@ use super::object_inventory::eval_get_mangled_object_vars;
 use crate::context::{EvalErrorHandlerState, EvalNativeUserConstant};
 
 pub(in crate::interpreter) const E_WARNING: i64 = 2;
+pub(in crate::interpreter) const E_NOTICE: i64 = 8;
 const E_USER_ERROR: i64 = 256;
 const E_USER_WARNING: i64 = 512;
 const E_USER_NOTICE: i64 = 1_024;
@@ -72,7 +73,7 @@ fn eval_runtime_introspection_result(
         "get_defined_constants" => eval_get_defined_constants(args, context, values),
         "get_defined_functions" => eval_get_defined_functions(args, context, values),
         "get_defined_vars" => eval_get_defined_vars(args, context, scope, values),
-        "get_extension_funcs" => eval_get_extension_funcs(args, values),
+        "get_extension_funcs" => eval_get_extension_funcs(args, context, values),
         "get_included_files" | "get_required_files" => {
             eval_get_included_files(args, context, values)
         }
@@ -319,27 +320,71 @@ pub(in crate::interpreter) fn eval_dispatch_php_error(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let handled = dispatch_user_error_handler(message, level, context, values)?;
+    eval_dispatch_php_error_at(message, level, None, None, context, values)
+}
+
+/// Displays one PHP diagnostic at the active call site without consulting a user error
+/// handler, honouring `error_reporting`. For a diagnostic raised while an exception is
+/// pending, when no PHP code may run.
+pub(in crate::interpreter) fn eval_display_php_error(
+    message: &str,
+    level: i64,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let reporting_mask = match values.runtime_error_reporting(None) {
+        Ok(mask) => mask,
+        Err(EvalStatus::UnsupportedConstruct) => context.error_reporting_mask(),
+        Err(status) => return Err(status),
+    };
+    if reporting_mask & level != 0 {
+        values.warning_unhandled(&format_user_error(message, level, None, None, context))?;
+    }
+    Ok(())
+}
+
+/// Dispatches one PHP diagnostic whose source location may differ from the call site.
+///
+/// Tokenizer warnings report an empty file and the line inside the scanned source, matching
+/// PHP's `php_error_docref(NULL, ...)`; both the handler arguments and the default diagnostic
+/// must use that site instead of the eval call site.
+pub(in crate::interpreter) fn eval_dispatch_php_error_at(
+    message: &str,
+    level: i64,
+    file: Option<&str>,
+    line: Option<usize>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    let handled = dispatch_user_error_handler(message, level, file, line, context, values)?;
     let reporting_mask = match values.runtime_error_reporting(None) {
         Ok(mask) => mask,
         Err(EvalStatus::UnsupportedConstruct) => context.error_reporting_mask(),
         Err(status) => return Err(status),
     };
     if !handled && reporting_mask & level != 0 {
-        values.warning_unhandled(&format_user_error(message, level, context))?;
+        values.warning_unhandled(&format_user_error(message, level, file, line, context))?;
     }
     Ok(handled)
 }
 
 /// Formats PHP's default user diagnostic with its category and source location.
-fn format_user_error(message: &str, level: i64, context: &ElephcEvalContext) -> String {
+fn format_user_error(
+    message: &str,
+    level: i64,
+    file: Option<&str>,
+    line: Option<usize>,
+    context: &ElephcEvalContext,
+) -> String {
     let category = match level {
         E_USER_ERROR => "Fatal error",
         E_WARNING | E_USER_WARNING => "Warning",
         E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Notice",
     };
-    let (file, _, line, _) = context.call_site();
+    let (call_file, _, call_line, _) = context.call_site();
+    let file = file.unwrap_or(&call_file);
+    let line = line.map_or(call_line, |line| line as i64);
     format!("{category}: {message} in {file} on line {line}\n")
 }
 
@@ -347,14 +392,18 @@ fn format_user_error(message: &str, level: i64, context: &ElephcEvalContext) -> 
 fn dispatch_user_error_handler(
     message: &str,
     level: i64,
+    file: Option<&str>,
+    line: Option<usize>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let (file, _, line, _) = context.call_site();
+    let (call_file, _, call_line, _) = context.call_site();
+    let file = file.unwrap_or(&call_file);
+    let line = line.map_or(call_line, |line| line as i64);
     let callback_args = vec![
         values.int(level)?,
         values.string(message)?,
-        values.string(&file)?,
+        values.string(file)?,
         values.int(line)?,
     ];
     match values.runtime_error_handler_dispatch(level, &callback_args) {
@@ -417,10 +466,10 @@ fn eval_get_defined_constants(
         Some(value) => values.truthy(value)?,
         None => false,
     };
-    let native_user = context.native_user_constant_entries();
+    let mut native_user = context.native_user_constant_entries();
     let entries = context.defined_constant_entries();
     if !categorize {
-        let core = core_constant_array(context, values)?;
+        let core = core_constant_array(context, false, values)?;
         let mut result = EvalArrayBuilder::from_owned(values, core);
         for (name, value) in &native_user {
             result.string(name, |values| eval_native_user_constant(value, values))?;
@@ -431,7 +480,22 @@ fn eval_get_defined_constants(
         return Ok(result.finish());
     }
     let mut result = EvalArrayBuilder::assoc(values, 2)?;
-    result.string("Core", |values| core_constant_array(context, values))?;
+    let has_pgsql = context.native_function("pg_connect").is_some();
+    result.string("Core", |values| core_constant_array(context, has_pgsql, values))?;
+    if has_pgsql {
+        result.string("pgsql", |values| {
+            let mut result = EvalArrayBuilder::assoc(values, elephc_builtin_contract::PGSQL_CONSTANTS.len())?;
+            for constant in elephc_builtin_contract::PGSQL_CONSTANTS {
+                if let Some(value) = context.native_global_constant(constant.name) {
+                    result.string(constant.name, |values| eval_native_global_constant(value, values))?;
+                } else if let Some(value) = context.native_user_constant(constant.name) {
+                    result.string(constant.name, |values| eval_native_user_constant(value, values))?;
+                }
+            }
+            Ok(result.finish())
+        })?;
+        native_user.retain(|(name, _)| !pgsql_constant(name));
+    }
     result.string("user", |values| {
         user_constant_array(&native_user, &entries, values)
     })?;
@@ -458,28 +522,35 @@ fn user_constant_array(
     Ok(result.finish())
 }
 
+/// Identifies constants registered by the pgsql bridge.
+fn pgsql_constant(name: &str) -> bool {
+    elephc_builtin_contract::lookup_constant(name).is_some_and(|c| c.module == elephc_builtin_contract::PhpModule::Pgsql)
+}
+
 /// Builds the eval-visible non-user constant category exposed under PHP's `Core` key.
 ///
 /// This intentionally mirrors AOT's coarse `Core` versus `user` split, so the fallback may
 /// contain eval-supported catalog constants whose owning `PhpModule` is not Core.
 fn core_constant_array(
     context: &ElephcEvalContext,
+    exclude_pgsql: bool,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let registered = context.native_global_constant_entries();
     if !registered.is_empty() {
         let mut result = EvalArrayBuilder::assoc(values, registered.len())?;
-        for (name, value) in registered {
+        for (name, value) in registered.into_iter().filter(|(name, _)| !exclude_pgsql || !pgsql_constant(name)) {
             result.string(&name, |values| eval_native_global_constant(&value, values))?;
         }
         return Ok(result.finish());
     }
     let supported = constants()
         .iter()
+        .filter(|c| !exclude_pgsql || !pgsql_constant(c.name))
         .filter(|constant| {
             matches!(
                 eval_constant_support(constant),
-                BackendSupport::Implemented(_)
+                BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Interpreter)
             )
         })
         .collect::<Vec<_>>();
@@ -542,6 +613,7 @@ pub(in crate::interpreter) fn eval_get_defined_vars_from_scope(
 /// Returns the Core extension's supported function list or false for unknown extensions.
 fn eval_get_extension_funcs(
     args: &[RuntimeCellHandle],
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [extension] = args else {
@@ -549,6 +621,12 @@ fn eval_get_extension_funcs(
     };
     let extension = String::from_utf8(values.string_bytes(*extension)?)
         .map_err(|_| EvalStatus::RuntimeFatal)?;
+    if extension.eq_ignore_ascii_case("pgsql") && context.native_function("pg_connect").is_some() {
+        let names = elephc_builtin_contract::pgsql_functions().iter().filter(|contract|
+            context.native_function(contract.name).is_some()
+        ).map(|contract| contract.name);
+        return string_array_from_iter(names, values);
+    }
     if !extension.eq_ignore_ascii_case("core") {
         return values.bool_value(false);
     }
@@ -584,7 +662,15 @@ fn eval_get_resources(
             String::from_utf8(values.string_bytes(value)?).map_err(|_| EvalStatus::RuntimeFatal)?,
         ),
     };
-    if filter.as_deref().is_some_and(|filter| {
+    let pgsql_selector = filter.as_deref().and_then(|name| {
+        if crate::eval_php_profile::eval_php_version_id() != 80_000 || context.native_function("pg_connect").is_none() {
+            return None;
+        }
+        elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES.iter()
+            .find(|(_, _, candidate)| *candidate == name)
+            .map(|(code, _, _)| *code)
+    });
+    if pgsql_selector.is_none() && filter.as_deref().is_some_and(|filter| {
         !matches!(filter, "stream" | "stream-context" | "stream filter" | "Unknown")
     }) {
         return eval_throw_builtin_value_error(
@@ -600,7 +686,7 @@ fn eval_get_resources(
         Some("stream-context") => 1,
         Some("stream filter") => 2,
         Some("Unknown") => 3,
-        _ => return Err(EvalStatus::RuntimeFatal),
+        Some(_) => pgsql_selector.ok_or(EvalStatus::RuntimeFatal)?,
     };
     if let Some(inventory) = values.runtime_resource_inventory(selector)? {
         return Ok(inventory);

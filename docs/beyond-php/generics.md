@@ -82,7 +82,9 @@ class Box
 Two rules are worth knowing before you start:
 
 - An instantiation is a real class. `Box<int>` and `Box<string>` are two distinct classes, and
-  the template itself does not exist at runtime — `class_exists('Box')` is `false`.
+  the template itself does not exist at runtime — `class_exists('Box')` is `false`. A PHPDoc
+  template is the exception at the surface: php-src ignores the annotation, so its
+  instantiations [report the written name](#class-names-of-a-phpdoc-template).
 - Everything here is an elephc extension except the docblock form. `--strict-php` rejects the
   native syntax and accepts the annotations.
 
@@ -321,6 +323,104 @@ $ages["bob"] = "not an int";
 A `mixed` element or value type absorbs every write, so `array<mixed>` and
 `array<string, mixed>` impose no contract and stay freely writable.
 
+A keyed write into a declared `array<K, V>` map follows the same rule inside a loop: the map
+keeps its declared value storage, so a value the compiler can only type `mixed` there is
+rejected instead of quietly turning the map into `array<K, mixed>` for the whole loop. A value
+proven by a guard is the declared type and is stored as it:
+
+```php
+<?php
+function preferences(mixed $data): array<string, bool> {
+    array<string, bool> $values = [];
+    foreach ($data as $name => $value) {
+        if (!is_string($name) || !is_bool($value)) {
+            throw new UnexpectedValueException('Expected boolean preferences');
+        }
+        $values[$name] = $value;   // bool, stored as a raw bool
+    }
+    return $values;
+}
+// without the guard:
+// error: cannot store mixed into $values declared as array<string, bool>
+```
+
+Integer arithmetic appended to a declared `array<int>` is stored as an `int`. PHP promotes
+`+`, `-`, `*`, negation and `++` to float when they overflow, so the compiler cannot type such
+a value `int`; a declared `array<int>` narrows it at the append and keeps its integer storage.
+A result that did overflow is a float the declaration does not admit: the append throws
+`TypeError: Array write violates typed local array<int>`, as `eval()` does for the same write.
+The generic contract is strict like `eval()`: even the float `PHP_INT_MIN - 1` rounds to,
+which a declared `int` property accepts, is refused. A declared `int` local instead binds an
+overflow like an `int` parameter (see [Typed local declarations](../php/types.md#typed-local-declarations)):
+it stores that float as `PHP_INT_MIN` and throws `TypeError: Typed local $total expects int`
+for any other.
+The natural accumulator needs no cast:
+
+```php
+<?php
+function offsets(array<string> $clusters): array<int> {
+    array<int> $offsets = [0];
+    $offset = 0;
+    foreach ($clusters as $cluster) {
+        $offset += strlen($cluster);
+        $offsets[] = $offset;   // int, stored as a raw int
+    }
+    return $offsets;
+}
+```
+
+The conversion applies only to a value the compiler proves is integer arithmetic: an `int`;
+`+`, `-`, `*` or negation of such values; and a local whose every assignment is one of those,
+an integer literal, an `(int)` cast or a call declaring an `int` return, such as a counter or an
+accumulator, wherever it is assigned (a statement, a condition, another operand), except in a
+call's arguments, which count as a write the call may make by reference.
+An appended assignment (`$v[] = $i = $k + 1`) appends the integer it stores, unless `$i` is
+declared as another type. A local declared with any type but `int` (`float $f = $k + 1`) holds
+the converted value, so it does not qualify. A read of such a local before its first assignment appends `null`,
+which the declaration does not admit either: it throws the same `TypeError`, as in `eval()`.
+A value that may hold a real float (`$c ? 1 : 1.5`) or that is `mixed` still widens the array to
+`array<mixed>`, which a declared `array<int>` return or property then rejects.
+
+A class or interface element type holds instances of that class, of its subclasses, and of
+classes implementing that interface. Every object element is one object pointer, so writing
+a subclass instance with `$items[] = ...`, `$items[$i] = ...` or `array_push()` keeps the
+declared object storage, in straight-line code and in loops, and methods still dispatch on each
+element's runtime class:
+
+```php
+<?php
+abstract class Actor { abstract public function value(): int; }
+final class Player extends Actor { public function value(): int { return 42; } }
+
+function spawn(int $count): array<Actor> {
+    array<Actor> $actors = [];
+    for ($i = 0; $i < $count; $i++) {
+        $actors[] = new Player();
+    }
+    return $actors;
+}
+```
+
+An array literal joins the classes of its items the same way. Instances of sibling classes,
+or a base-typed value beside instances of its subclasses, form an array of their nearest
+common class, so the literal fits a declared `array<Base>` local, property, parameter or
+return without a cast, and each element keeps its own class and identity:
+
+```php
+<?php
+abstract class Actor { abstract public function value(): int; }
+final class Player extends Actor { public function value(): int { return 42; } }
+final class Enemy extends Actor { public function value(): int { return 7; } }
+
+array<Actor> $actors = [new Player(), new Player(), new Enemy()];
+foreach ($actors as $actor) {
+    echo get_class($actor), ':', $actor->value(), "\n"; // Player:42, Player:42, Enemy:7
+}
+```
+
+Classes that share no class ancestor, including two classes that only implement the same
+interface, form an `array<mixed>` literal instead.
+
 An argument whose element type disagrees is rejected rather than widening the parameter:
 
 ```php
@@ -349,8 +449,9 @@ the element layout lives in the array header tag, not in the static type, so eve
 would read the callee's boxed pointers as integers.
 
 > Appending values inferred as `int|float`, such as an incremented loop counter or its
-> arithmetic result, uses boxed storage. Cast each value when building a concrete
-> `array<int>` result; see [Limitations](#limitations).
+> arithmetic result, to an inferred array uses boxed storage. Declare the local
+> `array<int> $out = [];`, which stores integer arithmetic as `int` at the append, or cast each
+> value; see [Limitations](#limitations).
 
 A bare `array` return imposes no element contract and keeps accepting the append idiom.
 
@@ -1007,7 +1108,8 @@ PHPStan reads that annotation and **checks** it. elephc reads the same annotatio
 **compiles** it.
 
 `@template T of Foo` is the bound (`T : Foo` in native syntax) and `@template T = string` the
-default; both reach the same declaration.
+default; both reach the same declaration. A PHPDoc bound is reported as a warning rather than an
+error, see [Annotations never reject valid PHP](#annotations-never-reject-valid-php).
 
 ### A class
 
@@ -1066,10 +1168,42 @@ declaration the compiler enforces.
 A promoted constructor parameter is retyped together with the property it promotes, which is one
 declaration in the source and two in the AST.
 
-One divergence is worth stating plainly: the annotated file runs on php-src, where `Holder` is
-an ordinary class. Compiled by elephc the template is stripped, so `class_exists('Holder')` is
-`false` and only `Holder<int>` exists. That is monomorphization, not the docblock surface —
-native `class Holder<T>` behaves the same way.
+#### Class names of a PHPDoc template
+
+The annotated file runs on php-src, where `Holder` is one ordinary class. elephc still compiles
+one class per instantiation, but every instantiation of a PHPDoc class or constructor template
+reports the name the source wrote, so code that compares or indexes by class name sees what
+php-src shows:
+
+```php
+<?php
+/** @template T */
+class Box
+{
+    /** @param T $value */
+    public function __construct(public $value) {}
+}
+
+$number = new Box(7);   // compiled as Box<int>
+$text = new Box('x');   // compiled as Box<string>
+echo get_class($number), '|', $text::class, '|', var_export(get_class($number) === Box::class, true);
+// Box|Box|true
+```
+
+`get_class()`, `$object::class`, `self::class`, `static::class`, `get_parent_class()`,
+`var_dump()`, `print_r()`, `var_export()`, `serialize()` and runtime error messages all use the
+written name. Storage, static properties and dispatch stay per instantiation, and
+`--report-generics` still lists each one. Native `class Box<T>` keeps its instantiated names.
+
+A lookup by the written name resolves to the instantiation a bare `Box` mention reads as
+(`Box<mixed>` here, or the bound, default or native hint each parameter falls back to). That
+covers `new $name()`, `unserialize()`, `class_exists('Box')`, `method_exists()`,
+`get_class_methods()`, `$name::make()`, `is_callable()` and callable arrays such as
+`['Box', 'make']` or `[$name, 'make']`. When the program never builds that instantiation but
+builds exactly one other, the lookup resolves to that instead. With several instantiations and
+no bare one, the written name does not resolve by name, and `class_exists('Box')` is `false`.
+Reflection does not follow this rule yet, and a literal `'Box::make'` string callback is still
+rejected at compile time; a `'Box::make'` string built at run time resolves.
 
 Rules that keep an existing codebase safe:
 
@@ -1116,6 +1250,19 @@ In a generic class, a method can refer to the class's `T` and declare a separate
 If a method already declares native type parameters, its written signature takes precedence
 over the docblock.
 
+A PHPDoc method template is erased, not monomorphized, when the method is dispatched
+dynamically: an interface method, a method that implements or overrides another one
+(including built-in interfaces such as `ArrayAccess`, `Countable` or `IteratorAggregate`),
+or any method of a class with an undeclared ancestor. An instantiated method never takes a
+vtable slot (see above), so specializing it would break interface conformance and override
+dispatch; the method keeps its native signature and runs as php-src runs it. A method template
+that no parameter or return position adopts is dropped the same way.
+
+`instanceof` on a generic class or interface template (`$x instanceof Coll`) holds for every
+instantiation and subclass, as in php-src, where the template is an ordinary class. The marker
+a class template leaves behind is hidden from `interface_exists()`,
+`get_declared_interfaces()` and `class_implements()`.
+
 A constructor can also declare `@template`. Its arguments specialize the constructed class,
 so promoted properties use the same concrete types as the constructor parameters:
 
@@ -1140,17 +1287,90 @@ has its own type parameters, they bind first, followed by the constructor's para
 For example, `new Pair<int>(7, 'seven')` with a constructor-local `U` creates
 `Pair<int><string>`. The constructor retains the name `__construct` in each concrete class.
 
+### Annotations never reject valid PHP
+
+php-src ignores a doc comment, so a call it runs must not be refused because of what an
+annotation claims. Native syntax keeps every check strict; a PHPDoc declaration gives way
+instead:
+
+- **A bound a call breaks is a warning.** `@template E of Entity` with `accept(new Other())`
+  compiles at `E = Other`, exactly as php-src executes the call, and reports the violation as a
+  warning. The same holds for a function, a method and a class template. The native
+  `<E : Entity>` stays an error.
+- **A parameter the call cannot determine is `mixed`.** That covers a template only the
+  `@return` mentions, an annotation elephc has no type for (`@param class-string<T> $class`),
+  two arguments that bind one parameter to two types, and a `null` argument. A parameter that
+  took over a native hint (below) is read as that hint instead. The native form reports each of
+  these and asks for the type argument.
+- **A native hint wins over the annotation that documents it.** php-src enforces `int $m` and
+  coerces to it, so `@param T $m` does not replace it. A hint php-src enforces loosely
+  (`array`, `iterable`, `callable`, `object`, or none) gives way to an annotation of its own
+  shape (`array $a` to `array<T>`, `object $o` to `Collection<T>`, `callable $f` to
+  `callable(T): U`), as does a class hint to its own generic form (`Box $b` documented
+  `@param Box<T> $b`). A union does so only when every member has that shape:
+  `@return T|false` on `: object` keeps `object`.
+- **A hint a type parameter takes over stays binding.** `@param T $m` replaces a native
+  `object $m`, or a native `Model $m` when the template is `T of Model`, and `@return T`
+  replaces a native return type the same way. php-src still enforces those hints, so the type
+  argument has to be one the hint accepts: `keep(new User())` is `T = User`. Any other call is
+  compiled at the hint itself and checked exactly as it is without the annotation:
+  `keep(new Other())` is the ordinary argument error, and `pair(new User(), new Admin())` is
+  `T = Model`. The hint also decides whether the position accepts `null`, whatever a `?T`
+  says. Hinted positions that disagree (`object $a` and `callable $b`, both `@param T`) keep
+  their native hints; `object` beside the class that bounds the template is not a
+  disagreement, the class speaks for both. A class template follows the same rule across
+  all its members: `@var T` on a `public object $value` property keeps every `Box<...>` an
+  object holder, and a written `Box<string>` is an error. A method of such a class that is
+  called through dynamic dispatch (it implements an interface method, or is overridden) keeps
+  its php-src signature instead of the type argument: an argument its native hint rejects
+  throws the `TypeError` php-src throws.
+- **A template no position adopts is not a template.** When every annotation naming `T` lost
+  to a native hint, the function or method keeps its own name and its native signature.
+
+```php
+<?php
+class Entity {}
+class Other {}
+
+class Repo
+{
+    /**
+     * @template E of Entity
+     * @param E $entity
+     */
+    public function accept($entity): int { return 1; }
+}
+
+echo (new Repo())->accept(new Other());   // 1, with a warning about the bound
+```
+
+One limit remains: the checks that give way are the ones made at a call. The body of a
+template is still compiled once per type argument, so a body that contradicts its own
+annotations (`@return T` on a function that returns a fresh `Model` whatever `T` is) is an
+error in the instantiation that exposes it. A class or constructor template no longer changes
+the class name a program observes: `get_class(new Value(7))` answers `Value`, as in php-src
+(see [Class names of a PHPDoc template](#class-names-of-a-phpdoc-template)).
+
+A construction in a parameter default, `function take(Box $box = new Box())`, builds the
+instantiation the parameter's type names, so the default always fits it. When the type names
+none (an untyped parameter, or an interface the class implements), it builds the instantiation
+a bare `Box` reads as. For a native template that is reported as a warning; write the type
+arguments (`new Box<int>(4)`) to build another one.
+
 ## Limitations
 
-- **A type parameter nothing mentions must be written.** Inference works from the argument
-  types, so a parameter no signature position names cannot be inferred —
-  [write it at the call](#writing-the-type-arguments-at-the-call). A bare `callable` names
+- **A native type parameter nothing mentions must be written.** Inference works from the
+  argument types, so a parameter no signature position names cannot be inferred —
+  [write it at the call](#writing-the-type-arguments-at-the-call). A PHPDoc parameter in the
+  same position is [read as `mixed`](#annotations-never-reject-valid-php). A bare `callable` names
   nothing either; [typed callables](#typed-callables) are the way to reach through a callback.
 - **Only a closure literal drives callback inference.** A callable held in a variable or named
   by a string carries no declared types at the call site.
-- **A loop counter is `int|float`, so a list built from one is not `array<int>`.** PHP promotes
-  an integer at the overflow boundary, so `$i` after `$i++` is one or the other, and that is
-  boxed storage rather than a packed `int` vector. Cast at the append to pin it:
+- **A loop counter is `int|float`, so an inferred list built from one is not `array<int>`.** PHP
+  promotes an integer at the overflow boundary, so `$i` after `$i++` is one or the other, and
+  that is boxed storage rather than a packed `int` vector. Declare the list
+  `array<int> $out = [];`, which [stores integer arithmetic as `int`](#the-declaration-is-a-contract)
+  at the append, or cast at the append to pin it:
 
   ```php
   <?php

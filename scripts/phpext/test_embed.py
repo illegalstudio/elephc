@@ -36,9 +36,14 @@ def check_apple_leaks(command, env, work):
             readable = select.select([process.stdout], [], [], 120)[0]
             ready = process.stdout.readline() if readable else ""
             if not readable or ready not in ("request isolation ok\n", "request isolation failed\n"):
-                if process.poll() is None:
-                    os.killpg(process.pid, signal.SIGKILL)
-                stdout, stderr = process.communicate()
+                if readable and not ready:
+                    # EOF can arrive before waitpid observes the exit. Reap and drain
+                    # it first; macOS can reject killpg on that exiting group.
+                    stdout, stderr = process.communicate(timeout=30)
+                else:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    stdout, stderr = process.communicate()
                 reason = "failed before leak inspection" if readable else "did not reach the Apple leak inspection checkpoint"
                 raise RuntimeError(f"PHP lifecycle {reason} ({process.returncode}):\n"
                                    f"{ready}{stdout}\n{stderr}")
@@ -83,7 +88,7 @@ def main():
         env = dict(os.environ, ELEPHC_PHPEXT_PHP_CONFIG=str(config), ELEPHC_PHPEXT_PHP_BINARY=str(php),
                    PHP_INI_SCAN_DIR="", ELEPHC_EMBED_FIBERS=str(root / "tests/phpext/fibers.php"),
                    ELEPHC_EMBED_OBJECTS=str(root / "tests/phpext/objects_lifecycle.php"))
-        checked([compiler, "--emit", "phpext", "--heap-size=524288", source], env=env)
+        checked([compiler, "build", "--emit", "phpext", "--heap-size=524288", source], env=env)
         helper = work / "late_resume.so"
         cc = shlex.split(os.environ.get("CC", "cc"))
         shared = ["-bundle", "-undefined", "dynamic_lookup"] if sys.platform == "darwin" else ["-shared"]

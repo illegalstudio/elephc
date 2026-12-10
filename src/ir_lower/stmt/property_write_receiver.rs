@@ -7,6 +7,8 @@
 //! Key details:
 //! - Static loads borrow either a concrete object or a boxed nullable value.
 //! - Nullable receivers are guarded before extracting an owned object payload.
+//! - A boxed receiver that holds a non-object or a Closure raises PHP's receiver Error, so the
+//!   backend's Mixed ladders only ever see objects that can take a property.
 //! - Direct writes guard only after RHS evaluation, with its owner visible to unwind.
 
 use super::*;
@@ -16,23 +18,47 @@ use super::*;
 pub(crate) struct PropertyWriteReceiver {
     pub(crate) value: LoweredValue,
     nullable_class: Option<String>,
+    nullable_mixed: bool,
     pins: Vec<crate::ir_lower::expr::PinnedInFlightOwner>,
     owners: Vec<LoweredValue>,
+    temporary_may_destroy: bool,
 }
 
 impl PropertyWriteReceiver {
     /// Acquires borrowed static storage and parks any independently owned receiver for unwind.
     pub(crate) fn new(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> Self {
         let nullable_class = nullable_write_class(ctx, value);
+        let nullable_mixed = ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed;
         ctx.with_independent_write_receiver(|ctx| {
-            let value = if ctx.builder.value_defining_op(value.value) == Some(Op::LoadStaticProperty) {
+            // PHP cannot rebind `$this`, so its concrete parameter slot never widens to
+            // Mixed. Keep that borrowed load visible to buffer-property loop hoisting.
+            let immutable_this = ctx.builder.function().flags.is_method
+                && ctx.builder.value_defining_instruction(value.value).is_some_and(|inst| {
+                    inst.op == Op::LoadLocal
+                        && matches!(inst.immediate, Some(Immediate::LocalSlot(slot))
+                            if ctx.local_slots.get("this") == Some(&slot))
+                });
+            let provisional_unbox = !immutable_this
+                && ctx.value_is_owned_unboxed_local_load(value.value);
+            let temporary_may_destroy = !immutable_this && !provisional_unbox
+                && ctx.value_is_owning_temporary(value);
+            let value = if provisional_unbox {
+                // A final Mixed slot owns its cell while the typed load owns another payload
+                // reference. Move that provisional lease into an independently pinnable value.
+                let retained = crate::ir_lower::ownership::acquire_lifetime_pin_if_refcounted(ctx, value, Some(span));
+                crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+                retained
+            } else if ctx.builder.value_defining_op(value.value) == Some(Op::LoadStaticProperty) {
                 crate::ir_lower::ownership::acquire_lifetime_pin_if_refcounted(ctx, value, Some(span))
             } else { value };
             let pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value.value], span);
             let owners = if ctx.value_is_owning_temporary(value) { vec![value] } else { Vec::new() };
-            Self { value, nullable_class, pins, owners }
+            Self { value, nullable_class, nullable_mixed, pins, owners, temporary_may_destroy }
         })
     }
+
+    /// Identifies an original temporary whose retirement can run a PHP destructor.
+    pub(crate) fn temporary_may_destroy(&self) -> bool { self.temporary_may_destroy }
 
     /// Guards an array mutation after its keys and RHS have run, rooting their owners on Error.
     pub(crate) fn narrow_for_array(
@@ -70,10 +96,18 @@ impl PropertyWriteReceiver {
         &mut self, ctx: &mut LoweringContext<'_, '_>, property: WritePropertyName<'_>, verb: &str,
         operands: &[crate::ir::ValueId], span: Span,
     ) {
-        let Some(class) = self.nullable_class.clone() else { return; };
-        let pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, operands, span);
+        let class = self.nullable_class.clone();
+        if class.is_none() && !self.nullable_mixed { return; }
+        // A computed name belongs to receiver evaluation, even when the RHS is borrowed.
+        let (mut pins, operands) = if let WritePropertyName::Runtime(name) = &property {
+            let pins = ctx.with_independent_write_receiver(|ctx|
+                crate::ir_lower::expr::pin_in_flight_owners(ctx, &[name.value], span));
+            let operands = operands.iter().copied().filter(|value| *value != name.value).collect::<Vec<_>>();
+            (pins, operands)
+        } else { (Vec::new(), operands.to_vec()) };
+        pins.extend(crate::ir_lower::expr::pin_in_flight_owners(ctx, &operands, span));
         let object = ctx.with_independent_write_receiver(|ctx|
-            narrow_nullable_write_receiver(ctx, self.value, &class, property, verb, span));
+            narrow_nullable_write_receiver(ctx, self.value, class.as_deref(), property, verb, span));
         crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
         // The runtime unwind stack is LIFO. Detach the RHS record before publishing the
         // narrowed object's lease, which must outlive all subsequent coercion/store work.
@@ -122,7 +156,10 @@ impl PropertyWriteReceiver {
                 Op::Borrow.default_effects(), Some(span));
             ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
             let boxed = ctx.box_value_as_mixed(borrowed, PhpType::Mixed, Some(span));
-            self.handoff(ctx, boxed, span)
+            let temporary_may_destroy = self.temporary_may_destroy;
+            let mut view = self.handoff(ctx, boxed, span);
+            view.temporary_may_destroy = temporary_may_destroy;
+            view
         })
     }
 
@@ -177,7 +214,8 @@ impl PropertyWriteReceiver {
     }
 }
 
-/// Supplies a literal or already evaluated runtime property name to the null Error branch.
+/// Supplies a literal or already evaluated runtime property name to the receiver Error branches.
+#[derive(Clone, Copy)]
 enum WritePropertyName<'a> {
     Literal(&'a str),
     Runtime(LoweredValue),
@@ -207,7 +245,7 @@ fn nullable_write_class(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> O
 
 /// Narrows a known nullable class for fixed-slot mutation, with PHP's operation-specific null Error.
 fn narrow_nullable_write_receiver(
-    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, class: &str,
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, class: Option<&str>,
     property: WritePropertyName<'_>, verb: &str, span: Span,
 ) -> LoweredValue {
     let is_null = ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool,
@@ -219,12 +257,12 @@ fn narrow_nullable_write_receiver(
         else_target: present, else_args: Vec::new(),
     });
     ctx.builder.position_at_end(null);
-    match property {
-        WritePropertyName::Literal(property) =>
-            lower_throw_access_error(ctx, &format!("Attempt to {verb} property \"{property}\" on null"), span),
-        WritePropertyName::Runtime(property) => lower_dynamic_null_error(ctx, property, verb, span),
-    }
+    lower_receiver_type_error(ctx, property, verb, "null", span);
     ctx.builder.position_at_end(present);
+    let Some(class) = class else {
+        reject_unwritable_receiver(ctx, value, property, verb, span);
+        return value;
+    };
     if ctx.interfaces.contains_key(class.trim_start_matches('\\')) {
         let boxed = ctx.emit_value(Op::Borrow, vec![value.value], None, PhpType::Mixed,
             Op::Borrow.default_effects(), Some(span));
@@ -236,9 +274,167 @@ fn narrow_nullable_write_receiver(
         Op::mixed_unbox_effects(&target), Some(span))
 }
 
+/// Guards a write-context property receiver against `null`.
+///
+/// Taking a property by reference (`f($receiver->prop)`, `$ref = &$receiver->prop`) fetches
+/// the receiver for WRITE, so a null receiver raises PHP's modification Error before the
+/// callee runs instead of emitting read warnings and failing at write-back.
+pub(crate) fn guard_write_receiver_not_null(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    property: &str,
+    span: Span,
+) {
+    let ty = ctx.builder.value_php_type(value.value).codegen_repr();
+    if !matches!(ty, PhpType::Mixed | PhpType::Union(_) | PhpType::Void) {
+        return;
+    }
+    narrow_nullable_write_receiver(
+        ctx,
+        value,
+        None,
+        WritePropertyName::Literal(property),
+        "modify",
+        span,
+    );
+}
+
+/// Guards a boxed intermediate property hop without changing its enclosing receiver lease.
+pub(crate) fn guard_mixed_write_hop(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: &str, span: Span,
+) {
+    guard_mixed_write_hop_name(ctx, value, WritePropertyName::Literal(property), "modify", &[], span);
+}
+
+/// Guards a computed-name intermediate hop while its evaluated name remains unwind-visible.
+pub(crate) fn guard_mixed_dynamic_write_hop(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: LoweredValue, span: Span,
+) {
+    guard_mixed_dynamic_write(ctx, value, property, "modify", span);
+}
+
+/// Guards a captured update using its operation-specific PHP Error verb.
+pub(crate) fn guard_mixed_dynamic_write(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: LoweredValue,
+    verb: &str, span: Span,
+) {
+    guard_mixed_write_hop_name(ctx, value, WritePropertyName::Runtime(property), verb, &[property.value], span);
+}
+
+/// Null boxed receivers raise the same modification Error regardless of their source provenance.
+fn guard_mixed_write_hop_name(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: WritePropertyName<'_>, verb: &str,
+    extra: &[crate::ir::ValueId], span: Span,
+) {
+    if ctx.builder.value_php_type(value.value).codegen_repr() != PhpType::Mixed { return; }
+    let mut operands = vec![value.value];
+    operands.extend_from_slice(extra);
+    let pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &operands, span);
+    narrow_nullable_write_receiver(ctx, value, None, property, verb, span);
+    crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
+}
+
+/// Raises PHP's Error for a boxed receiver that holds no object able to take a property.
+///
+/// The caller has already answered `null`. Any other scalar, an array or a resource raises
+/// `Attempt to <verb> property "p" on <type>`, and a Closure, an object PHP gives no dynamic
+/// properties, raises `Cannot create dynamic property Closure::$p`. The backend's Mixed ladders
+/// only know how to store into objects, so without this guard such a write was dropped in
+/// silence. Internal `__elephc_` names are compiler-owned and keep the backend's own handling.
+fn reject_unwritable_receiver(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, property: WritePropertyName<'_>,
+    verb: &str, span: Span,
+) {
+    if matches!(property, WritePropertyName::Literal(name) if name.starts_with("__elephc_")) {
+        return;
+    }
+    let is_object = ctx.emit_value(Op::TypePredicate, vec![value.value],
+        Some(Immediate::TypePredicate(crate::ir::PhpTypePredicate::Object)), PhpType::Bool,
+        Op::TypePredicate.default_effects(), Some(span));
+    let object = ctx.builder.create_named_block("property.write.object", Vec::new());
+    let scalar = ctx.builder.create_named_block("property.write.non_object", Vec::new());
+    let accepted = ctx.builder.create_named_block("property.write.receiver", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_object.value, then_target: object, then_args: Vec::new(),
+        else_target: scalar, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(scalar);
+    for (predicate, name) in [
+        (crate::ir::PhpTypePredicate::Bool, "bool"), (crate::ir::PhpTypePredicate::Int, "int"),
+        (crate::ir::PhpTypePredicate::Float, "float"), (crate::ir::PhpTypePredicate::String, "string"),
+        (crate::ir::PhpTypePredicate::Array, "array"), (crate::ir::PhpTypePredicate::Resource, "resource"),
+    ] {
+        let test = ctx.emit_value(Op::TypePredicate, vec![value.value],
+            Some(Immediate::TypePredicate(predicate)), PhpType::Bool,
+            Op::TypePredicate.default_effects(), Some(span));
+        let matched = ctx.builder.create_named_block("property.write.non_object.type", Vec::new());
+        let next = ctx.builder.create_named_block("property.write.non_object.next", Vec::new());
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: test.value, then_target: matched, then_args: Vec::new(),
+            else_target: next, else_args: Vec::new(),
+        });
+        ctx.builder.position_at_end(matched);
+        if name == "bool" {
+            // PHP names the boolean by its value: `on true`, `on false`.
+            let truthy = ctx.emit_value(Op::IsTruthy, vec![value.value], None, PhpType::Bool,
+                Op::IsTruthy.default_effects(), Some(span));
+            let true_arm = ctx.builder.create_named_block("property.write.non_object.true", Vec::new());
+            let false_arm = ctx.builder.create_named_block("property.write.non_object.false", Vec::new());
+            ctx.builder.terminate(Terminator::CondBr {
+                cond: truthy.value, then_target: true_arm, then_args: Vec::new(),
+                else_target: false_arm, else_args: Vec::new(),
+            });
+            ctx.builder.position_at_end(true_arm);
+            lower_receiver_type_error(ctx, property, verb, "true", span);
+            ctx.builder.position_at_end(false_arm);
+            lower_receiver_type_error(ctx, property, verb, "false", span);
+        } else {
+            lower_receiver_type_error(ctx, property, verb, name, span);
+        }
+        ctx.builder.position_at_end(next);
+    }
+    // A runtime tag no predicate names keeps whatever the backend answers for it.
+    ctx.builder.terminate(Terminator::Br { target: accepted, args: Vec::new() });
+    ctx.builder.position_at_end(object);
+    let data = ctx.intern_class_name("Closure");
+    let closure = ctx.emit_value(Op::InstanceOf, vec![value.value], Some(Immediate::Data(data)),
+        PhpType::Bool, Op::InstanceOf.default_effects(), Some(span));
+    let rejected_closure = ctx.builder.create_named_block("property.write.closure", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: closure.value, then_target: rejected_closure, then_args: Vec::new(),
+        else_target: accepted, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(rejected_closure);
+    lower_property_name_error(ctx, property, "Cannot create dynamic property Closure::$", "", span);
+    ctx.builder.position_at_end(accepted);
+}
+
+/// Raises `Attempt to <verb> property "p" on <receiver type>` for a literal or runtime name.
+fn lower_receiver_type_error(
+    ctx: &mut LoweringContext<'_, '_>, property: WritePropertyName<'_>, verb: &str,
+    receiver_type: &str, span: Span,
+) {
+    lower_property_name_error(ctx, property, &format!("Attempt to {verb} property \""),
+        &format!("\" on {receiver_type}"), span);
+}
+
+/// Raises an Error whose message is `prefix`, the property name, then `suffix`.
+fn lower_property_name_error(
+    ctx: &mut LoweringContext<'_, '_>, property: WritePropertyName<'_>, prefix: &str,
+    suffix: &str, span: Span,
+) {
+    match property {
+        WritePropertyName::Literal(property) =>
+            lower_throw_access_error(ctx, &format!("{prefix}{property}{suffix}"), span),
+        WritePropertyName::Runtime(property) =>
+            lower_dynamic_name_error(ctx, property, prefix, suffix, span),
+    }
+}
+
 /// Builds the runtime-name Error through ordinary constructor lowering without replaying the name.
-fn lower_dynamic_null_error(
-    ctx: &mut LoweringContext<'_, '_>, property: LoweredValue, verb: &str, span: Span,
+fn lower_dynamic_name_error(
+    ctx: &mut LoweringContext<'_, '_>, property: LoweredValue, prefix: &str, suffix: &str,
+    span: Span,
 ) {
     // The surrounding in-flight pin owns the name. This scratch alias must not create a
     // second consuming read when ordinary concat lowering uses it in the Error message.
@@ -251,9 +447,9 @@ fn lower_dynamic_null_error(
         left: Box::new(left), op: crate::parser::ast::BinOp::Concat, right: Box::new(right),
     }, span);
     let message = concat(concat(
-        Expr::new(ExprKind::StringLiteral(format!("Attempt to {verb} property \"")), span),
+        Expr::new(ExprKind::StringLiteral(prefix.to_string()), span),
         Expr::new(ExprKind::Variable(temp.clone()), span),
-    ), Expr::new(ExprKind::StringLiteral("\" on null".to_string()), span));
+    ), Expr::new(ExprKind::StringLiteral(suffix.to_string()), span));
     let error = lower_expr(ctx, &Expr::new(ExprKind::NewObject {
         class_name: crate::names::Name::unqualified("Error"), args: vec![message],
     }, span));

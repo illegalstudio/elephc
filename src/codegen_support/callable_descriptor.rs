@@ -13,7 +13,11 @@
 //!   capture/receiver metadata available to runtime dispatch without changing the
 //!   one-word callable ABI.
 //! - The optional invoker slot points at a generated uniform runtime adapter whose
-//!   ABI is `(descriptor, argument array) -> Mixed`.
+//!   ABI is `(descriptor, argument array, invocation scope) -> Mixed`.
+
+mod object_identity;
+
+pub(crate) use object_identity::emit_require_object_handle;
 
 use crate::codegen_support::abi;
 use crate::codegen_support::data_section::{DataSection, DataWord};
@@ -36,6 +40,13 @@ pub(crate) const CALLABLE_DESC_KIND_STATIC_METHOD: u64 =
 pub(crate) const CALLABLE_DESC_KIND_INSTANCE_METHOD: u64 =
     CallableDescriptorShape::InstanceMethod as u64;
 
+/// Mask selecting the descriptor kind from its kind word.
+pub(crate) const CALLABLE_DESC_KIND_MASK: u64 = 0xff;
+/// Kind-word flag: this implicit callable stands for a PHP string (`'strlen'`, `'Cls::m'`).
+pub(crate) const CALLABLE_DESC_ORIGIN_STRING: u64 = 1 << 8;
+/// Kind-word flag: this implicit callable stands for a PHP array (`[$obj, 'm']`, `['Cls', 'm']`).
+pub(crate) const CALLABLE_DESC_ORIGIN_ARRAY: u64 = 1 << 9;
+
 pub(crate) const CALLABLE_DESC_ENTRY_OFFSET: usize = 8;
 pub(crate) const CALLABLE_DESC_NAME_OFFSET: usize = 16;
 pub(crate) const CALLABLE_DESC_NAME_LENGTH_OFFSET: usize = 24;
@@ -51,6 +62,9 @@ pub(crate) const CALLABLE_DESC_STATIC_SIZE: usize = 64;
 pub(crate) const CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET: usize = CALLABLE_DESC_STATIC_SIZE;
 
 const CALLABLE_DESC_VARIADIC_NONE: u64 = u64::MAX;
+
+/// Inline scalar pairs own no heap child, unlike the boxed Mixed binding tag 7.
+const CALLABLE_BINDING_TAG_TAGGED_SCALAR: u64 = 16;
 
 const CALLABLE_DESC_DEFAULT_NONE: u64 = 0;
 const CALLABLE_DESC_DEFAULT_INT: u64 = 1;
@@ -301,13 +315,106 @@ pub(crate) fn emit_copy_static_descriptor_to_runtime(
     descriptor_label: &str,
 ) {
     let source_reg = abi::symbol_scratch_reg(emitter);
-    let word_reg = abi::secondary_scratch_reg(emitter);
     abi::emit_symbol_address(emitter, source_reg, descriptor_label);
+    emit_copy_descriptor_header_to_runtime(emitter, dest_reg, source_reg);
+}
+
+/// Copies the fixed header of the descriptor in `source_reg` into a runtime descriptor allocation.
+///
+/// `source_reg` must differ from the secondary scratch register, which carries each word.
+pub(crate) fn emit_copy_descriptor_header_to_runtime(
+    emitter: &mut Emitter,
+    dest_reg: &str,
+    source_reg: &str,
+) {
+    let word_reg = abi::secondary_scratch_reg(emitter);
     for offset in (0..CALLABLE_DESC_STATIC_SIZE).step_by(8) {
         abi::emit_load_from_address(emitter, word_reg, source_reg, offset);
         abi::emit_store_to_address(emitter, word_reg, dest_reg, offset);
     }
     emit_initialize_runtime_descriptor(emitter, dest_reg);
+}
+
+/// Branches to `label` when `descriptor_reg` holds no descriptor: a zero pointer or the in-band
+/// null sentinel a missed read (`$callbacks[$missing]`) leaves in a `callable` slot. Checks that
+/// read the descriptor's words must take this branch first. Clobbers one scratch register.
+pub(crate) fn emit_branch_if_missing_descriptor(emitter: &mut Emitter, descriptor_reg: &str, label: &str) {
+    let scratch = match emitter.target.arch {
+        crate::codegen_support::platform::Arch::AArch64 => "x9",
+        crate::codegen_support::platform::Arch::X86_64 => "r10",
+    };
+    crate::codegen_support::sentinels::emit_branch_if_null_container(emitter, descriptor_reg, scratch, label);
+}
+
+/// Records the PHP value an implicit callable stands for (`CALLABLE_DESC_ORIGIN_*`) in the
+/// kind word of the runtime descriptor held in `descriptor_reg`.
+///
+/// The origin flags sit above the 8-bit kind, which runtime readers mask with
+/// `CALLABLE_DESC_KIND_MASK`; `gettype()`, `get_class()` and `::class` read them.
+pub(crate) fn emit_mark_runtime_descriptor_origin(emitter: &mut Emitter, descriptor_reg: &str, origin: u64) {
+    use crate::codegen_support::platform::Arch;
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));        // load the descriptor kind word
+            emitter.instruction(&format!("orr x9, x9, #{origin}"));             // record which PHP value the callable stands for
+            emitter.instruction(&format!("str x9, [{descriptor_reg}]"));        // store the tagged kind word
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("or QWORD PTR [{descriptor_reg}], {origin}")); // record which PHP value the callable stands for
+        }
+    }
+}
+
+/// Branches to `string_label` or `array_label` when the descriptor in `descriptor_reg` stands for
+/// a PHP string or array (`CALLABLE_DESC_ORIGIN_*`); falls through for a Closure, an invokable
+/// object, or a descriptor without a recorded origin. Only scratch registers are clobbered.
+pub(crate) fn emit_branch_on_descriptor_origin(
+    emitter: &mut Emitter, descriptor_reg: &str, string_label: &str, array_label: &str,
+) {
+    use crate::codegen_support::platform::Arch;
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));        // load the descriptor kind word
+            emitter.instruction(&format!("tbnz x9, #8, {string_label}"));       // the callable stands for a PHP string
+            emitter.instruction(&format!("tbnz x9, #9, {array_label}"));        // the callable stands for a PHP array
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test QWORD PTR [{descriptor_reg}], {CALLABLE_DESC_ORIGIN_STRING}")); // does the callable stand for a PHP string?
+            emitter.instruction(&format!("jnz {string_label}"));                // report the string it came from
+            emitter.instruction(&format!("test QWORD PTR [{descriptor_reg}], {CALLABLE_DESC_ORIGIN_ARRAY}")); // does the callable stand for a PHP array?
+            emitter.instruction(&format!("jnz {array_label}"));                 // report the array it came from
+        }
+    }
+}
+
+/// Returns a second static descriptor equal to the one at `label` but recording, in its kind word,
+/// the PHP value it stands for (`CALLABLE_DESC_ORIGIN_*`). A runtime string or array conversion
+/// selects it instead of the shared descriptor, so the origin costs no allocation. `None` when
+/// `label` is no static descriptor record.
+pub(crate) fn static_descriptor_with_origin(data: &mut DataSection, label: &str, origin: u64) -> Option<String> {
+    data.add_words_with_first_word_flags(label, origin)
+}
+
+/// Replaces the static descriptor in the result register with a fresh runtime copy of its header
+/// that records the PHP value it stands for. Only for a descriptor that
+/// [`static_descriptor_with_origin`] cannot duplicate at compile time.
+pub(crate) fn emit_runtime_copy_with_origin(emitter: &mut Emitter, origin: u64) {
+    use crate::codegen_support::platform::Arch;
+    let result = abi::int_result_reg(emitter);
+    abi::emit_push_reg(emitter, result);
+    abi::emit_load_int_immediate(emitter, result, CALLABLE_DESC_STATIC_SIZE as i64);
+    abi::emit_call_label(emitter, "__rt_heap_alloc");
+    let (source, word) = match emitter.target.arch {
+        Arch::AArch64 => ("x12", "x13"),
+        Arch::X86_64 => ("rcx", "rdx"),
+    };
+    abi::emit_pop_reg(emitter, source);
+    for offset in (0..CALLABLE_DESC_STATIC_SIZE).step_by(8) {
+        abi::emit_load_from_address(emitter, word, source, offset);
+        abi::emit_store_to_address(emitter, word, result, offset);
+    }
+    emit_initialize_runtime_descriptor(emitter, result);
+    emit_mark_runtime_descriptor_origin(emitter, result, origin);
 }
 
 /// Clears capture storage before publishing a fresh allocation as a managed callable node.
@@ -353,6 +460,11 @@ pub(crate) fn emit_store_current_result_to_runtime_capture(
 ) {
     let offset = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + capture_index * 16;
     match capture_ty.codegen_repr() {
+        PhpType::TaggedScalar => {
+            abi::emit_store_to_address(emitter, abi::int_result_reg(emitter), descriptor_reg, offset);
+            abi::emit_store_to_address(emitter,
+                crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter), descriptor_reg, offset + 8);
+        }
         PhpType::Float => {
             abi::emit_store_to_address(emitter, abi::float_result_reg(emitter), descriptor_reg, offset);
         }
@@ -368,6 +480,19 @@ pub(crate) fn emit_store_current_result_to_runtime_capture(
     }
 }
 
+/// Overwrites the kind word of a runtime (heap) descriptor copy held in `descriptor_reg`.
+pub(crate) fn emit_store_kind_to_runtime_descriptor(emitter: &mut Emitter, descriptor_reg: &str, kind: u64) {
+    match emitter.target.arch {
+        crate::codegen_support::platform::Arch::AArch64 => {
+            emitter.instruction(&format!("mov x9, #{kind}"));                   // materialize the descriptor kind
+            emitter.instruction(&format!("str x9, [{descriptor_reg}]"));        // record the kind in the runtime descriptor header
+        }
+        crate::codegen_support::platform::Arch::X86_64 => {
+            emitter.instruction(&format!("mov QWORD PTR [{descriptor_reg}], {kind}")); // record the kind in the runtime descriptor header
+        }
+    }
+}
+
 /// Loads a runtime descriptor capture slot into the ABI result registers.
 pub(crate) fn emit_load_runtime_capture_to_result(
     emitter: &mut Emitter,
@@ -377,6 +502,11 @@ pub(crate) fn emit_load_runtime_capture_to_result(
 ) {
     let offset = CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + capture_index * 16;
     match capture_ty.codegen_repr() {
+        PhpType::TaggedScalar => {
+            abi::emit_load_from_address(emitter, abi::int_result_reg(emitter), descriptor_reg, offset);
+            abi::emit_load_from_address(emitter,
+                crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter), descriptor_reg, offset + 8);
+        }
         PhpType::Float => {
             abi::emit_load_from_address(emitter, abi::float_result_reg(emitter), descriptor_reg, offset);
         }
@@ -394,29 +524,43 @@ pub(crate) fn emit_load_runtime_capture_to_result(
 
 /// Builds the signature side record for runtime arity and argument planning.
 fn signature_record(data: &mut DataSection, sig: &FunctionSig) -> String {
-    let visible_param_count = sig.params.len();
-    let regular_param_count = if sig.variadic.is_some() {
-        visible_param_count.saturating_sub(1)
-    } else {
-        visible_param_count
-    };
-    let required_count = (0..regular_param_count)
-        .filter(|idx| sig.defaults.get(*idx).and_then(|default| default.as_ref()).is_none())
-        .map(|idx| idx + 1)
-        .max()
-        .unwrap_or(0);
-    let variadic_index = sig
+    let regular_param_count = crate::types::call_args::regular_param_count(sig);
+    let source_variadic_index = sig
         .variadic
         .as_ref()
-        .and_then(|variadic| sig.params.iter().position(|(name, _)| name == variadic))
-        .map(|idx| idx as u64)
+        .filter(|_| !crate::func_args::sig_collects_surplus_args(sig))
+        .and_then(|variadic| sig.params.iter().position(|(name, _)| name == variadic));
+    let mut public_indices = (0..regular_param_count).collect::<Vec<_>>();
+    if let Some(index) = source_variadic_index {
+        public_indices.push(index);
+    }
+    let public_params = public_indices
+        .iter()
+        .filter_map(|index| sig.params.get(*index).cloned())
+        .collect::<Vec<_>>();
+    let public_defaults = public_indices
+        .iter()
+        .map(|index| sig.defaults.get(*index).cloned().unwrap_or(None))
+        .collect::<Vec<_>>();
+    let public_ref_flags = public_indices
+        .iter()
+        .map(|index| sig.ref_params.get(*index).copied().unwrap_or(false))
+        .collect::<Vec<_>>();
+    let public_declared_flags = public_indices
+        .iter()
+        .map(|index| sig.declared_params.get(*index).copied().unwrap_or(false))
+        .collect::<Vec<_>>();
+    let visible_param_count = public_params.len();
+    let required_count = crate::types::call_args::required_param_count(sig);
+    let variadic_index = source_variadic_index
+        .map(|_| regular_param_count as u64)
         .unwrap_or(CALLABLE_DESC_VARIADIC_NONE);
     let flags = u64::from(sig.declared_return);
-    let param_names = optional_symbol(param_name_table(data, &sig.params));
-    let param_types = optional_symbol(param_type_table(data, &sig.params));
-    let defaults = optional_symbol(default_table(data, &sig.defaults));
-    let ref_flags = optional_symbol(flag_table(data, &sig.ref_params));
-    let declared_flags = optional_symbol(flag_table(data, &sig.declared_params));
+    let param_names = optional_symbol(param_name_table(data, &public_params));
+    let param_types = optional_symbol(param_type_table(data, &public_params));
+    let defaults = optional_symbol(default_table(data, &public_defaults));
+    let ref_flags = optional_symbol(flag_table(data, &public_ref_flags));
+    let declared_flags = optional_symbol(flag_table(data, &public_declared_flags));
 
     data.add_words(vec![
         DataWord::U64(visible_param_count as u64),
@@ -539,7 +683,10 @@ fn binding_table(
         let (name_word, name_len) = optional_string_word(data, Some(name));
         words.push(name_word);
         words.push(DataWord::U64(name_len));
-        words.push(DataWord::U64(type_tag(&ty.codegen_repr())));
+        let tag = if ty.codegen_repr() == PhpType::TaggedScalar {
+            CALLABLE_BINDING_TAG_TAGGED_SCALAR
+        } else { type_tag(&ty.codegen_repr()) };
+        words.push(DataWord::U64(tag));
         words.push(DataWord::U64(u64::from(*by_ref)));
     }
     Some(data.add_words(words))
@@ -625,7 +772,7 @@ fn type_tag(ty: &PhpType) -> u64 {
         PhpType::Array(_) => 4,
         PhpType::AssocArray { .. } => 5,
         PhpType::Object(_) => 6,
-        PhpType::Mixed | PhpType::Union(_) => 7,
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => 7,
         PhpType::Void => 8,
         PhpType::Resource(_) => 9,
         PhpType::Callable => 10,
@@ -643,6 +790,18 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::{Arch, Platform, Target};
     use crate::span::Span;
+
+    /// Nullable integer captures must never be traced or released as boxed heap pointers.
+    #[test]
+    fn test_nullable_fallback_flow_tagged_capture_metadata() {
+        let mut data = DataSection::new();
+        binding_table(&mut data, &[("value".into(), PhpType::TaggedScalar, false)]).unwrap();
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let asm = data.emit(Target::parse(target).unwrap());
+            assert!(asm.contains("    .quad 0x0000000000000010\n"), "{asm}");
+            assert!(!asm.contains("    .quad 0x0000000000000007\n"), "{asm}");
+        }
+    }
 
     /// Verifies that descriptor records contain signature, environment, and invocation pointers.
     #[test]
@@ -734,5 +893,40 @@ mod tests {
         assert!(asm.contains(&format!(".globl {}\n{}:\n", descriptor, descriptor)));
         assert!(asm.contains("    .quad _call_entry\n"));
         assert!(asm.contains("    .quad _call_invoker\n"));
+    }
+
+    /// Public descriptor signatures omit compiler-generated argc and collector parameters.
+    #[test]
+    fn descriptor_signature_hides_introspection_parameters() {
+        let mut data = DataSection::new();
+        let sig = FunctionSig {
+            params: vec![
+                ("value".to_string(), PhpType::Int),
+                (
+                    "rest".to_string(),
+                    PhpType::Array(Box::new(PhpType::Mixed)),
+                ),
+                (crate::func_args::HIDDEN_ARGC_PARAM.to_string(), PhpType::Int),
+            ],
+            param_type_exprs: vec![None, None, None],
+            param_attributes: Vec::new(),
+            defaults: vec![None, None, Some(Expr::new(ExprKind::IntLiteral(0), Span::dummy()))],
+            return_type: PhpType::Int,
+            declared_return: true,
+            by_ref_return: false,
+            ref_params: vec![true, true, false],
+            declared_params: vec![true, true, false],
+            variadic: Some("rest".to_string()),
+            deprecation: None,
+            is_generator: false,
+        };
+
+        signature_record(&mut data, &sig);
+        let asm = data.emit(Target::new(Platform::MacOS, Arch::AArch64));
+
+        assert!(asm.contains(".ascii \"value\"\n"));
+        assert!(asm.contains(".ascii \"rest\"\n"));
+        assert!(!asm.contains(crate::func_args::HIDDEN_ARGC_PARAM));
+        assert!(!asm.contains(crate::func_args::HIDDEN_ARGS_PARAM));
     }
 }

@@ -35,14 +35,17 @@ requirements against the nearest project's `elephc.toml`, deterministic
 `elephc.lock`, and verified target/toolchain cache receipt. It passes exact
 static archive paths to the linker; compilation never downloads or builds them.
 
-The current catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, nghttp2
-1.70.0, libssh2 1.11.1, curl 8.21.0, and libxml2 2.15.3. Regex use links PCRE2's
+The current catalog contains PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, the
+libcrypto-only `openssl-crypto` 3.6.4 package, nghttp2 1.70.0, libssh2 1.11.1,
+curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
+libmagic 5.46, bzip2 1.0.8, XZ Utils 5.8.1, libzip 1.11.4, libsodium 1.0.22,
+and libpq 18.7. Regex use links PCRE2's
 managed archives in the fixed shim/POSIX/8-bit order and has no production
 system-library fallback:
 
 ```bash
 elephc native add pcre2
-elephc app.php
+elephc build app.php
 ```
 
 Declaring PCRE2 does not force it into a program that does not use regex. Exact
@@ -52,14 +55,13 @@ integration, not an automatic replacement for arbitrary `extern "z"` and `-lz`
 workflows.
 
 curl is the first catalog package with non-empty dependencies: adding it also
-declares OpenSSL (curl's TLS backend only — `openssl_encrypt()`/`hash()` stay
-on the separate `crypto` bridge) and zlib, and a final curl link resolves all
-three in the fixed `libcurl.a -> libssl.a -> libcrypto.a -> libz.a` order with
+declares libssh2, nghttp2, OpenSSL and zlib. A final curl link resolves
+`libcurl.a -> libssh2.a -> libssl.a -> libcrypto.a -> libz.a -> libnghttp2.a` with
 the same no-system-fallback contract (no Homebrew/distro `-lcurl`/`-lssl`):
 
 ```bash
 elephc native add curl
-elephc app.php --with-curl
+elephc build app.php --with-curl
 ```
 
 libxml2 backs the `xml` bridge the same way: `elephc_xml`'s parser and writer
@@ -72,8 +74,12 @@ SDK's `libiconv`, which glibc already provides on Linux:
 
 ```bash
 elephc native add libxml2
-elephc app.php --with-xml
+elephc build app.php --with-xml
 ```
+
+Symmetric `openssl_*` calls use the separate `openssl` bridge and managed
+`openssl-crypto` 3.6.4 package. Its libcrypto archive is distinct from curl's
+OpenSSL 3.5.8 dependency; `hash()` remains on the `crypto` bridge.
 
 See [Native dependencies](native-dependencies.md) for the full workflow.
 
@@ -83,9 +89,9 @@ Links an extra native library. Accepts the spaced form, the short flag, and the
 attached form; repeat it for multiple libraries.
 
 ```bash
-elephc app.php --link sqlite3
-elephc app.php -l sqlite3
-elephc app.php -lsqlite3
+elephc build app.php --link sqlite3
+elephc build app.php -l sqlite3
+elephc build app.php -lsqlite3
 ```
 
 ### `--link-path` / `-L`
@@ -93,8 +99,8 @@ elephc app.php -lsqlite3
 Adds a directory to the library search path. Repeatable.
 
 ```bash
-elephc app.php -l sqlite3 -L /opt/homebrew/lib
-elephc app.php --link-path /usr/local/lib
+elephc build app.php -l sqlite3 -L /opt/homebrew/lib
+elephc build app.php --link-path /usr/local/lib
 ```
 
 ### `--framework`
@@ -102,7 +108,7 @@ elephc app.php --link-path /usr/local/lib
 Links a macOS framework. Repeatable.
 
 ```bash
-elephc app.php --framework Cocoa --framework Metal
+elephc build app.php --framework Cocoa --framework Metal
 ```
 
 `extern "libname" { ... }` blocks in source add their own `-l` flags
@@ -116,24 +122,31 @@ See [FFI & Extern](../beyond-php/extern.md).
 Some optional features are implemented as Rust *bridge crates* (`staticlib`
 archives) that elephc links into the program: `pdo` (database access), `tls`
 (`https://`/`ftps://` streams), `crypto` (the `hash()`/`md5()`/`sha1()` family),
+`openssl` (managed OpenSSL symmetric ciphers),
 `bcmath` (exact arbitrary-precision decimal arithmetic),
+`gmp` (managed arbitrary-precision integers), `random` (engines and secure bytes),
+`fileinfo` (managed libmagic), `ftp` (the `ext/ftp` FTP and FTPS client),
+`readline` (the `ext/readline` line editor),
+`tokenizer` (PHP source inspection),
 `mbstring` (the shared multibyte string engine),
 `iconv` (character-set conversion and the character-oriented `iconv_*` functions),
 `phar` (Phar archives), `tz` (timezone introspection), `image` (GD/Imagick image
-processing), `pcntl` (Unix process control and signals), `xml` (the `ext/xml`
-SAX parser and `ext/xmlwriter`), `eval` (the Magician interpreter fallback for
-dynamic `eval()`), `web` (the `--web` server), and `curl` (the libcurl-backed
-`ext/curl` surface).
+processing), `pcntl` (Unix process control and signals), `proc` (`proc_open()`
+and its process family), `xml` (the `ext/xml`
+SAX parser, `ext/xmlwriter` and SimpleXML), `eval` (the Magician PHP interpreter
+for runtime evaluation), `web` (the `--web` server), and `curl` (the libcurl-backed
+`ext/curl` surface). `zend` hosts declared PECL/PIE extensions through Elephc's
+PHP extension ABI; `reference` supplies native property-reference validation.
 
 By default a bridge is linked **only when the program uses it** — using a hash
 function pulls in `crypto`, opening an `https://` stream pulls in `tls`,
 calling a `bc*` function or using `BcMath\Number` pulls in `bcmath`, calling an `iconv*` function pulls in
 `iconv`, calling `mb_strlen()` pulls in `mbstring`, referencing `PDO` pulls in
-`pdo`, calling `token_get_all()` or using `PhpToken` pulls in `tokenizer`, and creating an `XMLWriter` or calling an `xml_*` function pulls in `xml`.
-An `eval()` call pulls in Magician
-only when it needs runtime parsing: eligible literal fragments can be parsed at
-compile time and lowered to native EIR without the interpreter bridge. Programs
-that do not need a feature never link its crate, so binaries stay small.
+`pdo`, calling `token_get_all()` or using `PhpToken` pulls in `tokenizer`, calling a `proc_*` function pulls in `proc`, and creating an `XMLWriter` or calling an `xml_*` function pulls in `xml`.
+An `eval()` call pulls in Magician when it needs runtime evaluation. Eligible
+literal fragments lower to native EIR without linking Magician. The
+[REPL](repl.md) always links Magician because it evaluates input supplied at
+runtime.
 
 When building from a source checkout, elephc refreshes bridge archives after changes
 to their local Cargo dependencies, including shared contracts. Workspace manifests,
@@ -142,19 +155,20 @@ the lockfile, and Cargo configuration also participate in this freshness check.
 `--with-CRATE` force-enables a bridge regardless of that auto-detection. It
 force-links the staticlib (whole-archived, so it is retained even if no symbol
 references it) and, for crates whose PHP surface comes from an injected prelude
-(`pdo`, `mysqli`, `tz`, `image`, `xml`, `tokenizer`, `random`), force-injects that prelude so the classes/functions are
+(`pdo`, `mysqli`, `tz`, `image`, `xml`, `tokenizer`, `random`, `proc`), force-injects that prelude so the classes/functions are
 available. This is useful when a program reaches a feature through indirection
 that detection cannot see. The flag is repeatable:
 
 ```bash
-elephc app.php --with-pdo
-elephc app.php --with-crypto --with-tls
-elephc app.php --with-bcmath
-elephc app.php --with-random
-elephc app.php --with-mbstring
-elephc app.php --with-iconv
-elephc app.php --with-pcntl
-elephc app.php --with-eval
+elephc build app.php --with-pdo
+elephc build app.php --with-crypto --with-tls
+elephc build app.php --with-bcmath
+elephc build app.php --with-random
+elephc build app.php --with-mbstring
+elephc build app.php --with-iconv
+elephc build app.php --with-pcntl
+elephc build app.php --with-proc
+elephc build app.php --with-eval
 ```
 
 `--with-pcntl` force-links the process-control bridge for indirect or opaque
@@ -162,11 +176,23 @@ runtime calls. Statically visible `pcntl_*` calls auto-link it. See
 [PCNTL](../php/pcntl.md) for target availability, fork/signal semantics, and
 documented limits.
 
-`--with-eval` force-links `elephc_magician`; it does not enable new syntax or
-change which fragments are eligible for AOT lowering. Normal eval usage is
-detected automatically. See [Eval](../php/eval.md) for language semantics and
-[Eval Runtime Architecture](../internals/eval-runtime.md) for the AOT/fallback
-decision and scope ABI.
+`--with-proc` force-links `elephc_proc` and injects the `__elephc_proc_*` helpers
+behind `proc_open()`, `proc_get_status()`, `proc_close()`, `proc_terminate()` and
+`proc_nice()`. Statically visible `proc_*` calls do both automatically. The bridge
+is available on macOS and Linux; iOS targets refuse these calls at compile time. See
+[Processes with proc_open()](../php/streams.md#processes-with-proc_open) for
+descriptor specs and documented limits.
+
+`--with-reference` force-links `elephc_reference`, the native property-reference
+metadata and validation bridge. Native reference validation selects it
+automatically through its runtime capability. It exposes no PHP functions or
+classes and has no interpreter dependencies. Native and eval publishers share
+its weak source registry when both runtimes are present.
+
+`--with-eval` force-links Magician (`elephc_magician`). The compiler still chooses
+which fragments it can lower ahead of time. See [Eval and Magician](../php/eval.md)
+for the supported PHP subset and [Eval Runtime Architecture](../internals/eval-runtime.md)
+for execution path selection and the scope ABI.
 
 `--with-regex` is a runtime-capability flag rather than a Rust bridge flag.
 Dynamic eval source cannot be inspected for feature use, so the flag requests
@@ -175,7 +201,7 @@ provider with Magician:
 
 ```bash
 elephc native add pcre2
-elephc --with-regex app.php
+elephc build --with-regex app.php
 ```
 
 Without it, dynamic eval still compiles and runs non-regex code, but `preg_*`
@@ -190,7 +216,7 @@ injecting the PDO classes; there is no separate `elephc_mysqli` bridge.
 `--with-curl` is a bridge flag, like `--with-pdo`, but it is also the first one
 that itself needs a managed native package: force-linking the whole
 `elephc_curl` archive only satisfies the Rust side, and the final link also
-needs the `curl` package's `libcurl.a`/`libssl.a`/`libcrypto.a`/`libz.a`
+needs `libcurl.a`, `libssh2.a`, `libssl.a`, `libcrypto.a`, `libz.a` and `libnghttp2.a`
 declared and installed with `elephc native add curl` (see
 [Managed native packages](#managed-native-packages) above). There is no
 `--with-regex`-style split between a runtime capability and the bridge here:
@@ -199,11 +225,11 @@ package.
 
 ```bash
 elephc native add curl
-elephc app.php --with-curl
+elephc build app.php --with-curl
 ```
 
 `--with-xml` is the second such flag. The `elephc_xml` archive carries the
-PHP-facing `XMLParser` / `XMLWriter` implementation, but its parser is libxml2
+PHP-facing `XMLParser`, `XMLWriter` and SimpleXML implementation, but its parser is libxml2
 itself, so the final link also needs the `libxml2` package's
 `libelephc_libxml2_shim.a` and `libxml2.a`, declared and installed with
 `elephc native add libxml2`. Auto-detected xml use requires the package just the
@@ -214,7 +240,38 @@ accommodates:
 
 ```bash
 elephc native add libxml2
-elephc app.php --with-xml
+elephc build app.php --with-xml
+```
+
+`--with-tidy` has the same shape. The `elephc_tidy` archive carries the
+`tidy` / `tidyNode` surface, and its parser is libtidy itself, so the final link
+also needs the `libtidy` package's `libtidy.a`, declared and installed with
+`elephc native add libtidy`. Auto-detected tidy use requires the package just
+the same; the flag only adds the force-link and the prelude injection.
+
+```bash
+elephc native add libtidy
+elephc build app.php --with-tidy
+```
+
+`--with-zip` is the same shape: `elephc_zip` is a thin FFI layer over libzip,
+so the final link also needs the managed `libzip` package and its bzip2, XZ,
+zlib, and OpenSSL archives. `elephc native add libzip` declares and builds the
+whole chain; auto-detected `ZipArchive`/`zip_*`/`zip://` use requires it too.
+
+```bash
+elephc native add libzip
+elephc build app.php --with-zip
+```
+
+`--with-pgsql` forces the procedural [PostgreSQL extension](../php/pgsql.md)
+into the build, including when its use is only visible inside a dynamic `eval()`.
+The final link uses the managed `libpq` package and its OpenSSL dependency for
+both detected and forced use.
+
+```bash
+elephc native add libpq
+elephc build app.php --with-pgsql
 ```
 
 `--with-web` is an alias for [`--web`](../beyond-php/web.md) (the full server
@@ -225,9 +282,14 @@ since the whole archive is included.
 Bridge crates are Elephc's optional Rust workspace components. They are not
 installed or versioned by `elephc native`. A bridge or runtime-capability flag
 may require a separately declared managed package: `--with-regex` requires
-`pcre2`, `--with-curl` requires `curl` (which in turn declares `openssl` and
-`zlib`), `--with-mbstring` requires `oniguruma` and `pcre2`, and `--with-xml`
-requires `libxml2`. Ordinary mbstring and opaque eval use the contract-owned
+`pcre2`, `--with-curl` requires `curl` (which declares `libssh2`, `nghttp2`,
+`openssl` and `zlib`), `--with-mbstring` requires `oniguruma` and `pcre2`,
+`--with-zip` requires `libzip` (which declares bzip2, xz, zlib, and openssl),
+`--with-pgsql` requires `libpq` (which declares openssl),
+`--with-xml` requires `libxml2`. `--with-tidy` requires `libtidy`,
+`--with-gmp` requires `gmp`, `--with-fileinfo` requires `libmagic`, and
+`--with-openssl` requires `openssl-crypto` (with its zlib dependency).
+Ordinary mbstring and opaque eval use the contract-owned
 default MIME matcher without PCRE2. Custom MIME expressions in opaque eval need
 the complete `--with-mbstring` capability. These flags do not
 install the packages. Composer dependencies are
@@ -252,7 +314,15 @@ tools/lib/libelephc_web.a
 
 1. `ELEPHC_<NAME>_LIB_DIR`, if set and non-empty — `ELEPHC_WEB_LIB_DIR`,
    `ELEPHC_PDO_LIB_DIR`, and so on, one per bridge. This wins over everything
-   below, and names a **directory**, not the archive itself.
+   below, and names a **directory**, not the archive itself. Two bridges spell
+   the override differently because `<NAME>_LIB_DIR` would be ambiguous with the
+   native library they wrap: `ELEPHC_GMP_BRIDGE_DIR` holds `libelephc_gmp.a`, and
+   `ELEPHC_OPENSSL_BRIDGE_LIB_DIR` holds `libelephc_openssl.a`.
+   `ELEPHC_LIBGMP_DIR` is **not** a bridge override: the `elephc-gmp` crate's build
+   script reads it to link the managed `libgmp.a` into that crate's own test
+   binary (`cargo test -p elephc-gmp`). It is never read when `elephc` links a user
+   program; that link resolves the managed `gmp` package instead (`elephc native
+   add gmp`).
 2. The directory the running `elephc` binary is in.
 3. Its sibling `lib/` (`<bin>/../lib`).
 4. `$CARGO_TARGET_DIR/debug` and `$CARGO_TARGET_DIR/release`, when that variable
@@ -349,8 +419,9 @@ Linker error: required Elephc bridge `elephc_magician` could not be found
 
 [`--print-capabilities`](cli-reference.md) is the
 authoritative list for the binary you are holding — one line per capability with
-the archives it needs — so a packaging script can check a tarball carries
-everything the compiler inside it advertises rather than guessing from this page.
+the archives it needs and the managed native packages (`native:<package>`) its
+link resolves — so a packaging script can check a tarball carries everything the
+compiler inside it advertises rather than guessing from this page.
 It reports the `eval` bridge under the plain `libelephc_magician.a`; the
 curl-aware variant above is the one name it does not print.
 
@@ -365,11 +436,16 @@ program never touches cost nothing. Programs that keep more live data need more.
 Sets the heap size in bytes. The minimum is `65536` (64 KB).
 
 ```bash
-elephc --heap-size=16777216 heavy.php   # 16 MB
+elephc build --heap-size=16777216 heavy.php   # 16 MB
 ```
 
 If a program exhausts its heap it aborts with a fatal "heap memory exhausted"
-error; raising `--heap-size` is the fix. See [Memory Model](../internals/memory-model.md).
+error; raising `--heap-size` is the fix. `--ini memory_limit=…` can lower the
+runtime ceiling below the reservation, and the compiled binary also honours
+`ini_set('memory_limit', …)` at run time. Raising the limit beyond the reserved arena is
+refused with PHP's `Failed to set memory limit` warning and leaves the previous ceiling in
+place; rebuild with a larger `--heap-size` to allow it.
+See [Memory Model](../internals/memory-model.md).
 
 ## Runtime dead stripping
 
@@ -472,9 +548,9 @@ projects and LFC source: LFC `ifdef` consumes the symbol while PHP source
 remains audited.
 
 ```bash
-elephc --define DEBUG app.php
-elephc --define=DEBUG --define=METAL app.php
-elephc --strict-php --define DEBUG app.lfc
+elephc build --define DEBUG app.php
+elephc build --define=DEBUG --define=METAL app.php
+elephc build --strict-php --define DEBUG app.lfc
 ```
 
 ```php
@@ -486,12 +562,53 @@ ifdef (DEBUG) {
 See [Conditional Compilation](../beyond-php/ifdef.md) for the full `ifdef` syntax
 and semantics.
 
+## Filter
+
+Using `filter_var()`, `filter_var_array()`, `filter_input()`,
+`filter_input_array()`, `filter_has_var()`, `filter_list()` or `filter_id()`
+automatically links the optional `elephc_filter` bridge and injects the complete
+`ext/filter` PHP surface. `--with-filter` also retains the surface for opaque
+dynamic eval. Integer, float, boolean, IP, MAC, domain, email and sanitizer
+validation run in the bridge on every supported target; email matching uses its
+pure-Rust PCRE-compatible engine. `FILTER_VALIDATE_REGEXP` additionally links the
+managed `pcre2` package and runs both matching and compilation diagnostics through
+PCRE2, so every modifier (`A`, `D`, `m`, `s`, `u`, `x`) and binary subject behaves
+like PHP; declare it with `elephc native add pcre2` when the project does not
+already.
+
+## FTP
+
+Calling an `ftp_*` function or naming `FTP\Connection` automatically links the
+optional `elephc_ftp` bridge and injects the complete `ext/ftp` PHP surface.
+`--with-ftp` also retains the surface for opaque dynamic eval. The bridge is a
+pure-Rust FTP and explicit-FTPS client: it uses the platform's sockets and
+rustls, links no native package, and behaves the same on every supported target.
+A program that only reads the `FTP_*` constants links nothing. See
+[FTP](../php/ftp.md).
+
+## Readline
+
+Calling a `readline*` function automatically links the optional `elephc_readline`
+bridge and injects the `ext/readline` PHP surface. `--with-readline` also retains
+the surface for opaque dynamic eval. The bridge is a pure-Rust line editor over the
+platform's terminal interface (termios): it links neither GNU Readline nor libedit
+and behaves the same on every supported target. A program that only reads
+`READLINE_LIB` links nothing. Without the bridge, `readline()` called from `eval()`
+still reads a plain line from standard input. See [Readline](../php/readline.md).
+
 ## Fileinfo
 
 Using `finfo` or a fileinfo function automatically links the optional
 `elephc_fileinfo` bridge. Declare its native dependency with
 `elephc native add libmagic`. The pinned package supplies
 `libelephc_magic_database.a -> libmagic.a`, including its complete compiled magic
-database, without a system-library fallback. `--with-fileinfo` also injects and
-retains the PHP surface for opaque dynamic eval. All supported targets use the
-same extern ABI and native recipe.
+database, without a system-library fallback. The recipe adds the managed `pcre2`
+dependency and links `libelephc_pcre2_shim.a -> libpcre2-posix.a -> libpcre2-8.a`
+after libmagic, because magic regular expressions use PCRE2 exactly as PHP's
+bundled libmagic does. `--with-fileinfo` also injects and retains the PHP surface
+for opaque dynamic eval. All supported targets use the same extern ABI and native
+recipe.
+
+On Linux and macOS, referencing a System V IPC function or handle class links
+`libelephc_sysv.a`. The bridge implements `sysvmsg`, `sysvsem`, `sysvshm` and
+`ftok()` using the host C library. Use `--with-sysv` when only runtime-supplied `eval()` code names these functions.

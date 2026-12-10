@@ -104,16 +104,13 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         timings,
     } = inputs;
 
-    // Dynamic source is opaque to AOT feature detection. `--with-regex`
-    // explicitly enables the ordinary regex runtime/native requirement and
-    // lets eval setup register that managed provider with Magician.
-    if with_crates.contains("regex") {
-        ir_module.required_runtime_features.regex = true;
-    }
-    if with_crates.contains("mbstring") {
-        ir_module.required_runtime_features.mbstring = true;
-        ir_module.required_runtime_features.mbregex = true;
-        ir_module.required_runtime_features.mbstring_mime = true;
+    // Dynamic source is opaque to AOT feature detection, so `--with-regex` and
+    // `--with-mbstring` force their runtime families and native requirements.
+    for flag in with_crates.iter() {
+        crate::codegen_support::force_runtime_features_for_flag(
+            &mut ir_module.required_runtime_features,
+            flag,
+        );
     }
     let probe = with_crates.contains("probe");
     if probe {
@@ -126,7 +123,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             Err(error) => {
                 crate::progress::clear();
                 eprintln!(
-                    "Error: --with-monitoring needs a build key and {error}.\n  \
+                    "Error: --instrument and --apm need a build key and {error}.\n  \
                      Set ELEPHC_PROBE_KEY to 64 hex characters to supply one."
                 );
                 process::exit(1);
@@ -135,6 +132,28 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         eprintln!("probe build fingerprint: {}", crate::probe_key::fingerprint(&key));
         ir_module.probe_key = Some(key);
     }
+    // The eval catalog exposes the PHP 8.5 URI classes, so linking the interpreter makes its
+    // compiled method bodies reference the URI bridge even when the AOT source never names it.
+    let mut required_libraries = required_libraries.to_vec();
+    let eval_linked = required_libraries.iter().any(|library| library == "elephc_magician")
+        || extra_link_libs.iter().any(|library| library == "elephc_magician")
+        || ir_module.required_runtime_features.eval_bridge;
+    if eval_linked
+        && crate::codegen_support::compile_php_version() >= crate::php_version::PhpVersion::Php85
+        && !required_libraries.iter().any(|library| library == "elephc_uri")
+    {
+        required_libraries.push("elephc_uri".to_string());
+    }
+    // The eval catalog also registers the callable wrapper of every runtime-bridge builtin,
+    // and a wrapper references the bridge its builtin calls (`str_shuffle` and the global
+    // Mt19937 state) whether or not the AOT source names that builtin.
+    if eval_linked {
+        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
+            if !required_libraries.iter().any(|required| required == library) {
+                required_libraries.push(library.to_string());
+            }
+        }
+    }
     let configures_mbstring = ir_module.required_runtime_features.mbstring
         || ir_module.required_runtime_features.mbregex
         || ir_module.required_runtime_features.eval_bridge;
@@ -142,7 +161,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         ir_module.required_runtime_features.mbstring_mime |= ini_overrides.iter().any(|(name, _)| {
             name == "mbstring.http_output_conv_mimetypes"
         });
-        ir_module.mbstring_startup = Some(super::mbstring_configuration::arguments(ini_overrides));
+        ir_module.mbstring_startup = Some(crate::mbstring_startup::arguments(ini_overrides));
     }
     let mut runtime_features = ir_module.required_runtime_features;
     // `--web` selects the output-capture variant of `__rt_stdout_write`. This is the
@@ -251,6 +270,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     };
     runtime_features.handler_state |= generated_user_asm.handler_state;
     runtime_features.object_clone |= generated_user_asm.object_clone;
+    runtime_features.addcslashes |= generated_user_asm.addcslashes;
     let user_asm = if emit_debug_info {
         debug_info::inject_line_directives(&generated_user_asm.asm, filename, target.platform)
     } else {
@@ -347,56 +367,19 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
             LinkRequirement::Bridge(_) | LinkRequirement::SystemLibrary(_) => None,
         })
         .collect();
-    // The curl bridge is a Rust `staticlib` (`elephc_curl`, planned above like any
-    // other bridge) that itself links against the managed native `curl` package
-    // (which pulls in `openssl`/`zlib` transitively through the catalog). Unlike
-    // `regex`, curl has no `RuntimeFeatures` bit: `elephc_curl` reaches
-    // `planned_link_libraries` either because the program actually uses curl (every
-    // curl `RuntimeFnId` declares `BuiltinRequirement::Bridge("elephc_curl")`, and the
-    // curl prelude is injected only when `src/curl_prelude/detect.rs` finds a `curl_*`
-    // reference) or because `--with-curl` forces it explicitly with no such reference;
-    // this mirrors that into the native requirement so the
-    // final link resolves `libcurl.a`/`libssl.a`/`libcrypto.a`/`libz.a` instead of
-    // failing on `elephc_curl`'s undefined libcurl symbols.
-    if planned_link_libraries
-        .iter()
-        .any(|library| library == "elephc_curl")
-    {
-        native_requirements.push(NativeRequirement::package("curl"));
-    }
-    // The xml bridge is the same shape as curl: `elephc_xml` is a Rust `staticlib`
-    // whose parser is libxml2 itself, reached through the Elephc-owned C shim the
-    // managed `libxml2` package builds and archives next to `libxml2.a`. It has no
-    // `RuntimeFeatures` bit either: `elephc_xml` reaches `planned_link_libraries`
-    // because the program names part of the surface (the xml prelude is injected
-    // only when `src/xml_prelude` detects an `xml_*`/`xmlwriter_*` call or an
-    // `XMLParser`/`XMLWriter` reference, and its `extern "elephc_xml"` block is what
-    // requires the bridge) or because `--with-xml` forces it. Mirroring that into
-    // the native requirement makes the final link resolve
-    // `libelephc_libxml2_shim.a` + `libxml2.a` from the project's catalog package
-    // instead of failing on the bridge's undefined `elephc_libxml2_v1_*`/`xml*`
-    // symbols — and, exactly like curl, there is no system `-lxml2` fallback.
-    if planned_link_libraries
-        .iter()
-        .any(|library| library == "elephc_xml")
-    {
-        native_requirements.push(NativeRequirement::package("libxml2"));
-    }
-    // The gmp bridge is the same shape again: `elephc_gmp` is a Rust `staticlib`
-    // whose raw operations call libgmp through `extern "C"` declarations. The
-    // injected GMP prelude's `extern "elephc_gmp"` block is what puts the bridge in
-    // `planned_link_libraries`; mirroring it into the native requirement resolves
-    // `libgmp.a` from the project's managed `gmp` package. There is deliberately no
-    // system `-lgmp` fallback.
-    if planned_link_libraries
-        .iter()
-        .any(|library| library == "elephc_gmp")
-    {
-        native_requirements.push(NativeRequirement::package("gmp"));
-    }
-    if planned_link_libraries.iter().any(|lib| lib == "elephc_fileinfo") {
-        native_requirements.push(NativeRequirement::package("libmagic"));
-    }
+    // Bridges that are thin adapters over a C library declare that library's
+    // symbols without linking them. A bridge reaches `planned_link_libraries`
+    // either because the program uses its surface (its prelude's `extern` block
+    // or a `BuiltinRequirement::Bridge`) or because `--with-<name>` forces it,
+    // and in both cases the final link resolves the library from the project's
+    // managed native package instead of failing on undefined symbols.
+    // `crate::linker::native_packages` owns the bridge-to-package table and its
+    // link order; `--print-capabilities` reports the same table.
+    native_requirements.extend(
+        crate::linker::native_packages_for_libraries(&planned_link_libraries)
+            .into_iter()
+            .map(NativeRequirement::package),
+    );
     let mut resolved_native = match crate::native_deps::resolve_for_compilation(
         Path::new(filename),
         target,
@@ -424,6 +407,16 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
         forced_bridges: &forced_bridge_libs,
         web,
     });
+
+    // Keep only the post-link values before another process builds the object.
+    // Large source graphs otherwise retain their assembly and EIR throughout assembly.
+    let post_link_probe_key = ir_module.probe_key;
+    let post_link_warning = dynamic_eval_capability_warning(
+        runtime_features,
+        crate::ir_lower::module_runs_interpreted_code(&ir_module),
+    );
+    drop(user_asm);
+    drop(ir_module);
 
     crate::progress::phase("assemble");
     let phase_started = Instant::now();
@@ -512,7 +505,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
 
     // Write the build key next to the binary: `elephc monitor <address> --key`
     // reads it to run the HMAC handshake. Keep it like a `.env` secret.
-    if let Some(key) = ir_module.probe_key {
+    if let Some(key) = post_link_probe_key {
         let sidecar = output_paths.bin.with_extension("key");
         if let Err(err) = crate::pipeline::artifact_io::write_private_artifact(
             &sidecar,
@@ -531,10 +524,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
 
     crate::progress::clear();
     timings.report();
-    if let Some(warning) = dynamic_eval_capability_warning(
-        runtime_features,
-        crate::ir_lower::module_runs_interpreted_code(&ir_module),
-    ) {
+    if let Some(warning) = post_link_warning {
         eprintln!("{warning}");
     }
     if announce_success {

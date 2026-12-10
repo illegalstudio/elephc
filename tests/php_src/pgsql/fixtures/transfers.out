@@ -1,0 +1,9 @@
+bool(true)
+1	one
+2	two
+bool(true)
+pg_copy_from(): Argument #3 ($rows) must be of type Traversable|array, false given
+int(7)
+bool(true)
+string(3) "amp"
+bool(true)

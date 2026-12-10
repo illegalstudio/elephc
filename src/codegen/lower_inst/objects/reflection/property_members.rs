@@ -146,6 +146,14 @@ pub(super) fn reflection_property_hook_members(
                 get_by_ref,
                 return_type,
                 None,
+                info.method_attribute_names
+                    .get(&php_symbol_key(&property_hook_get_method(property_name)))
+                    .cloned()
+                    .unwrap_or_default(),
+                info.method_attribute_args
+                    .get(&php_symbol_key(&property_hook_get_method(property_name)))
+                    .cloned()
+                    .unwrap_or_default(),
             ),
         ));
     }
@@ -169,6 +177,14 @@ pub(super) fn reflection_property_hook_members(
                     reflection_builtin_named_type("void", false),
                 )),
                 parameter_type,
+                info.method_attribute_names
+                    .get(&php_symbol_key(&property_hook_set_method(property_name)))
+                    .cloned()
+                    .unwrap_or_default(),
+                info.method_attribute_args
+                    .get(&php_symbol_key(&property_hook_set_method(property_name)))
+                    .cloned()
+                    .unwrap_or_default(),
             ),
         ));
     }
@@ -187,6 +203,8 @@ pub(super) fn reflection_property_hook_method_member(
     returns_reference: bool,
     return_type: Option<ReflectionParameterTypeMetadata>,
     parameter_type: Option<ReflectionParameterTypeMetadata>,
+    attr_names: Vec<String>,
+    attr_args: Vec<Option<Vec<crate::types::AttrArgEntry>>>,
 ) -> ReflectionListedMember {
     let visibility = reflection_visibility_from_member_flags(property_flags);
     let flags = reflection_member_flags(false, &visibility, false, is_abstract, false, false);
@@ -195,8 +213,8 @@ pub(super) fn reflection_property_hook_method_member(
     let declaring_function = ReflectionDeclaringFunctionMember::Method {
         name: name.clone(),
         declaring_class_name: declaring_class_name.clone(),
-        attr_names: Vec::new(),
-        attr_args: Vec::new(),
+        attr_names: attr_names.clone(),
+        attr_args: attr_args.clone(),
         flags,
         required_parameter_count,
         type_metadata: return_type.clone(),
@@ -216,8 +234,8 @@ pub(super) fn reflection_property_hook_method_member(
     ReflectionListedMember {
         name,
         declaring_class_name,
-        attr_names: Vec::new(),
-        attr_args: Vec::new(),
+        attr_names,
+        attr_args,
         constant_value: None,
         backing_value: None,
         is_enum_case: false,
@@ -311,12 +329,24 @@ pub(super) fn reflection_property_slot_default_value(
         None if !is_declared => Some(ReflectionParameterDefaultValue::Null),
         None => None,
     }
-    .map(|value| match value {
+    .map(|value| coerce_reflection_property_default(value, php_type))
+}
+
+/// Applies a float slot's integer coercion, including beneath retained enum reads.
+fn coerce_reflection_property_default(
+    value: ReflectionParameterDefaultValue, php_type: &PhpType,
+) -> ReflectionParameterDefaultValue {
+    match value {
         ReflectionParameterDefaultValue::Int(value) if php_type.coerces_integer_to_float() => {
             ReflectionParameterDefaultValue::Float(value as f64)
         }
+        ReflectionParameterDefaultValue::Evaluated { value, enum_cases } => {
+            ReflectionParameterDefaultValue::Evaluated {
+                value: Box::new(coerce_reflection_property_default(*value, php_type)), enum_cases,
+            }
+        }
         value => value,
-    })
+    }
 }
 
 /// Formats retained generated property metadata for `ReflectionProperty::__toString()`.
@@ -392,6 +422,8 @@ pub(super) fn reflection_default_value_to_string(
     default: &ReflectionParameterDefaultValue,
 ) -> Option<String> {
     match default {
+        ReflectionParameterDefaultValue::EnumCase(_) => Some(reflection_dump_default_value(default)),
+        ReflectionParameterDefaultValue::Evaluated { value, .. } => reflection_default_value_to_string(value),
         ReflectionParameterDefaultValue::Int(value) => Some(value.to_string()),
         ReflectionParameterDefaultValue::Bool(value) => Some(value.to_string()),
         ReflectionParameterDefaultValue::Float(value) => Some(value.to_string()),

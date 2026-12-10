@@ -29,6 +29,13 @@ mod input;
 mod materialize;
 mod exception;
 mod invoke;
+mod utf8_strlen;
+mod ascii_case;
+mod kana;
+mod mime_b64;
+mod ascii_strstr_len;
+mod utf8_latin1;
+mod numericentity_len;
 mod capture_invoke;
 mod deferred_capture;
 mod callbacks;
@@ -42,6 +49,14 @@ mod capture_reference_begin;
 mod variables;
 mod regex;
 mod callback;
+
+/// Emits the leaf UTF-8 validator/counter `__rt_mb_strlen_utf8`.
+///
+/// Emitted for every program, outside [`emit_mbstring`]: a native `mb_check_encoding()`
+/// UTF-8 call reaches it without enabling the optional mbstring bridge runtime.
+pub fn emit_mb_strlen_utf8(emitter: &mut Emitter) {
+    utf8_strlen::emit(emitter);
+}
 
 /// Emits boxed invocation entries with caller strictness/context plus the separate wire-result adapter.
 pub fn emit_mbstring(emitter: &mut Emitter, eval_bridge: bool, mbregex: bool) {
@@ -66,6 +81,12 @@ pub fn emit_mbstring(emitter: &mut Emitter, eval_bridge: bool, mbregex: bool) {
     exception::emit(emitter);
     if mbregex { regex::emit(emitter); callback::emit(emitter, eval_bridge); }
     invoke::emit(emitter, mbregex);
+    ascii_case::emit(emitter);
+    mime_b64::emit(emitter);
+    kana::emit(emitter);
+    ascii_strstr_len::emit(emitter);
+    utf8_latin1::emit(emitter);
+    numericentity_len::emit(emitter);
     capture_invoke::emit(emitter, mbregex);
     callbacks::emit(emitter);
     capture_hash::emit(emitter);

@@ -11,7 +11,15 @@ use super::*;
 
 /// Lowers a plain PHP local assignment.
 pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
+    // A declared scalar local binds a literal the parameter rule decides as that literal.
+    if let Some(bound) = ctx.declared_scalar_store(name, value.span)
+        .and_then(|declared| crate::ir_lower::expr::declared_scalar_literal(&declared, value))
+    {
+        return lower_assign(ctx, name, &bound, span);
+    }
     crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
+    let carries_reference_markers = matches!(&value.kind,
+        ExprKind::Variable(source) if ctx.local_may_contain_reference_markers(source));
     // PHP allows compound assignment on an undefined variable (`$x += 1`),
     // treating the undefined variable as null/0 with a warning. The type
     // checker injects the variable as `Void` and emits a warning. At the
@@ -62,7 +70,7 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     // shape) still reads the OLD binding. And it is before `contextualize_local_assignment`,
     // whose whole job is to coerce the value into the storage contract the name ALREADY has —
     // the contract of the binding being abandoned, which must not apply to the new one.
-    if ctx.is_recorded_retype_site(span, name) {
+    if ctx.is_recorded_retype_site(span, name) && !closure_captures_local_by_ref(value, name) {
         ctx.rebind_local_for_retype(name, Some(span));
     }
     // The checker's pre-scan marked `$name` as assigned incompatible types across a branch, so its
@@ -129,12 +137,17 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     } else {
         contextualize_local_assignment(ctx, name, value, lowered, span)
     };
-    let php_type = if mixed_storage_site {
-        PhpType::Mixed
+    let (lowered, php_type) = if mixed_storage_site {
+        (box_value_for_mixed_store_site(ctx, name, lowered, span), PhpType::Mixed)
     } else {
-        php_type
+        (lowered, php_type)
     };
     ctx.store_local(name, lowered, php_type, Some(span));
+    if carries_reference_markers {
+        ctx.mark_reference_marker_array_local(name);
+    } else {
+        ctx.clear_reference_marker_array_local(name);
+    }
     let callable_result = if direct_closure {
         ctx.take_pending_static_callable_result()
     } else {
@@ -180,6 +193,15 @@ pub(super) fn closure_captures_local(value: &Expr, name: &str) -> bool {
     )
 }
 
+/// Returns whether a closure literal captures the assigned local by reference.
+fn closure_captures_local_by_ref(value: &Expr, name: &str) -> bool {
+    matches!(
+        &value.kind,
+        ExprKind::Closure { capture_refs, .. }
+            if capture_refs.iter().any(|capture| capture == name)
+    )
+}
+
 /// Coerces an assignment into the stable storage contract already known for its local.
 ///
 /// Array payload promotion applies to every RHS shape, while indexed-to-associative conversion
@@ -191,14 +213,24 @@ pub(super) fn contextualize_local_assignment(
     lowered: LoweredValue,
     span: Span,
 ) -> (LoweredValue, PhpType) {
-    // A declaration constrains later writes as well as its initializer. Convert before
-    // assignment copying, so a fresh numeric result never needs a cloned Mixed owner.
+    // A declaration constrains later writes as well as its initializer: an overflow binds
+    // like an `int` parameter. Narrow before assignment copying, so a fresh numeric result
+    // never needs a cloned Mixed owner.
     if ctx.integer_local_declarations.contains(name) {
-        let converted = crate::ir_lower::expr::coerce_integer_arithmetic(
-            ctx, lowered, &PhpType::Int, span,
+        let converted = crate::ir_lower::expr::narrow_checked_integer_for_int_local(
+            ctx, name, lowered, span,
         );
         if converted.value != lowered.value {
             return (converted, PhpType::Int);
+        }
+    }
+    // Any other store into a declared scalar local converts or checks like a parameter.
+    if let Some(declared) = ctx.declared_scalar_store(name, value.span) {
+        let converted = crate::ir_lower::expr::bind_declared_scalar_local(
+            ctx, name, &declared, value.span, lowered, span,
+        );
+        if converted.value != lowered.value {
+            return (converted, declared);
         }
     }
     let source_ty = ctx.builder.value_php_type(lowered.value);
@@ -214,7 +246,16 @@ pub(super) fn contextualize_local_assignment(
     if let Some(retyped) = retype_value_for_pointer_local(ctx, name, lowered, span) {
         return retyped;
     }
-    if contextual_ty.is_php_array() {
+    // Coalescing refines the value but keeps the nullable slot. Later reference calls
+    // must still load its tag and payload using the same representation as the parameter.
+    if let Some(storage) = union_local_storage_type(ctx, name, value, &source_ty) {
+        return (lowered, storage);
+    }
+    // HTTP request globals use raw hash storage, including when a declared array
+    // or mixed return supplies the replacement through a boxed container.
+    if contextual_ty.is_php_array()
+        || (ctx.web && crate::superglobals::is_superglobal(name))
+    {
         let converted = coerce_typed_assign_value(ctx, lowered, &contextual_ty, span);
         return (converted, contextual_ty);
     }
@@ -298,6 +339,30 @@ pub(super) fn contextualize_local_assignment(
     // local's recorded type feeds `is_resource`/`gettype` and nullable-union lowering, so the
     // collapsed form must stay confined to the storage-contract comparisons above.
     (lowered, source_ty)
+}
+
+/// Keeps compatible union stores in their binding's existing tag or boxed representation.
+pub(in crate::ir_lower) fn union_local_storage_type(
+    ctx: &LoweringContext<'_, '_>, name: &str, value: &Expr, source: &PhpType,
+) -> Option<PhpType> {
+    // Final checker facts do not establish storage before this binding's first store.
+    if !ctx.has_local_slot(name) { return None; }
+    let storage = ctx.local_type(name);
+    let PhpType::Union(members) = &storage else { return None; };
+    // Numeric overflow unions belong to the ordinary numeric storage replay. Only
+    // nullable bindings need this guard against losing their established representation.
+    if !members.contains(&PhpType::Void) { return None; }
+    if storage.codegen_repr() == PhpType::TaggedScalar
+        && !matches!(source.codegen_repr(), PhpType::Int | PhpType::Void | PhpType::TaggedScalar)
+    {
+        return None;
+    }
+    let self_coalesce = members.contains(&PhpType::Void)
+        && matches!(&value.kind, ExprKind::NullCoalesce { value, .. }
+            if matches!(&value.kind, ExprKind::Variable(current) if current == name));
+    let tagged = storage.codegen_repr() == PhpType::TaggedScalar
+        && matches!(source.codegen_repr(), PhpType::Int | PhpType::Void | PhpType::TaggedScalar);
+    (self_coalesce || tagged || members.contains(source) || *source == storage).then_some(storage)
 }
 
 /// Retypes a value stored into a local whose type is a pointer word, or returns `None`.
@@ -386,6 +451,15 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
         | ExprKind::ExprCall { .. } => {
             crate::ir_lower::expr::lower_ref_assign_call(ctx, target, source, span);
         }
+        ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") =>
+        {
+            if let ExprKind::StringLiteral(name) = &index.kind {
+                crate::ir_lower::expr::lower_ref_assign_program_global(ctx, target, name, span);
+            } else {
+                crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, target, source, span);
+            }
+        }
         ExprKind::ArrayAccess { .. } => {
             crate::ir_lower::expr::lower_ref_assign_array_elem(ctx, target, source, span);
         }
@@ -395,4 +469,27 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
             lower_expr(ctx, source);
         }
     }
+}
+
+/// Boxes the value of a store the checker recorded as a boxed store site, when it is not boxed
+/// yet.
+///
+/// A name the pre-scan marked has a `Mixed` slot from its first store, so its values arrive
+/// boxed. A regex output the checker made `mixed` at this one site
+/// (`Checker::regex_output_rebind_sites`) still holds its typed capture array, and the value was
+/// contextualized against that type.
+pub(crate) fn box_value_for_mixed_store_site(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    lowered: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let boxed = matches!(
+        lowered.ir_type,
+        IrType::Heap(crate::ir::IrHeapKind::Mixed | crate::ir::IrHeapKind::Union)
+    );
+    if boxed || ctx.local_type(name).codegen_repr() == PhpType::Mixed {
+        return lowered;
+    }
+    ctx.box_value_as_mixed(lowered, PhpType::Mixed, Some(span))
 }

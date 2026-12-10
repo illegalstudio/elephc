@@ -9,6 +9,13 @@
 
 use super::*;
 
+mod packed_layout;
+
+use packed_layout::*;
+pub(super) use packed_layout::{
+    int_keyed_hash_receiver_type, plan_key_sort_args, reindex_lowered_splice_receiver,
+};
+
 /// Reports source-located storage incompatibility when boxed parameters reach a typed hash push.
 pub(super) fn validate_typed_array_push_operands(
     ctx: &LoweringContext<'_, '_>, def: &crate::builtins::registry::BuiltinDef,
@@ -154,14 +161,29 @@ pub(super) fn lower_builtin_call_args(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
-    let rewritten = builtin_string_callbacks_as_first_class(sig, args);
+    debug_assert!(
+        ctx.pending_receiver_layout.is_none(),
+        "a builtin call path lowered renumbering arguments without restoring the receiver's hash"
+    );
+    // The contract's structural callback metadata names the comparator parameters php-src
+    // does not call `$callback` (`$key_compare_func`, `$value_compare_func`).
+    let callback_positions = crate::builtins::registry::lookup(&php_symbol_key(
+        name.trim_start_matches('\\'),
+    ))
+    .map(crate::builtins::registry::callback_parameter_indices)
+    .unwrap_or_default();
+    let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
+    let normalized =
+        declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
+    let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
-    let lowering = crate::builtins::registry::lookup(&canonical)
-        .map(|def| def.spec.semantics.argument_lowering);
-    match lowering {
+    let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
+    let def = crate::builtins::registry::lookup(&canonical);
+    let lowering = def.map(|def| def.spec.semantics.argument_lowering);
+    let mut operands = match lowering {
         Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole }) => {
             lower_bare_array_values_operand(ctx, sig, args, operands, arg, sole)
         }
@@ -169,7 +191,102 @@ pub(super) fn lower_builtin_call_args(
             lower_weak_string_union_operand(ctx, args, operands, arg)
         }
         _ => operands,
+    };
+    // `array_chunk` without `preserve_keys` renumbers every chunk, and the checker types the
+    // chunks as lists. The hash chunk runtime would build hashes, so an int-keyed hash passes
+    // its values instead.
+    if canonical == "array_chunk"
+        && !chunk_preserves_keys(args)
+        && checked_chunk_result_is_packed_values(ctx)
+    {
+        replace_int_keyed_hash_operand_with_packed_values(ctx, sig, args, &mut operands);
     }
+    if let Some(def) = def {
+        validate_array_chunk_element_layout(ctx, def, &operands,
+            args.first().map_or_else(Span::dummy, |arg| arg.span));
+    }
+    let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
+    super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
+    operands
+}
+
+/// Reports the existing indexed-string chunking limitation before target codegen.
+fn validate_array_chunk_element_layout(
+    ctx: &LoweringContext<'_, '_>, def: &crate::builtins::registry::BuiltinDef,
+    operands: &[crate::ir::ValueId], span: Span,
+) {
+    if !matches!(def.spec.semantics.lowering,
+        crate::builtins::semantics::BuiltinLowering::Runtime(
+            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::ArrayChunk)))
+    { return; }
+    if operands.first().is_some_and(|value| matches!(ctx.builder.value_php_type(*value),
+        PhpType::Array(element) if element.codegen_repr() == PhpType::Str))
+    {
+        crate::ir_lower::diagnostics::refuse(span,
+            "array_chunk() on indexed string arrays is not supported in AOT mode");
+    }
+}
+
+/// Wraps a declared-`callable` value at a builtin callback position in
+/// `__elephc_normalize_callable()`.
+///
+/// A declared callable is stored as the PHP value the caller passed (see
+/// `declared_callables`), while the builtin callback runtimes take a descriptor whose signature
+/// gives the callback result its static type. Normalizing at the call keeps that contract; the
+/// stored value itself is unchanged. Spreads are left alone, as in
+/// `builtin_string_callbacks_as_first_class`.
+fn declared_callable_callbacks_as_descriptors(
+    ctx: &LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    callback_positions: &[usize],
+) -> Option<Vec<Expr>> {
+    let sig = sig?;
+    if args.iter().any(is_spread_arg) {
+        return None;
+    }
+    let is_callable_param = |index: usize| {
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
+    };
+    let mut changed = false;
+    let rewritten = args
+        .iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            let (position, value) = match &arg.kind {
+                ExprKind::NamedArg { name, value } => (
+                    sig.params.iter().position(|(param, _)| param.trim_start_matches('$') == name),
+                    value.as_ref(),
+                ),
+                _ => (Some(index), arg),
+            };
+            if !position.is_some_and(is_callable_param)
+                || !super::declared_callables::expr_is_declared_callable(ctx, value)
+            {
+                return arg.clone();
+            }
+            changed = true;
+            let normalized = Expr::new(
+                ExprKind::FunctionCall {
+                    name: crate::names::Name::unqualified("__elephc_normalize_callable"),
+                    args: vec![value.clone()],
+                },
+                value.span,
+            );
+            match &arg.kind {
+                ExprKind::NamedArg { name, .. } => Expr::new(
+                    ExprKind::NamedArg { name: name.clone(), value: Box::new(normalized) },
+                    arg.span,
+                ),
+                _ => normalized,
+            }
+        })
+        .collect();
+    changed.then_some(rewritten)
 }
 
 /// Lowers a string literal naming a BUILTIN, at a `callable` parameter, as that builtin's
@@ -189,18 +306,21 @@ pub(super) fn lower_builtin_call_args(
 fn builtin_string_callbacks_as_first_class(
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     // The builtin contracts type most callback parameters `mixed` — `array_filter`, `usort` and
-    // `array_reduce` all do — so the type alone misses them. php-src names every one of them
-    // `$callback`, and that convention is what identifies the position.
+    // `array_reduce` all do — so the type alone misses them. php-src names most of them
+    // `$callback`; the contract's structural metadata (`callback_positions`) covers the rest.
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let builtin_callable = |literal: &Expr| -> Option<Expr> {
         let ExprKind::StringLiteral(function) = &literal.kind else { return None };
@@ -249,9 +369,10 @@ fn builtin_string_callbacks_as_first_class(
 
 /// Replaces a bare-`array` operand with the owned `array<mixed>` list of its values.
 ///
-/// See `BuiltinArgumentLowering::BareArrayValues` for why. Only an operand the checker typed as the
-/// bare declaration — `array<mixed>|array<mixed, mixed>` — is converted: a typed array already
-/// reaches the builtin's own path and needs nothing, and converting it would only copy it.
+/// See `BuiltinArgumentLowering::BareArrayValues` for why. A checked array read may still
+/// have boxed nullable storage after a guard or coalescing assignment. A single concrete
+/// container payload keeps its element/key contract through the existing typed unbox. Only
+/// runtime-layout arrays use the generic values list; native typed arrays remain direct.
 ///
 /// Ownership follows `coerce_operands_to_params`, which makes the same kind of substitution: every
 /// by-value operand is rooted FIRST, because `array_values()` may throw and an unrooted owned
@@ -271,7 +392,9 @@ fn lower_bare_array_values_operand(
     let Some(&operand) = operands.get(arg) else {
         return operands;
     };
-    if !ctx.builder.value_php_type(operand).is_php_array() {
+    if !ctx.builder.value_php_type(operand).is_php_array()
+        && ctx.builder.value_type(operand) != IrType::Heap(crate::ir::IrHeapKind::Mixed)
+    {
         return operands;
     }
     let span = args.first().map_or_else(crate::span::Span::dummy, |first| first.span);
@@ -289,19 +412,35 @@ fn lower_bare_array_values_operand(
         value: operands[arg],
         ir_type: ctx.builder.value_type(operands[arg]),
     };
-    let values = ctx.emit_owned_value(
-        crate::ir::Op::RuntimeCall,
-        vec![source.value],
-        Some(crate::ir::Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
-            crate::ir::RuntimeFnId::ArrayValues,
-        ))),
-        PhpType::Array(Box::new(PhpType::Mixed)),
-        crate::ir_lower::effects_lookup::runtime_effects(),
-        Some(span),
-    );
-    release_coerced_source_if_owned(ctx, source, Some(span));
+    let source_ty = ctx.builder.value_php_type(source.value).clone();
+    let values = if let Some(payload_ty) = nullable_concrete_container_payload(&source_ty) {
+        coerce_container_to_mixed_payload(ctx, source, &source_ty.codegen_repr(), &payload_ty, span)
+    } else {
+        let values = ctx.emit_owned_value(
+            crate::ir::Op::RuntimeCall,
+            vec![source.value],
+            Some(crate::ir::Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
+                crate::ir::RuntimeFnId::ArrayValues,
+            ))),
+            PhpType::Array(Box::new(PhpType::Mixed)),
+            crate::ir_lower::effects_lookup::runtime_effects(),
+            Some(span),
+        );
+        release_coerced_source_if_owned(ctx, source, Some(span));
+        values
+    };
     operands[arg] = root_evaluated_call_argument(ctx, values, span).value;
     operands
+}
+
+/// Keeps the sole concrete container alternative of nullable physical storage.
+fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
+    let PhpType::Union(members) = ty else { return None; };
+    let mut non_null = members.iter().filter(|member| !matches!(member, PhpType::Void | PhpType::Never));
+    let payload = non_null.next()?;
+    if non_null.next().is_none() && matches!(payload, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+        Some(payload.clone())
+    } else { None }
 }
 
 /// Lowers builtin operands through the builtin's own argument-lowering strategy.
@@ -325,6 +464,27 @@ fn lower_planned_builtin_call_args(
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
         .map(|def| def.spec.semantics.argument_lowering)
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
+    // `proc_open()` boxes every operand for its prelude helper, which applies php-src's
+    // strict or coercive conversions itself: binding a `string|false` cwd to the contract's
+    // `?string` here would convert it before a strict-mode TypeError could be thrown.
+    let value_slots = (canonical == "proc_open").then(|| sig.map(mixed_value_slots)).flatten();
+    let sig = value_slots.as_ref().or(sig);
+    // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
+    // like a standard call: its length is checked (a catchable ArgumentCountError) and the
+    // defaults it does not reach are materialized. A literal (keyed) spread still names the
+    // omitted ones, and a by-reference PCNTL output keeps its own path.
+    let argument_lowering = if matches!(argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
+        | crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted)
+        && args.iter().any(|arg| matches!(&arg.kind, ExprKind::Spread(source)
+            if !matches!(source.kind, ExprKind::ArrayLiteral(_)
+                | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_))))
+        && !sig.is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref))
+    {
+        crate::builtins::semantics::BuiltinArgumentLowering::Standard
+    } else {
+        argument_lowering
+    };
     let output_locals = prepare_write_only_output_locals(ctx, &canonical, sig, args);
     let capture_regex_output = (canonical == "preg_match" || canonical == "preg_match_all")
         && !output_locals.is_empty();
@@ -348,13 +508,31 @@ fn lower_planned_builtin_call_args(
         && !capture_regex_output
         && !matches!(argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted
+            | crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced)
     {
         if let Some(sig) = sig {
-            if let Some(operands) = lower_positional_spread_args_with_signature(
-                ctx, sig, args, Some(name), false, None,
+            // A trailing spread is lowered here, before the key-sort match below, so
+            // `ksort($a, ...$flags)` never reached the promotion and a string flag was ignored.
+            if matches!(argument_lowering,
+                crate::builtins::semantics::BuiltinArgumentLowering::PreservePackedKeys
+                | crate::builtins::semantics::BuiltinArgumentLowering::ReverseKeySort
+                | crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort)
+            {
+                if let Some(operands) = lower_promoted_spread_key_sort(ctx, &canonical, sig, args) {
+                    return operands;
+                }
+                // `uksort($a, ...$cmp)` never reaches the key-sort match below. Promote the
+                // leading packed local first so the shared spread path loads the hash.
+                promote_leading_packed_sort_receiver(ctx, &canonical, sig, args);
+            }
+            if let Some(mut operands) = lower_positional_spread_args_with_signature(
+                ctx, sig, args, Some(name), false, None, false,
             ) {
+                if canonical == "usort" {
+                    reindex_usort_receiver_after_arguments(ctx, Some(sig), args, &mut operands);
+                }
                 for (name, ty) in output_locals {
                     ctx.set_local_logical_type(&name, ty);
                 }
@@ -386,7 +564,20 @@ fn lower_planned_builtin_call_args(
             lower_json_source_args(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::Getenv => {
-            lower_getenv_args(ctx, sig, args)
+            lower_refined_nullable_args(ctx, crate::ir::RuntimeFnId::Getenv, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveNullable => {
+            match crate::builtins::registry::lookup(&canonical)
+                .map(|def| def.spec.semantics.runtime_functions)
+            {
+                Some(crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)) => {
+                    lower_refined_nullable_args(ctx, target, sig, args)
+                }
+                _ => lower_args_with_signature(ctx, sig, args),
+            }
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted => {
+            lower_args_with_signature_trimming_trailing_defaults(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted => {
             let writeback_sig = pcntl_writeback_signature(&canonical, sig);
@@ -408,9 +599,8 @@ fn lower_planned_builtin_call_args(
             // Publish an owner at the output's source-order evaluation point, not
             // while preparing storage before earlier arguments have run.
             lower_args_with_signature_options_for_capture(
-                ctx, sig, args, true, false, Some((2, if canonical == "preg_match" {
-                    PhpType::Array(Box::new(PhpType::Str))
-                } else { PhpType::Array(Box::new(PhpType::Mixed)) })),
+                ctx, sig, args, true, false,
+                crate::builtins::preg_capture_output_type(&canonical, args).map(|ty| (2, ty)),
             )
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PositionalRegex
@@ -433,14 +623,92 @@ fn lower_planned_builtin_call_args(
                 })
                 .collect()
         }
+        _ if canonical == "array_reverse" => {
+            // `array_reverse` reads its argument. Box that value for the call without
+            // retyping the local, so a later `asort` still sees the int-keyed hash.
+            let mut operands = if args.iter().any(is_spread_arg) {
+                lower_args_with_signature(ctx, sig, args)
+            } else if !crate::types::call_args::has_named_args(args) {
+                lower_positional_builtin_args_with_signature(ctx, sig, args)
+            } else {
+                lower_named_builtin_args_with_signature(ctx, sig, args)
+            };
+            box_int_keyed_hash_operand(ctx, sig, args, &mut operands);
+            operands
+        }
+        _ if canonical == "array_unshift" =>
+        {
+            // `array_unshift` renumbers every integer key. An int-keyed hash of integers is
+            // copied to packed storage after the other arguments ran, and the packed runtime
+            // inserts into it. A hash of boxed values keeps the hash runtime.
+            let int_values = int_keyed_hash_local(ctx, sig, args).is_some_and(|(_, packed, _)| {
+                matches!(packed.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
+            });
+            let mut operands = if args.iter().any(is_spread_arg) {
+                lower_args_with_signature(ctx, sig, args)
+            } else if !crate::types::call_args::has_named_args(args) {
+                lower_positional_builtin_args_with_signature(ctx, sig, args)
+            } else {
+                lower_named_builtin_args_with_signature(ctx, sig, args)
+            };
+            if int_values {
+                reindex_usort_receiver_after_arguments(ctx, sig, args, &mut operands);
+            }
+            operands
+        }
+        _ if canonical == "array_walk" => {
+            lower_array_walk_args(ctx, sig, args)
+        }
+        _ if matches!(canonical.as_str(), "array_slice" | "array_pad") => {
+            let mut operands = if args.iter().any(is_spread_arg) {
+                lower_args_with_signature(ctx, sig, args)
+            } else if !crate::types::call_args::has_named_args(args) {
+                lower_positional_builtin_args_with_signature(ctx, sig, args)
+            } else {
+                lower_named_builtin_args_with_signature(ctx, sig, args)
+            };
+            // `array_pad` keeps the hash. Its runtime returns that hash when no element is
+            // added and renumbers only when padding actually happens.
+            if canonical == "array_slice"
+                && !slice_preserves_keys(args)
+                && checked_slice_result_is_packed(ctx)
+            {
+                replace_int_keyed_hash_operand_with_packed_values(ctx, sig, args, &mut operands);
+            }
+            if canonical == "array_pad" {
+                pack_non_int_hash_for_pad(ctx, sig, args, &mut operands);
+            }
+            operands
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort
+            if canonical == "uasort" =>
+        {
+            lower_packed_key_preserving_sort_args(ctx, &canonical, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort
+            if canonical == "usort" =>
+        {
+            // Lower the comparator first so it still sees the sorted hash keys.
+            // `usort` then renumbers, which the indexed backend only accepts as a packed list.
+            let mut operands = if args.iter().any(is_spread_arg) {
+                lower_args_with_signature(ctx, sig, args)
+            } else if !crate::types::call_args::has_named_args(args) {
+                lower_user_value_sort_args(ctx, sig, args)
+            } else {
+                lower_named_builtin_args_with_signature(ctx, sig, args)
+            };
+            reindex_usort_receiver_after_arguments(ctx, sig, args, &mut operands);
+            operands
+        }
         crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort
             if !crate::types::call_args::has_named_args(args)
                 && !args.iter().any(is_spread_arg) =>
         {
             lower_user_value_sort_args(ctx, sig, args)
         }
-        crate::builtins::semantics::BuiltinArgumentLowering::ReverseKeySort => {
-            lower_reverse_key_sort_args(ctx, sig, args)
+        crate::builtins::semantics::BuiltinArgumentLowering::ReverseKeySort
+        | crate::builtins::semantics::BuiltinArgumentLowering::PreservePackedKeys => {
+            lower_packed_key_preserving_sort_args(ctx, &canonical, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::OpensslEncrypt => {
             prepare_openssl_encrypt_tag_local(ctx, args);
@@ -457,6 +725,14 @@ fn lower_planned_builtin_call_args(
         {
             lower_array_splice_args(ctx, sig, args)
         }
+        _ if canonical == "array_splice" => {
+            let pre_type = int_keyed_hash_receiver_type(ctx, sig, args);
+            let mut operands = lower_args_with_signature(ctx, sig, args);
+            if pre_type.is_some() {
+                reindex_lowered_splice_receiver(ctx, sig, args, &mut operands);
+            }
+            operands
+        }
         crate::builtins::semantics::BuiltinArgumentLowering::XmlHandlerSetter => {
             lower_xml_handler_setter_call(ctx, &canonical, sig, args)
         }
@@ -466,7 +742,14 @@ fn lower_planned_builtin_call_args(
             lower_positional_builtin_args_with_signature(ctx, sig, args)
         }
         _ if !args.iter().any(is_spread_arg) => {
-            lower_named_builtin_args_with_signature(ctx, sig, args)
+            // A named call materializes every parameter of the signature it is planned
+            // against. Plan it against the parameters the builtin's enforced arity accepts,
+            // so a parameter the contract documents and the backend does not lower
+            // (`str_replace`'s `$count`, `hash`'s `$options`) is not filled with its default.
+            let accepted = sig.and_then(|sig| {
+                crate::builtins::registry::sig_within_enforced_arity(&canonical, sig)
+            });
+            lower_named_builtin_args_with_signature(ctx, accepted.as_ref().or(sig), args)
         }
         _ => lower_args_with_signature(ctx, sig, args),
     };
@@ -489,9 +772,11 @@ fn prepare_write_only_output_locals(
     args: &[Expr],
 ) -> Vec<(String, PhpType)> {
     let mut outputs = Vec::new();
+    let capture = crate::builtins::preg_capture_output_type(canonical, args);
+    let capture = capture.as_ref();
     if !crate::types::call_args::has_named_args(args) && !args.iter().any(is_spread_arg) {
         for (index, arg) in args.iter().enumerate() {
-            if let Some(output) = prepare_write_only_output_local(ctx, canonical, index, arg) {
+            if let Some(output) = prepare_write_only_output_local(ctx, canonical, index, arg, capture) {
                 outputs.push(output);
             }
         }
@@ -520,7 +805,7 @@ fn prepare_write_only_output_locals(
         let crate::types::call_args::PlannedRegularArg::Source { expr, .. } = arg else {
             continue;
         };
-        if let Some(output) = prepare_write_only_output_local(ctx, canonical, index, expr) {
+        if let Some(output) = prepare_write_only_output_local(ctx, canonical, index, expr, capture) {
             outputs.push(output);
         }
     }
@@ -528,16 +813,28 @@ fn prepare_write_only_output_locals(
 }
 
 /// Plans an output's frame representation without reinterpreting its pre-call value.
+///
+/// `regex_capture` is `preg_capture_output_type()` for the call: the type a capturing regex
+/// builtin writes to `$matches`, which depends on whether it passes `$flags` or `$offset`.
 fn prepare_write_only_output_local(
     ctx: &mut LoweringContext<'_, '_>,
     canonical: &str,
     parameter_index: usize,
     value: &Expr,
+    regex_capture: Option<&PhpType>,
 ) -> Option<(String, PhpType)> {
-    let ty = match (canonical, parameter_index) {
-        ("preg_match", 2) => PhpType::Array(Box::new(PhpType::Str)),
-        ("preg_match_all", 2) => PhpType::Array(Box::new(PhpType::Mixed)),
-        _ => pcntl_output_type(canonical, parameter_index)?,
+    let boxed_output = crate::builtins::registry::lookup(canonical).is_some_and(|def| {
+        matches!(def.spec.semantics.argument_lowering,
+            crate::builtins::semantics::BuiltinArgumentLowering::WriteOnlyMixedOutputs(indices)
+                if indices.contains(&parameter_index))
+    });
+    let ty = if boxed_output {
+        PhpType::Mixed
+    } else {
+        match (canonical, parameter_index) {
+            ("preg_match" | "preg_match_all", 2) => regex_capture?.clone(),
+            _ => pcntl_output_type(canonical, parameter_index)?,
+        }
     };
     let ExprKind::Variable(name) = &value.kind else {
         return None;
@@ -554,7 +851,7 @@ fn prepare_write_only_output_local(
         // output argument. Earlier arguments must still see its original type.
         // Frame representation is whole-function metadata, not an evaluation:
         // expose it now so earlier narrowed loads receive their detached owner.
-        if ctx.local_type(name).codegen_repr() != ty.codegen_repr() {
+        if !ctx.is_ref_bound_local(name) && ctx.local_type(name).codegen_repr() != ty.codegen_repr() {
             if let Some(slot) = ctx.local_slots.get(name).copied() {
                 ctx.builder.widen_local_storage_type(slot, PhpType::Mixed);
             }
@@ -638,7 +935,11 @@ fn prepare_openssl_encrypt_tag_local(ctx: &mut LoweringContext<'_, '_>, args: &[
     else {
         return;
     };
-    ctx.set_local_type(name, PhpType::Str);
+    // A native reference can already expose a canonical value whose runtime tag differs
+    // from its entry declaration. Output preparation must preserve that boxed view.
+    if !ctx.is_ref_bound_local(name) || ctx.local_type(name).codegen_repr() != PhpType::Mixed {
+        ctx.set_local_type(name, PhpType::Str);
+    }
 }
 
 /// Lowers plain positional builtin operands without materializing omitted defaults or packing tails.
@@ -674,6 +975,18 @@ pub(super) fn lower_positional_builtin_args_with_signature(
         .collect()
 }
 
+/// Returns a storage copy of `sig` whose by-value slots are `Mixed`, which suppresses scalar
+/// binding while keeping names, defaults, arity and reference modes.
+fn mixed_value_slots(sig: &FunctionSig) -> FunctionSig {
+    let mut storage = sig.clone();
+    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
+        if !storage.ref_params.get(index).copied().unwrap_or(false) {
+            *ty = PhpType::Mixed;
+        }
+    }
+    storage
+}
+
 /// Uses shared argument planning without converting values before a runtime-owned parameter parser.
 ///
 /// The storage signature retains names, defaults, arity, and reference modes. Mixed value slots
@@ -693,18 +1006,14 @@ fn lower_builtin_args_preserving_values(
     {
         return lower_live_mb_convert_variables_args(ctx, args);
     }
-    let mut storage = sig.clone();
-    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
-        if !storage.ref_params.get(index).copied().unwrap_or(false) {
-            *ty = PhpType::Mixed;
-        }
-    }
+    let storage = mixed_value_slots(sig);
     let capture_output_index = crate::builtins::registry::lookup(name)
         .and_then(|def| def.spec.runtime_builtin_id())
         .filter(|id| matches!(id,
             elephc_builtin_contract::RuntimeBuiltinId::MbEreg
                 | elephc_builtin_contract::RuntimeBuiltinId::MbEregi
                 | elephc_builtin_contract::RuntimeBuiltinId::MbParseStr
+                | elephc_builtin_contract::RuntimeBuiltinId::ParseStr
                 | elephc_builtin_contract::RuntimeBuiltinId::MbConvertVariables))
         .and_then(|id| elephc_builtin_contract::lookup_id(id.builtin_id()))
         .and_then(|contract| contract.params.iter().position(|param| param.by_ref));
@@ -763,169 +1072,25 @@ fn lower_live_mb_convert_variables_args(
     operands
 }
 
-/// Preserves a boxed nullable name while reusing shared named and spread argument planning.
-fn lower_getenv_args(
+/// Preserves a boxed nullable operand while reusing shared named and spread argument planning.
+///
+/// The runtime target's refined signature types the operand `string|null`, so a null that is
+/// only known at run time reaches the backend instead of being converted to `""`.
+fn lower_refined_nullable_args(
     ctx: &mut LoweringContext<'_, '_>,
+    target: crate::ir::RuntimeFnId,
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     let mut sig = sig.cloned();
     if let Some(sig) = sig.as_mut() {
-        crate::ir::RuntimeFnId::Getenv.refine_first_class_callable_sig(sig);
+        target.refine_first_class_callable_sig(sig);
     }
     if !crate::types::call_args::has_named_args(args) && !args.iter().any(is_spread_arg) {
         lower_positional_builtin_args_with_signature(ctx, sig.as_ref(), args)
     } else {
         lower_args_with_signature(ctx, sig.as_ref(), args)
     }
-}
-
-/// Promotes a packed local before `krsort()` so descending iteration can preserve integer keys.
-///
-/// Packed storage has no independent iteration-order metadata: reversing its slots would also
-/// change `$array[0]`. Converting the by-reference local to hash storage keeps each key/value pair
-/// intact while allowing the runtime helper to reorder only the insertion-order links.
-fn lower_reverse_key_sort_args(
-    ctx: &mut LoweringContext<'_, '_>,
-    sig: Option<&FunctionSig>,
-    args: &[Expr],
-) -> Vec<crate::ir::ValueId> {
-    let Some(sig) = sig else {
-        return lower_args(ctx, args);
-    };
-    let Some(plan) = plan_key_sort_args(sig, args) else {
-        return lower_args_with_signature(ctx, Some(sig), args);
-    };
-    let receiver = plan
-        .iter()
-        .find_map(|(slot, arg)| (*slot == 0).then_some(arg));
-    let Some(receiver) = receiver else {
-        return lower_args_with_signature(ctx, Some(sig), args);
-    };
-    if !is_indexed_array_ref_arg(ctx, sig, 0, receiver) {
-        return lower_args_with_signature(ctx, Some(sig), args);
-    }
-    let mut receiver_value = None;
-    let mut flags_value = None;
-    for (slot, arg) in &plan {
-        if *slot == 0 {
-            receiver_value = lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, arg);
-        } else {
-            flags_value = Some(lower_arg_with_signature(ctx, sig, *slot, arg));
-        }
-    }
-    let Some(receiver_value) = receiver_value else {
-        return lower_args_with_signature(ctx, Some(sig), args);
-    };
-    match flags_value {
-        Some(flags) => vec![receiver_value, flags],
-        None => vec![receiver_value],
-    }
-}
-
-/// Binds each written argument of a key sort to its parameter slot, keeping SOURCE order.
-///
-/// The promotion below has to know which argument is the receiver before it evaluates
-/// anything, because `krsort(flags: f(), array: $a)` writes the flag expression first and a
-/// late fallback would evaluate `f()` twice.
-///
-/// The binding itself comes from the shared planner in `src/types/call_args/` rather than
-/// being rebuilt here -- named matching, duplicate detection and spread expansion all live
-/// there, and a second copy of those rules is free to drift away from what the checker
-/// accepted. This only re-reads the plan in source order, which is the one thing the
-/// promotion needs that a parameter-indexed plan does not already say.
-///
-/// Anything the plan does not resolve to written arguments -- a spread that lands on the
-/// receiver slot, or a call the planner rejects outright -- returns `None` and falls back to
-/// the shared argument path, which owns those shapes and their diagnostics.
-pub(super) fn plan_key_sort_args(sig: &FunctionSig, args: &[Expr]) -> Option<Vec<(usize, Expr)>> {
-    let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
-    // A spread has to be evaluated before anything can be said about which element lands on
-    // the receiver slot, so it goes to the shared argument path whole.
-    if plan.has_spread_args() {
-        return None;
-    }
-
-    // With no named argument the plan is a passthrough: written order IS parameter order.
-    if plan.first_named_pos.is_none() {
-        let bound: Vec<(usize, Expr)> = plan.normalized_args().into_iter().enumerate().collect();
-        return bound.iter().any(|(slot, _)| *slot == 0).then_some(bound);
-    }
-
-    // With one, the plan says which written argument filled each slot; `source_index` is what
-    // puts them back in the order they were written, which is the order they must be
-    // evaluated in.
-    let mut bound: Vec<(usize, usize, Expr)> = Vec::with_capacity(plan.regular_args.len());
-    for (slot, planned) in plan.regular_args.iter().enumerate() {
-        match planned {
-            crate::types::call_args::PlannedRegularArg::Source { source_index, expr } => {
-                bound.push((*source_index, slot, expr.clone()));
-            }
-            // An omitted `$flags` is materialized by the shared default handling below.
-            crate::types::call_args::PlannedRegularArg::Default(_) => {}
-            crate::types::call_args::PlannedRegularArg::SpreadElement { .. } => return None,
-        }
-    }
-    bound.sort_by_key(|(source_index, _, _)| *source_index);
-    let bound: Vec<(usize, Expr)> = bound
-        .into_iter()
-        .map(|(_, slot, expr)| (slot, expr))
-        .collect();
-    bound.iter().any(|(slot, _)| *slot == 0).then_some(bound)
-}
-
-/// Reports whether `arg` is the packed by-reference local that `krsort()` must promote.
-///
-/// This mirrors, without evaluating anything, the shape `lower_indexed_array_ref_arg_to_hash`
-/// accepts.
-fn is_indexed_array_ref_arg(
-    ctx: &mut LoweringContext<'_, '_>,
-    sig: &FunctionSig,
-    index: usize,
-    arg: &Expr,
-) -> bool {
-    if !sig.ref_params.get(index).copied().unwrap_or(false) {
-        return false;
-    }
-    let ExprKind::Variable(name) = &arg.kind else {
-        return false;
-    };
-    matches!(ctx.local_type(name).codegen_repr(), PhpType::Array(_))
-}
-
-/// Converts one packed by-reference local argument into key-preserving associative storage.
-fn lower_indexed_array_ref_arg_to_hash(
-    ctx: &mut LoweringContext<'_, '_>,
-    sig: &FunctionSig,
-    index: usize,
-    arg: &Expr,
-) -> Option<crate::ir::ValueId> {
-    if !sig.ref_params.get(index).copied().unwrap_or(false) {
-        return None;
-    }
-    let ExprKind::Variable(name) = &arg.kind else {
-        return None;
-    };
-    let PhpType::Array(elem_ty) = ctx.local_type(name).codegen_repr() else {
-        return None;
-    };
-    let assoc_ty = PhpType::AssocArray {
-        key: Box::new(PhpType::Int),
-        value: elem_ty,
-    };
-    let array = ctx.load_local(name, Some(arg.span));
-    ctx.prepare_mutated_local_owner_for_backend_retire(name, array, assoc_ty.clone(), Some(arg.span));
-    let hash = ctx.emit_value(
-        Op::ArrayToHash,
-        vec![array.value],
-        None,
-        assoc_ty.clone(),
-        Op::ArrayToHash.default_effects(),
-        Some(arg.span),
-    );
-    ctx.store_prepared_mutated_local(name, hash, assoc_ty, Some(arg.span));
-    Some(ctx.load_local(name, Some(arg.span)).value)
 }
 
 /// Lowers `count()` arguments, dropping a statically-default mode argument.
@@ -944,6 +1109,17 @@ pub(super) fn lower_count_args(
         .filter(|(index, arg)| !count_arg_is_static_default_mode(*index, arg))
         .map(|(_, arg)| arg.clone())
         .collect();
+    // A promotable `array<int>` local is counted in its own storage, packed or promoted: both
+    // headers keep the element count in their first word, so the `array<mixed>` copy a
+    // whole-value read would build (every iteration of a `$i < count($a)` loop) is never needed.
+    if let [Expr { kind: ExprKind::Variable(name), span, .. }] = pruned.as_slice() {
+        if ctx.is_promotable_array_local(name)
+            && matches!(ctx.local_type(name).codegen_repr(),
+                PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
+        {
+            return vec![ctx.load_local(name, Some(*span)).value];
+        }
+    }
     let mut operands = lower_args_with_signature(ctx, sig, &pruned);
     // Named and spread plans re-materialize the optional `mode` default even
     // after the AST prune; a trailing constant-zero mode stays a no-op for

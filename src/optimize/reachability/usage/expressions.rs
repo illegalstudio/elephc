@@ -22,10 +22,22 @@ impl Scanner<'_> {
     /// Scans one expression and records all declaration edges it contains.
     pub(super) fn scan_expr(&mut self, expr: &Expr) {
         match &expr.kind {
+            ExprKind::Runtime(runtime) => {
+                self.unresolved_callable_hazard();
+                for value in runtime.exprs() { self.scan_expr(value); }
+            },
+            ExprKind::Reference(inner) => self.scan_expr(inner),
             ExprKind::FunctionCall { name, args } => self.scan_function_call(name.as_str(), args),
             ExprKind::FirstClassCallable(target) => self.scan_callable_target(target),
             ExprKind::ExprCall { callee, args } => {
-                self.unresolved_callable_hazard();
+                let exact = matches!(&callee.kind, ExprKind::StringLiteral(_))
+                    || matches!(&callee.kind, ExprKind::ArrayLiteral(values) if values.len() == 2
+                        && matches!(&values[1].kind, ExprKind::StringLiteral(_)));
+                if exact {
+                    self.callable_or_hazard(Some(callee));
+                } else {
+                    self.unresolved_callable_hazard();
+                }
                 self.scan_class_introspection_callable(callee, args);
                 self.scan_expr(callee);
                 self.scan_exprs(args);
@@ -126,7 +138,8 @@ impl Scanner<'_> {
                 let classes: HashSet<String> = self.receiver_class(receiver).into_iter().collect();
                 // `Closure::fromCallable('f')` invokes what it names, like `call_user_func`.
                 if classes.contains(&php_symbol_key("Closure"))
-                    && php_symbol_key(method) == php_symbol_key("fromCallable")
+                    && (php_symbol_key(method) == php_symbol_key("fromCallable")
+                        || method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY)
                 {
                     self.callable_or_hazard(args.first().map(unwrap_named_arg));
                 }
@@ -292,6 +305,16 @@ impl Scanner<'_> {
         for helper in crate::builtins::gmp::prelude_helpers_for(&key) {
             self.record_callable(helper);
         }
+        for helper in crate::builtins::sodium::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
+        for helper in crate::builtins::system::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
+        // The Intl registry builtins' EIR lowerings call the synthetic AST bridge helpers.
+        for helper in crate::intl::prelude_helpers_for(&key) {
+            self.record_callable(helper);
+        }
         let normalized = self.normalized_function_arguments(&key, args);
         let first = normalized.first().map(unwrap_named_arg);
         match key.as_str() {
@@ -320,7 +343,21 @@ impl Scanner<'_> {
             "method_exists" => self.method_exists(args),
             "get_class_methods" => self.usage.hazards.dynamic_method = true,
             "class_exists" | "interface_exists" | "enum_exists" | "trait_exists" => self.literal_class_or_hazard(first),
-            "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize" => self.usage.hazards.dynamic_class = true,
+            "get_declared_classes" | "get_declared_interfaces" | "get_declared_traits" | "unserialize"
+                => self.usage.hazards.dynamic_class = true,
+            "__elephc_simplexml_allocate" => {
+                // The factory functions validate `$class_name` through
+                // `__elephc_simplexml_class` before this allocation, so the allocation only
+                // ever reaches the compatible SimpleXML family.
+                if matches!(
+                    self.current_function.as_deref(),
+                    Some("__elephc_simplexml_wrap" | "simplexml_load_string" | "simplexml_load_file")
+                ) {
+                    self.usage.instantiated_subclass_roots.insert(php_symbol_key("SimpleXMLElement"));
+                } else {
+                    self.usage.hazards.dynamic_class = true;
+                }
+            }
             "eval" => self.literal_eval_or_hazard(first),
             _ => {}
         }
@@ -337,10 +374,35 @@ impl Scanner<'_> {
                 self.scan_class_argument(name, args, 0, false);
             }
             "is_a" | "is_subclass_of" => {
-                self.scan_class_argument(name, args, 0, false);
+                let normalized = self.normalized_function_arguments(name, args);
+                // This prelude helper rejects every name outside the SimpleXML family.
+                // Ordinary string class probes must retain their dynamic lookup hazard.
+                if name == "is_a"
+                    && self.current_function.as_deref() == Some("__elephc_simplexml_class")
+                    && normalized.get(1).map(unwrap_named_arg).is_some_and(|class| {
+                        matches!(&class.kind, ExprKind::StringLiteral(class) if class == "SimpleXMLElement")
+                    })
+                {
+                    self.usage.instantiated_subclass_roots.insert(php_symbol_key("SimpleXMLElement"));
+                    return;
+                }
+                let allow_string = match normalized.get(2).map(unwrap_named_arg) {
+                    Some(Expr { kind: ExprKind::BoolLiteral(false), .. }) => false,
+                    Some(_) => true,
+                    None => name == "is_subclass_of",
+                };
+                let first = normalized.first().map(unwrap_named_arg);
+                if let Some(first) = first {
+                    let classes = self.expr_classes(first);
+                    if !classes.is_empty() {
+                        self.usage.classes.extend(classes);
+                    } else if allow_string && !matches!(first.kind, ExprKind::This | ExprKind::NewObject { .. } | ExprKind::NewGeneric { .. }) {
+                        self.literal_class_or_hazard(Some(first));
+                    }
+                } else if allow_string { self.usage.hazards.dynamic_class = true; }
                 self.scan_class_argument(name, args, 1, false);
             }
-            "stream_wrapper_register" | "stream_filter_register" => {
+            "stream_wrapper_register" | "stream_register_wrapper" | "stream_filter_register" => {
                 self.scan_class_argument(name, args, 1, true);
                 self.usage.hazards.dynamic_method = true;
             }
@@ -574,7 +636,11 @@ impl Scanner<'_> {
         };
         for requirement in requirements {
             match requirement {
-                crate::builtins::semantics::BuiltinRequirement::Bridge(library)
+                crate::builtins::semantics::BuiltinRequirement::Bridge(library) => {
+                    self.usage.required_libraries.insert(library.to_string());
+                    self.usage.runtime_bridge_libraries.insert(library.to_string());
+                }
+                crate::builtins::semantics::BuiltinRequirement::BridgeIdentity(library)
                 | crate::builtins::semantics::BuiltinRequirement::SystemLibrary(library)
                 | crate::builtins::semantics::BuiltinRequirement::MacOsLibrary(library) => {
                     self.usage.required_libraries.insert(library.to_string());
@@ -906,6 +972,7 @@ impl Scanner<'_> {
             StaticReceiver::Named(name) => Some(self.class_key(name.as_str())),
             StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.as_deref().map(php_symbol_key),
             StaticReceiver::Parent => self.parent_class.as_deref().map(php_symbol_key),
+            StaticReceiver::Dynamic(_) => None,
         }
     }
 
@@ -913,7 +980,14 @@ impl Scanner<'_> {
     pub(super) fn remember_assignment(&mut self, name: &str, value: &Expr) {
         self.definitely_non_object_variables.remove(name);
         let classes = self.expr_classes(value);
-        if classes.is_empty() {
+        // A checker-known non-object return (for example `DateTime::__elephc_timezone_ids():
+        // array`) makes the assigned local non-iterable through the protocol methods, so a
+        // later `foreach ($ids as ...)` must not record wildcard iterator edges. String and
+        // array callables still need the callable tracking below.
+        if !self.expr_may_be_object(value) {
+            self.variable_classes.remove(name);
+            self.definitely_non_object_variables.insert(name.to_string());
+        } else if classes.is_empty() {
             self.forget_variable(name);
         } else if !self.invalidated_variables.contains(name) {
             self.variable_classes
@@ -995,6 +1069,26 @@ impl Scanner<'_> {
             | ExprKind::BufferNew { .. }
             | ExprKind::Cast { .. }
             | ExprKind::PtrCast { .. } => false,
+            // A call whose checker-known return cannot be an object never needs an
+            // iteration-protocol edge. Without this, `foreach (DateTime::__elephc_timezone_ids()
+            // as ...)` recorded wildcard `getIterator`/`rewind`/... methods on every live class,
+            // pulling the PDO statement iterator graph into a program that never iterates it.
+            ExprKind::FunctionCall { name, .. } => self
+                .call_signatures
+                .and_then(|index| index.function_returns_object(name))
+                .unwrap_or(true),
+            ExprKind::StaticMethodCall { receiver, method, .. } => {
+                let classes = self.receiver_class(receiver).into_iter().collect::<HashSet<_>>();
+                self.call_signatures
+                    .and_then(|index| index.method_returns_object(&classes, method, true))
+                    .unwrap_or(true)
+            }
+            ExprKind::MethodCall { object, method, .. } => {
+                let classes = self.expr_classes(object);
+                self.call_signatures
+                    .and_then(|index| index.method_returns_object(&classes, method, false))
+                    .unwrap_or(true)
+            }
             _ => true,
         }
     }
@@ -1187,7 +1281,16 @@ impl Scanner<'_> {
     /// Records a free-function/extern callable key.
     pub(super) fn record_callable(&mut self, name: &str) -> String {
         let key = php_symbol_key(name.trim_start_matches('\\'));
-        self.usage.functions.insert(key.clone()); self.usage.externs.insert(key.clone()); key
+        self.usage.functions.insert(key.clone()); self.usage.externs.insert(key.clone());
+        // The proc_open() family's lowerings call their `__elephc_proc_*` prelude twins (and
+        // `proc_open()` a second pipes helper) directly. Root them here rather than at direct
+        // call sites, so `call_user_func('proc_nice', 0)` and other callable references to a
+        // proc builtin keep the helpers alive too.
+        for helper in crate::builtins::proc::prelude_helpers_for(&key) {
+            self.usage.functions.insert(helper.to_string());
+            self.usage.externs.insert(helper.to_string());
+        }
+        key
     }
 
     /// Records a class key and applies conservative Reflection hazards.
@@ -1197,6 +1300,12 @@ impl Scanner<'_> {
             self.usage.fragment_classes.insert(key.clone());
         }
         if let Some(operators) = elephc_builtin_contract::lookup_class(&key).and_then(|class| class.operators) {
+            if let Some(method) = operators.json {
+                self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
+            }
+            for (_, method) in operators.native_casts {
+                self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
+            }
             for (_, method) in operators.arithmetic {
                 self.usage.methods.insert((key.clone(), php_symbol_key(method), true));
             }
@@ -1210,6 +1319,9 @@ impl Scanner<'_> {
                 self.usage.methods.insert((key.clone(), php_symbol_key(method), true));
             }
             if let Some(method) = operators.boolean {
+                self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
+            }
+            if let Some(method) = operators.bit_not {
                 self.usage.methods.insert((key.clone(), php_symbol_key(method), false));
             }
             if let Some(casts) = operators.casts {
@@ -1259,7 +1371,7 @@ impl Scanner<'_> {
                 self.usage.hazards.dynamic_method = true;
             }
             ExprKind::ArrayAccess { array, .. } => {
-                self.record_protocol_methods(array, &["__elephc_reference"]);
+                self.record_protocol_methods(array, &["__elephc_reference", "__elephc_fetch_for_write"]);
                 self.scan_assignment_target(array);
             }
             _ => {}
@@ -1312,12 +1424,21 @@ mod tests {
     const CALLBACK_BUILTINS: &[&str] = &[
         "array_all",
         "array_any",
+        "array_diff_uassoc",
+        "array_diff_ukey",
         "array_filter",
         "array_find",
+        "array_find_key",
+        "array_intersect_uassoc",
+        "array_intersect_ukey",
         "array_map",
         "array_reduce",
         "array_udiff",
+        "array_udiff_assoc",
+        "array_udiff_uassoc",
         "array_uintersect",
+        "array_uintersect_assoc",
+        "array_uintersect_uassoc",
         "array_walk",
         "array_walk_recursive",
         "call_user_func",

@@ -60,7 +60,8 @@ pub(crate) fn lower_boxed_usort_callable(
         }).collect(),
     }, span);
     lower_builtin_callable_body(
-        module, label, signature, strict_php, vec![Stmt::new(StmtKind::ExprStmt(call), span)],
+        module, label, signature, strict_php,
+        vec![Stmt::new(StmtKind::Return(Some(call)), span)],
     )
 }
 
@@ -106,18 +107,48 @@ pub(crate) fn lower_array_merge_callable(
 }
 
 /// Applies ordinary parameter ownership and exceptional cleanup to a synthetic callable body.
-pub(super) fn lower_builtin_callable_body(
+pub(in crate::ir_lower) fn lower_builtin_callable_body(
     module: &mut Module,
     label: &str,
     signature: &FunctionSig,
     strict_php: bool,
-    mut statements: Vec<Stmt>,
+    statements: Vec<Stmt>,
 ) -> Function {
     let source_mode = if strict_php {
         crate::source::SourceMode::Php
     } else {
         crate::source::SourceMode::Lfc
     };
+    lower_callable_body_with_mode(module, label, signature, source_mode, statements)
+}
+
+/// Lowers a compiler-generated body under the privileged internal source mode.
+///
+/// Internal bodies may call hidden `__elephc_*` helpers and the native methods behind
+/// `FFI\CData`; ordinary source must keep the user-visible method-call refusal.
+pub(in crate::ir_lower) fn lower_internal_callable_body(
+    module: &mut Module,
+    label: &str,
+    signature: &FunctionSig,
+    statements: Vec<Stmt>,
+) -> Function {
+    lower_callable_body_with_mode(
+        module,
+        label,
+        signature,
+        crate::source::SourceMode::Internal,
+        statements,
+    )
+}
+
+/// Applies ownership and cleanup to one synthetic body in the requested source mode.
+fn lower_callable_body_with_mode(
+    module: &mut Module,
+    label: &str,
+    signature: &FunctionSig,
+    source_mode: crate::source::SourceMode,
+    mut statements: Vec<Stmt>,
+) -> Function {
     for statement in &mut statements {
         statement.source_mode = source_mode;
     }
@@ -164,19 +195,27 @@ pub(super) fn lower_builtin_callable_body(
         &Default::default(), // throw access sites
         &Default::default(), // builtin call types
         &Default::default(), // source generator closure spans
+        &Default::default(), // synthesized bodies record no scalar guard argument sites
         &Default::default(), // array_push property plans
         &Default::default(), // checked member receiver types are absent in synthesized bodies
+        &Default::default(), // checked declared-array append elements
+        &Default::default(), // checked element value views
+        &Default::default(), // synthesized bodies have no checked integer read sites
         &Default::default(),
         &Default::default(),
         &Default::default(),
         &Default::default(),
         &Default::default(),
+        &Default::default(), // synthesized bodies declare no typed scalar locals
         &Default::default(),
         &Default::default(),
         // One more empty site map: the merge with core-align left this wrapper lowering with two
         // independent site tables to forward, and a builtin wrapper has neither.
         &Default::default(),
         &Default::default(),
+        &Default::default(), // sparse key write sites
+        &Default::default(), // key-sort promotion sites
+        &Default::default(), // promotable arrays
         label.to_string(),
         &module.global_constants,
         None,
@@ -185,6 +224,7 @@ pub(super) fn lower_builtin_callable_body(
         &signature.params,
         None,
         false,
+        Default::default(),
         Default::default(),
         None,
         module.source_path.clone(),

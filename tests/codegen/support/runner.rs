@@ -11,8 +11,9 @@
 //!   avoiding source-mtime rebuilds and network access on test runners.
 //! - Translates typed runtime requirements through `LinkPlan` and supplies a test-only,
 //!   system-header-aligned build of the embedded PCRE2 shim.
-//! - Supplies the managed native curl chain and the managed native libxml2 artifact as
-//!   exact archives (`curl_native`, `xml_native`) whenever a fixture links those bridges.
+//! - Supplies the managed native curl chain, the managed native libxml2 artifact, and the
+//!   managed libzip chain as exact archives (`curl_native`, `xml_native`, `zip_native`)
+//!   whenever a fixture links those bridges.
 //! - Per-test assembly is fed to `as` over stdin so no intermediate `test.s`
 //!   file is written, which shaves ~1/3 of the file-system events the macOS
 //!   `syspolicyd` / on-access AV scans inspect during a full `cargo test`.
@@ -22,6 +23,9 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::*;
+
+/// Set once this process has requested the FFI `php-src-fixtures` staticlib build.
+static FFI_FIXTURE_BRIDGE_BUILT: OnceLock<()> = OnceLock::new();
 
 /// Reports whether codegen fixtures should build the official CUBRID CCI profile.
 fn pdo_cubrid_enabled() -> bool {
@@ -77,9 +81,29 @@ struct TestBridgeStaticlib {
 /// Lists bridge staticlibs that codegen fixtures may link through `extra_link_libs`.
 const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
     TestBridgeStaticlib {
+        lib_name: "elephc_sysv",
+        package: "elephc-sysv",
+        php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_tidy",
+        package: "elephc-tidy",
+        php_extensions: &["tidy"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_tokenizer",
         package: "elephc-tokenizer",
         php_extensions: &["tokenizer"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_filter",
+        package: "elephc-filter",
+        php_extensions: &["filter"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_uri",
+        package: "elephc-uri",
+        php_extensions: &["uri"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_tls",
@@ -99,6 +123,11 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["hash"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_openssl",
+        package: "elephc-openssl",
+        php_extensions: &["openssl"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_bcmath",
         package: "elephc-bcmath",
         php_extensions: &["bcmath"],
@@ -109,9 +138,24 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["gmp"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_sodium",
+        package: "elephc-sodium",
+        php_extensions: &["sodium"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_password",
+        package: "elephc-password",
+        php_extensions: &[],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_random",
         package: "elephc-random",
         php_extensions: &["random"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_uri",
+        package: "elephc-uri",
+        php_extensions: &["uri"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_mbstring",
@@ -127,6 +171,11 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         lib_name: "elephc_pcntl",
         package: "elephc-pcntl",
         php_extensions: &["pcntl", "posix"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_proc",
+        package: "elephc-proc",
+        php_extensions: &[],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_phar",
@@ -149,9 +198,19 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &[],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_reference",
+        package: "elephc-reference",
+        php_extensions: &[],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_curl",
         package: "elephc-curl",
         php_extensions: &["curl"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_zip",
+        package: "elephc-zip",
+        php_extensions: &["zip"],
     },
     TestBridgeStaticlib {
         lib_name: "elephc_fileinfo",
@@ -159,9 +218,29 @@ const TEST_BRIDGE_STATICLIBS: &[TestBridgeStaticlib] = &[
         php_extensions: &["fileinfo"],
     },
     TestBridgeStaticlib {
+        lib_name: "elephc_ftp",
+        package: "elephc-ftp",
+        php_extensions: &["ftp"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_readline",
+        package: "elephc-readline",
+        php_extensions: &["readline"],
+    },
+    TestBridgeStaticlib {
         lib_name: "elephc_xml",
         package: "elephc-xml",
-        php_extensions: &["xml", "xmlwriter"],
+        php_extensions: &["xml", "xmlwriter", "SimpleXML"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_intl",
+        package: "elephc-intl",
+        php_extensions: &["intl"],
+    },
+    TestBridgeStaticlib {
+        lib_name: "elephc_ffi",
+        package: "elephc-ffi",
+        php_extensions: &["ffi"],
     },
 ];
 
@@ -213,6 +292,8 @@ impl std::ops::Deref for TestLinkRequirements {
 /// Assemble `asm` to `obj_path` by piping the source through `as`'s stdin so
 /// no intermediate `.s` file is created.
 pub(crate) fn assemble_from_stdin(asm: &str, obj_path: &Path) {
+    let _phase = fixture_phase_timing("assemble");
+    if let Some(phase) = &_phase { phase.assembly_input(asm); }
     let mut cmd = Command::new(assembler_cmd());
     if target().platform == Platform::MacOS {
         cmd.args(["-arch", target().darwin_arch_name()]);
@@ -220,13 +301,17 @@ pub(crate) fn assemble_from_stdin(asm: &str, obj_path: &Path) {
     cmd.arg("-o").arg(obj_path).arg("-");
     cmd.stdin(Stdio::piped());
     let mut child = cmd.spawn().expect("failed to spawn assembler");
-    child
+    let written = child
         .stdin
         .as_mut()
         .expect("assembler stdin missing")
-        .write_all(asm.as_bytes())
-        .expect("failed to feed assembler");
+        .write_all(asm.as_bytes());
+    if let Err(error) = written {
+        super::diagnostics::preserve_assembler_failure(asm);
+        panic!("failed to feed assembler: {error}");
+    }
     let status = child.wait().expect("failed to wait for assembler");
+    if !status.success() { super::diagnostics::preserve_assembler_failure(asm); }
     assert!(status.success(), "assembler failed");
 }
 
@@ -289,10 +374,17 @@ fn disk_cached_runtime_obj(runtime_asm: &str) -> std::path::PathBuf {
 /// through the shared on-disk cache, and keeps the path for the rest of the process.
 pub(crate) fn get_runtime_obj() -> &'static Path {
     RUNTIME_OBJ.get_or_init(|| {
+        // The shared test runtime is a superset: fixtures that inline the mixed-string
+        // ladder (notably the tokenizer prelude's PhpToken) need the handler-pop and
+        // shallow-clone families even without a source-level handler or clone.
         let runtime_asm = elephc::codegen::generate_runtime_with_features(
             8_388_608,
             target(),
-            elephc::codegen::RuntimeFeatures::none(),
+            elephc::codegen::RuntimeFeatures {
+                handler_state: true,
+                object_clone: true,
+                ..elephc::codegen::RuntimeFeatures::none()
+            },
         );
         disk_cached_runtime_obj(&runtime_asm)
     })
@@ -304,6 +396,7 @@ pub(crate) fn get_runtime_obj() -> &'static Path {
 /// shared on-disk cache behind it answers them across processes, which is what nextest's
 /// process-per-test model needs for the cache to pay off at all.
 pub(crate) fn runtime_obj_for_asm(runtime_asm: &str) -> std::path::PathBuf {
+    let _phase = fixture_phase_timing("runtime-obj");
     let hash = runtime_asm_hash(runtime_asm);
     let cache = RUNTIME_OBJS_BY_ASM.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
     let mut cache = cache.lock().expect("runtime asm cache poisoned");
@@ -332,7 +425,11 @@ pub(crate) fn assemble_custom_runtime(heap_size: usize) -> std::path::PathBuf {
     let runtime_asm = elephc::codegen::generate_runtime_with_features(
         heap_size,
         target(),
-        elephc::codegen::RuntimeFeatures::none(),
+        elephc::codegen::RuntimeFeatures {
+            handler_state: true,
+            object_clone: true,
+            ..elephc::codegen::RuntimeFeatures::none()
+        },
     );
     disk_cached_runtime_obj(&runtime_asm)
 }
@@ -345,15 +442,20 @@ mod runtime_cache_tests {
     /// assembly gets a different one, and every returned object is a non-empty file.
     #[test]
     fn runtime_objects_are_shared_on_disk_by_assembly_hash() {
+        let base_features = elephc::codegen::RuntimeFeatures {
+            handler_state: true,
+            object_clone: true,
+            ..elephc::codegen::RuntimeFeatures::none()
+        };
         let base = elephc::codegen::generate_runtime_with_features(
             8_388_608,
             target(),
-            elephc::codegen::RuntimeFeatures::none(),
+            base_features,
         );
         let bigger = elephc::codegen::generate_runtime_with_features(
             16_777_216,
             target(),
-            elephc::codegen::RuntimeFeatures::none(),
+            base_features,
         );
         let first = disk_cached_runtime_obj(&base);
         let second = disk_cached_runtime_obj(&base);
@@ -437,11 +539,35 @@ fn lock_bridge_staticlib_build() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Waits briefly for a concurrent nextest process to finish writing one bridge archive.
+fn wait_for_bridge_archive(path: &Path) -> bool {
+    for _ in 0..100 {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 /// Builds any requested bridge staticlibs missing from the debug target directory.
 fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Path) {
     let _guard = lock_bridge_staticlib_build();
     for bridge in requested_bridge_staticlibs(actual_link_libs) {
         let archive_path = bridge_staticlib_dir.join(format!("lib{}.a", bridge.lib_name));
+        if prebuilt_bridge_staticlibs_are_trusted() {
+            assert!(archive_path.is_file(),
+                "missing prebuilt bridge {}; restore the matching CI build artifact", archive_path.display());
+            if bridge.lib_name == "elephc_pdo" {
+                let required = requested_pdo_features();
+                let marker = bridge_staticlib_dir.join("elephc-pdo-features.txt");
+                let advertised = std::fs::read_to_string(&marker)
+                    .expect("prebuilt PDO archive requires its validated feature manifest");
+                assert!(prebuilt_pdo_features_match(&required, &advertised),
+                    "prebuilt PDO features do not match {:?}; restore the matching CI variant", required);
+            }
+            continue;
+        }
         let requires_libpq_profile = bridge.lib_name == "elephc_pdo"
             && std::env::var_os("ELEPHC_PDO_LIBPQ").is_some()
             && LIBPQ_BRIDGE_BUILT.get().is_none();
@@ -463,13 +589,22 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         let requires_cubrid_profile = bridge.lib_name == "elephc_pdo"
             && pdo_cubrid_enabled()
             && CUBRID_BRIDGE_BUILT.get().is_none();
+        // The FFI corpus expects the php-src test-extension symbols (`bug79096`,
+        // `bug_gh9090`, …). They live behind `php-src-fixtures`, so this harness always asks
+        // cargo for that feature profile; an already-fresh archive is a no-op build.
+        let requires_ffi_fixture_profile = bridge.lib_name == "elephc_ffi"
+            && FFI_FIXTURE_BRIDGE_BUILT.get().is_none()
+            && (std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_none()
+                || !archive_path.exists());
         if !requires_libpq_profile
             && !requires_dblib_profile
             && !requires_firebird_profile
             && !requires_odbc_profile
             && !requires_oci_profile
             && !requires_cubrid_profile
-            && !bridge_staticlib_needs_build(&archive_path, bridge.package)
+            && !requires_ffi_fixture_profile
+            && (std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_some()
+                || !bridge_staticlib_needs_build(&archive_path, bridge.package))
         {
             continue;
         }
@@ -508,6 +643,8 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             if !features.is_empty() {
                 command.args(["--features", &features.join(",")]);
             }
+        } else if bridge.package == "elephc-ffi" {
+            command.args(["--features", "php-src-fixtures"]);
         }
         let status = command
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -523,6 +660,18 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
             "failed to build bridge staticlib {}",
             bridge.package
         );
+        // nextest runs each test in its own process, so a sibling process may be
+        // rewriting the shared archive between this build and this check. Wait for the
+        // other writer to finish; a second build repairs a genuinely stale artifact.
+        if !wait_for_bridge_archive(&archive_path) {
+            let retry = Command::new("cargo")
+                .args(["build", "-p", bridge.package])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .status();
+            if retry.is_ok_and(|status| status.success()) {
+                let _ = wait_for_bridge_archive(&archive_path);
+            }
+        }
         assert!(
             archive_path.exists(),
             "bridge staticlib {} was built but {} is still missing",
@@ -541,12 +690,65 @@ fn ensure_bridge_staticlibs(actual_link_libs: &[&str], bridge_staticlib_dir: &Pa
         if requires_odbc_profile {
             let _ = ODBC_BRIDGE_BUILT.set(());
         }
+        if requires_ffi_fixture_profile {
+            let _ = FFI_FIXTURE_BRIDGE_BUILT.set(());
+            // Tell the linker this process deliberately wants the fixture archive; without
+            // this, its stale-archive guard would rebuild the clean profile during the first
+            // FFI test compile.
+            std::env::set_var("ELEPHC_FFI_FIXTURES", "1");
+        }
         if requires_oci_profile {
             let _ = OCI_BRIDGE_BUILT.set(());
         }
         if requires_cubrid_profile {
             let _ = CUBRID_BRIDGE_BUILT.set(());
         }
+    }
+}
+
+/// Computes the optional driver configuration required by this test executable.
+fn requested_pdo_features() -> Vec<&'static str> {
+    let enabled = [
+        (std::env::var_os("ELEPHC_PDO_LIBPQ").is_some(), "libpq-gss"),
+        (pdo_dblib_enabled(), "dblib"),
+        (pdo_firebird_enabled(), "firebird"),
+        (pdo_odbc_enabled(), "odbc"),
+        (pdo_informix_enabled(), "informix"),
+        (pdo_ibm_enabled(), "ibm"),
+        (pdo_sqlsrv_enabled(), "sqlsrv"),
+        (pdo_oci_enabled(), "oci"),
+        (pdo_cubrid_enabled(), "cubrid"),
+    ];
+    enabled.into_iter().filter_map(|(enabled, name)| enabled.then_some(name)).collect()
+}
+
+/// Requires an exact driver set, independent of the feature declaration order.
+fn prebuilt_pdo_features_match(required: &[&str], advertised: &str) -> bool {
+    let required: std::collections::BTreeSet<_> = required.iter().copied().collect();
+    let advertised: std::collections::BTreeSet<_> = advertised.trim().split(',')
+        .filter(|feature| !feature.is_empty()).collect();
+    required == advertised
+}
+
+#[cfg(test)]
+mod prebuilt_pdo_feature_tests {
+    use super::prebuilt_pdo_features_match;
+
+    /// Default builds must not accidentally link an optional system driver.
+    #[test]
+    fn prebuilt_pdo_rejects_missing_and_extra_driver_features() {
+        assert!(prebuilt_pdo_features_match(&[], "\n"));
+        assert!(!prebuilt_pdo_features_match(&["libpq-gss"], "\n"));
+        assert!(!prebuilt_pdo_features_match(&[], "libpq-gss\n"));
+        assert!(!prebuilt_pdo_features_match(&["oci"], "odbc\n"));
+    }
+
+    /// Identical feature sets can be serialized in either order.
+    #[test]
+    fn prebuilt_pdo_accepts_only_the_requested_driver_set() {
+        assert!(prebuilt_pdo_features_match(&["libpq-gss"], "libpq-gss\n"));
+        assert!(prebuilt_pdo_features_match(&["oci", "odbc"], "odbc,oci\n"));
+        assert!(!prebuilt_pdo_features_match(&["oci", "odbc"], "oci\n"));
     }
 }
 
@@ -565,7 +767,28 @@ pub(crate) fn configure_prebuilt_cli_bridges(command: &mut Command) {
     let directory = bridge_staticlib_dir().canonicalize()
         .expect("resolve prebuilt CLI bridge directory");
     for bridge in TEST_BRIDGE_STATICLIBS {
-        command.env(format!("{}_LIB_DIR", bridge.lib_name.to_ascii_uppercase()), &directory);
+        command.env(prebuilt_cli_bridge_variable(bridge.lib_name), &directory);
+    }
+}
+
+/// Uses the production OpenSSL bridge override, distinct from the native package path.
+fn prebuilt_cli_bridge_variable(lib_name: &str) -> String {
+    if lib_name == "elephc_openssl" {
+        "ELEPHC_OPENSSL_BRIDGE_LIB_DIR".to_string()
+    } else {
+        format!("{}_LIB_DIR", lib_name.to_ascii_uppercase())
+    }
+}
+
+#[cfg(test)]
+mod prebuilt_cli_bridge_variable_tests {
+    use super::prebuilt_cli_bridge_variable;
+
+    /// The OpenSSL exception must not trigger a hidden rebuild in archived CLI fixtures.
+    #[test]
+    fn prebuilt_cli_openssl_uses_the_bridge_override() {
+        assert_eq!(prebuilt_cli_bridge_variable("elephc_openssl"), "ELEPHC_OPENSSL_BRIDGE_LIB_DIR");
+        assert_eq!(prebuilt_cli_bridge_variable("elephc_crypto"), "ELEPHC_CRYPTO_LIB_DIR");
     }
 }
 
@@ -1031,7 +1254,7 @@ mod bridge_staticlib_dir_tests {
         let resolved = bridge_staticlib_dir_for(
             None,
             Some(Path::new(
-                "/tmp/nextest-archive/target/debug/deps/codegen_tests-hash",
+                "/tmp/nextest-archive/target/debug/deps/codegen_tests_core-hash",
             )),
             Path::new("/workspace/elephc"),
             true,
@@ -1046,7 +1269,7 @@ mod bridge_staticlib_dir_tests {
         let resolved = bridge_staticlib_dir_for(
             Some(std::ffi::OsStr::new("/shared/target")),
             Some(Path::new(
-                "/tmp/nextest-archive/target/debug/deps/codegen_tests-hash",
+                "/tmp/nextest-archive/target/debug/deps/codegen_tests_core-hash",
             )),
             Path::new("/workspace/elephc"),
             true,
@@ -1060,7 +1283,7 @@ mod bridge_staticlib_dir_tests {
     fn local_tests_use_workspace_target_debug_directory() {
         let resolved = bridge_staticlib_dir_for(
             None,
-            Some(Path::new("/workspace/target/debug/deps/codegen_tests-hash")),
+            Some(Path::new("/workspace/target/debug/deps/codegen_tests_core-hash")),
             Path::new("/workspace/elephc"),
             false,
         );
@@ -1094,6 +1317,7 @@ pub(crate) fn link_binary(
     extra_link_paths: &[String],
     extra_frameworks: &[String],
 ) {
+    let _phase = fixture_phase_timing("link");
     let plan = test_link_plan(requirements, extra_link_paths, extra_frameworks);
     let actual_link_libs = named_libraries(&plan);
 
@@ -1335,8 +1559,56 @@ fn test_link_plan(
             for archive in archives { plan.push(LinkItem::managed_archive(archive, "libmagic")); }
         }
     }
+    // Intl is the same shape: the Rust bridge reaches ICU through the managed shim and the
+    // three ICU static archives, then the target C++ runtime. The harness reads the durable
+    // cache structurally because it has no project manifest to resolve against.
+    if named.contains("elephc_intl") {
+        if let Some(archives) = super::intl_native::archives() {
+            for archive in archives { plan.push(LinkItem::managed_archive(archive, "icu")); }
+            for library in super::intl_native::system_libraries() {
+                plan.push(LinkItem::NamedLibrary {
+                    name: (*library).to_string(),
+                    origin: elephc::link_plan::LinkOrigin::Runtime,
+                });
+            }
+        }
+    }
     if named.contains("elephc_xml") && !xml_pushed {
         push_xml_native_if_available(&mut plan);
+    }
+    // The cipher bridge declares libcrypto's provider/EVP symbols without linking
+    // them. The production path resolves `openssl-crypto` (and its `zlib`
+    // dependency) through `pipeline::backend`; the harness reads the same durable
+    // cache structurally. A fixture whose artifacts are missing skips before this.
+    if named.contains("elephc_openssl") {
+        if let Some(packages) = openssl_native_packages() {
+            for package in packages {
+                plan.push(LinkItem::SearchPath(package.library_dir.clone()));
+            }
+            for package in packages {
+                for archive in &package.archives {
+                    plan.push(LinkItem::managed_archive(archive.clone(), package.name));
+                }
+            }
+        }
+    }
+    // The tidy bridge declares libtidy's symbols without linking them; the managed
+    // `libtidy` package supplies the single archive at final link time.
+    if named.contains("elephc_tidy") {
+        if let Some(archives) = super::tidy_native::tidy_native_archives() {
+            for archive in archives {
+                plan.push(LinkItem::managed_archive(archive, "libtidy"));
+            }
+        }
+    }
+    // Same shape for the zip bridge: `elephc_zip` is a thin FFI layer over the managed
+    // `libzip` package and its bzip2/LZMA/zlib/OpenSSL chain. A fixture whose chain is
+    // missing skips (or, under `ELEPHC_TEST_REQUIRE_ZIP_NATIVE`, panics) before it reaches
+    // this point.
+    if named.contains("elephc_zip") {
+        if let Some(packages) = zip_native_packages() {
+            push_zip_native_archives(&mut plan, packages);
+        }
     }
     // The gmp bridge declares libgmp's `__gmpz_*` symbols without linking them; the
     // managed `gmp` package supplies the single `libgmp.a` archive at final link time.
@@ -1344,6 +1616,13 @@ fn test_link_plan(
     if named.contains("elephc_gmp") {
         if let Some(package) = gmp_native_package() {
             push_gmp_native_archives(&mut plan, package);
+        }
+    }
+    // The sodium bridge declares libsodium's `crypto_*`/`sodium_*` symbols without
+    // linking them; the managed `libsodium` package supplies `libsodium.a` at final link.
+    if named.contains("elephc_sodium") {
+        if let Some(package) = sodium_native_package() {
+            push_sodium_native_archives(&mut plan, package);
         }
     }
     for path in extra_link_paths {
@@ -1390,6 +1669,28 @@ fn push_curl_native_archives(
     }
 }
 
+/// Appends the managed libzip chain as EXACT ARCHIVES, in catalog dependency order.
+///
+/// The order is the static link order: `libzip.a` references bzip2, LZMA, zlib and libcrypto;
+/// `libssl.a` references libcrypto. No deduping against the `named` set, for the reason
+/// `push_curl_native_archives` documents: a `-l` name can be suppressed or mis-resolved,
+/// while an absolute archive path can neither.
+fn push_zip_native_archives(
+    plan: &mut elephc::link_plan::LinkPlan,
+    packages: &[ZipNativePackage],
+) {
+    use elephc::link_plan::LinkItem;
+
+    for package in packages {
+        plan.push(LinkItem::SearchPath(package.library_dir.clone()));
+    }
+    for package in packages {
+        for archive in &package.archives {
+            plan.push(LinkItem::managed_archive(archive, package.name));
+        }
+    }
+}
+
 /// Appends the managed native libxml2 artifact for the harness target when it is
 /// installed, returning whether anything was pushed.
 fn push_xml_native_if_available(plan: &mut elephc::link_plan::LinkPlan) -> bool {
@@ -1411,6 +1712,18 @@ fn push_gmp_native_archives(
     plan.push(LinkItem::SearchPath(package.library_dir.clone()));
     for archive in &package.archives {
         plan.push(LinkItem::managed_archive(archive, GMP_NATIVE_PACKAGE));
+    }
+}
+
+/// Appends the managed native libsodium artifact as an exact archive path.
+fn push_sodium_native_archives(
+    plan: &mut elephc::link_plan::LinkPlan,
+    package: &SodiumNativePackage,
+) {
+    use elephc::link_plan::LinkItem;
+    plan.push(LinkItem::SearchPath(package.library_dir.clone()));
+    for archive in &package.archives {
+        plan.push(LinkItem::managed_archive(archive, SODIUM_NATIVE_PACKAGE));
     }
 }
 
@@ -1499,6 +1812,13 @@ fn append_test_link_inputs(
             LinkItem::NamedLibrary { name, .. } => {
                 command.arg(format!("-l{name}"));
             }
+            LinkItem::UndefinedSymbol { name, .. } => {
+                command.arg("-u").arg(if platform == Platform::MacOS {
+                    format!("_{name}")
+                } else {
+                    name.clone()
+                });
+            }
             LinkItem::SearchPath(_) | LinkItem::Framework(_) => {}
         }
     }
@@ -1569,6 +1889,7 @@ fn run_binary_with_env_and_args(
     env: &[(&str, &std::ffi::OsStr)],
     args: &[&str],
 ) -> Output {
+    let _phase = fixture_phase_timing("run");
     let mut output = if target().platform == Platform::Linux
         && target().arch == Arch::AArch64
         && cfg!(target_arch = "x86_64")
@@ -1585,7 +1906,45 @@ fn run_binary_with_env_and_args(
         run_command_with_timeout(cmd)
     };
     append_macos_signal_diagnostics(&mut output, bin_path, dir, env, args);
+    #[cfg(target_os = "linux")]
+    append_linux_property_signal_diagnostics(&mut output, bin_path, dir, env, args);
     output
+}
+
+/// Replays focused property and Fiber bridge regressions after a native Linux signal.
+#[cfg(target_os = "linux")]
+fn append_linux_property_signal_diagnostics(
+    output: &mut Output,
+    bin_path: &Path,
+    dir: &Path,
+    env: &[(&str, &std::ffi::OsStr)],
+    args: &[&str],
+) {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    if target().platform != Platform::Linux || target().arch != Arch::X86_64
+        || output.status.signal().is_none()
+        || !std::thread::current().name().is_some_and(|name|
+            name.contains("test_shared_property_read_owners_bundle")
+            || name.contains("test_eval_callable_argument_owners_retire_abandoned_bridge_frames_bundle")
+            || name.contains("test_eval_callable_argument_owner_fiber_cycle_is_collected"))
+    { return; }
+    let available = std::env::var_os("PATH").is_some_and(|paths|
+        std::env::split_paths(&paths).any(|path| path.join("gdb").is_file()));
+    if !available {
+        output.stderr.extend_from_slice(b"\nGDB replay unavailable: gdb is not installed.\n");
+        return;
+    }
+    let mut command = Command::new("gdb");
+    command.current_dir(dir).envs(env.iter().copied()).args([
+        "--batch", "-ex", "set pagination off", "-ex", "run", "-ex", "bt",
+        "-ex", "info registers", "-ex", "x/32gx $rsp", "-ex", "x/16i $pc",
+        "-ex", "disassemble __rt_throw_current", "--args",
+    ]).arg(bin_path).args(args);
+    let diagnostic = run_command_with_timeout(command);
+    output.stderr.extend_from_slice(b"\nGDB replay after signal:\n");
+    output.stderr.extend_from_slice(&diagnostic.stdout);
+    output.stderr.extend_from_slice(&diagnostic.stderr);
 }
 
 /// Replays a signalled native macOS fixture under LLDB and appends its crash context.
@@ -1603,7 +1962,44 @@ fn append_macos_signal_diagnostics(
         return;
     }
 
+    // A damaged frame pointer can hide the native caller from LLDB's ordinary unwinder.
+    // Resolve at most 32 executable addresses from a bounded stack snapshot in that case.
+    let stack_symbols = concat!(
+        "script t = lldb.debugger.GetSelectedTarget(); p = t.GetProcess(); ",
+        "f = p.GetSelectedThread().GetFrameAtIndex(0); ",
+        "s = f.FindRegister('sp').GetValueAsUnsigned(); e = lldb.SBError(); ",
+        "b = p.ReadMemory(s, 16384, e) or b''; ",
+        "a = [(i, int.from_bytes(b[i:i+8], 'little')) for i in range(0, len(b)-7, 8)]; ",
+        "v = [(i, w, t.ResolveLoadAddress(w)) for i, w in a]; ",
+        "v = [(i, w, x.GetSymbol().GetName() or x.GetFunction().GetName() or '?') ",
+        "for i, w, x in v if x.GetModule().IsValid() ",
+        "and x.GetModule().GetFileSpec().GetFilename() == t.GetExecutable().GetFilename()]; ",
+        "print('Bounded executable stack candidates (may include stale values):'); ",
+        "[print('sp+%04x 0x%x %s' % (i, w, n[:240])) for i, w, n in v[:32]]"
+    );
     let mut cmd = Command::new("lldb");
+    let trace_spl_boundary = std::thread::current().name().is_some_and(|name|
+        name.ends_with("test_opaque_eval_spl_nested_write_keeps_attached_storage_through_reentry")
+            || name.ends_with("test_simplexml_eval_indirect_dimension_copies_bundle"));
+    if trace_spl_boundary {
+        // Inspect the linked runtime, since the user assembly artifact omits cached helpers.
+        // Bound each disassembly and the raw stack dump even when the frame chain is damaged.
+        cmd.args([
+            "-o", "breakpoint set --skip-prologue false --name __elephc_eval_spl_storage_write_v1",
+            "-k", "thread backtrace all",
+            "-k", "register read",
+            "-k", stack_symbols,
+            "-k", "memory read --format x --size 8 --count 64 $sp",
+            "-k", "disassemble --name __elephc_eval_spl_storage_write_v1 --count 128",
+            "-k", "disassemble --name _rt_mixed_array_get_for_write --count 64",
+            "-k", "disassemble --name _rt_mixed_array_get --count 32",
+            "-k", "disassemble --name _rt_mixed_array_get_php_offset_get --count 80",
+            "-k", "disassemble --name _rt_array_get_mixed_key --count 48",
+            "-k", "disassemble --name _rt_array_get_mixed_key_detach_indexed --count 48",
+            "-k", "disassemble --name _rt_array_ensure_unique --count 32",
+            "-k", "disassemble --name _rt_mixed_clone --count 16",
+        ]);
+    }
     cmd.args([
         "--batch",
         "-o",
@@ -1612,6 +2008,8 @@ fn append_macos_signal_diagnostics(
         "thread backtrace all",
         "-k",
         "register read",
+        "-k",
+        stack_symbols,
         "-k",
         "disassemble --frame",
         "-k",
@@ -1632,9 +2030,30 @@ fn append_macos_signal_diagnostics(
         "disassemble --name _rt_gc_request_start",
         "-k",
         "disassemble --name _rt_gc_collector_begin",
-        "--",
-    ])
-    .arg(bin_path)
+    ]);
+    if trace_spl_boundary {
+        // Stop at the exact return PC rather than trusting an already damaged frame chain.
+        cmd.args([
+            "-o", concat!(
+                "script spl_frame = lldb.debugger.GetSelectedTarget().GetProcess().GetSelectedThread().GetFrameAtIndex(0); ",
+                "spl_names = ['sp'] + ['x%d' % i for i in range(19, 30)]; ",
+                "spl_before = {n: spl_frame.FindRegister(n).GetValueAsUnsigned() for n in spl_names}; ",
+                "print('SPL C ABI entry:', spl_before); ",
+                "spl_return = spl_frame.FindRegister('lr').GetValueAsUnsigned(); ",
+                "lldb.debugger.HandleCommand('breakpoint disable'); ",
+                "lldb.debugger.HandleCommand('breakpoint set --one-shot true --address 0x%x' % spl_return)",
+            ),
+            "-o", "continue",
+            "-o", concat!(
+                "script spl_frame = lldb.debugger.GetSelectedTarget().GetProcess().GetSelectedThread().GetFrameAtIndex(0); ",
+                "spl_after = {n: spl_frame.FindRegister(n).GetValueAsUnsigned() for n in spl_names}; ",
+                "print('SPL C ABI return mismatches:', [(n, hex(spl_before[n]), hex(spl_after[n])) ",
+                "for n in spl_names if spl_before[n] != spl_after[n]])",
+            ),
+            "-o", "continue",
+        ]);
+    }
+    cmd.arg("--").arg(bin_path)
     .args(args)
     .current_dir(dir)
     .envs(env.iter().copied());
@@ -1658,61 +2077,66 @@ fn append_macos_signal_diagnostics(
 ) {
 }
 
-/// Runs a child command with a timeout and captures stdout/stderr.
-fn run_command_with_timeout(mut cmd: Command) -> Output {
-    let label = format!("{:?}", cmd);
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .unwrap_or_else(|err| panic!("failed to run compiled binary {label}: {err}"));
-    let mut stdout_pipe = child.stdout.take().expect("compiled binary stdout missing");
-    let mut stderr_pipe = child.stderr.take().expect("compiled binary stderr missing");
-    let stdout_reader = std::thread::spawn(move || {
-        let mut stdout = Vec::new();
-        stdout_pipe
-            .read_to_end(&mut stdout)
-            .expect("failed to read compiled binary stdout");
-        stdout
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut stderr = Vec::new();
-        stderr_pipe
-            .read_to_end(&mut stderr)
-            .expect("failed to read compiled binary stderr");
-        stderr
-    });
+/// Runs a child command with a timeout and captures stdout/stderr separately.
+fn run_command_with_timeout(cmd: Command) -> Output {
+    run_command_with_capture(cmd, None)
+}
 
+/// Uses the ordinary executable watchdog while preserving merged stdout/stderr ordering.
+pub(crate) fn run_command_with_merged_output(cmd: Command, log: &Path) -> Output {
+    run_command_with_capture(cmd, Some(log))
+}
+
+/// Captures a command with either pipes or one shared log and the same deadline.
+fn run_command_with_capture(mut cmd: Command, merged_log: Option<&Path>) -> Output {
+    let label = format!("{:?}", cmd);
+    if let Some(path) = merged_log {
+        let log = fs::File::create(path).expect("merged command log");
+        cmd.stdout(Stdio::from(log.try_clone().expect("merged log handle")));
+        cmd.stderr(Stdio::from(log));
+    } else {
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+    }
+    let mut child = cmd.spawn()
+        .unwrap_or_else(|err| panic!("failed to run compiled binary {label}: {err}"));
+    let stdout_reader = child.stdout.take().map(|mut pipe| std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).expect("compiled binary stdout");
+        bytes
+    }));
+    let stderr_reader = child.stderr.take().map(|mut pipe| std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).expect("compiled binary stderr");
+        bytes
+    }));
     let timeout = codegen_binary_timeout();
     let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(status) = child
-            .try_wait()
+    let status = loop {
+        if let Some(status) = child.try_wait()
             .unwrap_or_else(|err| panic!("failed to wait for compiled binary {label}: {err}"))
         {
-            let stdout = stdout_reader.join().expect("stdout reader panicked");
-            let stderr = stderr_reader.join().expect("stderr reader panicked");
-            return Output {
-                status,
-                stdout,
-                stderr,
-            };
+            break Some(status);
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            let stdout = stdout_reader.join().expect("stdout reader panicked");
-            let stderr = stderr_reader.join().expect("stderr reader panicked");
-            panic!(
-                "compiled binary timed out after {}s: {}\nstdout:\n{}\nstderr:\n{}",
-                timeout.as_secs(),
-                label,
-                String::from_utf8_lossy(&stdout),
-                String::from_utf8_lossy(&stderr)
-            );
+            break None;
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
+    };
+    let stdout = match merged_log {
+        Some(path) => fs::read(path).expect("merged command output"),
+        None => stdout_reader.expect("stdout reader").join().expect("stdout reader panicked"),
+    };
+    let stderr = stderr_reader.map(|reader| reader.join().expect("stderr reader panicked"))
+        .unwrap_or_default();
+    let status = status.unwrap_or_else(|| panic!(
+        "compiled binary timed out after {}s: {}\nstdout:\n{}\nstderr:\n{}",
+        timeout.as_secs(), label,
+        String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr),
+    ));
+    Output { status, stdout, stderr }
 }
 
 /// Returns the per-binary timeout for codegen fixtures.
@@ -1735,30 +2159,15 @@ pub(crate) fn assemble_and_run(
     extra_link_paths: &[String],
     extra_frameworks: &[String],
 ) -> String {
-    let obj_path = dir.join("test.o");
-    let bin_path = dir.join("test");
-
-    assemble_from_stdin(user_asm, &obj_path);
-
-    link_binary(
-        &obj_path,
+    let raw = assemble_and_run_raw(
+        user_asm,
         runtime_obj,
-        &bin_path,
+        dir,
         requirements,
         extra_link_paths,
         extra_frameworks,
     );
-
-    let output = run_binary(&bin_path, dir);
-    assert!(
-        output.status.success(),
-        "binary exited with status {}\nstdout: {}\nstderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    String::from_utf8(output.stdout).unwrap()
+    split_display_diagnostics(raw, String::new()).0
 }
 
 /// Assembles, links, and runs a happy-path fixture with per-process environment
@@ -1790,7 +2199,11 @@ pub(crate) fn assemble_and_run_with_env(
         "binary exited with error: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).unwrap()
+    split_display_diagnostics(
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+    .0
 }
 
 // Captures stdout and stderr from a compiled binary, along with its exit status.
@@ -1807,9 +2220,195 @@ pub(crate) struct ProgramOutput {
     pub(crate) status: std::process::ExitStatus,
 }
 
-/// Assembles user assembly, links it with a runtime object, runs the binary,
-/// and captures stdout, stderr, and exit status. Asserts the binary exits successfully.
-pub(crate) fn assemble_and_run_capture(
+
+/// Assembles, links, and runs a happy-path fixture, returning its UTF-8 stdout.
+///
+/// The raw variant skips the diagnostic split: callers that already separated the display
+/// copies (`split_display_diagnostics`) use it to keep the program output pristine.
+pub(crate) fn assemble_and_run_raw(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+) -> String {
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+
+    assemble_from_stdin(user_asm, &obj_path);
+
+    link_binary(
+        &obj_path,
+        runtime_obj,
+        &bin_path,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    );
+
+    let output = run_binary(&bin_path, dir);
+    super::diagnostics::preserve_native_fixture_failure(user_asm, &output);
+    assert!(
+        output.status.success(),
+        "binary exited with status {}\nstdout: {}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Splits php CLI display diagnostics back onto the diagnostic stream.
+///
+/// `display_errors=1` is php's CLI default, so the released binary writes
+/// `Warning:` / `Notice:` / `Deprecated:` / `Strict Standards:` lines through the output
+/// layer, interleaved with program output exactly as php does. The AOT unit suite keeps its
+/// historical split (program output on stdout, diagnostics on stderr) so a fixture can assert
+/// either surface without the other leaking in.
+pub(crate) fn split_display_diagnostics(stdout: String, stderr: String) -> (String, String) {
+    const LEVELS: [&str; 6] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+        "Fatal error: ",
+        "Parse error: ",
+    ];
+    let mut program = String::with_capacity(stdout.len());
+    let mut diagnostics = String::new();
+    let mut cursor = 0;
+    while cursor < stdout.len() {
+        let rest = &stdout[cursor..];
+        // A diagnostic can start anywhere: php writes it at the current output position, so
+        // an `echo` that already emitted a partial line leaves it mid-line. The display copy
+        // still covers the rest of that line plus its terminating newline.
+        let next = LEVELS
+            .iter()
+            .filter_map(|prefix| rest.find(prefix))
+            .min()
+            .map(|offset| cursor + offset);
+        let Some(start) = next else {
+            program.push_str(rest);
+            break;
+        };
+        program.push_str(&stdout[cursor..start]);
+        // php writes one separator newline immediately before every display line. It is
+        // part of the diagnostic rendering, not program output, so move it from the
+        // historical program stream onto the diagnostic stream.
+        if program.ends_with('\n') {
+            program.pop();
+        }
+        diagnostics.push('\n');
+        let mut end = stdout[start..]
+            .find('\n')
+            .map_or(stdout.len(), |offset| start + offset + 1);
+        // An uncaught throwable is one report: php prints the warning, the trace and the
+        // closing `Fatal error:`/`__debuginfo()` line together. Move the whole block so a
+        // test that asserts the uncaught report on stderr sees every line, not just the
+        // first one.
+        if stdout[start..].starts_with("Warning: Uncaught ") {
+            if let Some(relative) = stdout[start..].find("\nFatal error: ") {
+                let fatal = start + relative + 1;
+                end = stdout[fatal..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| fatal + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        } else if stdout[start..].starts_with("Fatal error: Uncaught ") {
+            // An uncaught fatal is one report too: the message line, the trace, and the
+            // closing `thrown in` line all belong on the diagnostic stream.
+            if let Some(relative) = stdout[start..].find("\n  thrown in ") {
+                let thrown = start + relative + 1;
+                end = stdout[thrown..]
+                    .find('\n')
+                    .map_or(stdout.len(), |offset| thrown + offset + 1);
+            } else {
+                end = stdout.len();
+            }
+        }
+        diagnostics.push_str(&stdout[start..end]);
+        cursor = end;
+    }
+    // The moved display copy runs DURING the program, while `stderr` is usually the
+    // exit-time heap report, so it belongs before the captured stderr to keep the
+    // historical warning-then-heap-report order.
+    diagnostics.push_str(&stderr);
+    (program, diagnostics)
+}
+
+/// Normalizes php's display copy in place for fixtures that keep diagnostics interleaved
+/// with program stdout, but historically dropped the CLI separator and location tail.
+pub(crate) fn normalize_display_stdout(stdout: String) -> String {
+    const LEVELS: [&str; 4] = [
+        "Warning: ",
+        "Notice: ",
+        "Deprecated: ",
+        "Strict Standards: ",
+    ];
+    let mut out = String::with_capacity(stdout.len());
+    let mut chunks = stdout.split_inclusive('\n').peekable();
+    while let Some(chunk) = chunks.next() {
+        let text = chunk.trim_end_matches('\n');
+        let separator = text.is_empty()
+            && chunks.peek().is_some_and(|next| {
+                let next = next.trim_end_matches('\n');
+                LEVELS.iter().any(|level| next.starts_with(level))
+            });
+        if separator {
+            continue;
+        }
+        if LEVELS.iter().any(|level| text.starts_with(level)) {
+            out.push_str(strip_display_location(text));
+            out.push('\n');
+        } else if chunk.ends_with('\n')
+            && chunks.peek().is_some_and(|next| {
+                let next = next.trim_end_matches('\n');
+                LEVELS.iter().any(|level| next.starts_with(level))
+            })
+        {
+            // The separator newline can be the trailing byte of the preceding program
+            // chunk rather than its own chunk; drop it so the historical inline display
+            // assertions see `textWarning:` exactly as before.
+            out.push_str(chunk.trim_end_matches('\n'));
+        } else {
+            out.push_str(chunk);
+        }
+    }
+    out
+}
+
+/// Removes php's ` in <file> on line <n>` tail from one display line, when present.
+fn strip_display_location(line: &str) -> &str {
+    let Some(on_line) = line.rfind(" on line ") else {
+        return line;
+    };
+    if !line[on_line + " on line ".len()..]
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return line;
+    }
+    let Some(in_file) = line[..on_line].rfind(" in ") else {
+        return line;
+    };
+    &line[..in_file]
+}
+
+/// Moves php's display diagnostics from stdout to stderr for the codegen test harness.
+///
+/// The compiled program keeps php's real surface (a display copy on stdout). The codegen suites
+/// were written against the historical split, where program output is stdout and diagnostics are
+/// stderr, so every capture helper applies this translation before assertions.
+fn split_program_output(output: ProgramOutput) -> ProgramOutput {
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    ProgramOutput { stdout, stderr, ..output }
+}
+
+/// Captures the compiled binary's raw output, leaving php's display copy on stdout.
+pub(crate) fn assemble_and_run_capture_raw(
     user_asm: &str,
     runtime_obj: &Path,
     dir: &Path,
@@ -1833,12 +2432,74 @@ pub(crate) fn assemble_and_run_capture(
 
     let output = run_binary(&bin_path, dir);
 
+    if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
+        super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
+    }
     ProgramOutput {
         stdout: String::from_utf8(output.stdout).unwrap(),
         stderr: String::from_utf8(output.stderr).unwrap(),
         success: output.status.success(),
         status: output.status,
     }
+}
+
+/// Captures a fixture with php's display copy restored to the historical stderr test model.
+pub(crate) fn assemble_and_run_capture(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+) -> ProgramOutput {
+    split_program_output(assemble_and_run_capture_raw(
+        user_asm,
+        runtime_obj,
+        dir,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    ))
+}
+
+/// Assembles and runs one fixture with extra environment variables.
+///
+/// Used by tests that exercise a runtime policy switch (for example
+/// `ELEPHC_PHAR_REQUIRE_HASH`) without changing the policy of the test process.
+pub(crate) fn assemble_and_run_capture_with_env(
+    user_asm: &str,
+    runtime_obj: &Path,
+    dir: &Path,
+    requirements: &TestLinkRequirements,
+    extra_link_paths: &[String],
+    extra_frameworks: &[String],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> ProgramOutput {
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+
+    assemble_from_stdin(user_asm, &obj_path);
+
+    link_binary(
+        &obj_path,
+        runtime_obj,
+        &bin_path,
+        requirements,
+        extra_link_paths,
+        extra_frameworks,
+    );
+
+    let output = run_binary_with_env(&bin_path, dir, env);
+
+    if std::str::from_utf8(&output.stdout).is_err() || std::str::from_utf8(&output.stderr).is_err() {
+        super::diagnostics::preserve_invalid_utf8_output(user_asm, &output);
+    }
+    split_program_output(ProgramOutput {
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+        success: output.status.success(),
+        status: output.status,
+    })
 }
 
 /// Assembles and runs one fixture with stderr merged into stdout at the OS level.
@@ -1909,12 +2570,12 @@ pub(crate) fn assemble_and_run_capture_per_argv(
         .iter()
         .map(|args| {
             let output = run_binary_with_args(&bin_path, dir, args);
-            ProgramOutput {
+            split_program_output(ProgramOutput {
                 stdout: String::from_utf8(output.stdout).unwrap(),
                 stderr: String::from_utf8(output.stderr).unwrap(),
                 success: output.status.success(),
                 status: output.status,
-            }
+            })
         })
         .collect()
 }

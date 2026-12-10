@@ -3,7 +3,7 @@
 //! Exercises the JSON implementation through end-to-end PHP compilation and execution.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests` through the JSON codegen test module.
+//! - `cargo test --test codegen_tests_ext` through the JSON codegen test module.
 //!
 //! Key details:
 //! - Submodules are grouped by JSON surface area so focused filters can run one feature slice.
@@ -14,6 +14,12 @@ use crate::support::*;
 mod compatibility_constants;
 #[path = "json/constants.rs"]
 mod constants;
+#[path = "json/encode_length_sink.rs"]
+mod encode_length_sink;
+#[path = "json/decode_ownership.rs"]
+mod decode_ownership;
+#[path = "json/encode_fast_paths.rs"]
+mod encode_fast_paths;
 #[path = "json/last_error.rs"]
 mod last_error;
 #[path = "json/last_error_msg.rs"]

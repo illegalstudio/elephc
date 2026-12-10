@@ -7,8 +7,9 @@
 //!
 //! Key details:
 //! - Every entry is `BuiltinKind::PreludeProvided`: the compiler implements these
-//!   names as elephc-PHP wrappers injected by `elephc::curl_prelude`, which call the
-//!   internal `__elephc_curl_*` registry builtins in `catalog_data`.
+//!   names as elephc-PHP wrappers injected by `elephc::curl_prelude`. Handle operations
+//!   call the internal `__elephc_curl_*` builtins, and `curl_file_create()` constructs
+//!   a `CURLFile`.
 //! - THIS FILE IS FEATURE-GATED, and the gate is load-bearing rather than cosmetic.
 //!   `crate::registry::contracts()` is the input to both backends' coverage audits,
 //!   and Magician's audit requires exactly one eval binding per eval-supported
@@ -23,7 +24,7 @@
 //!   what puts these contracts and Magician's eval bindings in one process. Two
 //!   workspace consumers depend on that:
 //!   * `tests/builtin_parity_tests.rs` applies its full per-contract cross-backend
-//!     audit to these thirty-four surfaces, exactly as it does to every other
+//!     audit to all thirty-five surfaces, exactly as it does to every other
 //!     builtin (`curl_php_surface_is_a_full_parity_citizen` pins what a
 //!     `PreludeProvided` route can and cannot be asked); and
 //!   * the generated-docs exporter (`tools/gen_builtins.rs`) is BUILT WITH THE
@@ -163,6 +164,16 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "Performs a cURL session."
     ),
     curl_surface!(
+        "curl_file_create",
+        [
+            param!("filename", Str),
+            param!("mime_type", ?Str = DefaultSpec::Null),
+            param!("posted_filename", ?Str = DefaultSpec::Null),
+        ],
+        Object,
+        "Creates a CURLFile object for a multipart upload."
+    ),
+    curl_surface!(
         "curl_getinfo",
         [
             param!("handle", Mixed),
@@ -199,7 +210,7 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "curl_multi_exec",
         [
             param!("multi_handle", Mixed),
-            by_ref_param!("still_running", Int),
+            by_ref_param!("still_running", Mixed),
         ],
         Int,
         "Runs the sub-connections of the current cURL handle."
@@ -223,7 +234,7 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "curl_multi_info_read",
         [
             param!("multi_handle", Mixed),
-            by_ref_param!("queued_messages", ?Int = DefaultSpec::Null),
+            by_ref_param!("queued_messages", Mixed = DefaultSpec::Null),
         ],
         Mixed,
         "Gets information about the current transfers."
@@ -276,7 +287,7 @@ pub(crate) static CURL_CONTRACTS: &[BuiltinContract] = &[
         "curl_setopt",
         [
             param!("handle", Mixed),
-            param!("option", Int),
+            param!("option", Mixed),
             param!("value", Mixed),
         ],
         Bool,

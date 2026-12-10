@@ -93,9 +93,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// contracts, generic declarations, and caller-scope access masks from both branches.
 /// BUMPED TO 22 because retained generic token streams now include ReservedNameHead.
 /// Older token variant indexes must not be decoded as this layout.
-/// BUMPED TO 23 because `EvalExpr` gained the assignment-expression variant; older
-/// variant indexes must not be decoded as this layout.
-pub(crate) const FORMAT_VERSION: u32 = 23;
+/// Format 23 on the SimpleXML branch added array casts to EvalIR.
+/// Format 24 retained method reference-return flags and dimension-write statements.
+/// Format 23 on main added assignment expressions. Format 25 combines those distinct
+/// serialized layouts, so neither branch's earlier entries can decode as this build.
+/// Format 26 adds property update expressions and preserves computed property name staging.
+/// Format 27 combines SimpleXML property updates with native variable increment statements.
+/// Format 28 records bytecode-backed function metadata in the conservative source guard,
+/// even though serde omits the executable cache from the stored payload.
+/// Format 29 adds `goto` and label statements, and the parse failure for an invalid jump.
+/// Format 31 records each eval function, method, and generic template's defining
+/// `strict_types` mode, which changes the serialized callable layout.
+/// Format 32 rejects a `declare(strict_types=...)` that follows another eval statement.
+/// Format 33 reparses cached scripts and parse failures with the shared Chopper frontend.
+/// Format 34 records the `as final` flag of a trait alias adaptation.
+/// Format 35 adds the `@` and `throw` expressions, `const` statements, the `@` token, and the
+/// by-reference return flag of eval functions and closures.
+/// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
+pub(crate) const FORMAT_VERSION: u32 = 37;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

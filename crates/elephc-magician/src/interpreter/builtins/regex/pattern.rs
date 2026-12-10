@@ -6,8 +6,9 @@
 //!
 //! Key details:
 //! - Only eval-supported modifiers are accepted. Other preg builtins report
-//!   malformed patterns as a runtime fatal. `preg_replace_callback()` separates
-//!   invalid patterns, which return null, from valid modifiers it does not map.
+//!   malformed patterns as a runtime fatal. `preg_replace_callback()` and `preg_grep()`
+//!   separate invalid patterns, which return null or false, from valid modifiers they do
+//!   not map.
 //!   Space, LF, and CR in the modifier suffix are ignored. `x` is extended mode.
 
 use super::super::super::*;
@@ -17,6 +18,9 @@ pub(in crate::interpreter) fn eval_preg_regex(
     pattern: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Regex, EvalStatus> {
+    // Every eval `preg_*` call starts from a clean `preg_last_error()`; a malformed or
+    // unsupported pattern is a runtime fatal here, so it records no error code.
+    eval_preg_set_last_error(0);
     let pattern = values.string_bytes(pattern)?;
     let (body, modifiers) = eval_preg_pattern_parts(&pattern)?;
     Regex::compile(&body, modifiers)
@@ -116,8 +120,15 @@ pub(in crate::interpreter) fn eval_preg_callback_pattern(
     pattern: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalPregCallbackPattern, EvalStatus> {
+    eval_preg_set_last_error(0);
     let pattern = values.string_bytes(pattern)?;
-    Ok(compile_preg_callback_pattern(&pattern))
+    let compiled = compile_preg_callback_pattern(&pattern);
+    // Only an invalid pattern is PHP's internal error; an unsupported modifier is the
+    // caller's explicit runtime error and records nothing.
+    if matches!(compiled, EvalPregCallbackPattern::Invalid) {
+        eval_preg_set_last_error(EVAL_PREG_INTERNAL_ERROR);
+    }
+    Ok(compiled)
 }
 
 /// Classifies one pattern's delimiters and modifiers, then compiles a fully supported pattern.
@@ -155,10 +166,10 @@ fn eval_preg_callback_pattern_parts(
 
 /// Parses callback modifiers.
 ///
-/// Implemented modifiers build the flag word. Space, LF, and CR are ignored,
-/// matching PHP. Valid PHP modifiers this runtime does not map (`A`, `D`, `S`,
-/// `X`, `J`, and PHP 8.4 `n`) are an explicit error. Any other byte, including
-/// the removed `e`, is an invalid pattern.
+/// Implemented modifiers build the flag word. Space, LF, CR, and the legacy
+/// modifiers `S` and `X` are ignored, matching the compiled path. Valid PHP
+/// modifiers this runtime does not map (`A`, `D`, `J`, and PHP 8.4 `n`) are an
+/// explicit error. Any other byte, including the removed `e`, is invalid.
 fn eval_preg_callback_modifiers(
     modifiers: &[u8],
 ) -> Result<EvalPregModifiers, EvalPregCallbackPattern> {
@@ -172,8 +183,8 @@ fn eval_preg_callback_modifiers(
             b'U' => parsed.swap_greed = true,
             b'u' => parsed.unicode = true,
             b'x' => parsed.extended = true,
-            b' ' | b'\n' | b'\r' => {}
-            b'A' | b'D' | b'S' | b'X' | b'J' | b'n' => unsupported = true,
+            b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
+            b'A' | b'D' | b'J' | b'n' => unsupported = true,
             _ => return Err(EvalPregCallbackPattern::Invalid),
         }
     }
@@ -185,8 +196,9 @@ fn eval_preg_callback_modifiers(
 
 /// Parses eval-supported PHP regex modifiers.
 ///
-/// Space, LF, and CR are ignored. `x` requests extended mode. Any other byte,
-/// including a valid modifier this runtime does not map, is a runtime fatal.
+/// Space, LF, CR, and the legacy modifiers `S` and `X` are ignored. `x`
+/// requests extended mode. Any other byte, including a valid modifier this
+/// runtime does not map, is a runtime fatal.
 pub(in crate::interpreter) fn eval_preg_modifiers(
     modifiers: &[u8],
 ) -> Result<EvalPregModifiers, EvalStatus> {
@@ -199,7 +211,7 @@ pub(in crate::interpreter) fn eval_preg_modifiers(
             b'U' => parsed.swap_greed = true,
             b'u' => parsed.unicode = true,
             b'x' => parsed.extended = true,
-            b' ' | b'\n' | b'\r' => {}
+            b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
             _ => return Err(EvalStatus::RuntimeFatal),
         }
     }

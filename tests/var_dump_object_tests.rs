@@ -6,7 +6,7 @@
 //! half is covered by `var_dump_nested_tests`.
 //!
 //! Called from:
-//! - `cargo test --test var_dump_object_tests` through Rust's test harness.
+//! - `cargo test --test integration var_dump_object_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - REGRESSION ANCHOR: `var_dump()` of an object used to print the bare class
@@ -116,7 +116,9 @@ fn run_php(stem: &str, source: &str) -> String {
     fs::write(&php, source).unwrap();
 
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(&dir);
     cmd.arg(&php);
     let compile = cmd.output().expect("failed to spawn elephc");
@@ -159,7 +161,9 @@ fn run_php_heap_debug(stem: &str, source: &str) -> String {
     fs::write(&php, source).unwrap();
 
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(&dir);
     cmd.arg("--heap-debug");
     cmd.arg(&php);
@@ -167,7 +171,7 @@ fn run_php_heap_debug(stem: &str, source: &str) -> String {
     let raw_stderr = String::from_utf8_lossy(&compile.stderr).into_owned();
     assert!(
         compile.status.success(),
-        "elephc --heap-debug compile failed:\n{raw_stderr}"
+        "elephc build --heap-debug compile failed:\n{raw_stderr}"
     );
     let diagnostics = elephc_diagnostics(&raw_stderr);
     assert!(
@@ -1964,4 +1968,23 @@ object(Mine)#1 (1) {
   string(4) "user"
 }
 "#);
+}
+
+/// A property captured by reference still renders its underlying value. The reference
+/// flag lives on the shared property tag serialization consumes, so var_dump's value
+/// dispatch must keep reading the payload instead of treating the flagged tag as NULL.
+#[test]
+fn referenced_property_values_remain_visible() {
+    let out = run_php(
+        "vd_ref_property",
+        r#"<?php
+class RefProp { public int $x = 5; public string $s = "hi"; }
+$object = new RefProp();
+$number = &$object->x;
+$text = &$object->s;
+var_dump($object);
+"#,
+    );
+    assert!(out.contains("int(5)"), "{out}");
+    assert!(out.contains("string(2) \"hi\""), "{out}");
 }

@@ -60,6 +60,7 @@ fn receiver_refs_testing(receiver: &StaticReceiver) -> bool {
         // `Box<TestCase>::of()`: the head and the type arguments are both class positions.
         StaticReceiver::Generic(type_expr) => type_refs_testing(type_expr),
         StaticReceiver::Self_ | StaticReceiver::Static | StaticReceiver::Parent => false,
+        StaticReceiver::Dynamic(class_expr) => expr_refs_testing(class_expr),
     }
 }
 
@@ -207,6 +208,8 @@ fn packed_field_refs_testing(field: &PackedField) -> bool {
 /// bypass detection.
 fn expr_refs_testing(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_testing),
+        ExprKind::Reference(inner) => expr_refs_testing(inner),
         // Leaves and identifier-only forms carry no class reference.
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
@@ -369,6 +372,8 @@ fn stmt_refs_testing(stmt: &Stmt) -> bool {
         // Statements with no class-name position and no child expr/stmt.
         StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }

@@ -154,6 +154,8 @@ fn rewrite_expr(
     parent_name: ParentScope<'_>,
 ) -> Result<Expr, CompileError> {
     let kind = match &expr.kind {
+        ExprKind::Runtime(_) => return Err(CompileError::new(expr.span, "Runtime fragment syntax is not a native class constant")),
+        ExprKind::Reference(inner) => ExprKind::Reference(Box::new(rewrite_expr(inner, class_name, parent_name)?)),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -282,6 +284,7 @@ fn rewrite_expr(
         },
         ExprKind::Closure {
             params,
+            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -307,6 +310,7 @@ fn rewrite_expr(
                     ))
                 })
                 .collect::<Result<Vec<_>, CompileError>>()?,
+            param_attributes: param_attributes.clone(),
             variadic: variadic.clone(),
             variadic_by_ref: *variadic_by_ref,
             variadic_type: variadic_type.clone(),
@@ -614,6 +618,10 @@ fn rewrite_constant_receiver(
             "StaticReceiver::Generic must be instantiated by generics::classes"
         ),
         StaticReceiver::Named(name) => Ok(StaticReceiver::Named(name.clone())),
+        StaticReceiver::Dynamic(_) => Err(CompileError::new(
+            span,
+            "Dynamic class access is not supported for a class constant",
+        )),
         StaticReceiver::Self_ | StaticReceiver::Parent
             if matches!(parent_name, ParentScope::NoClass | ParentScope::NoClassFunction) => {
             let keyword = if matches!(receiver, StaticReceiver::Self_)

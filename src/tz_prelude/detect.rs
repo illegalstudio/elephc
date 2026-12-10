@@ -122,6 +122,8 @@ fn instanceof_target_refs_tz(target: &InstanceOfTarget) -> bool {
 /// `ExprKind` cannot silently bypass detection.
 fn expr_refs_tz(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_tz),
+        ExprKind::Reference(inner) => expr_refs_tz(inner),
         // `require`/`include` in expression position: recurse into the path expression. This is a
         // transient parser node expanded by the resolver before later passes, but the match must
         // stay exhaustive so a new `ExprKind` cannot silently bypass detection.
@@ -264,6 +266,8 @@ fn stmt_refs_tz(stmt: &Stmt) -> bool {
         StmtKind::RefAssign { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }

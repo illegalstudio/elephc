@@ -3,7 +3,7 @@
 //! builtin contract catalog.
 //!
 //! Called from:
-//! - `cargo test --test builtin_parity_tests` through Rust's test harness.
+//! - `cargo test --test integration builtin_parity_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Backend coverage and signature profiles come from `elephc-builtin-contract`.
@@ -26,7 +26,7 @@ use elephc_builtin_contract::{
 /// `Cargo.toml`). Feature-off the number is zero and every assertion below reduces to
 /// "the surface is absent"; feature-on it is the complete surface, and the curl
 /// contracts are audited by exactly the same machinery as every other builtin.
-const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 34 } else { 0 };
+const CURL_SURFACE_LEN: usize = if cfg!(feature = "curl") { 35 } else { 0 };
 
 /// The two curl contracts whose eval route needs caller-addressable storage.
 ///
@@ -68,10 +68,16 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         );
     }
     // Five language constructs, one dedicated-syntax surface, three compiler transforms,
-    // the prelude-provided functions outside `ext/curl` (including XML, the tokenizer
-    // surface, and the random surface), and the 54 date/calendar functions the name
-    // resolver rewrites.
-    assert_eq!(exceptional.len(), 424);
+    // the prelude-provided functions outside `ext/curl` (including XML, SimpleXML,
+    // fileinfo, tidy, the tokenizer surface, the random surface, the full mysqli
+    // procedural surface, `pack`, `preg_grep`, the filter surface, and the ten deprecated
+    // procedural zip functions), the FTP, readline and PostgreSQL preludes, the thirteen
+    // ext/hash functions the hash prelude provides beyond the incremental four, the version
+    // prelude's `uniqid`, `get_debug_type` and deprecated `socket_set_timeout`, and the 54
+    // date/calendar functions the name resolver rewrites.
+    let pgsql = elephc_builtin_contract::pgsql_functions();
+    assert_eq!(pgsql.len(), 123, "the complete ext/pgsql PHP surface");
+    assert_eq!(exceptional.len(), 574 + pgsql.len() + 137 + 19);
 
     let mut language_constructs = 0;
     let mut dedicated_syntax = 0;
@@ -101,7 +107,8 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
                 BackendImplementation::Registry
                 | BackendImplementation::CheckerInjected
                 | BackendImplementation::LanguageIntrinsic
-                | BackendImplementation::Interpreter,
+                | BackendImplementation::Interpreter
+                | BackendImplementation::RuntimeBridge,
             ) => unreachable!("{} is a function contract", contract.name),
         }
     }
@@ -113,12 +120,25 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         BTreeSet::from(["func_get_arg", "func_get_args", "func_num_args"])
     );
     assert_eq!(rewrites, 54);
-    assert_eq!(preludes.len(), 361);
+    assert_eq!(preludes.len(), 511 + pgsql.len() + 137 + 19);
+    for contract in pgsql {
+        assert!(
+            preludes.contains(contract.name),
+            "{} must use the FTP and PostgreSQL preludes",
+            contract.name
+        );
+    }
     for name in [
         "hash_copy",
         "hash_final",
+        "hash_hkdf",
         "hash_init",
+        "hash_pbkdf2",
         "hash_update",
+        "hash_update_stream",
+        "md5_file",
+        "mhash",
+        "preg_grep",
         "zend_version",
     ] {
         assert!(preludes.contains(name), "{name} must keep its prelude route");
@@ -129,10 +149,18 @@ fn non_registry_surfaces_have_complete_backend_contracts() {
         .find(|contract| contract.name == "hash_init")
         .expect("hash_init contract must exist");
     let profile = aot_signature_profile(hash_init);
-    assert_eq!(profile.signature.params.len(), 1);
+    assert_eq!(profile.signature.params.len(), 4);
+    assert_eq!(profile.override_reason, None);
+
+    let hash = contracts()
+        .iter()
+        .find(|contract| contract.name == "hash")
+        .expect("hash contract must exist");
+    let profile = aot_signature_profile(hash);
+    assert_eq!(profile.signature.params.len(), 3);
     assert_eq!(
         profile.override_reason,
-        Some(AotSignatureOverrideReason::PreludeSignatureSubset)
+        Some(AotSignatureOverrideReason::PreludeRoutedParameters)
     );
 }
 
@@ -362,11 +390,14 @@ fn target_public_name_sets_filter_platform_specific_pcntl_builtins() {
         assert!(!ios_names.contains("pcntl_fork"));
         assert!(!ios_names.contains("pcntl_exec"));
         assert!(!ios_names.contains("pcntl_wait"));
+        assert!(!ios_names.contains("pcntl_waitpid"));
         assert!(!ios_names.contains("pcntl_alarm"));
         assert!(!ios_names.contains("pcntl_signal"));
         assert!(!ios_names.contains("pcntl_daemon"));
         assert!(!ios_names.contains("posix_setpgid"));
         assert!(!ios_names.contains("posix_setsid"));
+        assert!(!ios_names.contains("posix_kill"));
+        assert!(!ios_names.contains("posix_isatty"));
         assert!(!ios_names.contains("pcntl_getcpu"));
         assert!(!ios_names.contains("pcntl_getqos_class"));
     }

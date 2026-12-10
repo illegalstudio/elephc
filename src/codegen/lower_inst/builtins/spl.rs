@@ -8,6 +8,9 @@
 //! Key details:
 //! - Object ids use the heap pointer as a process-stable identity.
 //!   `spl_object_hash()` stringifies that identity with the shared itoa helper.
+//! - A boxed or callable argument is unwrapped at run time: a Closure keeps its own handle, an
+//!   invokable object converted to a callable stands for its receiver, and any other value raises
+//!   PHP's argument `TypeError`.
 
 use crate::codegen::{
     abi, callable_descriptor, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
@@ -212,6 +215,23 @@ pub(crate) fn lower_iterator_count(
     store_if_result(ctx, inst)
 }
 
+/// Returns the php-src class spelling when an FFI object is not a Traversable source.
+///
+/// FFI objects expose internal iteration handlers for their own `foreach` surface, but
+/// `iterator_to_array()` must raise php-src's TypeError instead of entering those handlers.
+fn ffi_iterator_source_label(name: &str) -> Option<&'static str> {
+    let name = name.trim_start_matches('\\');
+    if name.eq_ignore_ascii_case("FFI\\CData") {
+        Some("FFI\\CData")
+    } else if name.eq_ignore_ascii_case("FFI\\CType") {
+        Some("FFI\\CType")
+    } else if name.eq_ignore_ascii_case("FFI") {
+        Some("FFI")
+    } else {
+        None
+    }
+}
+
 /// Lowers `iterator_to_array()` over arrays, `iterable`, and Traversable objects.
 pub(crate) fn lower_iterator_to_array(
     ctx: &mut FunctionContext<'_>,
@@ -221,6 +241,17 @@ pub(crate) fn lower_iterator_to_array(
     let source = expect_operand(inst, 0)?;
     let preserve = inst.operands.get(1).copied();
     let source_ty = ctx.value_php_type(source)?.codegen_repr();
+    if let PhpType::Object(name) = &source_ty {
+        if let Some(label) = ffi_iterator_source_label(name) {
+            super::exceptions::emit_type_error(
+                ctx,
+                &format!(
+                    "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, {label} given"
+                ),
+            );
+            return store_if_result(ctx, inst);
+        }
+    }
 
     if let Some(preserve) = preserve {
         if let Some(preserve_keys) = static_preserve_keys_operand(ctx, preserve)? {
@@ -670,12 +701,117 @@ fn load_object_operand(
     let ty = ctx.load_value_to_result(value)?;
     match ty {
         PhpType::Object(_) => Ok(()),
+        PhpType::Mixed | PhpType::Union(_) | PhpType::DeclaredCallable => {
+            emit_boxed_object_argument(ctx, name);
+            Ok(())
+        }
+        PhpType::Callable => {
+            let done = ctx.next_label("spl_object_callable_done");
+            let descriptor = abi::int_result_reg(ctx.emitter);
+            emit_descriptor_object_argument(ctx, name, descriptor, &done);
+            ctx.emitter.label(&done);
+            Ok(())
+        }
         other => Err(CodegenIrError::unsupported(format!(
             "{} for PHP type {:?}",
             name,
             other
         ))),
     }
+}
+
+/// Replaces the boxed argument in the result register with the object it holds.
+///
+/// A boxed object (tag 6) passes its payload and a callable descriptor (tag 10) is resolved by
+/// `emit_descriptor_object_argument`. Every other value raises PHP's argument `TypeError`,
+/// which names a boolean by its value.
+fn emit_boxed_object_argument(ctx: &mut FunctionContext<'_>, name: &str) {
+    let object = ctx.next_label("spl_object_boxed_object");
+    let callable = ctx.next_label("spl_object_boxed_callable");
+    let bool_case = ctx.next_label("spl_object_boxed_bool");
+    let true_case = ctx.next_label("spl_object_boxed_true");
+    let done = ctx.next_label("spl_object_boxed_done");
+    let errors = [(0_u8, "int"), (1, "string"), (2, "float"), (4, "array"), (5, "array"), (9, "resource")]
+        .map(|(tag, type_name)| (tag, type_name, ctx.next_label("spl_object_boxed_type_error")));
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 6, &object);
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 10, &callable);
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
+    for (tag, _, label) in &errors {
+        super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, *tag, label);
+    }
+    // Every remaining tag is PHP's null.
+    emit_object_argument_type_error(ctx, name, "null");
+    for (_, type_name, label) in &errors {
+        ctx.emitter.label(label);
+        emit_object_argument_type_error(ctx, name, type_name);
+    }
+    let payload = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    ctx.emitter.label(&bool_case);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &true_case);
+    emit_object_argument_type_error(ctx, name, "false");
+    ctx.emitter.label(&true_case);
+    emit_object_argument_type_error(ctx, name, "true");
+    ctx.emitter.label(&callable);
+    emit_descriptor_object_argument(ctx, name, payload, &done);
+    ctx.emitter.label(&object);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload);
+    ctx.emitter.label(&done);
+}
+
+/// Leaves the object a callable descriptor stands for in the result register, then jumps to
+/// `done`.
+///
+/// A Closure carries an object handle and is its own identity. An invokable object converted
+/// to a callable stands for its receiver. A function name or method array passed as a callable
+/// is still a string or an array to PHP, so it raises the argument `TypeError`, as does null.
+fn emit_descriptor_object_argument(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    descriptor: &str,
+    done: &str,
+) {
+    let null_case = ctx.next_label("spl_object_descriptor_null");
+    let string_case = ctx.next_label("spl_object_descriptor_string");
+    let array_case = ctx.next_label("spl_object_descriptor_array");
+    let receiver = ctx.next_label("spl_object_descriptor_receiver");
+    let no_handle = ctx.next_label("spl_object_descriptor_no_handle");
+    callable_descriptor::emit_branch_if_missing_descriptor(ctx.emitter, descriptor, &null_case);
+    super::types::emit_branch_to_invokable_receiver(ctx, descriptor, &receiver);
+    callable_descriptor::emit_require_object_handle(ctx.emitter, descriptor, &no_handle);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), descriptor);
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&no_handle);
+    callable_descriptor::emit_branch_on_descriptor_origin(
+        ctx.emitter, descriptor, &string_case, &array_case,
+    );
+    // An internal adapter without its own handle is still reported as a Closure, as get_class()
+    // does, so it keeps the descriptor's identity.
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), descriptor);
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&receiver);
+    let receiver_reg = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), receiver_reg);
+    abi::emit_jump(ctx.emitter, done);
+    for (label, type_name) in [(&null_case, "null"), (&string_case, "string"), (&array_case, "array")] {
+        ctx.emitter.label(label);
+        emit_object_argument_type_error(ctx, name, type_name);
+    }
+}
+
+/// Raises PHP's `TypeError` for a non-object `$object` argument of an SPL identity builtin.
+fn emit_object_argument_type_error(ctx: &mut FunctionContext<'_>, name: &str, type_name: &str) {
+    super::super::exceptions::emit_type_error(
+        ctx,
+        &format!("{name}(): Argument #1 ($object) must be of type object, {type_name} given"),
+    );
 }
 
 /// Returns a string literal operand when EIR preserved it as a `ConstStr`.
@@ -730,12 +866,54 @@ fn emit_to_array_loaded_source(
             super::arrays::values::emit_loaded_assoc_array_values(ctx, &value.codegen_repr())
         }
         PhpType::Iterable => emit_to_array_loaded_iterable(ctx, preserve_keys),
+        PhpType::Mixed | PhpType::Union(_) => emit_to_array_loaded_mixed(ctx, preserve_keys),
         PhpType::Object(_) => emit_to_array_loaded_traversable_object(ctx, preserve_keys),
         other => Err(CodegenIrError::unsupported(format!(
             "iterator_to_array for PHP type {:?}",
             other
         ))),
     }
+}
+
+/// Dispatches a boxed `Mixed` source on its runtime tag, then reuses the iterable path.
+///
+/// php accepts `array|Traversable`; the union result of a call (for example
+/// `ResourceBundle::get()`) is boxed. Arrays and objects keep their payload and go through the
+/// ordinary iterable dispatch; every other tag raises the argument TypeError.
+fn emit_to_array_loaded_mixed(
+    ctx: &mut FunctionContext<'_>,
+    preserve_keys: bool,
+) -> Result<()> {
+    let payload_case = ctx.next_label("iterator_to_array_mixed_payload");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #4");                              // is the Mixed payload an indexed array?
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
+            ctx.emitter.instruction("cmp x0, #5");                              // an associative array?
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
+            ctx.emitter.instruction("cmp x0, #6");                              // an object (possible Traversable)?
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an object
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 4");                              // is the Mixed payload an indexed array?
+            ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
+            ctx.emitter.instruction("cmp rax, 5");                              // an associative array?
+            ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an array
+            ctx.emitter.instruction("cmp rax, 6");                              // an object (possible Traversable)?
+            ctx.emitter.instruction(&format!("je {}", payload_case));           // handle it as an object
+        }
+    }
+    super::super::exceptions::emit_type_error(
+        ctx,
+        "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array",
+    );
+    ctx.emitter.label(&payload_case);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                  // keep the unboxed heap payload
+        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                 // keep the unboxed heap payload
+    }
+    emit_to_array_loaded_iterable(ctx, preserve_keys)
 }
 
 /// Emits the dynamic preserve-keys branch and boxes both possible result containers as Mixed.
@@ -1193,10 +1371,12 @@ fn emit_to_array_loaded_traversable_object(
     ctx.emitter.instruction(&restore_receiver);                                 // restore iterator_to_array()'s receiver for Traversable probing
 
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    let ffi_error_labels = emit_ffi_iterator_probes(ctx);
     emit_branch_if_saved_receiver_implements(ctx, "Iterator", &direct_case)?;
     emit_branch_if_saved_receiver_implements(ctx, "IteratorAggregate", &aggregate_case)?;
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     abi::emit_call_label(ctx.emitter, "__rt_iterable_unsupported_kind");
+    emit_ffi_iterator_error_blocks(ctx, &ffi_error_labels);
 
     ctx.emitter.label(&direct_case);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -1213,6 +1393,60 @@ fn emit_to_array_loaded_traversable_object(
     ctx.emitter.label(&done);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     Ok(())
+}
+
+/// Emits runtime class probes for php-src's FFI `iterator_to_array()` TypeError.
+///
+/// The checked source type is widened to `iterable` before the helper in some call shapes, so
+/// the FFI class identity is only available at run time. Each returned label throws the
+/// php-src message for its class.
+fn emit_ffi_iterator_probes(ctx: &mut FunctionContext<'_>) -> Vec<(String, &'static str)> {
+    let mut labels = Vec::new();
+    for (class, label) in [
+        ("FFI", "FFI"),
+        ("FFI\\CData", "FFI\\CData"),
+        ("FFI\\CType", "FFI\\CType"),
+    ] {
+        let Some(info) = ctx.module.class_infos.get(class) else {
+            continue;
+        };
+        let target = ctx.next_label("iterator_to_array_ffi");
+        labels.push((target.clone(), label));
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("ldr x0, [sp]");                        // load the saved iterable receiver
+                ctx.emitter.instruction("ldr x1, [x0]");                        // load its runtime class id
+                abi::emit_load_int_immediate(ctx.emitter, "x2", info.class_id as i64);
+                ctx.emitter.instruction("cmp x1, x2");                          // is this the probed FFI class?
+                ctx.emitter.instruction(&format!("b.eq {}", target));           // raise php-src's TypeError for FFI receivers
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");            // load the saved iterable receiver
+                ctx.emitter.instruction("mov rax, QWORD PTR [rax]");            // load its runtime class id
+                abi::emit_load_int_immediate(ctx.emitter, "rcx", info.class_id as i64);
+                ctx.emitter.instruction("cmp rax, rcx");                        // is this the probed FFI class?
+                ctx.emitter.instruction(&format!("je {}", target));             // raise php-src's TypeError for FFI receivers
+            }
+        }
+    }
+    labels
+}
+
+/// Emits one `iterator_to_array()` TypeError block per probed FFI class.
+fn emit_ffi_iterator_error_blocks(
+    ctx: &mut FunctionContext<'_>,
+    labels: &[(String, &'static str)],
+) {
+    for (label, name) in labels {
+        ctx.emitter.label(label);
+        abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        super::exceptions::emit_type_error(
+            ctx,
+            &format!(
+                "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, {name} given"
+            ),
+        );
+    }
 }
 
 /// Drives the Iterator protocol and appends each current value to the saved result container.

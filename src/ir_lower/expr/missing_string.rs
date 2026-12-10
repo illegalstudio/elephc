@@ -357,6 +357,8 @@ fn collect_stmt(
         StmtKind::ListUnpack { value, .. } => collect_expr(value, carried, ctx, found),
         StmtKind::Return(None)
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::Global { .. }
         | StmtKind::NamespaceDecl { .. }
@@ -396,6 +398,12 @@ fn collect_expr(
     found: &mut HashSet<String>,
 ) {
     match &expr.kind {
+        ExprKind::Runtime(runtime) => {
+            for value in runtime.exprs() {
+                collect_expr(value, carried, ctx, found);
+            }
+        },
+        ExprKind::Reference(inner) => collect_expr(inner, carried, ctx, found),
         ExprKind::Assignment {
             target,
             value,

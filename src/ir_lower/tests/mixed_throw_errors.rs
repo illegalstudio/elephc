@@ -21,8 +21,8 @@ try { $unused = true ? throw $plain_object : null; } catch (Error $error) { echo
     );
     let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     assert!(asm.contains("Cannot throw objects that do not implement Throwable"), "{target}");
-    let main = asm.split_once("@fn name=main symbol=").expect("main assembly region").1;
-    let asm = main.split_once("@endfn name=main").expect("main assembly end").0;
+    let main = asm.split_once("@fn name={main} symbol=").expect("main assembly region").1;
+    let asm = main.split_once("@endfn name={main}").expect("main assembly end").0;
     for marker in [
         "release a non-object thrown box before raising Error",
         "release a non-Throwable object box before raising Error",

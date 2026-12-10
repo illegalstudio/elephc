@@ -274,7 +274,9 @@ pub(super) fn reflection_constant_value(
             op,
             right,
             depth + 1,
-        ),
+        ).or_else(|error| super::constant_resolved::reflection_resolved_constant_value(
+            ctx, current_class, expr,
+        ).ok_or(error)),
         ExprKind::ClassConstant { receiver } => {
             let class_name =
                 reflection_static_receiver_name(current_class, current_info, receiver)?;
@@ -335,10 +337,12 @@ pub(super) fn reflection_constant_value(
                 depth,
             )
         }
-        other => Err(CodegenIrError::unsupported(format!(
-            "ReflectionClass constant metadata expression {:?}",
-            other
-        ))),
+        // Projections, branch selectors and coalescing share the property-default folder.
+        other => super::constant_resolved::reflection_resolved_constant_value(ctx, current_class, expr)
+            .ok_or_else(|| CodegenIrError::unsupported(format!(
+                "ReflectionClass constant metadata expression {:?}",
+                other
+            ))),
     }
 }
 
@@ -504,6 +508,9 @@ pub(super) fn reflection_static_receiver_name(
         StaticReceiver::Generic(_) => unreachable!(
             "StaticReceiver::Generic must be instantiated by generics::classes"
         ),
+        StaticReceiver::Dynamic(_) => Err(CodegenIrError::unsupported(
+            "dynamic class receiver in reflection constant metadata",
+        )),
         StaticReceiver::Named(name) => Ok(name.as_str().trim_start_matches('\\').to_string()),
         StaticReceiver::Self_ | StaticReceiver::Static => Ok(current_class.to_string()),
         StaticReceiver::Parent => current_info
@@ -526,6 +533,7 @@ pub(super) fn reflection_constant_value_kind(value: &ReflectionConstantValue) ->
         ReflectionConstantValue::Str(_) => "string",
         ReflectionConstantValue::Null => "null",
         ReflectionConstantValue::EnumCase { .. } => "enum-case",
+        ReflectionConstantValue::Evaluated { value, .. } => reflection_constant_value_kind(value),
         ReflectionConstantValue::Array(_) => "array",
         ReflectionConstantValue::AssocArray(_) => "assoc-array",
     }

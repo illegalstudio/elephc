@@ -12,7 +12,7 @@ use std::fmt::Write;
 
 use crate::ir::block::{SwitchCase, Terminator};
 use crate::ir::function::Function;
-use crate::ir::instr::{Immediate, Instruction};
+use crate::ir::instr::{Immediate, Instruction, IntBoundary};
 use crate::ir::module::{DataPool, Module};
 use crate::ir::value::{Ownership, ValueId};
 
@@ -183,6 +183,18 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::ImplicitIntCast => {
             let _ = write!(out, " implicit_int_cast");
         }
+        Immediate::PromotableArray => {
+            let _ = write!(out, " promotable_array");
+        }
+        Immediate::ReflectionConstruction => {
+            let _ = write!(out, " reflection_construction");
+        }
+        Immediate::DeclaredCallableNames => {
+            let _ = write!(out, " declared_callable_names");
+        }
+        Immediate::DeclaredCallableFactory(dynamic) => {
+            let _ = write!(out, " declared_callable_factory {}", dynamic);
+        }
         Immediate::Data(id) => {
             let _ = write!(out, " data[{}]", id.as_raw());
         }
@@ -191,6 +203,20 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         }
         Immediate::LocalSlotPair { first, second } => {
             let _ = write!(out, " slots[{},{}]", first.as_raw(), second.as_raw());
+        }
+        Immediate::PropertyRefCell {
+            first,
+            second,
+            suffix_and_type,
+        } => {
+            let _ = write!(
+                out,
+                " property_ref[{},{}] data[{}] type_code={}",
+                first.as_raw(),
+                second.as_raw(),
+                *suffix_and_type & ((1 << 28) - 1),
+                *suffix_and_type >> 28
+            );
         }
         Immediate::GlobalName(id) => {
             let value = data
@@ -219,6 +245,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         }
         Immediate::RuntimeCall(target) => {
             let _ = write!(out, " runtime.{}", target.as_eir());
+            if let crate::ir::RuntimeCallTarget::ReferencePropertyCoerce { class_id, slot, is_static } = target {
+                let _ = write!(out, " class={class_id} slot={slot} static={is_static}");
+            }
             if let crate::ir::RuntimeCallTarget::ProfiledFunction { target, strict_types, arguments, .. } = target {
                 if *arguments == crate::ir::RuntimeArgumentLayout::IndexedArray {
                     let _ = write!(out, " arguments=indexed-array");
@@ -273,6 +302,7 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::MixedNumericOp(op) => {
             let _ = write!(out, " {}", op.as_eir());
         }
+        Immediate::IntBoundary(boundary) => write_int_boundary(out, *boundary),
         Immediate::CheckedNumericChain(chain) => {
             let ops = chain
                 .operations()
@@ -281,6 +311,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
                 .collect::<Vec<_>>()
                 .join(",");
             let _ = write!(out, " [{}]", ops);
+            if let Some(boundary) = chain.boundary() {
+                write_int_boundary(out, boundary);
+            }
         }
         Immediate::CmpPredicate(predicate) => {
             let _ = write!(out, " {:?}", predicate);
@@ -318,6 +351,12 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
 }
 
 /// Prints one terminator line.
+/// Prints a declared-`int` binding as ` throws data[N]`, then its mode.
+fn write_int_boundary(out: &mut String, boundary: IntBoundary) {
+    let mode = if boundary.strict { "strict" } else { "coercive" };
+    let _ = write!(out, " throws data[{}] {mode}", boundary.message.as_raw());
+}
+
 fn print_terminator(out: &mut String, term: &Terminator) {
     match term {
         Terminator::Br { target, args } => {

@@ -7,4 +7,4 @@
 //! Key details:
 //! - Execution forwards to the host's compiled fileinfo prelude.
 
-eval_builtin! { contract: "finfo_file", area: Filesystem, direct: Fileinfo, values: Fileinfo }
+eval_builtin! { contract: "finfo_file", area: Filesystem, direct: HostPrelude, values: HostPrelude }

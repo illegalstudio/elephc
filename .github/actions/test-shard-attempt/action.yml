@@ -1,0 +1,167 @@
+name: Execute one archived test shard
+description: Share the exact download, setup, test and audit procedure between original and recovery runners.
+inputs:
+  target:
+    description: Host target
+    required: true
+  family:
+    description: Test family
+    required: true
+  shard:
+    description: Partition number
+    required: true
+  shards:
+    description: Partition count
+    required: true
+  source-sha:
+    description: Exact source being validated
+    required: true
+  artifact-run:
+    description: Exact producer workflow run
+    required: true
+  artifact-attempt:
+    description: Exact nextest producer attempt
+    required: true
+  job-key:
+    description: Original consumer name for reports
+    required: true
+  execution:
+    description: Original or recovery report suffix
+    required: true
+outputs:
+  status:
+    description: passed, retryable-transfer, retryable-stall, or failed; a missing status means the job died before any step
+    value: ${{ steps.result.outputs.status }}
+runs:
+  using: composite
+  steps:
+    - name: Match the macOS producer's PATH for managed native fingerprints
+      # PATH is part of every native artifact's toolchain fingerprint. The macOS producer
+      # installs cargo-nextest with taiki-e/install-action, which publishes
+      # $HOME/.install-action/bin through GITHUB_PATH; the shards take cargo-nextest from
+      # the archive and have no such step, so they compute another fingerprint and rebuild
+      # every native package. Publish the same directory here. The runner puts later
+      # GITHUB_PATH entries in front, so this step must stay BEFORE forbid-consumer-builds
+      # to give the producer's order: guard directory, install-action directory, the rest.
+      # The directory does not exist on a shard runner; a missing PATH entry is skipped by
+      # every lookup, and only its text matters to the fingerprint.
+      if: inputs.family == 'codegen' && runner.os == 'macOS'
+      shell: bash
+      run: echo "$HOME/.install-action/bin" >> "$GITHUB_PATH"
+    - id: guard
+      uses: ./.github/actions/forbid-consumer-builds
+    - id: validate
+      name: Validate frozen shard inputs
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        FAMILY: ${{ inputs.family }}
+        SHARD: ${{ inputs.shard }}
+        SHARDS: ${{ inputs.shards }}
+        SOURCE_SHA: ${{ inputs.source-sha }}
+        ARTIFACT_RUN: ${{ inputs.artifact-run }}
+        ARTIFACT_ATTEMPT: ${{ inputs.artifact-attempt }}
+      run: python3 -B scripts/ci/shard_recovery.py validate
+    - id: archive
+      uses: ./.github/actions/download-test-archive
+      with:
+        name: ${{ contains(fromJSON('["non-codegen","cli","web"]'), inputs.family) && format('nextest-archive-{0}', inputs.target) || format('nextest-archive-codegen-{0}', inputs.target) }}
+        path: ${{ runner.temp }}
+        run-id: ${{ inputs.artifact-run }}
+        attempt: ${{ inputs.artifact-attempt }}
+        defer-transfer-failure: 'true'
+    - id: curl
+      if: steps.archive.outputs.status == 'downloaded' && inputs.family == 'curl'
+      uses: ./.github/actions/download-test-archive
+      with:
+        name: managed-native-curl-${{ inputs.target }}
+        path: ${{ runner.temp }}
+        run-id: ${{ inputs.artifact-run }}
+        defer-transfer-failure: 'true'
+    - id: prepare
+      shell: bash
+      env:
+        ARCHIVE_STATUS: ${{ steps.archive.outputs.status }}
+        CURL_STATUS: ${{ steps.curl.outputs.status || 'skipped' }}
+        FAMILY: ${{ inputs.family }}
+      run: python3 -B scripts/ci/shard_recovery.py prepare
+    - id: cmake
+      name: Ensure cmake for the managed libzip build
+      # Cached native artifacts are restored from the host build. ELEPHC_CMAKE names
+      # the same pinned CMake as the producer, so a cold or evicted cache can rebuild
+      # libzip in this shard. The PATH line below does not reach the effective PATH of
+      # container steps, so the fingerprint does not depend on it.
+      if: inputs.family == 'codegen' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        cmake_bin="$(sh scripts/ci/ensure_cmake.sh --print-path)"
+        if [ -n "$cmake_bin" ]; then
+          test -x "$cmake_bin/cmake"
+          echo "PATH=$cmake_bin:$PATH" >> "$GITHUB_ENV"
+          echo "ELEPHC_CMAKE=$cmake_bin/cmake" >> "$GITHUB_ENV"
+        fi
+    - id: brew
+      name: Install macOS test-only native providers
+      if: steps.prepare.outputs.status == 'ready' && inputs.target == 'macos-aarch64'
+      shell: bash
+      run: brew install pcre2
+    - id: native-cache
+      uses: ./.github/actions/cache-codegen-native
+      if: steps.prepare.outputs.status == 'ready' && inputs.family == 'codegen'
+      with:
+        target: ${{ inputs.target }}
+    - name: Run the complete shard
+      id: tests
+      if: steps.prepare.outputs.status == 'ready'
+      shell: bash
+      env:
+        FAMILY: ${{ inputs.family }}
+        TARGET: ${{ inputs.target }}
+        SHARD: ${{ inputs.shard }}
+        SHARDS: ${{ inputs.shards }}
+      run: python3 -B scripts/ci/run_test_shard.py
+    # Composite steps with no status function are skipped after the first failure,
+    # and GitHub also prepends success() to an if that does not call one. !cancelled()
+    # is a status function, so this step still runs after validate, prepare, cmake,
+    # brew, cache, download, or test failures and publishes failed. It does not run
+    # when the job is cancelled. It never runs if the runner dies before the first
+    # step (container image pull), which leaves status empty for one fresh runner.
+    - id: result
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        PREPARED: ${{ steps.prepare.outputs.status }}
+        TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        GUARD_OUTCOME: ${{ steps.guard.outcome }}
+        VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+        ARCHIVE_OUTCOME: ${{ steps.archive.outcome }}
+        CURL_OUTCOME: ${{ steps.curl.outcome }}
+        PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+        CMAKE_OUTCOME: ${{ steps.cmake.outcome }}
+        BREW_OUTCOME: ${{ steps.brew.outcome }}
+        CACHE_OUTCOME: ${{ steps.native-cache.outcome }}
+        # Set by run_test_shard.py when a command stalled before the first test started.
+        STALLED: ${{ steps.tests.outputs.stalled }}
+      run: python3 -B scripts/ci/shard_recovery.py attempt
+    - name: Upload JUnit report
+      if: always()
+      # The required test result was decided above; reports are diagnostics.
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: junit-${{ inputs.job-key }}-${{ inputs.shard }}-${{ inputs.execution }}
+        path: target/nextest/ci/junit*.xml
+        if-no-files-found: ignore
+        retention-days: 7
+    - name: Upload failing fixture assembly
+      if: failure()
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: fixture-diagnostics-${{ inputs.job-key }}-${{ inputs.shard }}-${{ inputs.execution }}
+        path: target/codegen-diagnostics/
+        if-no-files-found: ignore
+        retention-days: 7
+    - name: Audit consumer compilation
+      if: always()
+      uses: ./.github/actions/assert-consumer-builds

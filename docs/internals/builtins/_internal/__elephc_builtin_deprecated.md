@@ -1,8 +1,6 @@
 ---
 title: "__elephc_builtin_deprecated() - internals"
 description: "Compiler internals for __elephc_builtin_deprecated(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 1162
 ---
 
 ## `__elephc_builtin_deprecated()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/__elephc_builtin_deprecated.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/__elephc_builtin_deprecated.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:714](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L714) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,12 +35,12 @@ sidebar:
 ## Signature summary
 
 ```php
-function __elephc_builtin_deprecated(string $message): bool
+function __elephc_builtin_deprecated(string $message, string $file = '', int $line = 0): bool
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes exactly 1 argument.
+- **Arity**: takes 1–3 arguments (2 optional).
 
 ## Eval interpreter (magician)
 

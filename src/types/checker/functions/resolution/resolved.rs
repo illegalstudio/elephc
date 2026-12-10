@@ -136,12 +136,38 @@ impl Checker {
                 ),
             ));
         }
+        // Spreads and named arguments decide which parameter a spread element binds, so a
+        // possible callable literal anywhere in the planned arguments is recorded.
+        let call_declares_callable = Self::call_declares_callable(
+            &Self::declared_spread_targets(effective_sig, 0, regular_param_count),
+            variadic_elem_ty.as_ref(),
+        );
         let mut param_idx = 0usize;
         for arg in args {
-            let actual_ty = self.infer_type(arg, caller_env)?;
+            if call_declares_callable {
+                self.record_static_callable_literals(arg);
+            }
+            let supplied_reference_for_inference = param_idx < regular_param_count
+                && effective_sig.ref_params.get(param_idx).copied().unwrap_or(false)
+                && !default_args.get(param_idx).copied().unwrap_or(false);
+            // PHP creates an undefined variable when it is passed to a by-reference parameter.
+            // The reference writes a fresh value, so there is no undefined read to diagnose.
+            let actual_ty = match self.infer_type(arg, caller_env) {
+                Ok(ty) => ty,
+                Err(error)
+                    if supplied_reference_for_inference
+                        && error.message.starts_with("Undefined variable: $") =>
+                {
+                    PhpType::Mixed
+                }
+                Err(error) => return Err(error),
+            };
             let can_widen_by_ref_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
                 || self.boxed_reference_promotion_pending(arg, span);
             if matches!(arg.kind, ExprKind::Spread(_)) {
+                self.record_spread_scalar_guard_arg_site(
+                    effective_sig, param_idx, regular_param_count, arg.span,
+                );
                 continue;
             }
             if param_idx < regular_param_count {
@@ -164,13 +190,34 @@ impl Checker {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);
-                    let property_place = match effective_sig.params.get(param_idx) {
-                        Some((_, expected_ty)) => {
-                            self.by_ref_property_place(arg, expected_ty, caller_env)?
+                    let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
+                    let expected_ty = if effective_sig
+                        .declared_params
+                        .get(param_idx)
+                        .copied()
+                        .unwrap_or(false)
+                    {
+                        effective_sig.params.get(param_idx).map(|(_, ty)| ty)
+                    } else {
+                        // An inferred parameter type is not a PHP declaration; an undeclared
+                        // by-reference parameter is `mixed` and must bind a live property cell.
+                        Some(&crate::types::PhpType::Mixed)
+                    };
+                    let property_place = match expected_ty {
+                        Some(expected_ty) => {
+                            (matches!(
+                                arg.kind,
+                                ExprKind::PropertyAccess { .. } | ExprKind::ArrayAccess { .. }
+                            ) && self.property_ref_argument_supported(
+                                arg,
+                                expected_ty,
+                                caller_env,
+                            )?)
+                                || self.by_ref_property_place(arg, expected_ty, caller_env)?
                         }
                         None => false,
                     };
-                    if !property_place && !self.is_by_ref_argument_lvalue(arg, caller_env)? {
+                    if !property_place && !lvalue {
                         let param_name = effective_sig
                             .params
                             .get(param_idx)
@@ -205,12 +252,18 @@ impl Checker {
                             .unwrap_or(false)
                             || matches!(expected_ty, PhpType::Mixed));
                     if tracks_boxed_reference_output {
+                        let layout_contract = crate::types::is_written_reference_array_param(
+                            &effective_sig.ref_params,
+                            &effective_sig.param_type_exprs,
+                            param_idx,
+                        );
                         self.require_boxed_by_ref_storage(
                             expected_ty,
                             &actual_ty,
                             arg,
                             caller_env,
                             can_widen_by_ref_local,
+                            layout_contract,
                             &format!("Function '{}' parameter ${}", name, param_name),
                         )?;
                         self.record_boxed_reference_output(
@@ -219,7 +272,8 @@ impl Checker {
                             &actual_ty,
                             span,
                             caller_env,
-                        );
+                            layout_contract,
+                        )?;
                     }
                     // PHP's parameter binding only applies to a *declared* parameter type.
                     // An inferred parameter's "expected" type is just what earlier call sites
@@ -233,6 +287,16 @@ impl Checker {
                         .copied()
                         .unwrap_or(false)
                     {
+                        if !supplied_reference {
+                            // A by-value list is rebuilt as the declared hash; refuse what
+                            // cannot be.
+                            self.require_packed_argument_hash_storage(
+                                expected_ty,
+                                &actual_ty,
+                                arg.span,
+                                &format!("Function '{}' parameter ${}", name, param_name),
+                            )?;
+                        }
                         self.require_bound_param_arg_type(
                             expected_ty,
                             &actual_ty,
@@ -241,6 +305,7 @@ impl Checker {
                             &format!("Function '{}' parameter ${}", name, param_name),
                             Some((name, param_name.as_str())),
                             supplied_reference,
+                            param_idx + 1,
                         )?;
                     } else if !runtime_unboxed_callable && !proven_callable_array {
                         self.require_compatible_arg_type(
@@ -285,12 +350,40 @@ impl Checker {
                             &format!("Function '{}' variadic parameter ${}", name, vname),
                         )?;
                     }
+                    self.require_declared_callable_variadic_arg(
+                        expected_ty,
+                        &actual_ty,
+                        arg,
+                        caller_env,
+                        &format!("Function '{}' variadic parameter ${}", name, vname),
+                        variadic_index
+                            .and_then(|index| effective_sig.ref_params.get(index))
+                            .copied()
+                            .unwrap_or(false),
+                    )?;
                     self.require_compatible_arg_type(
                         expected_ty,
                         &actual_ty,
                         arg.span,
                         &format!("Function '{}' variadic parameter ${}", name, vname),
                     )?;
+                    let declared = variadic_index
+                        .and_then(|index| effective_sig.declared_params.get(index))
+                        .copied()
+                        .unwrap_or(false);
+                    let by_reference = variadic_index
+                        .and_then(|index| effective_sig.ref_params.get(index))
+                        .copied()
+                        .unwrap_or(false);
+                    if declared && !by_reference {
+                        // A collected list is rebuilt as the element hash, or refused.
+                        self.require_packed_argument_hash_storage(
+                            expected_ty,
+                            &actual_ty,
+                            arg.span,
+                            &format!("Function '{}' variadic parameter ${}", name, vname),
+                        )?;
+                    }
                 }
             }
             param_idx += 1;

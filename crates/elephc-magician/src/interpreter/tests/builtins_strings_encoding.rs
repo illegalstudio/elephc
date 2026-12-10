@@ -27,6 +27,25 @@ return preg_match_all('/(a)/', 'aaa', flags: PREG_OFFSET_CAPTURE);
     assert_eq!(values.get(result), FakeValue::Int(3));
 }
 
+/// Count-only calls honour `$offset` without building capture arrays.
+#[test]
+fn execute_program_preg_count_only_calls_skip_capture_arrays() {
+    let program = parse_fragment(br#"
+echo preg_match_all('/(a)(b)?/', 'aaba'), '|', preg_match_all('/(a)/', 'aaa', offset: 1), '|';
+echo preg_match_all('/a/', 'aaa', flags: PREG_SET_ORDER, offset: -1), '|';
+echo preg_match_all('/a/', 'aa', offset: 5) === false ? 'false' : 'int', '|';
+echo preg_match('/(a)/', 'ba', offset: 1), '|', preg_match('/^a/', 'ba', offset: 1), '|';
+echo call_user_func('preg_match', '/(x)/', 'x'), '|', call_user_func('preg_match_all', '/(x)/', 'xx'), '|';
+return preg_match('/a/', 'a', offset: 3);
+"#).expect("parse count-only fixture");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute count-only calls");
+    assert_eq!(values.output, "3|2|1|false|1|0|1|2|");
+    assert_eq!(values.get(result), FakeValue::Bool(false));
+    assert_eq!(values.array_set_calls, 0, "count-only regex calls built capture arrays");
+}
+
 /// Unsupported flags raise a catchable `ValueError` before aliased captures are touched.
 #[test]
 fn execute_program_preg_third_review_extra_flag_bits() {
@@ -142,6 +161,159 @@ return function_exists("implode");"#,
 
     assert_eq!(values.output, "3:a:b::a|b|:x-2-1-:n:p/q:1");
     assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Invalid array operands throw through direct, named, and evaluated builtin dispatch.
+#[test]
+fn execute_program_implode_array_type_errors_are_catchable() {
+    let program = parse_fragment(br#"
+class ImplodeArgumentObject {}
+foreach ([null, 12, 1.5, false, true, "text", new ImplodeArgumentObject(), $handle] as $item) {
+    try { implode(",", $item); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+    try { implode(array: $item, separator: ","); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+    try { call_user_func_array("implode", [",", $item]); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+}
+return true;
+"#).expect("parse implode TypeError fixture");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let handle = values.alloc(FakeValue::Resource(6));
+    scope.set("handle".to_string(), handle, ScopeCellOwnership::Borrowed);
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("catch implode errors");
+
+    let mut expected = String::new();
+    for given in ["null", "int", "float", "false", "true", "string", "ImplodeArgumentObject", "resource"] {
+        let message = if given == "null" {
+            "implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given\n".to_string()
+        } else {
+            format!("implode(): Argument #2 ($array) must be of type ?array, {given} given\n")
+        };
+        expected.push_str(&message.repeat(3));
+    }
+    assert_eq!(values.output, expected);
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// One-argument joins use an empty separator and diagnose the first overload parameter.
+#[test]
+fn execute_program_implode_one_argument_overload() {
+    let program = parse_fragment(br#"
+echo implode(["a", "b"]), "|", call_user_func("implode", ["c", "d"]), "|";
+try { implode(12); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+try { call_user_func("implode", $handle); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+class ImplodeSingleArgumentObject {}
+try { implode(new ImplodeSingleArgumentObject()); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+class ImplodeSingleArgumentStringable { public function __toString(): string { echo "cast|"; return "-"; } }
+try { implode(new ImplodeSingleArgumentStringable()); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+try { call_user_func("implode", new ImplodeSingleArgumentStringable()); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+return true;
+"#).expect("parse one-argument implode fixture");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let handle = values.alloc(FakeValue::Resource(6));
+    scope.set("handle".to_string(), handle, ScopeCellOwnership::Borrowed);
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute implode overload");
+
+    assert_eq!(values.output, concat!(
+        "ab|cd|",
+        "implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given\n",
+        "implode(): Argument #1 ($separator) must be of type array|string, resource given\n",
+        "implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given\n",
+        "implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given\n",
+        "cast|implode(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given\n",
+    ));
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// `join()` shares implode's join but reports its own name and skips the direct-call specialization.
+#[test]
+fn execute_program_join_alias_reports_called_name() {
+    let program = parse_fragment(br#"
+class JoinArgumentObject {}
+class JoinArgumentStringable { public function __toString(): string { echo "cast|"; return "-"; } }
+echo join(["a", "b"]), "|", join(",", ["c", "d"]), "|", call_user_func("join", ["e", "f"]), "|";
+echo join(array: ["g", "h"], separator: "-"), "|", join(separator: ["i", "j"]), "\n";
+foreach ([new JoinArgumentObject(), $handle, 12, null, new JoinArgumentStringable()] as $item) {
+    try { join($item); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+    try { call_user_func("join", $item); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+}
+try { join(",", 12); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+try { join(",", null); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+try { call_user_func_array("join", [",", new JoinArgumentObject()]); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+return true;
+"#).expect("parse join alias fixture");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let handle = values.alloc(FakeValue::Resource(6));
+    scope.set("handle".to_string(), handle, ScopeCellOwnership::Borrowed);
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute join alias");
+
+    let overload = "join(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given\n";
+    let mut expected = String::from("ab|c,d|ef|g-h|ij\n");
+    expected.push_str(&"join(): Argument #1 ($separator) must be of type array|string, JoinArgumentObject given\n".repeat(2));
+    expected.push_str(&"join(): Argument #1 ($separator) must be of type array|string, resource given\n".repeat(2));
+    expected.push_str(&overload.repeat(4));
+    expected.push_str(&format!("cast|{overload}").repeat(2));
+    expected.push_str("join(): Argument #2 ($array) must be of type ?array, int given\n");
+    expected.push_str(overload);
+    expected.push_str("join(): Argument #2 ($array) must be of type ?array, JoinArgumentObject given\n");
+    assert_eq!(values.output, expected);
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Eval-declared `__toString()` methods render implode/join separators and elements in PHP order.
+#[test]
+fn execute_program_implode_converts_eval_stringable_operands() {
+    let program = parse_fragment(br#"
+class JoinEvalStringable {
+    public function __construct(private string $text) {}
+    public function __toString(): string { echo "[", $this->text, "]"; return $this->text; }
+}
+class JoinEvalThrowingStringable { public function __toString(): string { throw new RuntimeException("boom"); } }
+echo implode(",", [new JoinEvalStringable("a"), "x", new JoinEvalStringable("b")]), "\n";
+echo join(new JoinEvalStringable("-"), ["p", new JoinEvalStringable("q")]), "\n";
+echo join([new JoinEvalStringable("j"), 1]), "\n";
+try { echo join(",", ["k", new JoinEvalThrowingStringable()]); } catch (RuntimeException $e) { echo "caught:", $e->getMessage(), "\n"; }
+return true;
+"#).expect("parse eval stringable join fixture");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute stringable join");
+
+    assert_eq!(values.output, "[a][b]a,x,b\n[-][q]p-q\n[j]j1\ncaught:boom\n");
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Native argument guards can inspect inherited eval stringability without conversion effects.
+#[test]
+fn implode_object_stringability_probe_does_not_invoke_to_string() {
+    let program = parse_fragment(br#"
+class ImplodeProbeStringable {
+    public function __toString(): string { echo "converted"; return "-"; }
+}
+class ImplodeProbeChild extends ImplodeProbeStringable {}
+class ImplodeProbePlain {}
+$stringable = new ImplodeProbeChild();
+$plain = new ImplodeProbePlain();
+"#).expect("parse eval stringability fixture");
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    execute_program_with_context(&mut context, &program, &mut scope, &mut values)
+        .expect("declare eval probe objects");
+
+    for (name, expected) in [("stringable", true), ("plain", false)] {
+        let object = scope.visible_cell(name).expect("eval object remains visible");
+        assert_eq!(
+            execute_context_object_has_to_string(&mut context, object.borrowed(), &mut values),
+            Ok(expected),
+        );
+    }
+    assert_eq!(values.output, "");
 }
 /// Verifies eval `str_split()` builds indexed arrays of fixed-width chunks.
 #[test]
@@ -662,6 +834,133 @@ return function_exists("ctype_space");"#,
     assert_eq!(values.output, "A:D:N:S:empty:not-digit:not-space:111");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// Verifies eval exposes every ctype class and the byte predicates php-src reports.
+#[test]
+fn execute_program_dispatches_complete_ctype_surface() {
+    let program = parse_fragment(
+        br#"echo ctype_lower("abc") ? "1" : "0";
+echo ctype_upper("ABC") ? "1" : "0";
+echo ctype_alpha("aZ") ? "1" : "0";
+echo ctype_digit("0123") ? "1" : "0";
+echo ctype_alnum("a1Z") ? "1" : "0";
+echo ctype_cntrl(chr(1) . chr(127)) ? "1" : "0";
+echo ctype_graph("a!~") ? "1" : "0";
+echo ctype_print("a b") ? "1" : "0";
+echo ctype_punct("!?@") ? "1" : "0";
+echo ctype_space(" \t\n\r" . chr(11) . chr(12)) ? "1" : "0";
+echo ctype_xdigit("09afAF") ? "1" : "0";
+echo ":";
+echo ctype_cntrl(chr(128)) ? "bad" : "0";
+echo ctype_graph(" a") ? "bad" : "0";
+echo ctype_space("") ? "bad" : "0";
+"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, "11111111111:000");
+    assert!(values.warnings.is_empty(), "warnings: {:?}", values.warnings);
+}
+
+/// Serializes tests that mutate the process-wide `LC_CTYPE`.
+static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Restores the process locale when a locale-dependent test ends, including on panic.
+struct LocaleGuard {
+    category: i32,
+    previous: std::ffi::CString,
+}
+
+impl Drop for LocaleGuard {
+    /// Restores the saved libc category after the test.
+    fn drop(&mut self) {
+        // SAFETY: `previous` is a NUL-terminated C string copied from libc and stays alive.
+        unsafe {
+            libc::setlocale(self.category, self.previous.as_ptr());
+        }
+    }
+}
+
+/// Installs the first available German Latin-1 locale and returns its restore guard.
+fn install_german_latin1_locale() -> Option<LocaleGuard> {
+    let category = if cfg!(target_os = "macos") { 2 } else { 0 };
+    // SAFETY: libc owns the returned static C string; copy it before changing the locale.
+    let previous = unsafe { libc::setlocale(category, std::ptr::null()) };
+    if previous.is_null() {
+        return None;
+    }
+    let previous = unsafe { std::ffi::CStr::from_ptr(previous) }.to_owned();
+    for name in ["de_DE.ISO8859-1", "de_DE.ISO-8859-1", "de_DE"] {
+        let Ok(candidate) = std::ffi::CString::new(name) else {
+            continue;
+        };
+        // SAFETY: `candidate` is NUL-terminated and lives for the call.
+        if !unsafe { libc::setlocale(category, candidate.as_ptr()) }.is_null() {
+            return Some(LocaleGuard { category, previous });
+        }
+    }
+    None
+}
+
+/// Verifies eval byte predicates use the active libc locale, not an ASCII table.
+#[test]
+fn eval_ctype_byte_matches_follow_the_active_libc_locale() {
+    let _lock = LOCALE_LOCK.lock().unwrap();
+    let Some(_guard) = install_german_latin1_locale() else {
+        // CI provides the locale and sets this variable, so a missing one fails there.
+        assert!(
+            std::env::var_os("ELEPHC_REQUIRE_TEST_LOCALES").is_none_or(|value| value != "1"),
+            "ELEPHC_REQUIRE_TEST_LOCALES is set but no German Latin-1 locale is installed"
+        );
+        return;
+    };
+    assert!(eval_ctype_byte_matches("ctype_lower", 0xe4).unwrap());
+    assert!(eval_ctype_byte_matches("ctype_alpha", 0xe4).unwrap());
+    assert!(!eval_ctype_byte_matches("ctype_upper", 0xe4).unwrap());
+    assert!(!eval_ctype_byte_matches("ctype_digit", 0xe4).unwrap());
+}
+
+/// Verifies compiled closures are named `Closure` in the ctype deprecation.
+#[test]
+fn eval_ctype_type_name_names_native_closures() {
+    let mut values = FakeOps::default();
+    let closure = values.new_object("Closure").unwrap();
+    values.native_callable_cells.insert(closure.as_ptr() as usize);
+    assert_eq!(
+        crate::interpreter::eval_ctype_type_name(closure, &mut values).unwrap(),
+        "Closure"
+    );
+}
+
+/// Verifies eval applies php-src's deprecated integer fallback matrix and warnings.
+#[test]
+fn execute_program_ctype_scalar_fallback_matches_php_src() {
+    let program = parse_fragment(
+        br#"echo ctype_alnum(48) ? "1" : "0";
+echo ctype_alnum(12345) ? "1" : "0";
+echo ctype_alpha(-191) ? "1" : "0";
+echo ctype_alpha(300) ? "1" : "0";
+echo ctype_graph(-300) ? "1" : "0";
+echo ctype_digit(-1) ? "1" : "0";
+"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, "110010");
+    assert_eq!(values.warnings.len(), 6, "warnings: {:?}", values.warnings);
+    assert!(values
+        .warnings
+        .iter()
+        .all(|warning| warning.contains("ctype_") && warning.contains("Argument of type int")));
+}
 /// Verifies eval `crc32()` returns PHP-compatible non-negative checksums.
 #[test]
 fn execute_program_dispatches_crc32_builtin() {
@@ -704,6 +1003,126 @@ return count($algos);"#,
     assert_eq!(values.output, "28:md2:sha256:crc:whirlpool:joaat:exists");
     assert_eq!(values.get(result), FakeValue::Int(28));
 }
+/// Verifies the rest of `ext/hash` in eval: HMAC contexts, the `seed` option, key
+/// derivation, file digests, `hash_hmac_algos()` and the `mhash*` family, reached by
+/// direct, named and dynamic calls. Every digest was taken from the PHP CLI.
+#[test]
+fn execute_program_dispatches_hash_extension_builtins() {
+    let filename = format!("elephc_magician_hash_ext_{}.txt", std::process::id());
+    let source = format!(
+        r#"$mac = hash_init("SHA256", HASH_HMAC, "the key");
+hash_update($mac, "the ");
+hash_update($mac, "message");
+echo hash_final($mac); echo ":";
+echo hash("xxh32", "hello", false, ["seed" => 42]); echo ":";
+echo hash(algo: "xxh64", data: "hello", options: ["seed" => 42]); echo ":";
+$seeded = hash_init("xxh64", 0, "", ["seed" => 42]);
+hash_update($seeded, "hello");
+echo hash_final($seeded); echo ":";
+echo hash_pbkdf2("sha1", "password", "salt", 2, 20); echo ":";
+echo bin2hex(call_user_func("hash_hkdf", "sha1", "k", 5, "", "pepper")); echo ":";
+file_put_contents("{filename}", "hello");
+echo md5_file("{filename}"); echo ":";
+echo call_user_func_array("sha1_file", ["filename" => "{filename}"]); echo ":";
+echo hash_hmac_file("md5", "{filename}", "key"); echo ":";
+echo hash_file("xxh32", "{filename}", false, ["seed" => 42]); echo ":";
+$fed = hash_init("md5");
+echo hash_update_file($fed, "{filename}") ? "fed" : "bad"; echo ":";
+echo hash_final($fed); echo ":";
+unlink("{filename}");
+echo count(hash_hmac_algos()); echo ":";
+echo in_array("crc32", hash_hmac_algos()) ? "bad" : "crypto-only"; echo ":";
+echo function_exists("hash_pbkdf2"); echo function_exists("hash_hkdf");
+echo function_exists("hash_update_stream"); echo function_exists("mhash");
+return hash_hkdf("sha256", "k", 4) !== "";"#,
+    );
+    let program = parse_fragment(source.as_bytes()).expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        concat!(
+            "47366702fcbcb197a425e67ab95292bd159a66919cfb94b0b49a39cbc0242d7b:",
+            "4d02c966:",
+            "c3629e6318d53932:",
+            "c3629e6318d53932:",
+            "ea6c014dc72d6f8ccd1e:",
+            "ff9d991b3f:",
+            "5d41402abc4b2a76b9719d911017c592:",
+            "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d:",
+            "04130747afca4d79e32e87cf2104f087:",
+            "4d02c966:",
+            "fed:",
+            "5d41402abc4b2a76b9719d911017c592:",
+            "44:",
+            "crypto-only:",
+            "1111"
+        )
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Verifies eval refuses a derived key past the crypto bridge's ceiling instead of
+/// attempting the allocation, as the compiled path does: `hash_pbkdf2()` throws its
+/// `ValueError` and `mhash_keygen_s2k()` answers `false`.
+#[test]
+fn execute_program_refuses_oversized_derived_keys() {
+    let program = parse_fragment(
+        br#"try { hash_pbkdf2("sha256", "p", "s", 1, 1073741825, true); echo "bad"; } catch (ValueError $e) { echo $e->getMessage(); }
+echo "|";
+echo mhash_keygen_s2k(2, "p", "saltsalt", 1073741825) === false ? "false" : "key";
+return true;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "hash_pbkdf2(): Argument #5 ($length) is too large|false"
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// Verifies every eval function that takes a hash context refuses a finalized one with
+/// PHP's `TypeError`, where it used to answer `false` or abort the fragment.
+#[test]
+fn execute_program_refuses_finalized_hash_contexts() {
+    let program = parse_fragment(
+        br#"$ctx = hash_init("md5");
+hash_final($ctx);
+try { hash_update($ctx, "a"); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo "|";
+try { hash_final($ctx); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo "|";
+try { hash_copy($ctx); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo "|";
+try { hash_update_file($ctx, "missing.txt"); echo "bad"; } catch (TypeError $e) { echo $e->getMessage(); }
+return true;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        concat!(
+            "hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext|",
+            "hash_final(): Argument #1 ($context) must be a valid, non-finalized HashContext|",
+            "hash_copy(): Argument #1 ($context) must be a valid, non-finalized HashContext|",
+            "hash_update_file(): Argument #1 ($context) must be a valid, non-finalized HashContext"
+        )
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Verifies eval one-shot hash digest builtins use the crypto bridge and dispatch dynamically.
 #[test]
 fn execute_program_dispatches_hash_digest_builtins() {

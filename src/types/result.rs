@@ -21,8 +21,45 @@ use super::{
     InterfaceInfo, PackedClassInfo, PhpType, ReturnAliasSummaries, TypeEnv,
 };
 
+/// Typed scalar packed locals whose storage may become a hash at run time, and the whole-value
+/// reads the checker typed as boxed `array<mixed>` because of it.
+///
+/// A write whose integer key cannot be bounded keeps such a local typed (`array<int>`) instead of
+/// widening every slot to `mixed`; codegen promotes the storage to a hash only when a key really
+/// skips a slot. Element operations dispatch on the heap kind, so only whole-value reads (passing,
+/// returning, copying, iterating the array) need the `array<mixed>` view that every boxed-array
+/// consumer already accepts in either storage kind.
+#[derive(Debug, Clone, Default)]
+pub struct PromotableArrays {
+    /// `(function-like scope, local name)` of every promotable local.
+    pub locals: HashSet<(String, String)>,
+    /// `(function-like scope, read span, local name)` of every whole-value read lowered through
+    /// the kind-aware `ArrayToMixed` view.
+    pub value_reads: HashSet<(String, Span, String)>,
+    /// `(function-like scope, call span)` of every call to a function returning a promotable
+    /// `array<int>` whose result is used as a whole value, lowered through the same view.
+    pub call_views: HashSet<(String, Span)>,
+    /// `(function-like scope, span)` of every promotable value a sink takes raw. They win over a
+    /// view recorded for the same span by an earlier checker visit.
+    pub raw_sites: HashSet<(String, Span)>,
+}
+
 /// Fixed-point loop storage contracts keyed by `(function-like scope, loop span)`.
 pub(crate) type LoopStorageTypes = HashMap<(String, Span), TypeEnv>;
+
+/// Value reads keyed by body scope, source span and local name; visits join conservatively.
+pub(crate) type LocalValueReadTypes = HashMap<(String, Span, String), PhpType>;
+
+/// The types the checker proved for values that become container elements.
+///
+/// EIR keeps a hash `foreach` binding, a guard-narrowed `mixed` local and a branch merge as
+/// boxed cells, so the operand's storage alone cannot tell lowering which payload the
+/// checker's container type promises. The key is the body scope, the span of the value and
+/// the local the value reads directly, `None` for a branch merge. The local is part of the
+/// key because a synthesized node can share its span with its first operand. The value is
+/// `int`, `float`, `bool`, `string` or a loop binding's concrete array or hash; conflicting
+/// visits hold `None`.
+pub(crate) type ElementValueViews = HashMap<(String, Span, Option<String>), Option<PhpType>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// Describes a statically-known access violation that PHP raises as a catchable
@@ -46,6 +83,21 @@ pub enum ThrowAccessKind {
         /// Method name without the trailing parentheses (e.g. `secret`).
         method: String,
     },
+    /// A private/protected constructor call from an inaccessible scope.
+    PrivateConstructor {
+        /// Visibility label (`private` or `protected`).
+        visibility: String,
+        /// Class declaring the constructor (e.g. `C`).
+        class_name: String,
+    },
+    /// A call to a method PHP does not expose to user code even though the class declares
+    /// a compiler-owned implementation of it (the internal URI classes' destructor).
+    UndefinedMethod {
+        /// Class holding the method (e.g. `Uri\\Rfc3986\\Uri`).
+        class_name: String,
+        /// Method name without the trailing parentheses (e.g. `__destruct`).
+        method: String,
+    },
     /// A readonly write requiring a runtime initialization check.
     ReadonlyProperty {
         /// Class holding the property (e.g. `Box`).
@@ -59,6 +111,25 @@ pub enum ThrowAccessKind {
     ReflectionReadOnlyProperty {
         /// Property name without the leading `$`.
         property: String,
+    },
+    /// A property argument whose declared storage cannot satisfy a typed by-reference
+    /// parameter. PHP raises the call-site `TypeError` before the callee body runs; lowering
+    /// reports this exact message and skips the callee.
+    ReferenceArgumentType {
+        /// The complete diagnostic prefix through `must be of type T, `; lowering appends
+        /// the property's CURRENT runtime type and ` given`.
+        prefix: String,
+        /// The declared parameter type the property's current value must satisfy.
+        expected: PhpType,
+        /// Whether a current value could satisfy the parameter. A union/mixed property needs
+        /// the runtime guard; a concrete disjoint type throws unconditionally.
+        conditional: bool,
+        /// Whether the place is an UNTYPED property. PHP weakly coerces its current value to
+        /// a declared scalar by-reference parameter; a declared property (including `mixed`)
+        /// is checked without coercion.
+        coerces_weakly: bool,
+        /// The declared property type's PHP name, used by the unconditional path.
+        given: String,
     },
 }
 
@@ -78,11 +149,21 @@ pub struct ArrayPushPropertyPlan {
 /// class metadata, warnings, FFI data, and required libraries forward to optimizer,
 /// codegen, and linker setup.
 pub struct CheckResult {
+    /// Default expressions php-src evaluates when execution reaches a class or trait statement
+    /// whose properties compatibly redeclare a used trait's, keyed by class or trait name. A
+    /// trait has no `ClassInfo`, so lowering reads its entry here.
+    pub trait_collision_defaults: HashMap<String, Vec<crate::types::TraitCollisionDefault>>,
+    /// How each user class-like is bound (compile time or at its statement) and where its
+    /// trait-imported properties come from.
+    pub class_binding: crate::types::ClassBindingFacts,
     /// Every instantiation a call site asked for, as (template name, type arguments).
     ///
     /// The pipeline splices one declaration per entry into the program and re-checks, because
     /// lowering walks the AST rather than the checker's tables.
     pub requested_instantiations: Vec<(String, crate::generics::Bindings)>,
+    /// Typed clones of user functions that direct calls handing on a promotable `array<int>`
+    /// asked for; spliced like the instantiations above (`generics::promotable_clones`).
+    pub requested_promotable_clones: Vec<crate::generics::promotable_clones::PromotableCloneRequest>,
     /// Call site -> the instantiated function that call resolved to.
     ///
     /// Keyed by `Span` exactly like `builtin_call_types`, and consumed by lowering the same
@@ -100,11 +181,23 @@ pub struct CheckResult {
     /// (enclosing body scope, `new` site) -> the instantiated class it resolved to, consumed by
     /// `generics::classes` as an AST rewrite. See `Checker::generic_new_sites` for the key.
     pub generic_new_sites: HashMap<(String, Span), std::collections::BTreeSet<String>>,
+    /// Whether the checked source can call `eval()` anywhere, including code the optimizer may
+    /// later remove. EIR lowering keeps an unresolved declared-initializer constant on the
+    /// eval-aware runtime lookup instead of reading native global storage when this is set.
+    pub program_contains_eval: bool,
+    /// Literal names a compiled `define()` declares anywhere in the checked source, including
+    /// calls inside functions. These names keep the native global lookup even in an eval-aware
+    /// program, because the compiled call writes native storage rather than an eval context.
+    pub native_defined_constants: HashSet<String>,
     pub global_env: TypeEnv,
     pub functions: HashMap<String, FunctionSig>,
     pub function_attribute_names: HashMap<String, Vec<String>>,
     pub function_attribute_args: HashMap<String, Vec<Option<Vec<AttrArgEntry>>>>,
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
+    /// Function names written as string literals where a declared `callable` keeps the
+    /// string. Runtime string dispatch must reach each of them, including builtins it would
+    /// not resolve from an arbitrary runtime name.
+    pub declared_callable_names: std::collections::BTreeSet<String>,
     /// Proven return-to-parameter storage aliases for source-declared callables.
     pub(crate) return_alias_summaries: ReturnAliasSummaries,
     #[allow(dead_code)]
@@ -119,23 +212,58 @@ pub struct CheckResult {
     pub extern_classes: HashMap<String, ExternClassInfo>,
     pub extern_globals: HashMap<String, PhpType>,
     pub required_libraries: Vec<String>,
+    /// Subset of `required_libraries` whose bridge runtime some call site may reach.
+    ///
+    /// A library missing here was required only for extension identity by calls that
+    /// lower natively; EIR feature discovery remains authoritative for surviving calls.
+    pub runtime_bridge_libraries: Vec<String>,
+    /// Libraries required by builtins named as callable values (`name(...)`, a string
+    /// callback, or a literal kept by a declared `callable`).
+    ///
+    /// The reachability usage scan sees only direct calls, so it cannot prove that a callable
+    /// reference died with a pruned declaration; reconciliation keeps these libraries, and
+    /// their bridge runtimes, linked.
+    pub callable_builtin_libraries: Vec<String>,
     pub warnings: Vec<CompileWarning>,
     /// Statically-decided access violations lowered to runtime exception throws,
-    /// keyed by the source span of the offending call/assignment.
-    pub throw_access_sites: HashMap<Span, ThrowAccessInfo>,
+    /// keyed by the owning body scope and the source span of the offending
+    /// call/assignment. The scope half is `current_loop_storage_scope`; a trait body is
+    /// checked once per using class, so its spans alone cannot identify which class's
+    /// property/method the site resolved against.
+    pub throw_access_sites: HashMap<(String, Span), ThrowAccessInfo>,
     /// Authoritative checker result types for builtin calls, keyed by call span.
     pub builtin_call_types: HashMap<Span, PhpType>,
     /// Closure literals whose checked source bodies contain yield, keyed by source identity.
     pub closure_generator_spans: HashSet<Span>,
+    /// Contextual PHP parameter types inferred for closure literals passed to array callbacks,
+    /// keyed by the closure expression's span. Lowering replays these hints so the compiled
+    /// closure parameter matches the element/accumulator type the checker already proved.
+    pub closure_param_hints: HashMap<Span, Vec<PhpType>>,
     /// Native array_push property decisions, scoped to the body and original place span.
     pub array_push_property_plans: HashMap<(String, Span), ArrayPushPropertyPlan>,
     /// Checked member receiver types by body scope and source node; conflicting visits are None.
     pub member_receiver_types: HashMap<(String, Span), Option<PhpType>>,
+    /// Source-point element proofs for declared-array appends; conflicts disable projection.
+    pub array_append_element_types: HashMap<(String, Span), Option<PhpType>>,
+    /// Checked scalar views of element-forming values; conflicting visits disable projection.
+    pub element_value_views: ElementValueViews,
+    /// Source-point value read contracts; these never change a local's reference storage.
+    pub local_value_read_types: LocalValueReadTypes,
     /// Checker-authorized call-argument sites that may widen one local to a boxed Mixed cell.
     pub boxed_reference_promotion_sites: HashMap<(String, Span), HashSet<String>>,
     /// Reads proven to use native buffers on every checker visit to the source span.
     /// Buffer bounds checks cannot invoke PHP warning handlers.
     pub buffer_read_sites: HashSet<Span>,
+    /// See `Checker::scalar_guard_arg_sites`: arguments whose parameter binding, and returned
+    /// expressions whose declared scalar return, can throw `TypeError` at run time, kept
+    /// observable by the post-typecheck optimizer.
+    pub scalar_guard_arg_sites: HashSet<Span>,
+    /// Store sites that box a local on ONE path of a branch while the path that skips the store
+    /// keeps a concrete value (`Checker::regex_output_rebind_sites`). A subset of the
+    /// `mixed_storage_store_sites` keys. The post-typecheck optimizer keeps the code after such
+    /// a branch out of its arms: it was checked against `mixed`, which the skipping path does
+    /// not hold.
+    pub branch_boxed_store_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.
@@ -143,6 +271,11 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`
     /// target, so EIR lowering can give them boxed `Mixed` storage from their first store.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
+    /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
+    /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks
+    /// exactly these stores (`Checker::record_declared_scalar_store`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// The `unset()` arguments whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed at that position, so EIR lowering abandons the old frame slot (after releasing
     /// its value) instead of null-storing into it.
@@ -198,6 +331,17 @@ pub struct CheckResult {
     /// compiler panicked (`strlen cannot lower checked operand type Int`) on valid PHP. Same-NAME
     /// collisions remain genuinely ambiguous and are still rejected by the ambiguity pass.
     pub mixed_storage_store_sites: HashMap<Span, HashSet<String>>,
+    /// Local array writes promoted to hash storage because their integer key may skip a slot of
+    /// a non-empty packed array, as span -> the SET of local NAMES written there. Keyed like
+    /// `local_bind_kill_sites`; the decision is idempotent, so post-typecheck clones need no veto.
+    pub sparse_key_write_sites: HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls (`asort`, `ksort` with a string flag, ...) whose packed receiver
+    /// the checker retyped as an int-keyed hash, as call span -> the locals sharing that cell.
+    /// Lowering promotes the list to a hash at exactly these calls and nowhere else.
+    pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// Typed scalar packed locals that may be promoted to a hash at run time; see
+    /// [`PromotableArrays`].
+    pub promotable_arrays: PromotableArrays,
 }
 
 impl CheckResult {

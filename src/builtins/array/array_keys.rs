@@ -14,10 +14,11 @@
 //!   A check hook is required because the return type depends on the inferred
 //!   argument type, which the `builtin!` `returns:` field cannot express.
 //! - A `Mixed` argument (an array read out of a `mixed`-typed value: a builtin/prelude return,
-//!   `json_decode()`, an index read on a `mixed` container) is ACCEPTED and yields
-//!   `Array<Mixed>`, because the runtime key kind is only known once the box is opened. This
-//!   matches `count()`, which has always accepted `Mixed`. The backend unboxes and dispatches
-//!   on the runtime tag, raising PHP's `TypeError` when the box does not hold an array.
+//!   `json_decode()`, an index read on a `mixed` container) or a union such as the
+//!   `array|false` returned by `curl_version()` is ACCEPTED and yields `Array<Mixed>`, because
+//!   the runtime key kind is only known once the box is opened. This matches `count()`, which
+//!   has always accepted `Mixed`. The backend unboxes and dispatches on the runtime tag,
+//!   raising PHP's `TypeError` when the box does not hold an array.
 //! - EIR resolves key storage from its actual operand after reference/call coercions.
 //!   Boxed receivers and promotable Mixed-element arrays need boxed int-or-string keys.
 //! - Arity (exactly 1 argument) is validated by the registry's `check_arity` before
@@ -92,7 +93,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             Ok(PhpType::Array(Box::new(PhpType::Mixed)))
         }
         PhpType::AssocArray { key, .. } => Ok(PhpType::Array(key)),
-        PhpType::Mixed => Ok(PhpType::Array(Box::new(PhpType::Mixed))),
+        PhpType::Mixed | PhpType::Union(_) => Ok(PhpType::Array(Box::new(PhpType::Mixed))),
         _ => Err(CompileError::new(
             cx.span,
             "array_keys() argument must be array",

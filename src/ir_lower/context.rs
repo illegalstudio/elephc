@@ -12,6 +12,9 @@
 //!   to synthesize block-parameter phis for every PHP variable yet.
 
 mod string_append;
+mod reflection_locals;
+mod escaped_callables;
+pub(crate) use reflection_locals::ReflectionBindings;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -33,6 +36,40 @@ use crate::types::{
 pub(crate) struct LoweredValue {
     pub value: ValueId,
     pub ir_type: IrType,
+}
+
+/// A renumbering builtin's receiver that lowering ran on a packed copy, where the checker kept
+/// the int-keyed hash.
+///
+/// `usort`, `array_unshift`, and `array_splice` only run on packed lists. The local becomes the
+/// rebuilt hash only after the call returns, so a throwing comparator leaves it the hash the
+/// checker typed it as.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingReceiverLayout {
+    /// The PHP local the builtin receives by reference.
+    pub(crate) local: String,
+    /// The hidden temporary the builtin ran on, or `None` when it ran on the local itself.
+    pub(crate) staged: Option<String>,
+    /// The int-keyed hash type the checker kept for the local.
+    pub(crate) layout: PhpType,
+}
+
+/// One reachable edge into a control-flow join, deferred so the join can convert it later.
+///
+/// `if` chains, lazily evaluated expressions and `switch` statements record one per edge and
+/// reconcile them in `stmt::conditionals::finish_if_type_join`.
+#[derive(Clone)]
+pub(crate) struct IfArmExit {
+    /// Empty block filled after every sibling edge has been lowered.
+    pub tail: BlockId,
+    /// Flow-sensitive local types at the end of this edge.
+    pub types: TypeEnv,
+    /// Definitely-initialized slots at the end of this edge.
+    pub initialized: HashSet<LocalSlotId>,
+    /// Compile-time callable targets that remain valid at the end of this edge.
+    pub static_callables: HashMap<String, StaticCallableBinding>,
+    /// Reflection targets that remain valid at the end of this edge.
+    pub reflection: ReflectionBindings,
 }
 
 /// Loop-control target pair for `break` and `continue`.
@@ -142,11 +179,85 @@ pub(crate) struct CallArgumentEvaluationOwner {
     pub pins_borrowed_source: bool,
 }
 
+/// Class-like parameter checks one call defers until all of its arguments were evaluated.
+///
+/// PHP evaluates every argument before it checks any declared parameter type, so a `mixed`
+/// argument bound to `?T` must not throw before a later argument's side effects run. The
+/// decision is taken from the source's type when it is evaluated; the check itself runs in
+/// parameter order once the call's operands are complete.
+#[derive(Debug, Clone)]
+pub(crate) struct DeferredObjectParamChecks {
+    /// Expression depth of the call whose arguments record into this frame.
+    pub expression_depth: usize,
+    /// Regular parameters that need the runtime class check, in recording order.
+    pub checks: Vec<DeferredObjectParamCheck>,
+    /// Whether an earlier parameter's scalar check was deferred to the same ordered pass
+    /// (`scalar_param_guards`): a later class check then waits too, so the first invalid
+    /// parameter in declaration order is the one reported.
+    pub scalar_deferred: bool,
+}
+
+/// One class-like parameter check a call runs once all of its arguments were evaluated.
+#[derive(Debug, Clone)]
+pub(crate) struct DeferredObjectParamCheck {
+    /// Regular parameter index.
+    pub index: usize,
+    /// Source span of the argument, for the `called in ... on line N` suffix.
+    pub span: Span,
+    /// For a by-reference parameter, the caller local whose CURRENT value is checked: PHP
+    /// binds the reference first and reads it at the boundary, after later arguments ran.
+    pub reference_local: Option<String>,
+    /// A non-reference declared `callable` parameter, whose binding check otherwise runs on
+    /// callee entry: the caller runs it here when another parameter of the same call is
+    /// checked at the call site, so the first invalid parameter is the one reported.
+    pub callable: bool,
+}
+
 /// Keeps one call's evaluation owners distinct from nested expression lowering.
 #[derive(Debug, Clone)]
 pub(crate) struct CallArgumentEvaluationScope {
     pub expression_depth: usize,
     pub owners: Vec<CallArgumentEvaluationOwner>,
+    /// Original reference-place loads whose incidental owned value is already protected.
+    pub rooted_reference_value_views: HashSet<ValueId>,
+    /// Direct native source functions can adopt the call's live property argument owners.
+    pub live_property_reference_arguments: bool,
+    /// Property by-reference parameter checks read at their source position but raised only
+    /// after every argument has evaluated, matching PHP's entry-boundary `TypeError`.
+    pub pending_property_type_guards: Vec<PendingPropertyTypeGuard>,
+}
+
+/// One property by-reference argument check deferred until the complete argument list ran.
+///
+/// PHP evaluates every argument before entering the callee, so `f($box->text, later())`
+/// still runs `later()` before the incompatible property reference raises. A later argument
+/// can also rewrite the very property being passed (`f($box->text, $box->text = 5)`), and PHP
+/// checks the value that is current at the call boundary, not the one read at the argument's
+/// source position. Lowering therefore records the stabilized place and re-reads it when the
+/// call's post-evaluation pass runs; the accepted branch then retires the snapshot.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingPropertyTypeGuard {
+    /// Stabilized property place re-read at the call boundary for the conditional check.
+    pub place: Option<Expr>,
+    /// Complete diagnostic prefix through `must be of type T, `.
+    pub prefix: String,
+    /// Declared parameter type used for the dynamic `given` spelling.
+    pub expected: PhpType,
+    /// Whether the place is an UNTYPED property, whose current value PHP coerces weakly.
+    pub coerces_weakly: bool,
+    /// Boxed property-value snapshot inspected by the conditional check.
+    pub temp: Option<String>,
+    /// The callee's copy-in temporary, refreshed to the same call-boundary value.
+    pub callee_temp: Option<String>,
+    /// Storage representation of `callee_temp`.
+    pub callee_temp_ty: Option<PhpType>,
+    /// Source span for the throw.
+    pub span: Span,
+    /// Static diagnostic for the unconditional refusal.
+    pub unconditional_message: Option<String>,
+    /// Declared parameter this argument binds: a runtime scalar check on a later parameter
+    /// must not raise before this one (PHP checks parameters in order).
+    pub param_index: usize,
 }
 
 /// Staging for one `$target = &call()`, recorded while its source expression is lowered.
@@ -163,6 +274,26 @@ pub(crate) struct ReferenceCallContext {
     pub(crate) staged: String,
     /// Whether a selected lowering actually adopted a cell into `staged`.
     pub(crate) adopted: bool,
+}
+
+/// One by-reference property argument awaiting its post-call write-back and type check.
+///
+/// PHP keeps a typed property's declaration when it becomes a reference: a callee that writes
+/// an incompatible value through `&$obj->prop` raises `TypeError` and leaves the property
+/// unchanged. elephc hands the callee a boxed `Mixed` temporary instead (the property's own
+/// slot has a different representation), so the caller records the temporary, the stabilized
+/// property target, and its declared type here and validates plus writes back after the call.
+pub(crate) struct ReferencePropertyGuard {
+    /// Synthetic `Mixed` local handed to the callee in place of the property.
+    pub temp: String,
+    /// Stabilized property target the callee's value is written back to.
+    pub place: Expr,
+    /// Declaring class name, as PHP prints it in the diagnostic.
+    pub class_name: String,
+    /// Property name, as PHP prints it in the diagnostic.
+    pub property: String,
+    /// Declared property type, or `None` for an untyped slot.
+    pub declared: Option<PhpType>,
 }
 
 /// A local bound to a pointer by-reference parameter, with the parameter's declared type.
@@ -183,8 +314,11 @@ pub(crate) struct LoweringSnapshot {
     local_kinds: HashMap<String, LocalKind>,
     local_types: TypeEnv,
     initialized_slots: HashSet<LocalSlotId>,
+    /// PHP slots assigned by an already lowered store, including conditional stores.
+    assigned_php_local_slots: HashSet<LocalSlotId>,
     constants: HashMap<String, (ExprKind, PhpType)>,
     loop_stack: Vec<LoopFrame>,
+    join_edge_arms: Vec<(BlockId, Vec<IfArmExit>)>,
     loop_carried_missing_strings: Vec<HashSet<String>>,
     finally_stack: Vec<FinallyFrame>,
     try_loop_depths: Vec<usize>,
@@ -197,6 +331,7 @@ pub(crate) struct LoweringSnapshot {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    reference_marker_array_locals: HashSet<String>,
     borrowed_element_ref_locals: HashSet<String>,
     ref_cell_owner_locals: HashMap<String, LocalSlotId>,
     foreach_int_key_locals: HashSet<String>,
@@ -206,9 +341,12 @@ pub(crate) struct LoweringSnapshot {
     expression_depth: usize,
     reference_call_context: Option<ReferenceCallContext>,
     refusals: usize,
+    scoped_write_scopes: Vec<super::scoped_writes::ScopedWriteScope>,
+    taken_owned_temp_values: HashSet<ValueId>,
     call_argument_evaluation_scopes: Vec<CallArgumentEvaluationScope>,
+    deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     borrowed_string_call_operands: HashSet<ValueId>,
-    borrowed_call_results: HashSet<ValueId>,
+    live_native_mutation_locals: HashMap<String, PhpType>,
     /// Provisional offset receiver reads belonging to this speculative function state.
     string_offset_receivers: Vec<(Span, ValueId)>,
     borrowed_string_calls_enabled: bool,
@@ -217,6 +355,7 @@ pub(crate) struct LoweringSnapshot {
     /// Casts that borrowed a concrete string local inside this speculative state.
     provisional_borrowed_string_casts: HashSet<String>,
     append_update_cell_aliases: HashSet<String>,
+    property_ref_alias_sources: HashMap<String, Expr>,
     pending_static_callable_result: Option<StaticCallableBinding>,
     closure_counter: usize,
     hidden_temp_counter: usize,
@@ -225,6 +364,8 @@ pub(crate) struct LoweringSnapshot {
     /// Pending call scopes order capture cleanup by PHP parameter position.
     argument_guard_scopes: Vec<Vec<(usize, ValueId)>>,
     eval_barrier_active: bool,
+    /// Variable reads on active null-probe spines; indices, names and call arguments stay normal.
+    quiet_undefined_reads: Vec<Option<(String, Span)>>,
     eval_executed: bool,
     consuming_string_append_enabled: bool,
     eval_scope_read_param: Option<String>,
@@ -295,6 +436,30 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) expression_depth: usize,
     /// Printed callable description (`Class::method`) for argument `TypeError` messages.
     pub(crate) call_description: Option<String>,
+    /// Call span of the `ReflectionMethod::invoke*()` currently dispatching its target.
+    ///
+    /// Reflection calls run under weak typing in php-src, so an explicitly reflected
+    /// `__construct` must publish weak typing — but only that final call. The span keeps
+    /// ordinary constructor calls nested in the forwarded arguments on the calling file's
+    /// own `strict_types` mode.
+    pub(crate) reflected_invoke_call_span: Option<Span>,
+    /// Source span of the call whose arguments are being lowered, beside `call_description`.
+    /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
+    pub(crate) call_site_span: Option<Span>,
+    /// A by-reference array receiver whose builtin runs on a copy in another layout, published
+    /// back into the local once the call returns. See `PendingReceiverLayout`.
+    pub(crate) pending_receiver_layout: Option<PendingReceiverLayout>,
+    /// `(expression depth, unrecorded)` while positional arguments of a guarded call are
+    /// lowered: scalar-parameter checks wait for parameter-order normalization.
+    pub(crate) scalar_guard_deferral: Option<(usize, bool)>,
+    /// Set just before the arguments of a call through a statically resolved callable value
+    /// (`$f = 'f'; $f($v)`) are lowered: the checker records no argument sites for such a
+    /// call, so its scalar-parameter checks decide from the value types. Consumed by the next
+    /// argument lowering, so nested calls inside the arguments keep their own records.
+    pub(crate) scalar_guards_unrecorded: bool,
+    /// The span of the synthetic argument a pipe passes to a first-class callable target
+    /// (`$v |> f(...)`): the checker records no site for it, so its scalar check always runs.
+    pub(crate) pipe_guard_arg_span: Option<Span>,
     /// Staging published by the enclosing reference assignment, if one is being lowered.
     ///
     /// `finish_reference_return_call` adopts the transferred lease into that staging immediately
@@ -303,13 +468,25 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// never adopted means no selected lowering produced a transferable cell, which is a refused
     /// reference assignment.
     pub(crate) reference_call_context: Option<ReferenceCallContext>,
+    /// Live owners for captures introduced by the scoped statement write planners.
+    pub(super) scoped_write_scopes: Vec<super::scoped_writes::ScopedWriteScope>,
+    /// Values that own a reference transferred out of an already-cleared merge temporary.
+    taken_owned_temp_values: HashSet<ValueId>,
     /// Nested owner ledgers for source-order call argument evaluation.
     pub(crate) call_argument_evaluation_scopes: Vec<CallArgumentEvaluationScope>,
+    /// By-reference property writes awaiting their post-call declared-type check.
+    ///
+    /// Call sites snapshot the length before lowering their arguments and drain the entries
+    /// added afterwards once the call returns. Entries produced by surfaces that never drain
+    /// (a builtin, whose by-reference place lowering already owns the write) stay in the list
+    /// unread, which can only skip a check, never reject a compatible value.
+    pub(crate) reference_property_guards: Vec<ReferencePropertyGuard>,
+    /// Nested frames of class-like parameter checks deferred past argument evaluation.
+    pub(crate) deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     /// String subjects borrowed through read-only builtin calls whose result must be detached.
     pub(crate) borrowed_string_call_operands: HashSet<ValueId>,
-    /// User call results that hand back an argument the caller only lent; see
-    /// `value_is_borrowed_user_call_result`.
-    pub(crate) borrowed_call_results: HashSet<ValueId>,
+    /// Native reference places whose raw and canonical mutation arms have already been selected.
+    pub(crate) live_native_mutation_locals: HashMap<String, PhpType>,
     pub(crate) borrowed_string_calls_enabled: bool,
     /// PHP locals whose `(string)` cast must copy: the finished frame slot frees the load.
     ///
@@ -321,13 +498,23 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Whole-body proof that an instance method cannot widen its immutable this slot.
     /// Set before body lowering and preserved across speculative snapshots.
     pub(crate) this_storage_stays_concrete: bool,
+    /// Whole-body eval prescan, so aliases created before the first barrier use reloadable cells.
+    pub(crate) eval_reference_snapshots: bool,
     /// Raw offset receiver reads checked against final frame storage before replay.
     pub(crate) string_offset_receivers: Vec<(Span, ValueId)>,
     /// Offset sites whose final local storage requires an independent, guarded receiver.
     /// This sealed replay proof survives speculative rollback, unlike provisional value IDs.
     pub(crate) owned_string_offset_sites: HashSet<Span>,
     pub(crate) append_update_cell_aliases: HashSet<String>,
+    /// Instance properties behind `$local =& $object->property` aliases.
+    ///
+    /// A mixed by-reference parameter cannot receive the property's raw concrete cell. The call
+    /// boundary rewrites the alias to this property place, passes a boxed temporary, and writes
+    /// the temporary back through the property so PHP's typed-property coercion runs.
+    pub(crate) property_ref_alias_sources: HashMap<String, Expr>,
     initialized_slots: HashSet<LocalSlotId>,
+    /// PHP slots assigned by an already lowered store, including conditional stores.
+    assigned_php_local_slots: HashSet<LocalSlotId>,
     pub functions: &'m HashMap<String, FunctionSig>,
     pub extern_functions: &'m HashMap<String, ExternFunctionSig>,
     pub extern_globals: &'m HashMap<String, PhpType>,
@@ -345,16 +532,27 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// C struct layouts of the declared extern classes, read by `ptr<Class>` field accesses.
     pub extern_classes: &'m HashMap<String, ExternClassInfo>,
     /// Statically-decided access violations lowered to runtime `Error` throws,
-    /// keyed by the source span of the offending call/assignment.
-    pub throw_access_sites: &'m HashMap<Span, ThrowAccessInfo>,
+    /// keyed by the owning body scope and the source span of the offending
+    /// call/assignment.
+    pub throw_access_sites: &'m HashMap<(String, Span), ThrowAccessInfo>,
     /// Authoritative checker result types for builtin calls in this source module.
     pub builtin_call_types: &'m HashMap<Span, PhpType>,
     /// Source-body generator classification for closure literals.
     pub closure_generator_spans: &'m HashSet<Span>,
+    /// Argument spans bound to a declared scalar parameter, and returned expressions of a
+    /// declared `string`/`float`/`bool` return, that need the runtime `TypeError` check
+    /// (`CheckResult::scalar_guard_arg_sites`).
+    pub scalar_guard_arg_sites: &'m HashSet<Span>,
     /// Checked property classes and write refusals before opaque calls erase flow facts.
     pub array_push_property_plans: &'m HashMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
     /// Checked receiver views at property reads and method calls, scoped to the current body.
     pub member_receiver_types: &'m HashMap<(String, Span), Option<PhpType>>,
+    /// Checker-proved element types at declared-array append sites, scoped to each body.
+    pub array_append_element_types: &'m HashMap<(String, Span), Option<PhpType>>,
+    /// Checked scalar views of values that form container elements, scoped to each body.
+    pub element_value_views: &'m crate::types::ElementValueViews,
+    /// Checked integer value views, separate from the physical local/reference contract.
+    pub local_value_read_types: &'m crate::types::LocalValueReadTypes,
     /// Checker-authorized argument sites that may widen an ordinary local to boxed Mixed.
     pub boxed_reference_promotion_sites: &'m HashMap<(String, Span), HashSet<String>>,
     pub first_class_builtin_call_types: &'m HashMap<Span, PhpType>,
@@ -371,6 +569,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
+    /// Checker-recorded stores into declared scalar locals that bind like a parameter
+    /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
+    pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
     /// Spans of the `unset()` ARGUMENTS whose local binding the CHECKER decided to kill
     /// (`CheckResult::local_bind_kill_sites`), each mapped to the SET of locals killed at that
     /// position. At one of these spans `unset_local` abandons the frame slot after releasing its
@@ -393,12 +594,31 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// other two — the value is a set because a `Span` names no file, so two different marked
     /// locals can share one position.
     pub mixed_storage_store_sites: &'m HashMap<Span, HashSet<String>>,
+    /// Local array writes the CHECKER promoted to hash storage because their integer key may
+    /// skip a slot of a non-empty packed array (`CheckResult::sparse_key_write_sites`), each
+    /// mapped to the SET of locals written at that position. Packed storage would zero-fill the
+    /// gap, so the write promotes the local with `ArrayToHash` + `HashSet` instead.
+    pub sparse_key_write_sites: &'m HashMap<Span, HashSet<String>>,
+    /// Key-preserving sort calls whose packed receiver the CHECKER retyped as an int-keyed hash
+    /// (`CheckResult::array_layout_change_sites`), each mapped to the locals sharing that cell.
+    /// Lowering promotes the list with `ArrayToHash` at exactly these calls.
+    pub array_layout_change_sites: &'m HashMap<Span, HashSet<String>>,
+    /// Typed scalar packed locals the checker kept typed under keys that may skip a slot, and the
+    /// whole-value reads it typed `array<mixed>` (`CheckResult::promotable_arrays`). Their element
+    /// writes and appends carry `Immediate::PromotableArray`; those reads lower through the
+    /// kind-aware `ArrayToMixed` view.
+    pub promotable_arrays: &'m crate::types::PromotableArrays,
     /// Function-like scope key paired with loop spans for storage-contract lookup.
     pub loop_storage_scope: String,
     pub constants: HashMap<String, (ExprKind, PhpType)>,
     pub top_level_env: TypeEnv,
     pub current_class: Option<String>,
     pub loop_stack: Vec<LoopFrame>,
+    /// The deferred `break`/`continue` edges into each enclosing join point, innermost last,
+    /// keyed by the join block: a `switch` exit, and the exit and latch of a loop whose body
+    /// jumps (see `stmt::conditionals::LoopJumpJoins`). Each join reconciles every edge's facts
+    /// instead of keeping whichever path was lowered last.
+    pub(crate) join_edge_arms: Vec<(BlockId, Vec<IfArmExit>)>,
     /// Locals each enclosing loop assigns a value that may still be the missing-string
     /// sentinel. A cast inside the loop must see those stores even when they are lowered
     /// later in the body, because the back-edge runs them before the next iteration.
@@ -431,6 +651,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Array locals that may contain invoker reference markers, including copies of a
+    /// by-reference variadic collector. Their string-key writes must use the storage-aware
+    /// writer instead of consuming the container through indexed-to-hash promotion.
+    reference_marker_array_locals: HashSet<String>,
     /// Reference-bound locals whose cell address points INSIDE another allocation, currently
     /// an indexed-array element slot. `__rt_reference_cell_owner` deliberately answers zero for
     /// such an address, so the alias can never transfer an owner and must not escape the frame
@@ -449,6 +673,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     array_conversions: HashMap<String, PhpType>,
     /// Whether the current statement lowering is a disposable discovery pass.
     speculating: bool,
+    /// While set, the next array read lowers without the missing-key warning (the bucket read of
+    /// a fallen-open nested append, which PHP auto-vivifies silently). That read clears it, so
+    /// its receiver and key still warn.
+    quiet_array_reads: bool,
     pub return_type: IrType,
     pub return_php_type: PhpType,
     /// `true` when the function SOURCE declares a return type, as opposed to one inferred
@@ -460,6 +688,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub by_ref_return: bool,
     pub in_main: bool,
     pub all_global_var_names: HashSet<String>,
+    /// Literal `$GLOBALS['name']` write targets collected from this body, used to decide
+    /// whether a function-scope read addresses program-global storage or PHP's missing-key
+    /// warning path.
+    pub global_write_names: HashSet<String>,
     /// `true` when lowering for a `--web` compile. Gates whether a bare
     /// request-superglobal name (`$_SERVER`/`$_SESSION`/…) is trusted to
     /// resolve to the fixed `AssocArray{Str, Mixed}` type: only `--web`
@@ -479,7 +711,12 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Set while a container write BORROWS its value operand — the reference belongs to a
     /// hidden temporary that outlives the write. See `with_borrowed_write_operand`.
     write_operand_is_borrowed: bool,
+    /// Set while lowering the receiver of an element read, `isset` or `??`: a promotable local
+    /// read there feeds a heap-kind-dispatching element op, never the `array<mixed>` view.
+    promotable_view_suppressed: bool,
     eval_barrier_active: bool,
+    /// Variable reads on active null-probe spines; indices, names and call arguments stay normal.
+    quiet_undefined_reads: Vec<Option<(String, Span)>>,
     eval_executed: bool,
     consuming_string_append_enabled: bool,
     eval_scope_read_param: Option<String>,
@@ -540,20 +777,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         declared_trait_properties: &'m HashMap<String, Vec<crate::parser::ast::ClassProperty>>,
         packed_classes: &'m HashMap<String, PackedClassInfo>,
         extern_classes: &'m HashMap<String, ExternClassInfo>,
-        throw_access_sites: &'m HashMap<Span, ThrowAccessInfo>,
+        throw_access_sites: &'m HashMap<(String, Span), ThrowAccessInfo>,
         builtin_call_types: &'m HashMap<Span, PhpType>,
         closure_generator_spans: &'m HashSet<Span>,
+        scalar_guard_arg_sites: &'m HashSet<Span>,
         array_push_property_plans: &'m HashMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
         member_receiver_types: &'m HashMap<(String, Span), Option<PhpType>>,
+        array_append_element_types: &'m HashMap<(String, Span), Option<PhpType>>,
+        element_value_views: &'m crate::types::ElementValueViews,
+        local_value_read_types: &'m crate::types::LocalValueReadTypes,
         boxed_reference_promotion_sites: &'m HashMap<(String, Span), HashSet<String>>,
         first_class_builtin_call_types: &'m HashMap<Span, PhpType>,
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
+        typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
         retype_sites: &'m HashMap<Span, HashSet<String>>,
         mixed_storage_store_sites: &'m HashMap<Span, HashSet<String>>,
+        sparse_key_write_sites: &'m HashMap<Span, HashSet<String>>,
+        array_layout_change_sites: &'m HashMap<Span, HashSet<String>>,
+        promotable_arrays: &'m crate::types::PromotableArrays,
         loop_storage_scope: String,
         constants: &'m HashMap<String, (ExprKind, PhpType)>,
         top_level_env: TypeEnv,
@@ -562,6 +807,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         return_php_type: PhpType,
         in_main: bool,
         all_global_var_names: HashSet<String>,
+        global_write_names: HashSet<String>,
         source_path: Option<String>,
         web: bool,
     ) -> Self {
@@ -595,6 +841,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_kinds: HashMap::new(),
             local_types: env,
             initialized_slots: HashSet::new(),
+            assigned_php_local_slots: HashSet::new(),
             functions,
             extern_functions,
             extern_globals,
@@ -612,22 +859,31 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             throw_access_sites,
             builtin_call_types,
             closure_generator_spans,
+            scalar_guard_arg_sites,
             array_push_property_plans,
             member_receiver_types,
+            array_append_element_types,
+            element_value_views,
+            local_value_read_types,
             boxed_reference_promotion_sites,
             first_class_builtin_call_types,
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
+            typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,
             retype_sites,
             mixed_storage_store_sites,
+            sparse_key_write_sites,
+            array_layout_change_sites,
+            promotable_arrays,
             loop_storage_scope,
             constants: constants.clone(),
             top_level_env,
             current_class,
             loop_stack: Vec::new(),
+            join_edge_arms: Vec::new(),
             loop_carried_missing_strings: Vec::new(),
             finally_stack: Vec::new(),
             try_loop_depths: Vec::new(),
@@ -643,17 +899,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: HashMap::new(),
             fiber_start_sigs: HashMap::new(),
             ref_bound_locals: HashSet::new(),
+            reference_marker_array_locals: HashSet::new(),
             borrowed_element_ref_locals: HashSet::new(),
             ref_cell_owner_locals: HashMap::new(),
             foreach_int_key_locals: HashSet::new(),
             array_conversions: HashMap::new(),
             speculating: false,
+            quiet_array_reads: false,
             return_type,
             return_php_type,
             return_type_is_declared: false,
             by_ref_return: false,
             in_main,
             all_global_var_names,
+            global_write_names,
             web,
             owner_name,
             closures: Vec::new(),
@@ -662,20 +921,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             hidden_temp_counter: 0,
             expression_depth: 0,
             reference_call_context: None,
+            scoped_write_scopes: Vec::new(),
+            taken_owned_temp_values: HashSet::new(),
             call_argument_evaluation_scopes: Vec::new(),
+            reference_property_guards: Vec::new(),
+            deferred_object_param_checks: Vec::new(),
             borrowed_string_call_operands: HashSet::new(),
-            borrowed_call_results: HashSet::new(),
+            live_native_mutation_locals: HashMap::new(),
             string_offset_receivers: Vec::new(),
             owned_string_offset_sites: HashSet::new(),
             borrowed_string_calls_enabled: true,
             owned_string_cast_locals: HashSet::new(),
             provisional_borrowed_string_casts: HashSet::new(),
             this_storage_stays_concrete: false,
+            eval_reference_snapshots: false,
             append_update_cell_aliases: HashSet::new(),
+            property_ref_alias_sources: HashMap::new(),
             argument_guards: HashMap::new(),
             argument_guard_scopes: Vec::new(),
             write_operand_is_borrowed: false,
+            promotable_view_suppressed: false,
             eval_barrier_active: false,
+            quiet_undefined_reads: Vec::new(),
             eval_executed: false,
             consuming_string_append_enabled: true,
             eval_scope_read_param: None,
@@ -691,6 +958,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
             call_description: None,
+            reflected_invoke_call_span: None,
+            call_site_span: None,
+            pending_receiver_layout: None,
+            scalar_guard_deferral: None,
+            scalar_guards_unrecorded: false,
+            pipe_guard_arg_span: None,
             source_path,
             closure_display_names: HashMap::new(),
         }
@@ -706,8 +979,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             local_kinds: self.local_kinds.clone(),
             local_types: self.local_types.clone(),
             initialized_slots: self.initialized_slots.clone(),
+            assigned_php_local_slots: self.assigned_php_local_slots.clone(),
             constants: self.constants.clone(),
             loop_stack: self.loop_stack.clone(),
+            join_edge_arms: self.join_edge_arms.clone(),
             loop_carried_missing_strings: self.loop_carried_missing_strings.clone(),
             finally_stack: self.finally_stack.clone(),
             try_loop_depths: self.try_loop_depths.clone(),
@@ -720,6 +995,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: self.reflection_arg_array_locals.clone(),
             fiber_start_sigs: self.fiber_start_sigs.clone(),
             ref_bound_locals: self.ref_bound_locals.clone(),
+            reference_marker_array_locals: self.reference_marker_array_locals.clone(),
             borrowed_element_ref_locals: self.borrowed_element_ref_locals.clone(),
             ref_cell_owner_locals: self.ref_cell_owner_locals.clone(),
             foreach_int_key_locals: self.foreach_int_key_locals.clone(),
@@ -734,17 +1010,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             // Refusals recorded by a speculative region must not outlive it: the region is
             // always lowered again for real, and that pass records its refusals again.
             refusals: crate::ir_lower::diagnostics::mark(),
+            scoped_write_scopes: self.scoped_write_scopes.clone(),
+            taken_owned_temp_values: self.taken_owned_temp_values.clone(),
             call_argument_evaluation_scopes: self.call_argument_evaluation_scopes.clone(),
+            deferred_object_param_checks: self.deferred_object_param_checks.clone(),
             borrowed_string_call_operands: self.borrowed_string_call_operands.clone(),
-            borrowed_call_results: self.borrowed_call_results.clone(),
+            live_native_mutation_locals: self.live_native_mutation_locals.clone(),
             string_offset_receivers: self.string_offset_receivers.clone(),
             borrowed_string_calls_enabled: self.borrowed_string_calls_enabled,
             owned_string_cast_locals: self.owned_string_cast_locals.clone(),
             provisional_borrowed_string_casts: self.provisional_borrowed_string_casts.clone(),
             append_update_cell_aliases: self.append_update_cell_aliases.clone(),
+            property_ref_alias_sources: self.property_ref_alias_sources.clone(),
             argument_guards: self.argument_guards.clone(),
             argument_guard_scopes: self.argument_guard_scopes.clone(),
             eval_barrier_active: self.eval_barrier_active,
+            quiet_undefined_reads: self.quiet_undefined_reads.clone(),
             eval_executed: self.eval_executed,
             consuming_string_append_enabled: self.consuming_string_append_enabled,
             eval_scope_read_param: self.eval_scope_read_param.clone(),
@@ -816,8 +1097,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.local_kinds = snapshot.local_kinds;
         self.local_types = snapshot.local_types;
         self.initialized_slots = snapshot.initialized_slots;
+        self.assigned_php_local_slots = snapshot.assigned_php_local_slots;
         self.constants = snapshot.constants;
         self.loop_stack = snapshot.loop_stack;
+        self.join_edge_arms = snapshot.join_edge_arms;
         self.loop_carried_missing_strings = snapshot.loop_carried_missing_strings;
         self.finally_stack = snapshot.finally_stack;
         self.try_loop_depths = snapshot.try_loop_depths;
@@ -830,6 +1113,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reflection_arg_array_locals = snapshot.reflection_arg_array_locals;
         self.fiber_start_sigs = snapshot.fiber_start_sigs;
         self.ref_bound_locals = snapshot.ref_bound_locals;
+        self.reference_marker_array_locals = snapshot.reference_marker_array_locals;
         self.borrowed_element_ref_locals = snapshot.borrowed_element_ref_locals;
         self.ref_cell_owner_locals = snapshot.ref_cell_owner_locals;
         self.foreach_int_key_locals = snapshot.foreach_int_key_locals;
@@ -843,17 +1127,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reference_call_context = snapshot.reference_call_context;
         crate::ir_lower::diagnostics::rollback_to(snapshot.refusals);
         self.pointer_reference_bindings.truncate(snapshot.pointer_reference_bindings);
+        self.scoped_write_scopes = snapshot.scoped_write_scopes;
+        self.taken_owned_temp_values = snapshot.taken_owned_temp_values;
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;
+        self.deferred_object_param_checks = snapshot.deferred_object_param_checks;
         self.borrowed_string_call_operands = snapshot.borrowed_string_call_operands;
-        self.borrowed_call_results = snapshot.borrowed_call_results;
+        self.live_native_mutation_locals = snapshot.live_native_mutation_locals;
         self.string_offset_receivers = snapshot.string_offset_receivers;
         self.borrowed_string_calls_enabled = snapshot.borrowed_string_calls_enabled;
         self.owned_string_cast_locals = snapshot.owned_string_cast_locals;
         self.provisional_borrowed_string_casts = snapshot.provisional_borrowed_string_casts;
         self.append_update_cell_aliases = snapshot.append_update_cell_aliases;
+        self.property_ref_alias_sources = snapshot.property_ref_alias_sources;
         self.argument_guards = snapshot.argument_guards;
         self.argument_guard_scopes = snapshot.argument_guard_scopes;
         self.eval_barrier_active = snapshot.eval_barrier_active;
+        self.quiet_undefined_reads = snapshot.quiet_undefined_reads;
         self.eval_executed = snapshot.eval_executed;
         self.consuming_string_append_enabled = snapshot.consuming_string_append_enabled;
         self.eval_scope_read_param = snapshot.eval_scope_read_param;
@@ -892,10 +1181,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         } else if self.in_main {
             self.source_path.clone().unwrap_or_else(|| "unknown".to_string())
         } else {
-            format!("{}()", self.owner_name)
+            format!("{}()", self.php_owner_name())
         };
         self.closure_display_names
             .insert(closure_name.to_string(), format!("{{closure:{context}:{line}}}"));
+    }
+
+    /// Returns the label recorded by [`Self::register_closure_display_name`], leaving it in place.
+    pub(crate) fn peek_closure_display_name(&self, closure_name: &str) -> Option<String> {
+        self.closure_display_names.get(closure_name).cloned()
     }
 
     /// Takes the label recorded by [`Self::register_closure_display_name`] for `closure_name`.
@@ -925,9 +1219,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 crate::types::width_type_from_type_expr(inner)
                     .unwrap_or_else(|| self.type_expr_to_php_type_for_value(inner)),
             )),
-            TypeExpr::Array(inner) => {
-                PhpType::Array(Box::new(self.type_expr_to_php_type_for_value(inner)))
-            }
+            TypeExpr::Array(inner) => PhpType::Array(Box::new(
+                self.type_expr_to_php_type_for_value(inner).as_container_element(),
+            )),
             TypeExpr::Nullable(inner) => PhpType::Union(vec![
                 PhpType::Void,
                 self.type_expr_to_php_type_for_value(inner),
@@ -955,6 +1249,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Interns a class-name metadata string in the module data pool.
     pub(crate) fn intern_class_name(&mut self, value: &str) -> DataId {
         self.data.intern_class_name(value)
+    }
+
+    /// Returns the flow-sensitive type fact recorded for a local, if lowering has one.
+    pub(crate) fn local_type_fact(&self, name: &str) -> Option<&PhpType> {
+        self.local_types.get(name)
     }
 
     /// Returns the current known PHP type for a local or `Mixed` when unknown.
@@ -1051,7 +1350,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         while let Some(name) = current {
             if let Some(info) = self.classes.get(name) {
                 if let Some(value) = info.constants.get(const_name) {
-                    return Some(value.clone());
+                    return self.constant_value_in_scope(value, name);
                 }
                 current = info.parent.as_deref();
             } else {
@@ -1082,12 +1381,58 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             }
             if let Some(info) = self.interfaces.get(&name) {
                 if let Some(value) = info.constants.get(const_name) {
-                    return Some(value.clone());
+                    let owner = info.constant_declaring_interfaces.get(const_name)
+                        .map(String::as_str).unwrap_or(name.as_str());
+                    return self.constant_value_in_scope(value, owner);
                 }
                 queue.extend(info.parents.iter().cloned());
             }
         }
         None
+    }
+
+    /// Returns the class or interface whose declaration `class_name::const_name` resolves to,
+    /// searching parent classes first and then implemented and parent interfaces, like
+    /// [`Self::scoped_constant_value`].
+    pub(crate) fn scoped_constant_owner(&self, class_name: &str, const_name: &str) -> Option<String> {
+        let mut current = Some(class_name);
+        while let Some(name) = current {
+            let Some(info) = self.classes.get(name) else {
+                break;
+            };
+            if info.constants.contains_key(const_name) {
+                return Some(name.to_string());
+            }
+            current = info.parent.as_deref();
+        }
+        let mut queue = self
+            .classes
+            .get(class_name)
+            .map(|info| info.interfaces.clone())
+            .unwrap_or_default();
+        queue.push(class_name.to_string());
+        let mut visited = HashSet::new();
+        while let Some(name) = queue.pop() {
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            if let Some(info) = self.interfaces.get(&name) {
+                if info.constants.contains_key(const_name) {
+                    let owner = info.constant_declaring_interfaces.get(const_name).unwrap_or(&name);
+                    return Some(owner.clone());
+                }
+                queue.extend(info.parents.iter().cloned());
+            }
+        }
+        None
+    }
+
+    /// Binds relative constant receivers before an initializer is lowered in another class.
+    fn constant_value_in_scope(&self, value: &crate::parser::ast::Expr, owner: &str) -> Option<crate::parser::ast::Expr> {
+        let parent = self.classes.get(owner).and_then(|class| class.parent.as_deref());
+        crate::types::checker::normalize_lexical_callable_default(
+            &Some(value.clone()), Some(owner), parent,
+        ).ok().flatten()
     }
 
     /// Records a constant discovered while lowering source-order `define()` calls.
@@ -1143,6 +1488,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         std::mem::replace(&mut self.speculating, speculating)
     }
 
+    /// Returns whether the next array read lowers without the missing-key warning, and clears
+    /// the setting so the reads inside it (its receiver, its key) warn as usual.
+    pub(crate) fn take_quiet_array_read(&mut self) -> bool {
+        std::mem::take(&mut self.quiet_array_reads)
+    }
+
+    /// Sets whether the next array read lowers without the missing-key warning, and returns the
+    /// previous setting so the caller can restore it.
+    pub(crate) fn set_quiet_array_reads(&mut self, quiet: bool) -> bool {
+        std::mem::replace(&mut self.quiet_array_reads, quiet)
+    }
+
     /// Updates only the flow-sensitive PHP type fact for a local.
     pub(crate) fn set_local_logical_type(&mut self, name: &str, ty: PhpType) {
         self.local_types.insert(name.to_string(), ty);
@@ -1196,6 +1553,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Returns `true` if a local slot has already been declared for `name`.
     pub(crate) fn has_local_slot(&self, name: &str) -> bool {
         self.local_slots.contains_key(name)
+    }
+
+    /// Returns the declared scalar a store of the value at `site` into `$name` binds to, as the
+    /// checker decided it (`CheckResult::typed_scalar_store_sites`), or `None`.
+    pub(crate) fn declared_scalar_store(&self, name: &str, site: Span) -> Option<PhpType> {
+        self.typed_scalar_store_sites.get(&(name.to_string(), site)).cloned()
     }
 
     /// Declares a local slot if it does not already exist.
@@ -1288,6 +1651,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             .add_local(Some(name.to_string()), ir_type, php_type.clone(), kind);
         self.local_slots.insert(name.to_string(), slot);
         self.local_kinds.insert(name.to_string(), kind);
+        if let Some(owner) = self.ref_cell_owner_slot(name) {
+            self.builder.set_local_ref_cell_owner(slot, owner);
+        }
         if overrides_seeded_type {
             self.local_types.insert(name.to_string(), php_type);
         } else {
@@ -1362,6 +1728,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.initialized_slots.contains(&slot)
     }
 
+    /// Returns whether `name` is an ordinary frame local that lowering has not met yet.
+    ///
+    /// Such a local has no slot, type fact, storage class or alias, on any path lowered so far,
+    /// so its first store is free to choose the frame representation. Program globals, eval
+    /// scope names and extern globals live outside the frame and never qualify.
+    pub(crate) fn is_unseen_frame_local(&self, name: &str) -> bool {
+        !self.local_slots.contains_key(name)
+            && !self.local_types.contains_key(name)
+            && !self.local_kinds.contains_key(name)
+            && !self.is_ref_bound_local(name)
+            && self.extern_global_type(name).is_none()
+            && !self.should_load_from_eval_scope(name)
+            && !self.should_store_to_eval_scope(name)
+            && !self.uses_global_storage(name, LocalKind::PhpLocal)
+    }
+
     /// Returns definitely visible PHP locals in declaration order for scope introspection.
     ///
     /// Compiler-generated frame and parser temporaries are `PhpLocal`s like any other by the
@@ -1405,7 +1787,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     .unwrap_or(LocalKind::PhpLocal);
                 (kind == LocalKind::PhpLocal
                     && self.initialized_slots.contains(slot)
-                    && !matches!(self.local_types.get(name), Some(PhpType::Void | PhpType::Never)))
+                    && !matches!(self.local_types.get(name), Some(PhpType::Never)))
                 .then(|| {
                     let position = first_slots.get(name.as_str()).copied();
                     (position.unwrap_or(slot.as_raw()), name.clone())
@@ -1468,6 +1850,36 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.borrowed_element_ref_locals.remove(name);
     }
 
+    /// Records that an array local can carry invoker reference-marker cells.
+    pub(crate) fn mark_reference_marker_array_local(&mut self, name: &str) {
+        self.reference_marker_array_locals.insert(name.to_string());
+    }
+
+    /// Clears the marker-container fact after the local is replaced or unset.
+    pub(crate) fn clear_reference_marker_array_local(&mut self, name: &str) {
+        self.reference_marker_array_locals.remove(name);
+    }
+
+    /// Returns whether storage-aware writes are required to preserve reference-marker cells.
+    pub(crate) fn local_may_contain_reference_markers(&self, name: &str) -> bool {
+        self.reference_marker_array_locals.contains(name)
+    }
+
+    /// Captures marker-container facts at a control-flow split.
+    pub(crate) fn reference_marker_array_locals_snapshot(&self) -> HashSet<String> {
+        self.reference_marker_array_locals.clone()
+    }
+
+    /// Restores marker-container facts for one control-flow arm.
+    pub(crate) fn restore_reference_marker_array_locals(&mut self, markers: HashSet<String>) {
+        self.reference_marker_array_locals = markers;
+    }
+
+    /// Unions marker-container facts from another reachable control-flow arm.
+    pub(crate) fn merge_reference_marker_array_locals(&mut self, markers: &HashSet<String>) {
+        self.reference_marker_array_locals.extend(markers.iter().cloned());
+    }
+
     /// Records that a local aliases an interior address borrowed from a live container.
     pub(crate) fn mark_borrowed_element_ref_local(&mut self, name: &str) {
         self.borrowed_element_ref_locals.insert(name.to_string());
@@ -1508,13 +1920,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
     }
 
-    /// Returns whether `name` can be promoted to its own managed reference cell in place.
+    /// Returns whether this frame owns the storage that can acquire a managed reference cell.
     ///
     /// Promotion rewrites the local's storage into a heap cell that keeps the variable's
     /// identity, which only works for an ordinary addressable PHP local of this frame.
     /// Globals, static locals, extern globals, eval-scope names and interior aliases keep
     /// storage this frame does not own.
-    pub(crate) fn local_is_promotable_to_ref_cell(&self, name: &str) -> bool {
+    pub(crate) fn local_can_own_reference_cell(&self, name: &str) -> bool {
         if self.extern_global_type(name).is_some() || self.eval_scope_read_param.is_some() {
             return false;
         }
@@ -1529,9 +1941,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if self.is_borrowed_element_ref_local(name) {
             return false;
         }
-        self.local_slots
-            .get(name)
-            .is_some_and(|slot| self.initialized_slots.contains(slot))
+        true
+    }
+
+    /// Requires an initialized occupant for conversions that read its previous PHP value.
+    pub(crate) fn local_is_promotable_to_ref_cell(&self, name: &str) -> bool {
+        self.local_can_own_reference_cell(name)
+            && self.local_slots
+                .get(name)
+                .is_some_and(|slot| self.initialized_slots.contains(slot))
     }
 
     /// Returns whether type checking approved widening this exact call argument local to Mixed.
@@ -1545,6 +1963,30 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .boxed_reference_promotion_sites
                 .get(&(self.loop_storage_scope.clone(), span))
                 .is_some_and(|names| names.contains(name))
+    }
+
+    /// Returns the frame slot whose Mixed cell a `foreach` key binding may rewrite in place.
+    ///
+    /// Only a plain PHP local stored as one boxed Mixed cell qualifies: the binding is about to
+    /// replace that cell, and the frame is its owner. A reference alias, a global or static
+    /// backing store, an extern global and an eval-scope name are all written through another
+    /// storage path, so their slot must not lend its cell.
+    pub(crate) fn reusable_foreach_key_slot(&self, name: &str) -> Option<LocalSlotId> {
+        if self.is_ref_bound_local(name)
+            || self.local_uses_global_storage(name)
+            || self.extern_global_type(name).is_some()
+            || self.should_store_to_eval_scope(name)
+            || self.append_update_cell_aliases.contains(name)
+        {
+            return None;
+        }
+        let slot = *self.local_slots.get(name)?;
+        let local = self.builder.function().locals.get(slot.as_raw() as usize)?;
+        (local.kind == LocalKind::PhpLocal
+            && local.ir_type == IrType::Heap(crate::ir::IrHeapKind::Mixed)
+            && local.php_type.codegen_repr() == PhpType::Mixed
+            && self.local_type(name).codegen_repr() == PhpType::Mixed)
+            .then_some(slot)
     }
 
     /// Returns true when a local is currently modeled as a by-reference alias.
@@ -1770,7 +2212,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns true when `type_name` is `interface_name` or implements/extends it.
-    fn type_is_or_implements_interface(&self, type_name: &str, interface_name: &str) -> bool {
+    pub(crate) fn type_is_or_implements_interface(&self, type_name: &str, interface_name: &str) -> bool {
         let type_key = php_symbol_key(type_name);
         let interface_key = php_symbol_key(interface_name);
         if type_key == interface_key {
@@ -1870,7 +2312,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             })
             .collect::<Vec<_>>();
         for (name, slot) in local_names {
-            if eval_barrier_can_widen(&self.builder.local_php_type(slot)) {
+            if self.eval_can_widen_binding(&name)
+                && eval_barrier_can_widen(&self.builder.local_php_type(slot))
+            {
                 self.set_local_type(&name, PhpType::Mixed);
             }
         }
@@ -1882,11 +2326,45 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .unwrap_or(LocalKind::PhpLocal);
             if kind == LocalKind::PhpLocal
                 && !crate::names::is_generated_local_name(&name)
+                && self.eval_can_widen_binding(&name)
                 && eval_barrier_can_widen(&ty)
             {
                 self.local_types.insert(name, PhpType::Mixed);
             }
         }
+    }
+
+    /// Entry parameter hints constrain arguments, while property aliases keep their cell ABI.
+    fn eval_can_widen_binding(&self, name: &str) -> bool {
+        !self.is_ref_bound_local(name) || (!self.by_ref_return && self.builder.function().params.iter()
+            .any(|parameter| parameter.by_ref && parameter.name == name))
+    }
+
+    /// Silences only the variable at the root of this null-probe chain.
+    pub(crate) fn begin_quiet_undefined_reads(&mut self, mut operand: &Expr) {
+        let root = loop {
+            match &operand.kind {
+                ExprKind::Variable(name) => break Some((name.clone(), operand.span)),
+                ExprKind::ArrayAccess { array, .. } => operand = array,
+                ExprKind::PropertyAccess { object, .. }
+                | ExprKind::DynamicPropertyAccess { object, .. }
+                | ExprKind::NullsafePropertyAccess { object, .. }
+                | ExprKind::NullsafeDynamicPropertyAccess { object, .. } => operand = object,
+                _ => break None,
+            }
+        };
+        self.quiet_undefined_reads.push(root);
+    }
+
+    /// Closes one PHP null-probe operand.
+    pub(crate) fn end_quiet_undefined_reads(&mut self) {
+        self.quiet_undefined_reads.pop();
+    }
+
+    /// Matches the nominated root read, leaving every other subexpression observable.
+    pub(crate) fn suppresses_undefined_reads(&self, name: &str, span: Span) -> bool {
+        self.quiet_undefined_reads.iter().flatten()
+            .any(|(root, site)| root == name && *site == span)
     }
 
     /// Enables direct eval-scope reads for selected variable names in an AOT eval body.
@@ -1950,6 +2428,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             .iter()
             .filter(|name| {
                 self.local_kinds.get(*name).copied() == Some(LocalKind::PhpLocal)
+                    && self.eval_can_widen_binding(name)
                     && self
                         .local_slots
                         .get(*name)
@@ -2000,6 +2479,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let name = format!("__eir_ref_owner{}_{}", self.hidden_temp_counter, variable);
         self.hidden_temp_counter += 1;
         let slot = self.declare_local_with_kind(&name, php_type, LocalKind::RefCell);
+        if let Some(variable) = self.local_slots.get(variable).copied() {
+            self.builder.set_local_ref_cell_owner(variable, slot);
+        }
         self.ref_cell_owner_locals
             .insert(variable.to_string(), slot);
         slot
@@ -2010,10 +2492,100 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.ref_cell_owner_locals.get(variable).copied()
     }
 
+    /// Gives an incoming managed reference its own PHP parameter binding until unset or exit.
+    /// Borrowed frame addresses acquire no heap owner; the backend authenticates the source.
+    pub(crate) fn retain_incoming_ref_cell(&mut self, variable: &str) {
+        let ty = self.local_type(variable);
+        let source = self.declare_local(variable, ty.clone());
+        let owner = self.declare_ref_cell_owner(variable, ty);
+        self.emit_void(
+            Op::RetainLocalRefCell, Vec::new(),
+            Some(Immediate::LocalSlotPair { first: source, second: owner }),
+            Op::RetainLocalRefCell.default_effects(), None,
+        );
+        self.initialized_slots.insert(owner);
+    }
+
+    /// Returns the physical payload type a store through `variable`'s ref-cell must publish.
+    ///
+    /// Recursive closures deliberately expose a narrower logical `Callable` view while their
+    /// shared capture cell stores boxed `Mixed`. A hidden promotion owner normally records that
+    /// physical payload, except for an adopted reference-return cell whose predeclared owner is
+    /// conservatively Mixed while the attached cell remains concrete. Borrowed property and
+    /// static-property cells have no owner at all, so their logical fallback is authoritative even
+    /// when the alias slot itself widened for conditional ref binding.
+    fn ref_cell_store_type(&self, variable: &str, fallback: &PhpType) -> PhpType {
+        // A by-reference variadic is not an incoming cell (see
+        // `is_raw_reference_variadic`): once promoted, its owner records the payload.
+        if let Some(parameter) = self
+            .builder
+            .function()
+            .params
+            .iter()
+            .find(|parameter| parameter.by_ref && !parameter.variadic && parameter.name == variable)
+        {
+            return parameter.php_type.clone();
+        }
+        if let Some(owner) = self.ref_cell_owner_slot(variable) {
+            if let Some(slot) = self.local_slots.get(variable).copied() {
+                let local_type = self.builder.local_php_type(slot);
+                if local_type.codegen_repr() != PhpType::Mixed {
+                    return local_type;
+                }
+            }
+            return self.builder.local_php_type(owner);
+        }
+        fallback.clone()
+    }
+
+    /// Returns whether `name` is a by-reference variadic parameter still in its raw slot.
+    ///
+    /// The variadic arrives as an ordinary array whose elements are the callers' reference
+    /// markers, so its slot holds that array, not a reference cell (unlike a scalar `&$x`
+    /// parameter, whose incoming cell `retain_incoming_ref_cell` adopts). It is marked
+    /// ref-bound so element writes reach the callers, but anything that needs a CELL for the
+    /// variable itself, such as a by-reference closure capture, must promote it first.
+    pub(crate) fn is_raw_reference_variadic(&self, name: &str) -> bool {
+        self.ref_cell_owner_slot(name).is_none()
+            && self.builder.function().params.iter()
+                .any(|parameter| parameter.by_ref && parameter.variadic && parameter.name == name)
+    }
+
+    /// Keeps reference captures attached to the physical cell ABI after a logical eval widening.
+    pub(crate) fn local_reference_payload_type(&self, name: &str) -> PhpType {
+        self.ref_cell_store_type(name, &self.local_type(name))
+    }
+
     /// PHP-visible name of the body being lowered (`"Class::method"` for methods), as
     /// runtime error messages spell it.
     pub(crate) fn owner_name(&self) -> &str {
         &self.owner_name
+    }
+
+    /// PHP's name for `class` in messages: an anonymous class reads `class@anonymous`
+    /// (`Parent@anonymous`, `Interface@anonymous` for the first declared interface) rather
+    /// than its generated `class@anonymous#N` symbol; any other class keeps its name.
+    pub(crate) fn php_class_label(&self, class: &str) -> String {
+        let class = class.trim_start_matches('\\');
+        if !crate::parser::is_anonymous_class_name(class) {
+            return class.to_string();
+        }
+        let base = self.classes.get(class).and_then(|info| info.parent.clone()
+            .or_else(|| info.declared_interfaces.first().cloned()))
+            .unwrap_or_else(|| "class".to_string());
+        format!("{}@anonymous", base.trim_start_matches('\\'))
+    }
+
+    /// The body's name as PHP spells it in messages and closure labels: a function an
+    /// included file declares is lowered under a generated variant symbol, reported here by
+    /// its PHP name; an anonymous class's method reads `class@anonymous::m`
+    /// ([`Self::php_class_label`]) as in PHP's return errors.
+    pub(crate) fn php_owner_name(&self) -> String {
+        if let Some((class, method)) = self.owner_name.split_once("::") {
+            return format!("{}::{method}", self.php_class_label(class));
+        }
+        crate::ir_lower::expr::variant_public_name(&self.owner_name)
+            .unwrap_or_else(|| self.owner_name.clone())
     }
 
     /// Returns a deterministic EIR function name for the next closure literal in this body.
@@ -2036,7 +2608,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let Some((_, method)) = self.owner_name.split_once("::") else {
             return false;
         };
-        method == property_hook_get_method(property) || method == property_hook_set_method(property)
+        method.eq_ignore_ascii_case(&property_hook_get_method(property))
+            || method.eq_ignore_ascii_case(&property_hook_set_method(property))
     }
 
     /// Appends closure functions discovered while lowering expressions in this body.
@@ -2075,6 +2648,47 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Emits a load from a PHP local slot.
     pub(crate) fn load_local(&mut self, name: &str, span: Option<Span>) -> LoweredValue {
+        self.load_local_view(name, span, false)
+    }
+
+    /// Borrows a mutation's live boxed cell after its raw native payload arm was separated.
+    pub(crate) fn load_local_for_mutation(&mut self, name: &str, span: Option<Span>) -> LoweredValue {
+        let Some(mut view) = self.live_native_mutation_locals.get(name).cloned() else {
+            return self.load_local(name, span);
+        };
+        // Native Mixed-element array payloads can be promoted to hash storage by a writer.
+        // A concrete current view carries that shape while the entry ABI remains one pointer.
+        if matches!(view.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }) {
+            let current = self.local_type(name);
+            if matches!(current.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }) {
+                view = current;
+            }
+        }
+        let previous = self.local_types.insert(name.to_string(), view);
+        let value = self.load_local_view(name, span, true);
+        if let Some(previous) = previous { self.local_types.insert(name.to_string(), previous); }
+        else { self.local_types.remove(name); }
+        value
+    }
+
+    /// Keeps a selected raw mutation layout independent of later RHS value facts.
+    pub(crate) fn local_mutation_type(&self, name: &str) -> PhpType {
+        self.live_native_mutation_locals.get(name).cloned().unwrap_or_else(|| self.local_type(name))
+    }
+
+    /// Identifies a native parameter whose logical value no longer describes its raw cell ABI.
+    pub(crate) fn native_mutation_payload_type(&self, name: &str) -> Option<PhpType> {
+        if self.local_type(name).codegen_repr() != PhpType::Mixed || !self.is_ref_bound_local(name) {
+            return None;
+        }
+        self.builder.function().params.iter()
+            .find(|parameter| parameter.by_ref && parameter.name == name)
+            .map(|parameter| parameter.php_type.clone())
+            .filter(|ty| ty.codegen_repr() != PhpType::Mixed)
+    }
+
+    /// Selects independent observations or a mutation's already-selected writable value view.
+    fn load_local_view(&mut self, name: &str, span: Option<Span>, mutation: bool) -> LoweredValue {
         if let Some(php_type) = self.extern_global_type(name) {
             return self.load_extern_global(name, php_type, span);
         }
@@ -2083,7 +2697,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         let kind = self.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal);
         let uses_global = self.uses_global_storage(name, kind);
-        let php_type = self.slot_load_php_type(name, uses_global);
+        let mut php_type = self.slot_load_php_type(name, uses_global);
         if !uses_global && php_type == PhpType::Void && !self.local_slots.contains_key(name) {
             // Probing an abandoned binding must not allocate a null slot that later widens
             // a fresh string capture to Mixed. The absent local is already known to be null.
@@ -2093,17 +2707,23 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
         }
         let slot = self.declare_local(name, php_type.clone());
-        let ir_type = value_ir_type(&php_type);
         let is_ref_bound = self.is_ref_bound_local(name) && !uses_global && kind == LocalKind::PhpLocal;
         let op = match (is_ref_bound, uses_global, kind) {
+            (true, _, _) if !mutation && php_type.codegen_repr() == PhpType::Mixed
+                && self.ref_cell_store_type(name, &self.builder.local_php_type(slot))
+                    .codegen_repr() != PhpType::Mixed => Op::LoadRefCellValue,
             (true, _, _) => Op::LoadRefCell,
             (false, true, _) => Op::LoadGlobal,
             (false, false, LocalKind::StaticLocal) => Op::LoadStaticLocal,
             _ => Op::LoadLocal,
         };
+        if op == Op::LoadRefCellValue { php_type = PhpType::Mixed; }
+        let ir_type = value_ir_type(&php_type);
         // Reference-cell reads borrow their pointee. Append normalization chooses the
         // final boxed representation without changing other reference payload contracts.
-        let ownership = if op == Op::LoadRefCell
+        let ownership = if op == Op::LoadRefCellValue {
+            Ownership::Owned
+        } else if op == Op::LoadRefCell
             && Ownership::php_type_needs_lifetime_tracking(&php_type)
         {
             Ownership::Borrowed
@@ -2129,6 +2749,47 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             )
             .expect("load_local produces a value");
         LoweredValue { value, ir_type }
+    }
+
+    /// Loads a local mutation view under a caller-selected logical container type.
+    ///
+    /// A killed binding (`unset()`/`$a = null`) is typed `Void`, but its slot holds a raw
+    /// container word. The auto-vivifier needs that word typed as the container it will reuse;
+    /// the caller's logical type is restored afterwards so unrelated reads keep their null fact.
+    pub(crate) fn load_local_mutation_as(
+        &mut self,
+        name: &str,
+        ty: PhpType,
+        span: Option<Span>,
+    ) -> LoweredValue {
+        let previous = self.local_types.insert(name.to_string(), ty);
+        let value = self.load_local_for_mutation(name, span);
+        match previous {
+            Some(previous) => {
+                self.local_types.insert(name.to_string(), previous);
+            }
+            None => {
+                self.local_types.remove(name);
+            }
+        }
+        value
+    }
+
+    /// Loads the physical occupant even when an earlier unset left a logical null fact.
+    pub(crate) fn load_local_for_retirement_pin(
+        &mut self, name: &str, span: Option<Span>,
+    ) -> LoweredValue {
+        let logical_type = self.local_types.get(name).cloned();
+        if logical_type == Some(PhpType::Void) {
+            if let Some(slot) = self.local_slots.get(name).copied() {
+                self.local_types.insert(name.to_string(), self.builder.local_php_type(slot));
+            }
+        }
+        let value = self.load_local(name, span);
+        if let Some(logical_type) = logical_type {
+            self.local_types.insert(name.to_string(), logical_type);
+        }
+        value
     }
 
     /// Returns the PHP type `load_local` stamps on a read of `name`, without emitting the read.
@@ -2158,6 +2819,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         } else {
             self.local_type(name)
         }
+    }
+
+    /// Returns whether a read is served by the active eval scope instead of a frame slot.
+    pub(crate) fn reads_from_eval_scope(&self, name: &str) -> bool {
+        self.should_load_from_eval_scope(name)
     }
 
     /// Returns true when a variable read should be sourced from the eval scope handle.
@@ -2351,33 +3017,36 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// BOX. Retiring the slot at its final storage type frees the box and the payload it pins,
     /// in and out of loops alike, which is why no loop or widenability guard is needed here.
     ///
+    /// A PHP local's untracked storage is not final outside loops either: an `if` join whose
+    /// arms disagree on a scalar representation boxes the local on every merge edge
+    /// (`stmt::conditionals::scalar_divergence_join`), widening the slot to `Mixed` AFTER stores
+    /// that were lowered against a scalar slot. The backend then boxes those earlier stores too,
+    /// so `$v = null; if ($c) { $v = $n; }` overwrote the boxed `null` with a boxed int and leaked
+    /// the first cell once per call (issue #771). Every overwrite of an initialized PHP local
+    /// therefore gets the deferred op, and the prune erases it wherever the slot stayed scalar.
+    /// The op cannot run user code at the point it is emitted: an untracked slot holds a scalar
+    /// on every path that reaches here, so at most the box of a scalar is freed — which is also
+    /// why `instruction_has_opaque_user_code_boundary` keeps callable facts across it.
+    ///
     /// Returns whether a `release_local_slot` was emitted. Its backend retirement stores zero
     /// over a boxed `Mixed` slot before dropping the reference, which is what lets an abandoned
     /// numeric binding skip its separate `zero_local_slot` (see
     /// `release_and_abandon_local_binding`).
-    fn release_stored_local_value_before_overwrite(
+    pub(crate) fn release_stored_local_value_before_overwrite(
         &mut self,
         name: &str,
         slot: LocalSlotId,
-        storage_type: &PhpType,
         span: Option<Span>,
     ) -> bool {
-        let storage_type = storage_type.clone();
         // A ref-bound slot stores an alias, not the payload owner being replaced.
         // StoreRefCell publishes the replacement through that alias before it retires
         // the previous payload, so generic slot cleanup must never release it first.
         if self.is_ref_bound_local(name) {
             return false;
         }
-        let tracked = Ownership::php_type_needs_lifetime_tracking(&storage_type);
-        let eval_may_have_reloaded_slot = self.eval_barrier_active
-            && self.builder.local_kind(slot) == LocalKind::PhpLocal;
-        if !tracked && self.loop_stack.is_empty() && !eval_may_have_reloaded_slot {
-            // Outside loops no back-edge can execute a later widening store before
-            // this one, and no eval reload can have populated it, so the untracked
-            // storage type is final for this path.
-            return false;
-        }
+        // A later store or eval synchronization fixes storage for the entire frame,
+        // including scalar values overwritten before that widening point. Defer the
+        // decision until finalization, which erases releases for slots that stay scalar.
         self.emit_void(
             Op::ReleaseLocalSlot,
             Vec::new(),
@@ -2402,6 +3071,22 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Replaces a call argument's representation without resetting its PHP internal array pointer.
     /// Unlike consuming array conversions, boxing retains the old payload and needs normal cleanup.
     pub(crate) fn store_call_argument_local(
+        &mut self,
+        name: &str,
+        value: LoweredValue,
+        php_type: PhpType,
+        span: Option<Span>,
+    ) -> LoweredValue {
+        self.store_local_impl(name, value, php_type, span, false)
+    }
+
+    /// Re-stores a local's CURRENT value in a new representation without rebinding it.
+    ///
+    /// Boxing a value into a `Mixed` cell (an `if` arm's value on its merge edge, say) keeps the
+    /// variable bound to the same array or hash, so PHP's internal pointer must survive it:
+    /// `$a = [1, 2]; next($a); if ($c) { $a = null; } current($a);` still reads `2` on the arm
+    /// that kept the array. The store otherwise follows `store_local`'s retaining contract.
+    pub(crate) fn store_local_representation(
         &mut self,
         name: &str,
         value: LoweredValue,
@@ -2450,6 +3135,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
+        // A declared object view can sit over a boxed reference payload. PHP validates that
+        // view on entry but still permits the function body to replace the shared cell with a
+        // different type. Only a physically raw object cell must reject incompatible stores.
+        let ref_cell_store_type = self
+            .is_ref_bound_local(name)
+            .then(|| self.ref_cell_store_type(name, &previous_type));
+        let value = if ref_cell_store_type
+            .as_ref()
+            .is_some_and(|store_type| matches!(store_type.codegen_repr(), PhpType::Object(_)))
+        {
+            crate::ir_lower::object_boundaries::coerce_reference_store(
+                self,
+                name,
+                value,
+                ref_cell_store_type
+                    .as_ref()
+                    .expect("an object ref-cell store has a physical type"),
+                span,
+            )
+        } else {
+            value
+        };
         let previous_kind = self
             .local_kinds
             .get(name)
@@ -2458,6 +3165,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let uses_global = self.uses_global_storage(name, previous_kind);
         let php_type = if uses_global {
             self.global_alias_type(name)
+        } else if ref_cell_store_type
+            .as_ref()
+            .is_some_and(|store_type| matches!(store_type.codegen_repr(), PhpType::Object(_)))
+        {
+            previous_type.clone()
         } else if previous_kind == LocalKind::PhpLocal {
             // A `string` local PHP's `++`/`--` can retype uses boxed Mixed storage from its
             // FIRST store, so no read of the slot is ever typed `Str` against boxed storage.
@@ -2477,9 +3189,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         } else {
             php_type.clone()
         };
-        // What the slot will be typed AFTER this store: the release decisions below follow it,
-        // because a slot becoming `Mixed` needs its cleanup even when this value is an int.
-        let widened_storage_type = self.builder.widened_local_php_type(slot, &widen_type);
         let source = value;
         let source_is_owning_temporary = self.value_is_owning_temporary(value);
         let transfer_catch_source_to_store = matches!(
@@ -2540,23 +3249,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         } else {
             value
         };
+        // An earlier conditional PHP assignment may have populated this slot even when
+        // the merge cannot prove definite initialization. A merely declared one-shot temporary
+        // has no previous owner; keep its first store free of artificial destructor effects.
         if !uses_global
             && local_kind_uses_plain_store_cleanup(previous_kind)
-            && previous_slot.is_some_and(|slot| self.initialized_slots.contains(&slot))
+            && previous_slot.is_some_and(|slot| {
+                self.initialized_slots.contains(&slot)
+                    || (previous_kind == LocalKind::PhpLocal
+                        && self.assigned_php_local_slots.contains(&slot))
+                    || !self.loop_stack.is_empty()
+                    || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active)
+            })
         {
-            self.release_stored_local_value_before_overwrite(name, slot, &widened_storage_type, span);
-        }
-        // A loop-carried slot can exist globally without being definitely initialized
-        // on this CFG path. An earlier eval barrier can likewise reload a future PHP local
-        // before lowering reaches its first syntactic store. Release either runtime occupant
-        // before overwriting it.
-        if !uses_global
-            && local_kind_uses_plain_store_cleanup(previous_kind)
-            && previous_slot.is_some_and(|slot| !self.initialized_slots.contains(&slot))
-            && (!self.loop_stack.is_empty()
-                || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
-        {
-            self.release_stored_local_value_before_overwrite(name, slot, &widened_storage_type, span);
+            self.release_stored_local_value_before_overwrite(name, slot, span);
         }
         // A first syntactic store inside a loop body (main or function) can still
         // overwrite a prior runtime iteration's value. The same is true after eval, whose
@@ -2569,7 +3275,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && (!self.loop_stack.is_empty()
                 || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
         {
-            self.release_stored_local_value_before_overwrite(name, slot, &widened_storage_type, span);
+            self.release_stored_local_value_before_overwrite(name, slot, span);
         }
         // NO release of the previous occupant is emitted here for the string case: the
         // BACKEND already does it. `lower_store_static_local` calls
@@ -2584,9 +3290,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // the RELEASE of what it overwrites.
         //
         // The slot widens only AFTER the releases above were emitted, and the two sides read
-        // different types on purpose. WHETHER a release is emitted follows the widened storage
-        // type (`widened_storage_type` above): a slot that becomes `Mixed` needs its cleanup
-        // even when this store's own value is an int. WHAT that release is analysed as follows
+        // different types on purpose. Every initialized slot gets deferred cleanup, which
+        // finalization erases if storage stays scalar. The release is analysed using
         // the slot's type at emission, which still describes what the slot HOLDS: a `string`
         // local being overwritten with `null` retires a string, not the `Mixed` the widened slot
         // will carry. Widening first made that release look like a possible destructor and
@@ -2636,13 +3341,23 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             None
         };
         if is_ref_bound {
-            let value = self.box_typed_array_for_mixed_ref_cell(value, &previous_type, span);
-            self.store_ref_cell_slot(slot, value, previous_type.clone(), span);
+            let store_type = ref_cell_store_type
+                .expect("a ref-bound local has a physical store type");
+            let value = self.box_typed_array_for_mixed_ref_cell(value, &store_type, span);
+            self.store_ref_cell_slot(slot, value, store_type, ref_store_source_owner, span);
         } else {
             self.store_slot_with_op(slot, value, op, span);
         }
         if !is_ref_bound {
             self.set_local_type(name, php_type);
+        } else if !self.by_ref_return && self.builder.function().params.iter().any(|parameter|
+            parameter.by_ref && parameter.name == name
+                && matches!(parameter.php_type.codegen_repr(), PhpType::Int | PhpType::Bool
+                    | PhpType::Float | PhpType::Str | PhpType::TaggedScalar))
+        {
+            // A parameter hint validated entry. A canonical property source can coerce this
+            // assignment differently, so later reads need its current PHP tag and value.
+            self.set_local_logical_type(name, PhpType::Mixed);
         }
         if let Some(owner) = ref_store_source_owner {
             crate::ir_lower::expr::retire_owned_call_operand(
@@ -2726,14 +3441,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && (!self.loop_stack.is_empty()
                 || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
         {
-            self.release_stored_local_value_before_overwrite(name, slot, &self.builder.local_php_type(slot), span);
+            self.release_stored_local_value_before_overwrite(name, slot, span);
         }
         if local_kind_uses_plain_store_cleanup(previous_kind)
             && previous_slot.is_none()
             && (!self.loop_stack.is_empty()
                 || (previous_kind == LocalKind::PhpLocal && self.eval_barrier_active))
         {
-            self.release_stored_local_value_before_overwrite(name, slot, &self.builder.local_php_type(slot), span);
+            self.release_stored_local_value_before_overwrite(name, slot, span);
         }
         self.store_slot_with_op(slot, stored, Op::StoreLocal, span);
         self.set_local_type(name, php_type);
@@ -2988,7 +3703,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.release_stored_local_value(name, slot, span);
         }
         match (is_ref_bound, previous_kind) {
-            (true, _) => self.store_ref_cell_slot(slot, value, php_type, span),
+            (true, _) => {
+                let store_type = self.ref_cell_store_type(name, &php_type);
+                self.store_ref_cell_slot(slot, value, store_type, None, span);
+            }
             (false, LocalKind::StaticLocal) => {
                 self.store_slot_with_op(slot, value, Op::StoreStaticLocal, span);
             }
@@ -3048,7 +3766,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 self.release_and_abandon_local_binding(name, span);
                 return null;
             }
-            return self.store_local(name, null, PhpType::Void, span);
+            let kind = self
+                .local_kinds
+                .get(name)
+                .copied()
+                .unwrap_or(LocalKind::PhpLocal);
+            let clears_global = self.uses_global_storage(name, kind)
+                && !crate::superglobals::is_superglobal(name);
+            let value = self.store_local(name, null, PhpType::Void, span);
+            if clears_global {
+                self.clear_global_written(name, span);
+            }
+            return value;
         }
         // Reference detachment needs its own checker decision. Ordinary binding kills exclude
         // escaped references, and branch-local mapping changes cannot be applied unconditionally.
@@ -3068,6 +3797,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.clear_reflection_arg_array_local(name);
         self.clear_fiber_start_sig(name);
         let slot = self.declare_local(name, PhpType::Void);
+        // A conditional capture may leave the current path owning the unpromoted raw value.
+        // Keep that destructor boundary explicit before either reference ownership or state ends.
+        self.emit_void(
+            Op::ReleaseRawLocalSlot,
+            Vec::new(),
+            Some(Immediate::LocalSlot(slot)),
+            Op::ReleaseRawLocalSlot.default_effects(),
+            span,
+        );
         self.release_ref_cell_owner(name, span);
         self.emit_void(
             Op::UnsetLocal,
@@ -3077,6 +3815,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             span,
         );
         self.unmark_ref_bound_local(name);
+        self.clear_reference_marker_array_local(name);
         if detaches_reference {
             // UnsetLocal clears promotion state, but its null sentinel is not an inert raw
             // string pointer. Zero the old storage without widening the capture's payload ABI.
@@ -3093,7 +3832,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.abandon_local_binding(name);
             return null;
         }
-        self.set_local_type(name, PhpType::Void);
+        if self.eval_barrier_active || self.eval_scope_read_param.is_some() {
+            // The runtime state word distinguishes an attached native payload cell from the raw
+            // zero left after detachment. Preserve the established frame layout so earlier eval
+            // synchronization keeps using the cell's physical ABI; only the flow type becomes
+            // null after this unset.
+            self.local_types.insert(name.to_string(), PhpType::Void);
+        } else {
+            self.set_local_type(name, PhpType::Void);
+        }
         self.initialized_slots.insert(slot);
         null
     }
@@ -3228,7 +3975,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // A conditional arm may also have written the owner. Non-parameter cleanup slots start
         // at zero, so retiring that owner is safe on the path where the arm never ran.
         let released = (self.initialized_slots.contains(&slot) || !self.loop_stack.is_empty() || has_store_owner)
-            && self.release_stored_local_value_before_overwrite(name, slot, &storage, span);
+            && self.release_stored_local_value_before_overwrite(name, slot, span);
         // The zero also carries the frame's OWNERSHIP claim on a slot no `store_local` writes
         // (`codegen::local_analysis` counts it as a store, so an incoming parameter's prologue
         // retains what the release drops). Only a released slot an ordinary store already
@@ -3303,6 +4050,67 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .get(&span)
                 .is_some_and(|boxed| boxed.contains(name))
             && self.local_binding_may_force_mixed_storage(name)
+    }
+
+    /// Returns whether the checker promoted THIS write into `name` to hash storage because its
+    /// integer key may skip a slot of the non-empty packed array the local holds.
+    ///
+    /// Keyed by span AND name like `is_recorded_retype_site`. Acting on the decision twice is
+    /// harmless (a second promotion of the same write reuses the hash `ArrayToHash` returns), so a
+    /// post-typecheck pass may clone such a write without consulting this map.
+    pub(crate) fn is_recorded_sparse_key_write(&self, span: Span, name: &str) -> bool {
+        span.identifies_a_node()
+            && self
+                .sparse_key_write_sites
+                .get(&span)
+                .is_some_and(|written| written.contains(name))
+    }
+
+    /// Returns the locals the checker retyped as an int-keyed hash at this key-sort call.
+    ///
+    /// `None` means the checker kept the receiver packed, so the sort renumbers its keys. The
+    /// names share one cell: the receiver and every alias the checker proved for it.
+    pub(crate) fn array_layout_change_members(&self, span: Span) -> Option<Vec<String>> {
+        if !span.identifies_a_node() {
+            return None;
+        }
+        let mut names = self.array_layout_change_sites.get(&span)?.iter().cloned().collect::<Vec<_>>();
+        names.sort();
+        Some(names)
+    }
+
+    /// Returns whether the checker kept `name` a typed packed local whose storage may become a
+    /// hash at run time, so its element writes and appends must dispatch on the heap kind.
+    ///
+    /// Program storage (globals, statics, reference cells) is excluded: the decision is per body,
+    /// and those slots are reached from elsewhere.
+    pub(crate) fn is_promotable_array_local(&self, name: &str) -> bool {
+        self.promotable_arrays
+            .locals
+            .contains(&(self.loop_storage_scope.clone(), name.to_string()))
+            && !self.is_ref_bound_local(name)
+            && self.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal) == LocalKind::PhpLocal
+            && !self.uses_global_storage(name, LocalKind::PhpLocal)
+    }
+
+    /// Runs `f` with promotable-local reads kept in their typed storage, for an element receiver.
+    pub(crate) fn with_promotable_view_suppressed<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = std::mem::replace(&mut self.promotable_view_suppressed, true);
+        let result = f(self);
+        self.promotable_view_suppressed = previous;
+        result
+    }
+
+    /// Returns whether the checker typed this read of `name` as the `array<mixed>` view of a
+    /// promotable local, and the read is a whole value rather than an element receiver.
+    pub(crate) fn is_promotable_array_value_read(&self, name: &str, span: Span) -> bool {
+        !self.promotable_view_suppressed
+            && !self.promotable_arrays.raw_sites.contains(&(self.loop_storage_scope.clone(), span))
+            && self.promotable_arrays.value_reads.contains(&(
+            self.loop_storage_scope.clone(),
+            span,
+            name.to_string(),
+        ))
     }
 
     /// Returns whether `name`'s storage shape can carry the whole-frame boxed-`Mixed` contract.
@@ -3392,6 +4200,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
     }
 
+    /// Marks only a one-shot owned load whose backing slot has just been cleared.
+    pub(crate) fn mark_taken_owned_temp(&mut self, value: ValueId) {
+        if self.value_is_owned_temp_load(value) {
+            self.taken_owned_temp_values.insert(value);
+        }
+    }
+
+    /// Distinguishes a transferred merge result from ordinary and still-live local loads.
+    pub(crate) fn value_is_taken_owned_temp(&self, value: ValueId) -> bool {
+        self.taken_owned_temp_values.contains(&value)
+            && self.builder.value_ownership(value) != Ownership::Borrowed
+    }
+
     /// Emits an idempotent promotion of an initialized local into an owned fallback ref-cell.
     pub(crate) fn promote_local_ref_cell(&mut self, name: &str, span: Option<Span>) {
         let slot = self.declare_local(name, self.local_type(name));
@@ -3415,13 +4236,49 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.initialized_slots.insert(owner_slot);
     }
 
+    /// Promotes a typed property's copy-in/copy-out temporary, attaching the runtime metadata
+    /// that lets a callee write enforce the property's declared type before coercing.
+    pub(crate) fn promote_local_property_ref_cell(
+        &mut self,
+        name: &str,
+        suffix: &str,
+        type_code: u8,
+        span: Option<Span>,
+    ) {
+        let slot = self.declare_local(name, self.local_type(name));
+        let fallback_ty = self.builder.local_php_type(slot);
+        let owner_slot = self.declare_ref_cell_owner(name, fallback_ty.clone());
+        let suffix = self.intern_string(suffix);
+        let immediate = Immediate::property_ref_cell(slot, owner_slot, suffix, type_code);
+        self.builder.emit_with_effects(
+            Op::PromoteLocalRefCell,
+            Vec::new(),
+            Some(immediate),
+            IrType::Void,
+            fallback_ty,
+            Ownership::NonHeap,
+            Op::PromoteLocalRefCell.default_effects(),
+            span,
+        );
+        self.mark_ref_bound_local(name);
+        self.initialized_slots.insert(slot);
+        self.initialized_slots.insert(owner_slot);
+    }
+
     /// Widens a concrete local to boxed `Mixed` storage, then promotes that storage to a
     /// durable heap reference cell suitable for an escaping by-reference parameter.
     pub(crate) fn promote_local_mixed_ref_cell(&mut self, name: &str, span: Option<Span>) {
-        if self.is_ref_bound_local(name) && self.local_type(name).codegen_repr() == PhpType::Mixed {
+        // The alias map is a MAY fact across branches; owner initialization is a MUST fact.
+        // Promote before loading a narrowed view when an earlier alternative only declared
+        // the owner, so this path publishes its cell and retires the raw value it replaces.
+        let owner_needs_promotion = self.ref_cell_owner_slot(name)
+            .is_some_and(|owner| !self.slot_is_initialized(owner));
+        if self.is_ref_bound_local(name) && self.local_type(name).codegen_repr() == PhpType::Mixed
+            && !owner_needs_promotion
+        {
             return;
         }
-        if !self.is_ref_bound_local(name) {
+        if !self.is_ref_bound_local(name) || owner_needs_promotion {
             // Frame layout applies the final slot representation to all earlier stores.
             // Widen the slot directly: reading it as a concrete value and boxing it again
             // would introduce an unnecessary conversion owner during reference promotion.
@@ -3457,10 +4314,28 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if target == source {
             return;
         }
+        // A global declaration has no initialized local payload to promote. Its symbol owns
+        // the boxed value, so a function-local alias borrows that stable writable address.
+        if !self.in_main && self.local_uses_global_storage(source)
+            && !self.local_uses_global_storage(target)
+            && self.global_alias_type(source) == PhpType::Mixed
+            && !self.should_load_from_eval_scope(source)
+        {
+            let global = self.intern_global_name(source);
+            let address = self.emit_value(
+                Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+                PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+            );
+            self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
+            return;
+        }
         // An existing reference can point into an object property whose payload remains raw.
         // Reboxing that shared cell here would make property reads treat a box as an object.
+        let source_repr = self.local_type(source).codegen_repr();
         if !self.is_ref_bound_local(source)
-            && matches!(self.local_type(source).codegen_repr(), PhpType::Object(_))
+            && (matches!(source_repr, PhpType::Object(_))
+                || (self.eval_reference_snapshots && matches!(source_repr,
+                    PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
         {
             self.promote_local_mixed_ref_cell(source, span);
         }
@@ -3628,7 +4503,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         // Retire the slot itself, avoiding a cleanup load whose representation may later widen.
         // The new cell has already been staged, so this may safely destroy the source object.
-        self.release_stored_local_value_before_overwrite(name, slot, &self.builder.local_php_type(slot), span);
+        self.release_stored_local_value_before_overwrite(name, slot, span);
     }
 
     /// Releases a promoted fallback ref-cell owner if the variable still owns one.
@@ -3687,6 +4562,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if self.value_is_owning_builtin_temporary(value.value) {
             return true;
         }
+        if self.builder.value_defining_op(value.value) == Some(Op::LoadStaticProperty)
+            && self.builder.value_ownership(value.value) == Ownership::Owned
+        {
+            return true;
+        }
         if self.builder.value_ownership(value.value) == Ownership::Owned
             && self.builder.value_defining_op(value.value) == Some(Op::MixedUnbox)
             && (php_type.codegen_repr() == PhpType::Callable || php_type.is_refcounted())
@@ -3694,6 +4574,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             // Callable and object coercion extract and retain a payload from physical Mixed
             // storage. Only a producer that asked for `Owned` claims that lease; every other
             // `MixedUnbox` stays the borrowed projection its consumers expect.
+            return true;
+        }
+        if self.builder.value_defining_op(value.value) == Some(Op::NormalizeCallable)
+            && self.builder.value_ownership(value.value) == Ownership::Owned
+        {
+            // A normalized descriptor carries its own lease (a retained selected descriptor
+            // or a freshly built one), released after the call or store that consumes it.
             return true;
         }
         if self.value_is_owned_temp_load(value.value) {
@@ -3749,11 +4636,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ResourceToStr
                     | Op::MixedBox
                     | Op::MixedClone
+                    | Op::LoadRefCellValue
                     | Op::ArrayToMixed
                     | Op::ArrayToPointerWords
                     | Op::HashToMixed
                     | Op::InvokerRefArg
                     | Op::MixedNumericBinop
+                    | Op::MixedMinMax
                     | Op::StrIncDec
                     | Op::ICheckedAdd
                     | Op::ICheckedSub
@@ -3774,6 +4663,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::HashArrayUnion
                     | Op::ArrayToHash
                     | Op::ObjectNew
+                    | Op::EvalObjectNew
                     | Op::ObjectCloneShallow
                     | Op::DynamicObjectNew
                     | Op::DynamicObjectNewMixed
@@ -3782,6 +4672,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     // Binding creates a fresh descriptor that owns its receiver capture.
                     | Op::ClosureBind
                     | Op::FirstClassCallableNew
+                    | Op::CallableValueNew
+                    | Op::NormalizeCallable
                     | Op::CallableArrayNew
                     | Op::BufferNew
                     | Op::GeneratorNew
@@ -3797,6 +4689,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::EvalFunctionCall
                     | Op::EvalFunctionCallArray
                     | Op::EvalConstantFetch
+                    | Op::EvalConstantFetchOrGlobal
                     | Op::EvalStaticMethodCall
                     | Op::RuntimeCall
                     | Op::ExternCall
@@ -3852,14 +4745,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Returns whether a user-call result can alias a borrowed visible argument.
     ///
     /// Callee-owned entry shadows and by-value reads from reference parameters return independent owners.
+    /// Boxing a by-value string into Mixed also creates an independent result cell.
     /// Other refcounted parameters may forward a borrowed argument, or transfer
-    /// the owner of a temporary argument through the call. Function calls are answered from the
-    /// function's summary here; method, static-method and nullsafe results are recorded in
-    /// `borrowed_call_results` when their arguments are released, where the summary is at hand.
+    /// the owner of a temporary argument through the call. Only plain function calls use this
+    /// summary rule. Method and static-method boundaries normalize their by-value results to
+    /// independent owners, including strings borrowed from a caller argument.
     fn value_is_borrowed_user_call_result(&self, result: ValueId) -> bool {
-        if self.borrowed_call_results.contains(&result) {
-            return true;
-        }
         let Some(inst) = self.builder.value_defining_instruction(result) else {
             return false;
         };
@@ -3886,7 +4777,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             .enumerate()
             .any(|(parameter_index, argument)| {
                 if self.functions.get(function_name)
-                    .is_some_and(|signature| signature.returned_parameter_has_independent_owner(parameter_index))
+                    .is_some_and(|signature| {
+                        signature.returned_parameter_has_independent_owner(parameter_index)
+                            || (!signature.by_ref_return
+                                && !signature.ref_params.get(parameter_index).copied().unwrap_or(false)
+                                && signature.return_type.codegen_repr() == PhpType::Mixed
+                                && signature.params.get(parameter_index).is_some_and(|(_, ty)| {
+                                    ty.codegen_repr() == PhpType::Str
+                                }))
+                    })
                     || !return_alias.proven_aliases_parameter(parameter_index)
                     || !self.call_result_may_alias_arg(*argument, result)
                 {
@@ -3978,6 +4877,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.builder.value_defining_op(argument),
             Some(
                 Op::MixedNumericBinop
+                    | Op::MixedMinMax
                     | Op::StrIncDec
                     | Op::ICheckedAdd
                     | Op::ICheckedSub
@@ -4109,24 +5009,21 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Returns whether a `MixedUnbox` already handed back a reference of its own.
     ///
-    /// `lower_mixed_unbox` ends in `emit_unbox_mixed_to_owned_refcounted_result`, so the payload
-    /// it produces is OWNED, not a borrow of the box. Reading it as a borrow made the store that
+    /// Unless explicitly borrowed, `lower_mixed_unbox` retains the extracted payload.
+    /// Reading an owning result as a borrow made the store that
     /// consumes it acquire a second reference, which the single slot release in the epilogue
     /// never balanced — the unboxed object, and the whole subtree it owns, stayed alive for the
     /// rest of the process.
     ///
-    /// `coerce_typed_assign_value` is the only emitter, and it has two callers — a typed local
-    /// (`lower_typed_assign`) and a typed property write (`lower_property_assign`) — so this says
-    /// one thing about both: a typed target initialized from a Mixed source already owns the value
-    /// it was handed. The property path has a separate leak of its own that predates this and is
-    /// unchanged by it (#1115): measured at three blocks per assignment with the predicate both on
-    /// and off.
+    /// Typed assignments take owned payloads. Exact-class write dispatch deliberately lends
+    /// its receiver from a still-published box and must retain that borrowed distinction.
     fn value_is_owning_mixed_unbox(&self, value: ValueId) -> bool {
         self.builder.value_defining_op(value) == Some(Op::MixedUnbox)
+            && self.builder.value_ownership(value) != Ownership::Borrowed
     }
 
-    /// Returns whether a generic cast owns a detached string copy of a Mixed operand.
-    fn value_is_owning_mixed_string_cast(&self, value: ValueId) -> bool {
+    /// Returns whether a generic cast owns a detached Mixed string or an object method result.
+    pub(crate) fn value_is_owning_mixed_string_cast(&self, value: ValueId) -> bool {
         let Some(inst) = self.builder.value_defining_instruction(value) else {
             return false;
         };
@@ -4138,7 +5035,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         };
         matches!(
             self.builder.value_php_type(source).codegen_repr(),
-            PhpType::Mixed | PhpType::Union(_)
+            PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_)
         )
     }
 
@@ -4278,6 +5175,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             }
             Some(Immediate::RuntimeCall(
                 crate::ir::RuntimeCallTarget::ArrayFetchForWrite
+                    | crate::ir::RuntimeCallTarget::PropertyHashFetchForWrite
+                    | crate::ir::RuntimeCallTarget::PropertyHashRead
                     | crate::ir::RuntimeCallTarget::ArrayFetchForWriteAlreadyDiagnosed
                     | crate::ir::RuntimeCallTarget::PendingAppendFetchForWrite
                     | crate::ir::RuntimeCallTarget::PendingAppendFetchForWriteAlreadyDiagnosed,
@@ -4302,7 +5201,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             ),
             Some(Immediate::RuntimeCall(
                 crate::ir::RuntimeCallTarget::UnaryString(_)
-                | crate::ir::RuntimeCallTarget::StringOffsetSet,
+                | crate::ir::RuntimeCallTarget::StringOffsetSet
+                | crate::ir::RuntimeCallTarget::PositionalImplode,
             )) => true,
             Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ArrayUnpackToHash)) => true,
             Some(Immediate::Data(name_id) | Immediate::ProfiledData { data: name_id, .. })
@@ -4601,27 +5501,31 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             self.invalidate_escaped_callable_locals();
         }
-        if let Some(callback_index) = runtime_callback_operand_index(op, immediate) {
-            let binding = operands
-                .get(callback_index)
-                .and_then(|operand| self.static_callable_binding_for_operand(*operand));
-            match binding {
-                Some(StaticCallableBinding::Closure { captures, .. }) => {
-                    self.invalidate_callable_capture_locals(&captures);
+        let callback_indices = runtime_callback_operand_indices(op, immediate);
+        if !callback_indices.is_empty() {
+            // A builtin with two comparators invokes both: each one invalidates what it can reach.
+            for callback_index in callback_indices {
+                let binding = operands
+                    .get(callback_index)
+                    .and_then(|operand| self.static_callable_binding_for_operand(*operand));
+                match binding {
+                    Some(StaticCallableBinding::Closure { captures, .. }) => {
+                        self.invalidate_callable_capture_locals(&captures);
+                    }
+                    Some(StaticCallableBinding::UserFunction(function)) => {
+                        self.invalidate_callable_user_function(&function, None, &[]);
+                    }
+                    Some(
+                        StaticCallableBinding::StaticMethod { .. }
+                        | StaticCallableBinding::StaticMethodDescriptor { .. }
+                        | StaticCallableBinding::InstanceMethod { .. },
+                    ) => self.invalidate_escaped_callable_locals(),
+                    Some(
+                        StaticCallableBinding::ExternFunction(_)
+                        | StaticCallableBinding::Builtin(_),
+                    ) => {}
+                    None => self.invalidate_escaped_callable_locals(),
                 }
-                Some(StaticCallableBinding::UserFunction(function)) => {
-                    self.invalidate_callable_user_function(&function, None, &[]);
-                }
-                Some(
-                    StaticCallableBinding::StaticMethod { .. }
-                    | StaticCallableBinding::StaticMethodDescriptor { .. }
-                    | StaticCallableBinding::InstanceMethod { .. },
-                ) => self.invalidate_escaped_callable_locals(),
-                Some(
-                    StaticCallableBinding::ExternFunction(_)
-                    | StaticCallableBinding::Builtin(_),
-                ) => {}
-                None => self.invalidate_escaped_callable_locals(),
             }
             return;
         }
@@ -4629,15 +5533,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Invalidates every tracked callable local whose cell escaped this activation.
     fn invalidate_escaped_callable_locals(&mut self) {
-        let escaped = self
-            .static_callable_local_epochs
-            .keys()
-            .filter(|name| {
-                self.ref_bound_locals.contains(*name)
-                    || (self.in_main && self.all_global_var_names.contains(*name))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        let escaped = escaped_callables::names(
+            &self.static_callable_local_epochs,
+            &self.ref_bound_locals,
+            &self.all_global_var_names,
+            self.in_main,
+        );
         for name in escaped {
             self.clear_static_callable_local(&name);
         }
@@ -4824,6 +5725,103 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.initialized_slots.insert(slot);
     }
 
+    /// Stores one value into a program-global symbol without requiring a local alias slot.
+    ///
+    /// `$GLOBALS['name'] = $value` inside a function addresses program storage directly even
+    /// when the frame also has an ordinary local named `$name`. The value is retained like a
+    /// global-alias store, then the source temporary is released if this frame owned it.
+    pub(crate) fn store_program_global(
+        &mut self,
+        name: &str,
+        value: LoweredValue,
+        span: Option<Span>,
+    ) {
+        let source = value;
+        let source_is_owning = self.value_is_owning_temporary(value);
+        let value = crate::ir_lower::ownership::acquire_if_refcounted(self, value, span);
+        let data = self.intern_global_name(name);
+        self.invalidate_callable_facts_after_user_code(
+            Op::StoreGlobal,
+            &[value.value],
+            Some(&Immediate::GlobalName(data)),
+            Op::StoreGlobal.default_effects(),
+        );
+        self.builder.emit_with_effects(
+            Op::StoreGlobal,
+            vec![value.value],
+            Some(Immediate::GlobalName(data)),
+            IrType::Void,
+            PhpType::Void,
+            Ownership::NonHeap,
+            Op::StoreGlobal.default_effects(),
+            span,
+        );
+        if source_is_owning {
+            crate::ir_lower::ownership::release_if_owned(self, source, span);
+        }
+    }
+
+    /// Returns whether `name` addresses program-global storage rather than a frame local or a
+    /// superglobal projection. Superglobals keep the existing `$GLOBALS` projection path because
+    /// their storage is populated outside `StoreGlobal`.
+    pub(crate) fn has_program_global_storage(&self, name: &str) -> bool {
+        !crate::superglobals::is_superglobal(name)
+            && (self.local_uses_global_storage(name)
+                || self.global_write_names.contains(name)
+                || self.all_global_var_names.contains(name)
+                || self.top_level_env.contains_key(name))
+    }
+
+    /// Reads a program global's written marker as a PHP `bool`.
+    pub(crate) fn global_written(&mut self, name: &str, span: Span) -> LoweredValue {
+        let data = self.intern_global_name(name);
+        self.emit_value(
+            Op::GlobalWritten,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Bool,
+            Op::GlobalWritten.default_effects(),
+            Some(span),
+        )
+    }
+
+    /// Marks a program global as defined without replacing its value.
+    pub(crate) fn mark_global_written(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::MarkGlobalWritten,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::MarkGlobalWritten.default_effects(),
+            span,
+        );
+    }
+
+    /// Clears a program global's written marker after `unset` removes the binding.    /// Clears a program global's written marker after `unset` removes the binding.
+    pub(crate) fn clear_global_written(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::ClearGlobalWritten,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::ClearGlobalWritten.default_effects(),
+            span,
+        );
+    }
+
+    /// Reads a program-global symbol as a PHP `mixed` value.
+    pub(crate) fn load_program_global(&mut self, name: &str, span: Span) -> LoweredValue {
+        let data = self.intern_global_name(name);
+        self.emit_value(
+            Op::LoadGlobal,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Mixed,
+            Op::LoadGlobal.default_effects(),
+            Some(span),
+        )
+    }
+
     /// Emits a store opcode to an already declared local or static-local slot.
     fn store_slot_with_op(
         &mut self,
@@ -4848,17 +5846,32 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             op.default_effects(),
             span,
         );
+        if op == Op::StoreLocal && self.builder.local_kind(slot) == LocalKind::PhpLocal {
+            self.assigned_php_local_slots.insert(slot);
+        }
         self.initialized_slots.insert(slot);
     }
 
-    /// Emits a ref-cell store that carries the alias target type for backend dereference.
+    /// Keeps the original RHS and assignment-site mode beside the alias's physical target type.
     fn store_ref_cell_slot(
         &mut self,
         slot: LocalSlotId,
         value: LoweredValue,
         alias_ty: PhpType,
+        source_owner: Option<LocalSlotId>,
         span: Option<Span>,
     ) {
+        let strict_types = self.builder.emit_const_bool(crate::source::current_strict_types());
+        let mut operands = vec![value.value, strict_types];
+        if let Some(owner) = source_owner {
+            let php_type = self.builder.local_php_type(owner);
+            let load = self.builder.emit_with_effects(
+                Op::LoadLocal, Vec::new(), Some(Immediate::LocalSlot(owner)),
+                value_ir_type(&php_type), php_type, Ownership::Borrowed,
+                Op::LoadLocal.default_effects(), span,
+            ).expect("reference source owner is an addressable parking slot");
+            operands.push(load);
+        }
         self.invalidate_callable_facts_after_user_code(
             Op::StoreRefCell,
             &[value.value],
@@ -4867,7 +5880,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
         self.builder.emit_with_effects(
             Op::StoreRefCell,
-            vec![value.value],
+            operands,
             Some(Immediate::LocalSlot(slot)),
             IrType::Void,
             alias_ty,
@@ -4886,6 +5899,23 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Finishes capture registration while keeping emitted guards active through invocation.
     pub(crate) fn end_argument_guard_scope(&mut self) {
         self.argument_guard_scopes.pop().expect("balanced argument capture scope");
+    }
+
+    /// Guards provisional owning local views without consuming a live variable's reference.
+    /// Finalization removes these guards when the final slot lends the payload instead.
+    pub(crate) fn guard_owned_local_views(&mut self, values: &[LoweredValue], span: Span) -> Vec<ValueId> {
+        let mut guarded = Vec::new();
+        self.begin_argument_guard_scope();
+        for (index, value) in values.iter().enumerate() {
+            if self.value_is_owned_unboxed_local_load(value.value)
+                && !self.has_call_argument_guard(value.value)
+            {
+                self.guard_call_argument(*value, index, span);
+                guarded.push(value.value);
+            }
+        }
+        self.end_argument_guard_scope();
+        guarded
     }
 
     /// Protects a captured argument in PHP parameter order until normal release or unwinding.
@@ -4964,12 +5994,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         span: Option<Span>,
     ) -> LoweredValue {
         let release_source = self.value_is_owning_temporary(value);
+        // Boxing an existing cell is only a pointer move. Create a distinct owner
+        // before releasing a temporary source or lending a borrowed caller's cell.
+        let source = self.builder.value_php_type(value.value).codegen_repr();
+        let op = if matches!(source, PhpType::Mixed | PhpType::Union(_)) {
+            Op::MixedClone
+        } else { Op::MixedBox };
         let boxed = self.emit_value(
-            Op::MixedBox,
+            op,
             vec![value.value],
             None,
             php_type,
-            Op::MixedBox.default_effects(),
+            op.default_effects(),
             span,
         );
         if release_source {
@@ -5241,11 +6277,27 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         self.builder.value_php_type(value)
     }
 
+    /// Reads a constant integer operand so builtins can select a compile-time shape.
+    fn constant_i64(&self, value: ValueId) -> Option<i64> {
+        let instruction = self.builder.value_defining_instruction(value)?;
+        match (instruction.op, &instruction.immediate) {
+            (crate::ir::Op::ConstI64, Some(crate::ir::Immediate::I64(value))) => Some(*value),
+            _ => None,
+        }
+    }
+
     /// Reports whether one of the program's declared classes is the named internal class.
     fn has_class(&self, name: &str) -> bool {
         self.classes
             .keys()
             .any(|class| class.eq_ignore_ascii_case(name))
+    }
+
+    /// Reports whether the compiled program declares the named userland function.
+    fn has_function(&self, name: &str) -> bool {
+        self.functions
+            .keys()
+            .any(|declared| declared.eq_ignore_ascii_case(name))
     }
 
     /// Interns a class-name literal through the module data pool.
@@ -5311,6 +6363,8 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::IsCallable
                         | crate::ir::RuntimeFnId::ObStart
                         | crate::ir::RuntimeFnId::StripTags
+                        | crate::ir::RuntimeFnId::Implode
+                        | crate::ir::RuntimeFnId::Join
                 ) || target.string_callback_operand_index().is_some()
                     || target.uses_mbstring_runtime() =>
             {
@@ -5348,37 +6402,17 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
     fn emit_user_call(
         &mut self,
         name: &str,
-        operands: Vec<ValueId>,
+        mut operands: Vec<ValueId>,
         php_type: PhpType,
         span: Option<Span>,
     ) -> crate::builtins::semantics::LoweredBuiltinValue {
-        let mut operands = operands;
-        if let Some(signature) = self.functions.get(name) {
-            if crate::func_args::sig_has_hidden_argc_param(signature) {
-                let argc = LoweringContext::emit_value(
-                    self,
-                    Op::ConstI64,
-                    Vec::new(),
-                    Some(Immediate::I64(operands.len() as i64)),
-                    PhpType::Int,
-                    Op::ConstI64.default_effects(),
-                    span,
-                );
-                operands.push(argc.value);
-            }
-            if crate::func_args::sig_collects_surplus_args(signature) {
-                let collector = LoweringContext::emit_value(
-                    self,
-                    Op::ArrayNew,
-                    Vec::new(),
-                    Some(Immediate::Capacity(0)),
-                    PhpType::Array(Box::new(PhpType::Mixed)),
-                    Op::ArrayNew.default_effects(),
-                    span,
-                );
-                operands.push(collector.value);
-            }
-        }
+        let signature = self.functions.get(name).cloned();
+        let at = span.unwrap_or_else(Span::dummy);
+        let expression = Expr::new(ExprKind::Null, at);
+        let actual_count = operands.len();
+        let extra = crate::ir_lower::expr::object_operators::append_hidden_arguments(
+            self, signature.as_ref(), &mut operands, actual_count, &expression,
+        );
         let data = self.intern_function_name(name);
         let effects = crate::ir_lower::effects_lookup::user_call_effects(name);
         // A prelude helper can box operands and then throw before its post-call releases.
@@ -5396,7 +6430,8 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                 span.unwrap_or_else(crate::span::Span::dummy),
             )
         } else {
-            Vec::new()
+            let hidden = extra.iter().map(|value| value.value).collect::<Vec<_>>();
+            crate::ir_lower::expr::pin_in_flight_owners(self, &hidden, at)
         };
         let lowered = LoweringContext::emit_value(
             self,
@@ -5407,14 +6442,33 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             effects,
             span,
         );
-        crate::ir_lower::expr::call_operand_owners::unpin_in_flight_owners(
-            self,
-            pins,
-            span.unwrap_or_else(crate::span::Span::dummy),
-        );
+        crate::ir_lower::expr::unpin_in_flight_owners(self, pins, at);
+        for value in extra { crate::ir_lower::ownership::release_if_owned(self, value, Some(at)); }
         crate::builtins::semantics::LoweredBuiltinValue {
             value: lowered.value,
         }
+    }
+
+    /// Pins only the lowering-owned temporaries in `owned`, never a borrowed caller operand,
+    /// so the unwind chain owns exactly the references the normal path releases below.
+    fn emit_user_call_owning(
+        &mut self,
+        name: &str,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
+        php_type: PhpType,
+        span: Option<Span>,
+    ) -> crate::builtins::semantics::LoweredBuiltinValue {
+        let at = span.unwrap_or_else(Span::dummy);
+        let pins = crate::ir_lower::expr::call_operand_owners::pin_in_flight_owners(self, owned, at);
+        let lowered = crate::builtins::semantics::BuiltinLoweringContext::emit_user_call(
+            self, name, operands, php_type, span,
+        );
+        crate::ir_lower::expr::unpin_in_flight_owners(self, pins, at);
+        for value in owned {
+            LoweringContext::emit_void(self, Op::Release, vec![*value], None, Op::Release.default_effects(), span);
+        }
+        lowered
     }
 
     /// Resolves the operand back to the variable it was loaded from and stores through
@@ -5442,6 +6496,16 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
 }
 
 impl LoweringContext<'_, '_> {
+    /// Returns the statically-decided throw site for `span` in the body currently lowered.
+    ///
+    /// The checker records each site with the scope that resolved it, because a trait body
+    /// is checked once per using class; looking the entry up by span alone would apply the
+    /// last class's decision to every class sharing that body.
+    pub(crate) fn throw_access_site(&self, span: Span) -> Option<&ThrowAccessInfo> {
+        self.throw_access_sites
+            .get(&(self.loop_storage_scope.clone(), span))
+    }
+
     /// Returns the PHP variable an operand was loaded from, for every load shape
     /// `load_local` emits, or `None` for any other value (a literal, a call result, a
     /// property read).
@@ -5453,7 +6517,7 @@ impl LoweringContext<'_, '_> {
         let inst = self.builder.value_defining_instruction(operand)?;
         match (inst.op, &inst.immediate) {
             (
-                Op::LoadLocal | Op::LoadStaticLocal | Op::LoadRefCell,
+                Op::LoadLocal | Op::LoadStaticLocal | Op::LoadRefCell | Op::LoadRefCellValue,
                 Some(Immediate::LocalSlot(slot)),
             ) => self
                 .local_slots
@@ -5514,6 +6578,22 @@ pub(super) fn runtime_callback_operand_index(op: Op, immediate: Option<&Immediat
     target.string_callback_operand_index()
 }
 
+/// Returns every callback operand of a runtime helper that invokes PHP code, in call order:
+/// one for most helpers, two for a set operation with a value and a key comparator.
+fn runtime_callback_operand_indices(op: Op, immediate: Option<&Immediate>) -> Vec<usize> {
+    let (
+        Op::RuntimeCall,
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::Function(target)
+            | crate::ir::RuntimeCallTarget::ProfiledFunction { target, .. },
+        )),
+    ) = (op, immediate)
+    else {
+        return Vec::new();
+    };
+    target.string_callback_operand_indices().collect()
+}
+
 /// Returns whether one emitted operation invokes PHP through an unresolved target.
 pub(super) fn opcode_has_opaque_user_code_target(op: Op, immediate: Option<&Immediate>) -> bool {
     if matches!(
@@ -5559,6 +6639,7 @@ pub(super) fn opcode_has_opaque_user_code_target(op: Op, immediate: Option<&Imme
         return true;
     }
     match (op, immediate) {
+        (Op::RuntimeCall, Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::PositionalImplode))) => true,
         (
             Op::RuntimeCall,
             Some(Immediate::RuntimeCall(
@@ -5574,6 +6655,7 @@ pub(super) fn opcode_has_opaque_user_code_target(op: Op, immediate: Option<&Imme
                     | crate::ir::RuntimeFnId::Serialize
                     | crate::ir::RuntimeFnId::Unserialize
                     | crate::ir::RuntimeFnId::Implode
+                    | crate::ir::RuntimeFnId::Join
                     | crate::ir::RuntimeFnId::ArrayFlip
                     | crate::ir::RuntimeFnId::ArraySum
                     | crate::ir::RuntimeFnId::ArrayProduct
@@ -5593,7 +6675,7 @@ pub(super) fn opcode_has_opaque_user_code_target(op: Op, immediate: Option<&Imme
         ) => true,
         (Op::CoreBuiltin, Some(Immediate::I64(selector))) => {
             matches!(crate::ir::CoreBuiltinOp::from_i64(*selector),
-                Some(crate::ir::CoreBuiltinOp::TriggerError | crate::ir::CoreBuiltinOp::BuiltinWarning | crate::ir::CoreBuiltinOp::BuiltinDeprecated))
+                Some(crate::ir::CoreBuiltinOp::TriggerError | crate::ir::CoreBuiltinOp::BuiltinNotice | crate::ir::CoreBuiltinOp::BuiltinWarning | crate::ir::CoreBuiltinOp::BuiltinWarningAt | crate::ir::CoreBuiltinOp::BuiltinDeprecatedAt | crate::ir::CoreBuiltinOp::BuiltinDeprecated))
         }
         _ => false,
     }
@@ -5660,6 +6742,7 @@ pub(super) fn instruction_has_opaque_user_code_boundary(
         Op::Release
             | Op::ReleaseUnlessAliases
             | Op::ReleaseLocalSlot
+            | Op::ReleaseRawLocalSlot
             | Op::ReleaseLocalRefCell
             | Op::StoreStaticLocal
             | Op::StoreRefCell
@@ -5674,6 +6757,7 @@ pub(super) fn instruction_has_opaque_user_code_boundary(
     let released_type = match op {
         Op::Release | Op::ReleaseUnlessAliases => operand_types.first().cloned(),
         Op::ReleaseLocalSlot
+        | Op::ReleaseRawLocalSlot
         | Op::ReleaseLocalRefCell
         | Op::StoreStaticLocal
         | Op::StoreRefCell => local_type.cloned(),
@@ -5740,6 +6824,7 @@ fn runtime_call_may_invoke_implicit_user_code(
     };
     match target {
         crate::ir::RuntimeCallTarget::ArrayFetchForWrite
+            | crate::ir::RuntimeCallTarget::PropertyHashFetchForWrite
             | crate::ir::RuntimeCallTarget::ArrayFetchForWriteAlreadyDiagnosed
             | crate::ir::RuntimeCallTarget::PendingAppendFetchForWrite
             | crate::ir::RuntimeCallTarget::PendingAppendFetchForWriteAlreadyDiagnosed => true,
@@ -5829,10 +6914,12 @@ pub(crate) fn type_expr_to_php_type(type_expr: &TypeExpr) -> PhpType {
         TypeExpr::Void => PhpType::Void,
         TypeExpr::Never => PhpType::Never,
         TypeExpr::Iterable => PhpType::Iterable,
-        TypeExpr::Array(inner) => PhpType::Array(Box::new(type_expr_to_php_type(inner))),
+        TypeExpr::Array(inner) => {
+            PhpType::Array(Box::new(type_expr_to_php_type(inner).as_container_element()))
+        }
         TypeExpr::AssocArray { key, value } => PhpType::AssocArray {
             key: Box::new(type_expr_to_php_type(key)),
-            value: Box::new(type_expr_to_php_type(value)),
+            value: Box::new(type_expr_to_php_type(value).as_container_element()),
         },
         TypeExpr::Ptr(name) => {
             PhpType::Pointer(name.as_ref().map(|name| {
@@ -5870,7 +6957,7 @@ pub(crate) fn type_expr_to_php_type(type_expr: &TypeExpr) -> PhpType {
 fn named_type_expr_to_php_type(name: &str) -> PhpType {
     match name.trim_start_matches('\\').to_ascii_lowercase().as_str() {
         "array" => PhpType::php_array(),
-        "callable" => PhpType::Callable,
+        "callable" => PhpType::DeclaredCallable,
         "closure" => PhpType::Callable,
         "mixed" => PhpType::Mixed,
         "null" | "void" => PhpType::Void,

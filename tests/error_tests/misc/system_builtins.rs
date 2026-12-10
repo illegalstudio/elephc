@@ -1,5 +1,5 @@
 //! Purpose:
-//! Integration or regression tests for diagnostic coverage of misc system builtin diagnostics, including undefined constant, define wrong args, and define non string name.
+//! Integration or regression tests for diagnostic coverage of misc system builtin diagnostics, including undefined constant, define wrong args, define non string name, and PCNTL/POSIX arity and operand types.
 //!
 //! Called from:
 //! - `cargo test` through Rust's test harness.
@@ -19,6 +19,12 @@ expect_builtin_arity_error!(
     test_error_die_wrong_args,
     "<?php die(1, 2);",
     "exit() takes 0 or 1 arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_setlocale_wrong_args,
+    "<?php setlocale(LC_ALL);",
+    "expects at least 2 arguments"
 );
 
 expect_builtin_arity_error!(
@@ -55,6 +61,48 @@ expect_builtin_arity_error!(
     test_error_posix_setsid_wrong_args,
     "<?php posix_setsid(1);",
     "posix_setsid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_kill_wrong_args,
+    "<?php posix_kill(1);",
+    "posix_kill() takes exactly 2 arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_isatty_wrong_args,
+    "<?php posix_isatty();",
+    "posix_isatty() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_geteuid_wrong_args,
+    "<?php posix_geteuid(1);",
+    "posix_geteuid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_getpgrp_wrong_args,
+    "<?php posix_getpgrp(1);",
+    "posix_getpgrp() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_get_last_error_wrong_args,
+    "<?php posix_get_last_error(1);",
+    "posix_get_last_error() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_errno_wrong_args,
+    "<?php posix_errno(1);",
+    "posix_errno() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_strerror_wrong_args,
+    "<?php posix_strerror();",
+    "posix_strerror() takes exactly 1 argument"
 );
 
 expect_builtin_arity_error!(
@@ -99,6 +147,24 @@ fn test_error_pcntl_status_requires_int() {
     expect_error(
         "<?php pcntl_wifexited([]);",
         "pcntl_wifexited() argument 1 must be int-compatible",
+    );
+}
+
+/// Verifies `posix_kill()` rejects non-integer operands through the shared PCNTL validator.
+#[test]
+fn test_error_posix_kill_requires_int() {
+    expect_error(
+        "<?php posix_kill([], 0);",
+        "posix_kill() argument 1 must be int-compatible",
+    );
+}
+
+/// Verifies `posix_isatty()` admits only `int|resource`-compatible operands.
+#[test]
+fn test_error_posix_isatty_rejects_array() {
+    expect_error(
+        "<?php posix_isatty([]);",
+        "posix_isatty() expects parameter 1 to be of type int|resource",
     );
 }
 
@@ -237,13 +303,10 @@ fn test_eval_barrier_allows_dynamic_function_call() {
         .expect("eval-declared function calls after the barrier should type-check");
 }
 
-/// Verifies eval does not hide undefined-variable reads that happen before the barrier.
+/// Verifies eval keeps a pre-barrier undefined-variable read on PHP 8's runtime-warning path.
 #[test]
-fn test_eval_barrier_does_not_hide_prior_undefined_variable() {
-    expect_error(
-        "<?php echo $created; eval('$created = 1;');",
-        "Undefined variable: $created",
-    );
+fn test_eval_barrier_keeps_prior_undefined_variable_runtime_warning() {
+    expect_no_error("<?php echo $created; eval('$created = 1;');");
 }
 
 /// Verifies that referencing an undefined constant produces the expected "Undefined constant" error.
@@ -302,6 +365,15 @@ fn test_error_microtime_wrong_args() {
     expect_error(
         "<?php microtime(1, 2);",
         "microtime() takes 0 or 1 arguments",
+    );
+}
+
+/// Verifies `phpinfo()` uses PHP's `expects at most` wording with the received count.
+#[test]
+fn test_error_phpinfo_wrong_args() {
+    expect_error(
+        "<?php phpinfo(1, 2);",
+        "phpinfo() expects at most 1 argument, 2 given",
     );
 }
 
@@ -642,7 +714,7 @@ fn test_error_json_last_error_msg_with_args() {
 fn test_error_preg_match_no_args() {
     expect_error(
         "<?php preg_match();",
-        "preg_match() takes 2 or 3 arguments",
+        "preg_match() takes 2 to 5 arguments",
     );
 }
 
@@ -651,7 +723,7 @@ fn test_error_preg_match_no_args() {
 fn test_error_preg_match_one_arg() {
     expect_error(
         r#"<?php preg_match("/test/");"#,
-        "preg_match() takes 2 or 3 arguments",
+        "preg_match() takes 2 to 5 arguments",
     );
 }
 
@@ -664,12 +736,12 @@ fn test_error_preg_match_matches_must_be_variable() {
     );
 }
 
-/// Verifies that `preg_match()` rejects arguments beyond the supported `$matches` parameter.
+/// Verifies that `preg_match()` rejects arguments beyond the `$offset` parameter.
 #[test]
-fn test_error_preg_match_four_args() {
+fn test_error_preg_match_six_args() {
     expect_error(
-        r#"<?php preg_match("/test/", "test", $matches, 0);"#,
-        "preg_match() takes 2 or 3 arguments",
+        r#"<?php preg_match("/test/", "test", $matches, 0, 0, 0);"#,
+        "preg_match() takes 2 to 5 arguments",
     );
 }
 
@@ -678,7 +750,16 @@ fn test_error_preg_match_four_args() {
 fn test_error_preg_match_all_no_args() {
     expect_error(
         "<?php preg_match_all();",
-        "preg_match_all() takes 2 to 4 arguments",
+        "preg_match_all() takes 2 to 5 arguments",
+    );
+}
+
+/// Verifies that `preg_match_all()` rejects arguments beyond the `$offset` parameter.
+#[test]
+fn test_error_preg_match_all_six_args() {
+    expect_error(
+        r#"<?php preg_match_all("/test/", "test", $matches, 0, 0, 0);"#,
+        "preg_match_all() takes 2 to 5 arguments",
     );
 }
 
@@ -731,6 +812,49 @@ fn test_error_preg_split_no_args() {
     );
 }
 
+expect_builtin_arity_error!(
+    test_error_preg_last_error_wrong_args,
+    "<?php preg_last_error(1);",
+    "preg_last_error() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_preg_last_error_msg_wrong_args,
+    "<?php preg_last_error_msg(1);",
+    "preg_last_error_msg() takes no arguments"
+);
+
+/// `preg_grep()` takes a pattern, an array and optional flags: fewer than two or more than
+/// three arguments is rejected, as php's `ArgumentCountError` does at runtime.
+#[test]
+fn test_error_preg_grep_wrong_args() {
+    for source in [
+        "<?php preg_grep();",
+        r#"<?php preg_grep("/a/");"#,
+        r#"<?php preg_grep("/a/", [], 0, 1);"#,
+    ] {
+        expect_error(source, "Function 'preg_grep' expects 2 to 3 arguments");
+    }
+}
+
+/// `preg_grep()` parameters keep their declared types: php throws `TypeError` for an array
+/// pattern, a string subject list and non-numeric flags.
+#[test]
+fn test_error_preg_grep_wrong_types() {
+    expect_error(
+        r#"<?php preg_grep([], []);"#,
+        "Function 'preg_grep' parameter $pattern expects string",
+    );
+    expect_error(
+        r#"<?php preg_grep("/a/", "x");"#,
+        "Function 'preg_grep' parameter $array expects array<mixed>, got string",
+    );
+    expect_error(
+        r#"<?php preg_grep("/a/", [], "x");"#,
+        "Function 'preg_grep' parameter $flags expects int, got string",
+    );
+}
+
 // -- Hex literal errors --
 
 /// Verifies that concatenating an undefined constant with a string path inside `require` produces a
@@ -773,15 +897,6 @@ fn test_error_unserialize_non_string_data() {
 #[test]
 fn test_error_constant_undefined_name() {
     expect_error("<?php echo constant(\"NOPE\");", "Undefined constant: NOPE");
-}
-
-/// Verifies `constant()` rejects a runtime-computed name in AOT mode.
-#[test]
-fn test_error_constant_dynamic_name() {
-    expect_error(
-        "<?php define(\"FOO\", 1); $n = \"FOO\"; echo constant($n);",
-        "constant() first argument must be a string literal in AOT mode",
-    );
 }
 
 /// Verifies `constant()` rejects a class-constant name.
@@ -944,5 +1059,55 @@ fn test_error_get_defined_vars_first_class_callable() {
     expect_error(
         "<?php function inspect_scope() { $callback = get_defined_vars(...); return $callback(); }",
         "Cannot call get_defined_vars() dynamically",
+    );
+}
+
+/// Frozen native scalar reference layouts cannot silently receive boxed capture arrays.
+#[test]
+fn test_error_regex_capture_retyping_raw_reference_payload() {
+    for (ty, value) in [("int", "7"), ("bool", "true"), ("float", "1.5"), ("string", "'old'")] {
+        for builtin in ["preg_match", "preg_match_all"] {
+            expect_error(&format!("<?php function capture({ty} &$matches): void {{ {builtin}('/a/', 'a', $matches); }} $value = {value}; capture($value);"),
+                "regex capture output cannot retype a native reference");
+        }
+    }
+}
+
+expect_builtin_arity_error!(
+    test_error_proc_open_wrong_args,
+    "<?php proc_open('true', []);",
+    "proc_open() takes 3 to 6 arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_proc_close_wrong_args,
+    "<?php proc_close();",
+    "proc_close() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
+    test_error_proc_get_status_wrong_args,
+    "<?php proc_get_status();",
+    "proc_get_status() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
+    test_error_proc_nice_wrong_args,
+    "<?php proc_nice();",
+    "proc_nice() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
+    test_error_proc_terminate_wrong_args,
+    "<?php proc_terminate();",
+    "proc_terminate() takes 1 or 2 arguments"
+);
+
+/// Verifies `proc_open()` needs a plain variable for its write-only `$pipes` output.
+#[test]
+fn test_error_proc_open_pipes_must_be_variable() {
+    expect_error(
+        "<?php $all = []; proc_open('true', [], $all[0]);",
+        "proc_open() parameter $pipes must be passed a variable",
     );
 }

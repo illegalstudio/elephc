@@ -15,6 +15,11 @@
 //!   a loop counter: `store_local` only counts as an integer sink once the slot is `I64`, and
 //!   the slot is only `mixed` because its sole writer is the boxed producer. Neither end can
 //!   move first, so the slot and its producers are proven together and committed at once.
+//! - A declared `int` return (`ReturnBoundaryMixedToInt`) and a typed `int` local or
+//!   `array<int>` element (`TypedLocalCheckedToInt`) are boundary sinks: the specialized
+//!   producer carries an `IntBoundary`, binding its overflow float like the boundary did
+//!   (coercive: a float in the int range binds) or throwing its complete `TypeError` message,
+//!   interned here for a return.
 //! - A third phase (`bound_comparisons`) unboxes `X - c` when its only observers are strict
 //!   `L < (X - c)` comparisons with an integer `L` and `1 <= c <= 1024`, where the cast-mode
 //!   overflow result PHP_INT_MIN compares exactly like PHP's promoted -2^63.
@@ -22,8 +27,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ir::{
-    BlockId, DataPool, Function, Immediate, InstId, Instruction, IrHeapKind, IrType, LocalKind,
-    LocalSlotId, Op, Ownership, ValueDef, ValueId,
+    BlockId, DataId, DataPool, Function, Immediate, InstId, Instruction, IntBoundary, IrHeapKind,
+    IrType, LocalKind, LocalSlotId, Op, Ownership, ValueDef, ValueId,
 };
 use crate::types::PhpType;
 
@@ -50,8 +55,8 @@ impl IrPass for CheckedIntSink {
 
     /// Specializes every independently proven producer, then every provable boxed int local,
     /// then every `L < (X - c)` bound comparison (`bound_comparisons`).
-    fn run(&self, function: &mut Function, _data: &mut DataPool) -> bool {
-        let mut changed = sink_proven_producers(function);
+    fn run(&self, function: &mut Function, data: &mut DataPool) -> bool {
+        let mut changed = sink_proven_producers(function, data);
         changed |= sink_integer_slots(function);
         changed |= bound_comparisons::sink(function);
         changed
@@ -59,7 +64,7 @@ impl IrPass for CheckedIntSink {
 }
 
 /// Specializes every checked-arithmetic producer whose own use graph observes only an int.
-fn sink_proven_producers(function: &mut Function) -> bool {
+fn sink_proven_producers(function: &mut Function, data: &mut DataPool) -> bool {
     let candidates: Vec<InstId> = function
         .instructions
         .iter()
@@ -94,7 +99,7 @@ fn sink_proven_producers(function: &mut Function) -> bool {
             continue;
         }
 
-        apply_specialization(function, candidate, result, rewrite);
+        apply_specialization(function, candidate, result, rewrite, data);
         changed = true;
     }
     changed
@@ -112,6 +117,55 @@ struct SinkRewrite {
     /// cast, so wrapping there is php's own answer; at a plain store into an int slot php keeps
     /// the float, and wrapping would print a value php never produces.
     saw_cast_sink: bool,
+    /// Whether a declared-return `int` or typed-local boundary is the only observation.
+    ///
+    /// The boundary throws a catchable `TypeError` when the promoted value is a float, so
+    /// the specialized producer's overflow path carries that same TypeError message.
+    saw_boundary_sink: bool,
+    /// Boundary message installed on the specialized producer's overflow path.
+    throw_message: Option<BoundaryMessage>,
+}
+
+/// The `TypeError` text a sunk boundary throws, as the boundary op stores it.
+#[derive(Clone, Copy)]
+enum BoundaryMessage {
+    /// A `ReturnBoundaryMixedToInt` prefix, which still needs the `float returned` suffix and
+    /// may start with the release marker that has nothing left to release once no box exists.
+    /// The return boundary binds an in-range float, so the fused one is coercive too.
+    ReturnPrefix(DataId),
+    /// A `TypedLocalCheckedToInt` boundary, whose message is complete once its release marker
+    /// is dropped.
+    TypedLocal(IntBoundary),
+}
+
+impl BoundaryMessage {
+    /// Returns the boundary the specialized producer binds its overflow to.
+    fn boundary(self, data: &mut DataPool) -> IntBoundary {
+        match self {
+            Self::TypedLocal(boundary) => IntBoundary {
+                message: unmarked_message(data, boundary.message),
+                strict: boundary.strict,
+            },
+            Self::ReturnPrefix(id) => {
+                let prefix = data.strings.get(id.as_raw() as usize).cloned().unwrap_or_default();
+                let prefix = prefix
+                    .strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL)
+                    .unwrap_or(&prefix);
+                let message = data.intern_string(&format!("{prefix}float returned"));
+                IntBoundary { message, strict: false }
+            }
+        }
+    }
+}
+
+/// Returns a boundary message without its release marker, which names a box a fused producer
+/// no longer allocates.
+pub(super) fn unmarked_message(data: &mut DataPool, id: DataId) -> DataId {
+    let message = data.strings.get(id.as_raw() as usize).cloned().unwrap_or_default();
+    match message.strip_prefix(crate::ir::RETURN_INT_RELEASE_ON_REFUSAL) {
+        Some(message) => data.intern_string(message),
+        None => id,
+    }
 }
 
 /// Builds the instruction-use adjacency list for every SSA value.
@@ -146,6 +200,8 @@ fn has_potential_integer_sink(function: &Function) -> bool {
                 local_store_is_integer(function, user.immediate.as_ref())
             }
             Op::StoreRefCell => matches!(user.result_php_type.codegen_repr(), PhpType::Int),
+            Op::ReturnBoundaryMixedToInt => matches!(user.immediate, Some(Immediate::Data(_))),
+            Op::TypedLocalCheckedToInt => matches!(user.immediate, Some(Immediate::IntBoundary(_))),
             _ => false,
         };
         accepts_integer
@@ -208,6 +264,9 @@ fn analyze_sink_graph(
             Op::Cast if user.result_php_type == PhpType::Int
                 && matches!(user.immediate, Some(Immediate::CastTarget(IrType::I64))) =>
             {
+                if rewrite.saw_boundary_sink {
+                    return false;
+                }
                 let Some(cast_result) = user.result else {
                     return false;
                 };
@@ -215,6 +274,50 @@ fn analyze_sink_graph(
                 rewrite.neutralize.insert(*use_id);
                 rewrite.saw_integer_sink = true;
                 rewrite.saw_cast_sink = true;
+            }
+            Op::ReturnBoundaryMixedToInt
+                if matches!(user.immediate, Some(Immediate::Data(_))) =>
+            {
+                if rewrite.saw_cast_sink || rewrite.saw_boundary_sink {
+                    return false;
+                }
+                let Some(boundary_result) = user.result else {
+                    return false;
+                };
+                if let Some(boundary_uses) = uses.get(&boundary_result) {
+                    for use_id in boundary_uses {
+                        let Some(use_inst) = function.instruction(*use_id) else {
+                            return false;
+                        };
+                        if use_inst.op != Op::Release {
+                            return false;
+                        }
+                        rewrite.neutralize.insert(*use_id);
+                    }
+                }
+                rewrite.replacements.insert(boundary_result, value);
+                rewrite.neutralize.insert(*use_id);
+                rewrite.saw_integer_sink = true;
+                rewrite.saw_boundary_sink = true;
+                let Some(Immediate::Data(prefix)) = user.immediate else { return false; };
+                rewrite.throw_message = Some(BoundaryMessage::ReturnPrefix(prefix));
+            }
+            // A typed local's narrowing is a boundary the specialized producer binds its
+            // overflow to. Its I64 result keeps every use: the producer yields the same raw word.
+            Op::TypedLocalCheckedToInt => {
+                if rewrite.saw_cast_sink || rewrite.saw_boundary_sink {
+                    return false;
+                }
+                let (Some(boundary_result), Some(Immediate::IntBoundary(boundary))) =
+                    (user.result, user.immediate.as_ref())
+                else {
+                    return false;
+                };
+                rewrite.replacements.insert(boundary_result, value);
+                rewrite.neutralize.insert(*use_id);
+                rewrite.saw_integer_sink = true;
+                rewrite.saw_boundary_sink = true;
+                rewrite.throw_message = Some(BoundaryMessage::TypedLocal(*boundary));
             }
             Op::StoreLocal | Op::StoreStaticLocal | Op::InitStaticLocal
                 if local_store_is_integer(function, user.immediate.as_ref()) =>
@@ -287,6 +390,7 @@ fn apply_specialization(
     candidate: InstId,
     result: ValueId,
     rewrite: SinkRewrite,
+    data: &mut DataPool,
 ) {
     let replacements = resolve_chains(&rewrite.replacements);
     replace_all_uses(function, &replacements);
@@ -296,8 +400,13 @@ fn apply_specialization(
         }
     }
 
-    specialize_checked_producer(function, candidate, rewrite.saw_cast_sink)
-        .expect("checked-int sink candidate retained its opcode until commit");
+    specialize_checked_producer(
+        function,
+        candidate,
+        rewrite.saw_cast_sink,
+        rewrite.throw_message.map(|message| Immediate::IntBoundary(message.boundary(data))),
+    )
+    .expect("checked-int sink candidate retained its opcode until commit");
     if let Some(value) = function.value_mut(result) {
         value.ir_type = IrType::I64;
         value.php_type = PhpType::Int;
@@ -313,17 +422,24 @@ fn specialize_checked_producer(
     function: &mut Function,
     candidate: InstId,
     cast_justified: bool,
+    throw_message: Option<Immediate>,
 ) -> Option<()> {
     let replacement_op = checked_to_int_op(function.instruction(candidate)?.op)?;
     let result = function.instruction(candidate)?.result;
     if let Some(inst) = function.instruction_mut(candidate) {
         inst.op = replacement_op;
-        // What the overflow path is allowed to do. See `SinkRewrite::saw_cast_sink`.
-        inst.immediate = Some(Immediate::Bool(cast_justified));
+        // What the overflow path is allowed to do. See `SinkRewrite::saw_cast_sink` and
+        // `SinkRewrite::saw_boundary_sink`.
+        inst.immediate = throw_message.or(Some(Immediate::Bool(cast_justified)));
         inst.result_type = IrType::I64;
         inst.result_php_type = PhpType::Int;
         inst.result_ownership = Ownership::NonHeap;
         inst.effects = replacement_op.default_effects();
+        if matches!(inst.immediate, Some(Immediate::IntBoundary(_))) {
+            // The boundary overflow throws PHP's catchable TypeError, so the specialized
+            // producer must keep throw/fatal effects visible to every optimizer.
+            inst.effects |= crate::ir::Effects::MAY_THROW | crate::ir::Effects::MAY_FATAL;
+        }
     }
     if let Some(value) = result.and_then(|result| function.value_mut(result)) {
         value.ir_type = IrType::I64;
@@ -513,7 +629,8 @@ fn instructions_name_slot(function: &Function, instructions: &[InstId], slot: Lo
 pub(super) fn instruction_mentions_slot(inst: &Instruction, slot: LocalSlotId) -> bool {
     match inst.immediate.as_ref() {
         Some(Immediate::LocalSlot(named)) => *named == slot,
-        Some(Immediate::LocalSlotPair { first, second }) => *first == slot || *second == slot,
+        Some(Immediate::LocalSlotPair { first, second })
+        | Some(Immediate::PropertyRefCell { first, second, .. }) => *first == slot || *second == slot,
         Some(Immediate::IterStart(metadata)) => metadata.local_slots().any(|named| named == slot),
         _ => false,
     }
@@ -650,7 +767,7 @@ fn apply_slot_specialization(function: &mut Function, slot: LocalSlotId, plan: S
     for producer in &plan.producers {
         // The slot path accepts loads and stores, never a cast, so an overflow here is never
         // php's own conversion — see `SinkRewrite::saw_cast_sink`.
-        specialize_checked_producer(function, *producer, false);
+        specialize_checked_producer(function, *producer, false, None);
     }
     if let Some(local) = function.locals.get_mut(slot.as_raw() as usize) {
         local.ir_type = IrType::I64;

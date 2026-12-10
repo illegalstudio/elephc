@@ -13,9 +13,11 @@
 //! - Every handler-owning process executes PHP serially, so request/response
 //!   data lives in process statics without cross-thread mutation.
 
+mod forwarded;
 mod handler_broker;
 mod handler_ipc;
 mod isolated_worker;
+mod listener;
 mod multipart;
 mod probe_route;
 mod request_state;
@@ -40,8 +42,9 @@ pub use request_state::{
     elephc_web_method, elephc_web_multipart_count, elephc_web_multipart_filename,
     elephc_web_multipart_name, elephc_web_multipart_type, elephc_web_multipart_value_len,
     elephc_web_multipart_value_ptr, elephc_web_path, elephc_web_protocol, elephc_web_query_string,
-    elephc_web_remote_addr, elephc_web_remote_port, elephc_web_request_time, elephc_web_server_addr,
-    elephc_web_server_port, elephc_web_uri,
+    elephc_web_remote_addr, elephc_web_remote_port, elephc_web_request_scheme,
+    elephc_web_request_time, elephc_web_server_addr, elephc_web_server_port, elephc_web_is_https,
+    elephc_web_uri,
 };
 
 // Re-exported so the compiled `--web` runtime routines (`__rt_header`,
@@ -83,7 +86,7 @@ pub use session::{
     elephc_web_session_get_upload_progress_prefix, elephc_web_session_get_use_cookies,
     elephc_web_session_get_use_only_cookies, elephc_web_session_get_use_trans_sid,
     elephc_web_session_last_read_ok, elephc_web_session_read, elephc_web_session_read_bytes,
-    elephc_web_session_reset,
+    elephc_web_session_clear_id, elephc_web_session_reset,
     elephc_web_session_set_auto_start, elephc_web_session_set_cache_expire,
     elephc_web_session_set_cache_limiter, elephc_web_session_set_cookie_params,
     elephc_web_session_set_gc_divisor, elephc_web_session_set_gc_maxlifetime,

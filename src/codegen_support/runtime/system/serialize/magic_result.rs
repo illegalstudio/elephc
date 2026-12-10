@@ -158,7 +158,7 @@ fn emit_invalid_result(emitter: &mut Emitter) {
     for offset in [24, 40, 48] {
         abi::emit_store_to_address(emitter, scratch, result, offset);
     }
-    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, result);
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, result);
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     abi::emit_jump(emitter, "__rt_throw_current");
 }

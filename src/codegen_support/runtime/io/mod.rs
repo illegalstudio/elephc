@@ -21,6 +21,8 @@ pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 mod basename;
 mod backtrace_arg;
 mod cstr;
+mod csv_controls;
+mod csv_parse;
 mod disk_space;
 mod dirname;
 mod dirname_levels;
@@ -31,6 +33,7 @@ mod file;
 mod file_get_contents;
 mod file_get_contents_range;
 mod file_get_contents_url;
+mod file_get_contents_wrapper;
 mod file_put_contents;
 mod fileinfo_streams;
 mod fileinfo_stat;
@@ -38,6 +41,7 @@ mod fileinfo_cast;
 mod fd_write;
 mod fnmatch;
 mod fopen;
+mod simplexml_wrapper_failure;
 mod fputcsv;
 mod fread;
 mod fwrite;
@@ -106,6 +110,8 @@ mod stream_copy_to_stream;
 mod stream_get_contents;
 mod stream_get_line;
 mod stream_get_meta_data;
+mod zip_stream_meta;
+mod stream_wrapper_class;
 mod stream_socket_accept;
 mod stream_socket_client;
 mod pclose;
@@ -164,11 +170,13 @@ pub(crate) use file_get_contents_range::{
     emit_file_get_contents_range, FILE_GET_CONTENTS_SEEK_MESSAGES,
 };
 pub(crate) use file_get_contents_url::emit_file_get_contents_url;
+pub(crate) use file_get_contents_wrapper::emit_file_get_contents_wrapper;
 pub(crate) use fd_write::emit_fd_write;
 pub(crate) use file_put_contents::emit_file_put_contents;
 pub(crate) use fileinfo_streams::emit_fileinfo_streams;
 pub(crate) use fnmatch::emit_fnmatch;
 pub(crate) use fopen::emit_fopen;
+pub(crate) use simplexml_wrapper_failure::emit_simplexml_wrapper_failure;
 pub(crate) use fputcsv::emit_fputcsv;
 pub(crate) use fread::emit_fread;
 pub(crate) use fwrite::emit_fwrite;
@@ -232,6 +240,8 @@ pub(crate) use stream_copy_to_stream::emit_stream_copy_to_stream;
 pub(crate) use stream_get_contents::emit_stream_get_contents;
 pub(crate) use stream_get_line::emit_stream_get_line;
 pub(crate) use stream_get_meta_data::emit_stream_get_meta_data;
+pub(crate) use zip_stream_meta::emit_zip_register_stream_meta;
+pub(crate) use stream_wrapper_class::emit_stream_wrapper_class;
 pub(crate) use stream_socket_accept::emit_stream_socket_accept;
 pub(crate) use stream_socket_client::emit_stream_socket_client;
 pub(crate) use pclose::emit_pclose;
@@ -261,6 +271,7 @@ pub(crate) use user_filter::{
     emit_stream_filter_attach_user, emit_stream_filter_register,
 };
 pub(crate) use user_filter_brigade::emit_user_filter_brigade_invoke;
+pub(crate) use user_wrapper::emit_stream_close_mode;
 pub(crate) use user_filter_lifecycle::emit_user_filter_release_fd;
 pub(crate) use user_wrapper::{
     emit_box_wrapper_stat_result, emit_user_wrapper_fclose, emit_user_wrapper_feof,
@@ -289,8 +300,7 @@ pub(crate) use print_r_walk::{
     emit_print_r_open, emit_print_r_spaces, emit_print_r_str_key, emit_print_r_value,
 };
 pub(crate) use print_r_buffer::{
-    emit_pr_append, emit_pr_base, emit_pr_finish, emit_pr_flush_deferred, emit_pr_release,
-    emit_pr_reserve, emit_pr_write,
+    emit_pr_append, emit_pr_finish, emit_pr_write,
 };
 pub(crate) use ob_buffer::{
     emit_ob_append, emit_ob_contents, emit_ob_flush_all, emit_ob_gated_ops, emit_ob_get_pop_ops,

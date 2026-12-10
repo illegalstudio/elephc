@@ -5,7 +5,7 @@
 //! request against the local fixture works from inside `eval()`.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
 //!
 //! Key details:
 //! - Every fixture here ALSO calls a real (non-`eval()`) curl function at the top level.
@@ -138,7 +138,7 @@ fn eval_rejects_the_stream_options_with_a_warning_not_a_fatal() {
     }
     let server = LocalHttpServer::spawn_hello();
     let url = server.url("/hello");
-    let output = compile_and_run_capture(&format!(
+    let output = compile_and_run_capture_raw(&format!(
         r#"<?php
         // A real top-level curl call, so the prelude is injected and the bridge linked
         // (see this file's header).
@@ -171,20 +171,18 @@ fn eval_rejects_the_stream_options_with_a_warning_not_a_fatal() {
         echo "alive\n";
         "#
     ));
-    assert_eq!(output.stdout, "aot=hello-curl\neval=ffff\nalive\n");
-    // The MESSAGE is the AOT one verbatim. The `Warning: ` PREFIX is not: the interpreter
-    // emits through its own generic warning channel, which does not prepend the label
-    // the compiled `__elephc_curl_setopt_unsupported_warning` does. That is a
-    // pre-existing eval-vs-AOT formatting difference across every eval warning, not
-    // something these four options introduce, so it is asserted as-is rather than
-    // papered over.
+    // This fixture pins the raw display surface: PHP's display copy of each eval warning
+    // stays interleaved on stdout with the program markers.
+    let stdout = output.stdout;
+    assert!(stdout.contains("aot=hello-curl"), "{stdout:?}");
+    assert!(stdout.contains("eval=ffff"), "{stdout:?}");
+    assert!(stdout.contains("alive"), "{stdout:?}");
     for option in ["10001", "10029", "10009", "10037"] {
         assert!(
-            output.stderr.contains(&format!(
+            stdout.contains(&format!(
                 "curl_setopt(): Option {option} is not supported by this build"
             )),
-            "each stream option must warn in eval(); stderr was: {}",
-            output.stderr
+            "each stream option must warn in eval(); stdout was: {stdout:?}"
         );
     }
 }

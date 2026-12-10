@@ -4,7 +4,7 @@
 //! compile-time manifest cannot contain.
 //!
 //! Called from:
-//! - `cargo test --test opcache_runtime_cache_tests` through Rust's test harness.
+//! - `cargo test --test integration opcache_runtime_cache_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - A runtime-dynamic include is a COMPILE ERROR at AOT top level, so every probe here
@@ -109,7 +109,9 @@ fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
 /// the conservative rule and worth seeing stated next to the tests that pay it.
 fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(dir.join("main.php"));
     for flag in flags {
@@ -214,8 +216,9 @@ fn the_regex_note_is_only_for_programs_that_evaluate_code() {
         let dir = make_test_dir(name);
         fs::write(dir.join("lib.php"), "<?php $lib = 1;\n").unwrap();
         fs::write(dir.join("main.php"), source).unwrap();
-        let output = Command::new(elephc_bin())
+        let output = Command::new(elephc_bin()).arg("build")
             .env("XDG_CACHE_HOME", dir.join("cache-root"))
+            .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
             .current_dir(&dir)
             .arg(dir.join("main.php"))
             .arg("--ini")
@@ -802,44 +805,68 @@ echo 'num=', eval('$s = opcache_get_status(); return $s["opcache_statistics"]["n
 /// Literal fragments can also assemble their callable names at runtime. They need the
 /// declaration so their variable calls update the same manifest latch as native calls.
 /// Reference PHP 8.5 reports `before=1 after=0` across these spellings.
-#[test]
-fn a_forced_invalidate_agrees_across_every_surface_that_can_issue_it() {
-    for (label, issue) in [
-        ("native", r#"opcache_invalidate($p, true);"#),
-        ("literal fragment", r#"eval("opcache_invalidate(\$p, true);");"#),
-        ("literal computed callable", r#"eval('$f = "opcache_" . "invalidate"; $f($p, true);');"#),
-        ("literal runtime callable", r#"eval('$f = getenv("REVIEW_FUNCTION"); $f($p, true);');"#),
-    ] {
-        let dir = make_test_dir("opcache_rt_surface_agreement");
-        write_dynamic_fixture(
-            &dir,
-            &format!(
-                r#"<?php
+fn assert_forced_invalidate_reaches_the_latch(label: &str, issue: &str) {
+    let dir = make_test_dir("opcache_rt_surface_agreement");
+    write_dynamic_fixture(
+        &dir,
+        &format!(
+            r#"<?php
 $p = __FILE__;
 echo 'before=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
 {issue}
 echo 'after=', (opcache_is_script_cached($p) ? '1' : '0'), "\n";
 "#
-            ),
-        );
+        ),
+    );
 
-        let binary = compile_with_flags(
-            &dir,
-            &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
-            &["--php-version", "8.5"],
-        );
-        let (output, stderr) = run_binary_with_env(&binary, "REVIEW_FUNCTION", "opcache_invalidate");
+    let binary = compile_with_flags(
+        &dir,
+        &["opcache.enable_cli=1", "opcache.file_update_protection=0"],
+        &["--php-version", "8.5"],
+    );
+    let (output, stderr) = run_binary_with_env(&binary, "REVIEW_FUNCTION", "opcache_invalidate");
 
-        assert_eq!(
-            field(&output, "before"),
-            "1",
-            "{label}: the entry script is a manifest member"
-        );
-        assert_eq!(
-            field(&output, "after"),
-            "0",
-            "{label}: the invalidate did not reach the manifest latch\n{output}\n{stderr}"
-        );
+    assert_eq!(
+        field(&output, "before"),
+        "1",
+        "{label}: the entry script is a manifest member"
+    );
+    assert_eq!(
+        field(&output, "after"),
+        "0",
+        "{label}: the invalidate did not reach the manifest latch\n{output}\n{stderr}"
+    );
+}
+
+/// Schedules one program per surface that can issue the forced invalidate.
+mod a_forced_invalidate_agrees_across_every_surface_that_can_issue_it {
+    use super::assert_forced_invalidate_reaches_the_latch;
+
+    /// A native call reaches the manifest latch.
+    #[test]
+    fn native() {
+        assert_forced_invalidate_reaches_the_latch("native", r#"opcache_invalidate($p, true);"#);
+    }
+
+    /// A literal eval fragment reaches the manifest latch.
+    #[test]
+    fn literal_fragment() {
+        assert_forced_invalidate_reaches_the_latch(
+            "literal fragment", r#"eval("opcache_invalidate(\$p, true);");"#);
+    }
+
+    /// A callable name computed inside a literal fragment reaches the manifest latch.
+    #[test]
+    fn literal_computed_callable() {
+        assert_forced_invalidate_reaches_the_latch(
+            "literal computed callable", r#"eval('$f = "opcache_" . "invalidate"; $f($p, true);');"#);
+    }
+
+    /// A callable name read at run time inside a literal fragment reaches the manifest latch.
+    #[test]
+    fn literal_runtime_callable() {
+        assert_forced_invalidate_reaches_the_latch(
+            "literal runtime callable", r#"eval('$f = getenv("REVIEW_FUNCTION"); $f($p, true);');"#);
     }
 }
 

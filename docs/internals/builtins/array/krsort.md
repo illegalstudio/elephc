@@ -1,8 +1,6 @@
 ---
 title: "krsort() - internals"
 description: "Compiler internals for krsort(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 59
 ---
 
 ## `krsort()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/krsort.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/krsort.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:714](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L714) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -39,7 +37,7 @@ sidebar:
 ## Signature summary
 
 ```php
-function krsort(array $array, int $flags = 0): bool
+function krsort(array &$array, int $flags = 0): bool
 ```
 
 ## What the type checker enforces

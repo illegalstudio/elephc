@@ -8,7 +8,7 @@
 //! - Centralizes compile options, define handling, runtime harness injection, and diagnostic capture.
 
 use super::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 // One-shot override that forces the GMP prelude for a PHPT corpus compile.
 //
@@ -17,6 +17,9 @@ use std::cell::Cell;
 // its own flag and the compile consumes it, so a failing case cannot leak into the next.
 thread_local! {
     static FORCE_GMP_PRELUDE: Cell<bool> = const { Cell::new(false) };
+    /// Compiler INI overrides for the fixture currently compiling on this thread.
+    static TEST_INI_OVERRIDES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    static FORCE_SODIUM_PRELUDE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Resets the one-shot GMP override even when the compile panics.
@@ -27,6 +30,65 @@ impl Drop for ForceGmpGuard {
     fn drop(&mut self) {
         FORCE_GMP_PRELUDE.with(|flag| flag.set(false));
     }
+}
+
+/// Removes PHP's ` in <file> on line <n>` suffix and diagnostic framing blank lines.
+///
+/// Fixtures compile into per-test temporary directories, so exact stderr assertions compare
+/// the message text without the volatile path. The leading newline PHP prints before each
+/// diagnostic is dropped too, matching assertions written before location framing existed.
+pub(crate) fn normalize_diagnostic_text(stderr: &str) -> String {
+    // Remove only the trailing ` in FILE on line N` suffix. A blanket " in ... on line"
+    // regex would also swallow message text such as mb_split's
+    // "mbregex search failure in mbsplit(): ..." because the message itself contains " in ".
+    fn strip_location(line: &str) -> &str {
+        let Some(on_line) = line.rfind(" on line ") else { return line; };
+        let suffix = &line[on_line + " on line ".len()..];
+        if suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+            return line;
+        }
+        line[..on_line].rfind(" in ").map_or(line, |in_pos| &line[..in_pos])
+    }
+    let mut normalized = String::new();
+    for line in stderr.lines() {
+        let line = strip_location(line).trim_start_matches('\n');
+        if line.is_empty() {
+            continue;
+        }
+        normalized.push_str(line);
+        normalized.push('\n');
+    }
+    normalized
+}
+
+/// Resets the one-shot sodium override even when the compile panics.
+struct ForceSodiumGuard;
+
+impl Drop for ForceSodiumGuard {
+    /// Clears the thread-local override on every exit path.
+    fn drop(&mut self) {
+        FORCE_SODIUM_PRELUDE.with(|flag| flag.set(false));
+    }
+}
+
+/// Compiles and runs one corpus fixture with ext/sodium guaranteed to be loaded.
+pub(crate) fn compile_and_run_capture_merged_with_sodium(source: &str) -> ProgramOutput {
+    FORCE_SODIUM_PRELUDE.with(|flag| flag.set(true));
+    let _guard = ForceSodiumGuard;
+    // php-src's CLI runs the corpus with its default 128 MiB memory_limit; Argon2id's
+    // interactive memory limit is 64 MiB and the password-hash tests use it directly.
+    compile_and_run_capture_merged_with_heap(source, 128 * 1024 * 1024)
+}
+
+/// Compiles and runs one corpus fixture with ext/sodium and compiler INI overrides applied.
+pub(crate) fn compile_and_run_capture_merged_with_sodium_and_ini(
+    source: &str,
+    ini: &[(String, String)],
+) -> ProgramOutput {
+    TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
+    elephc::codegen::set_ini_overrides(ini.to_vec());
+    let _guard = IniOverrideGuard;
+    compile_and_run_capture_merged_with_sodium(source)
 }
 
 /// Compiles and runs one corpus fixture with ext/gmp guaranteed to be loaded.
@@ -55,6 +117,20 @@ pub(crate) fn compile_source_to_asm_with_options(
     heap_debug: bool,
 ) -> (String, String, TestLinkRequirements) {
     compile_source_to_asm_with_counters(source, dir, heap_size, gc_stats, false, heap_debug)
+}
+
+/// Compiles a native ABI fixture with declaration callbacks and their matching runtime enabled.
+pub(crate) fn compile_source_to_asm_with_native_reference_validation(
+    source: &str,
+    dir: &Path,
+    heap_size: usize,
+    heap_debug: bool,
+) -> (String, String, TestLinkRequirements) {
+    let (user, runtime, requirements) = try_compile_source_to_asm_with_capabilities(
+        source, dir, &HashSet::new(), heap_size, false, false, heap_debug,
+        default_null_repr(), false, true, elephc::php_version::PhpVersion::default(),
+    );
+    (user.expect("native-validation fixture codegen failed"), runtime, requirements)
 }
 
 /// Like `compile_source_to_asm_with_options`, with the `--counters` exit dump enabled.
@@ -282,6 +358,31 @@ fn try_compile_source_to_asm_with_defines_repr(
     String,
     TestLinkRequirements,
 ) {
+    try_compile_source_to_asm_with_capabilities(
+        source, dir, defines, heap_size, gc_stats, counters, heap_debug,
+        null_repr, with_regex, false, php_version,
+    )
+}
+
+/// Keeps explicitly selected fixture capabilities inside the same compiler stack budget.
+#[allow(clippy::too_many_arguments)]
+fn try_compile_source_to_asm_with_capabilities(
+    source: &str,
+    dir: &Path,
+    defines: &HashSet<String>,
+    heap_size: usize,
+    gc_stats: bool,
+    counters: bool,
+    heap_debug: bool,
+    null_repr: elephc::codegen::NullRepr,
+    with_regex: bool,
+    with_native_reference_validation: bool,
+    php_version: elephc::php_version::PhpVersion,
+) -> (
+    std::result::Result<String, elephc::codegen::CodegenIrError>,
+    String,
+    TestLinkRequirements,
+) {
     elephc::compiler_stack::with_compiler_stack(|| {
         try_compile_source_to_asm_with_defines_repr_inner(
             source,
@@ -293,6 +394,7 @@ fn try_compile_source_to_asm_with_defines_repr(
             heap_debug,
             null_repr,
             with_regex,
+            with_native_reference_validation,
             php_version,
         )
     })
@@ -310,6 +412,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     heap_debug: bool,
     null_repr: elephc::codegen::NullRepr,
     with_regex: bool,
+    with_native_reference_validation: bool,
     php_version: elephc::php_version::PhpVersion,
 ) -> (
     std::result::Result<String, elephc::codegen::CodegenIrError>,
@@ -317,10 +420,15 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     TestLinkRequirements,
 ) {
     elephc::codegen::set_null_repr(null_repr);
+    let frontend_phase = fixture_phase_timing("frontend");
     elephc::codegen::set_compile_profile(php_version, false);
+    let synthetic_main = dir.join("test.php");
+    // Mirrors `pipeline::compile`: the entry file uses source ID 0. Registering it makes the
+    // harness cover published diagnostic files (and their canonicalization) for main-file call
+    // sites, which otherwise fall back to `_script_source_file`.
+    elephc::span::Span::register_source_path(0, synthetic_main.display().to_string());
     let tokens = elephc::lexer::tokenize(source).expect("tokenize failed");
     let ast = elephc::parser::parse(&tokens).expect("parse failed");
-    let synthetic_main = dir.join("test.php");
     // `__FILE__` must name a readable file: some fixtures (the GMP division tests)
     // open it with fopen() to obtain a real resource handle. The CLI pipeline always
     // has the source on disk; the in-process fixture pipeline must mirror that.
@@ -332,11 +440,44 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // values, so the surface looked tested while nothing exercised it.
     let ast = elephc::docblock::apply(ast, source);
     let ast = elephc::conditional::apply(ast, defines);
+    // Also mirrors `source::finalize_physical_program`: `goto` is lowered per physical file,
+    // right after conditional compilation and before include resolution.
+    let ast = elephc::goto_lowering::lower_program(ast, &synthetic_main.display().to_string())
+        .expect("goto lowering failed");
     let (autoload_registry, ast) = elephc::autoload::Registry::build(dir, ast);
     elephc::codegen::set_autoload_rule_count(autoload_registry.rule_count());
     let resolved = elephc::resolver::resolve(ast, dir).expect("resolve failed");
     let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
+    // Mirror `pipeline::compile`: inject the filter surface FIRST, before PDO/mysqli. Their
+    // preludes contain `is_callable()`/`get_class()` introspection; scanning those as user
+    // filter usage would retain the filter bridge and every dynamically dispatched class on a
+    // PDO-only program. Filter usage is decided from the user AST and its includes.
+    let overrides = TEST_INI_OVERRIDES.with(|slot| slot.borrow().clone());
+    // Opaque eval can reach every builtin, so the production pipeline injects the whole
+    // filter surface for it. That makes unrelated eval fixtures millions of assembly lines
+    // and dominates their compile time. The fixture suite only needs the surface when the
+    // source or resolved program actually names it; the filter/eval visibility tests do.
+    // The eval budgets in `.config/nextest.toml` are calibrated against this fixture-only
+    // skip: removing it expands those compiles, so adjust both together.
+    let source_lower = source.to_ascii_lowercase();
+    // `parse_str()` applies `filter.default` through the filter prelude, so a configured
+    // filter setting requires the declarations even when the PHP source never names one.
+    let filter_configured = overrides.iter().any(|(name, _)| name.starts_with("filter."));
+    let filter_mentioned = filter_configured
+        || source_lower.contains("filter_")
+        || source_lower.contains("filter\\")
+        || elephc::filter_prelude::program_uses_explicit_surface(&resolved);
+    let resolved = if filter_mentioned {
+        elephc::filter_prelude::inject_if_used_with_ini_and_initializer(
+            resolved,
+            &overrides,
+            false,
+            &mut prelude_inventory,
+        )
+    } else {
+        resolved
+    };
     // Surface usage is decided BEFORE injection, mirroring `pipeline::compile`:
     // the harness seeds `set_linked_extensions` from the same bits so
     // `extension_loaded('PDO'/'mysqli')` agrees between `compile_and_run` and
@@ -365,24 +506,120 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     }
     elephc::codegen::set_linked_extensions(linked_php_surfaces);
     let resolved = elephc::tz_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::list_id_prelude::inject_if_used(resolved, &mut prelude_inventory);
+    let resolved = elephc::list_id_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::var_export_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved =
         elephc::image_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::hash_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::core_prelude::inject_if_used(resolved, &mut prelude_inventory);
+    let resolved = elephc::uri_prelude::inject_if_used_for_version(
+        resolved, false, php_version, &mut prelude_inventory,
+    );
+    let resolved = elephc::core_prelude::inject_if_used(resolved, false, false, &mut prelude_inventory);
+    let resolved = elephc::parse_str_prelude::inject_if_used(
+        resolved,
+        &overrides,
+        &mut prelude_inventory,
+    );
+    let resolved = if source.contains("ini_get") || source.contains("ini_set") || source.contains("ini_restore") {
+        // Mirror `pipeline::compile`: the probe lets an autoloaded class file select the
+        // OPcache/INI prelude even when the entry program does not name it.
+        let autoloaded_preludes = elephc::autoload::prelude_probe::autoloaded_preludes(
+            &resolved,
+            dir,
+            &autoload_registry,
+            defines,
+        );
+        let (resolved, _) = elephc::opcache_prelude::inject_if_used(
+            resolved,
+            php_version,
+            false,
+            None,
+            &[],
+            &overrides,
+            None,
+            false,
+            false,
+            &autoloaded_preludes.functions,
+            &mut prelude_inventory,
+        );
+        elephc::version_prelude::inject_if_used(
+            resolved, php_version, &autoloaded_preludes.functions, &mut prelude_inventory,
+        )
+    } else {
+        resolved
+    };
     let resolved = elephc::bcmath_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let force_gmp = FORCE_GMP_PRELUDE.with(|flag| flag.replace(false));
     let resolved = elephc::gmp_prelude::inject_if_used(resolved, force_gmp, &mut prelude_inventory);
+    let force_sodium = FORCE_SODIUM_PRELUDE.with(|flag| flag.get());
+    let resolved = elephc::sodium_prelude::inject_if_used(resolved, force_sodium, &mut prelude_inventory);
+    let resolved = elephc::password_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::proc_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::curl_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::xml_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let ini_overrides = elephc::codegen_support::ini_overrides();
+    let tidy_value = |name: &str| {
+        ini_overrides
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map_or("", |(_, value)| value.as_str())
+            .to_string()
+    };
+    let tidy_default_config = tidy_value("tidy.default_config");
+    let tidy_open_basedir = tidy_value("open_basedir");
+    let tidy_clean_output = elephc::codegen_support::ini_bool(&tidy_value("tidy.clean_output"));
+    let resolved = elephc::tidy_prelude::inject_if_used(
+        resolved,
+        tidy_clean_output,
+        &tidy_default_config,
+        &tidy_open_basedir,
+        tidy_clean_output,
+        &mut prelude_inventory,
+    );
+    let resolved = elephc::pgsql_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::zip_prelude::inject_if_used(resolved, false, false, &mut prelude_inventory);
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used_for_version(
         resolved, false, php_version, &mut prelude_inventory,
     );
-    let resolved = elephc::tokenizer_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
+    let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
+    let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
+    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
+    // Mirrors `pipeline::compile`: Intl declarations call `pack`, so they must be visible
+    // before prelude usage scans, and the managed ICU archive is reachable only when the
+    // corpus actually uses the bridge.
+    let intl_used = elephc::intl::program_uses_intl(&resolved);
+    let resolved = elephc::intl::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::ffi_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, heap_size, false, &mut prelude_inventory);
+    let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::dom_html_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    // Mirrors `pipeline::compile`'s OPcache ini block for non-web binaries: the ini
+    // wrappers are pay-for-use prelude functions, and a curl test's in-process compile
+    // that references ini_get (the OpenBaseDir guard) needs them injected here — the
+    // production pipeline's OPcache stage carries the same block.
+    let ini_overrides: Vec<(String, String)> =
+        elephc::codegen_support::ini_overrides();
+    let resolved = elephc::opcache_prelude::inject_ini_wrappers(
+        resolved,
+        php_version,
+        &ini_overrides,
+        &mut prelude_inventory,
+    );
+    // Mirrors `pipeline::compile`: the version-surface functions (`zend_version`,
+    // `php_sapi_name`, `ini_restore`, `uniqid`) are injected before name resolution.
+    let resolved = elephc::version_prelude::inject_if_used(
+        resolved,
+        php_version,
+        &elephc::version_prelude::AutoloadedFunctions::default(),
+        &mut prelude_inventory,
+    );
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     let resolved =
         elephc::autoload::run(resolved, dir, &autoload_registry).expect("autoload failed");
@@ -399,6 +636,9 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // before the optimizer, so the checker and the backend only ever see ordinary PHP.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
+    // Mirrors `pipeline::compile`: PHP auto-vivifies an undefined variable on an array write
+    // and on a by-reference output argument, so declare the implicit initializer before the
+    // checker sees the program.
     // Mirrors `pipeline::compile`: checking runs to a generic-instantiation fixpoint, so every
     // reachable template has become an ordinary monomorphic declaration before lowering. A
     // plain `check_with_target` here would leave templates in the program and hand the backend
@@ -408,7 +648,23 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
             elephc::types::check_with_target_and_bounds(program, target(), bounds)
         })
         .expect("type check failed");
+    // Mirrors `pipeline::compile`: the URI prelude keeps a wider internal `mixed` contract
+    // for nullable/runtime-checked parameters, while reflection reports php-src's declared
+    // `?Uri\...` types.
+    elephc::uri_prelude::apply_reflection_signatures(&mut check_result);
+    // An eval/introspection-only FFI surface injects the prelude without a statically visible
+    // extern call in the main program; the bridge still has to be linked for the generated
+    // eval function's `elephc_ffi_*` references.
+    if prelude_inventory.groups.contains_key("ffi")
+        && !check_result.required_libraries.iter().any(|library| library == "elephc_ffi")
+    {
+        check_result.required_libraries.push("elephc_ffi".to_string());
+    }
     set_fixture_linked_extensions(&check_result.required_libraries);
+    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
+    // every post-typecheck phase.
+    let scalar_guard_sites =
+        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
     let optimized =
         elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
     let optimized = elephc::optimize::prune_constant_control_flow(
@@ -422,21 +678,29 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let optimized = elephc::optimize::eliminate_dead_code(
         optimized,
         check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
     );
-    let empty_roots = HashSet::new();
+    drop(scalar_guard_sites);
+    let mut forced_groups = HashSet::new();
+    if intl_used {
+        forced_groups.insert("intl".to_string());
+    }
     // Mirrors `pipeline::compile`: a generic instantiation is reachable by construction but no
     // call site NAMES it in the AST — lowering resolves that from the checker's answer — so the
     // pruner would otherwise drop every instantiation as unreferenced.
-    let instantiation_roots: HashSet<String> =
+    let mut instantiation_roots: HashSet<String> =
         elephc::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter()
             .collect();
+    if intl_used {
+        instantiation_roots.extend(elephc::intl::root_function_names());
+    }
     let optimized = elephc::optimize::prune_unreachable_declarations(
         optimized,
         &mut check_result,
         elephc::optimize::reachability::PruneOptions {
             inventory: &prelude_inventory,
-            forced_groups: &empty_roots,
+            forced_groups: &forced_groups,
             exported_functions: &instantiation_roots,
             eval_forced: false,
         },
@@ -445,10 +709,57 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         .required_libraries
         .iter()
         .any(|lib| lib == "elephc_tls");
+    drop(frontend_phase);
+    let eir_phase = fixture_phase_timing("eir");
     let mut ir_module =
         lower_and_validate_ir_for_codegen_fixture(&optimized, &check_result, &synthetic_main);
+    drop(eir_phase);
     if with_regex {
         ir_module.required_runtime_features.regex = true;
+    }
+    if with_native_reference_validation {
+        elephc::ir_lower::enable_native_reference_validation(&mut ir_module)
+            .expect("native reference declaration validators must be valid EIR");
+    }
+    // Mirror `pipeline::backend`: the eval catalog exposes the PHP 8.5 URI classes, so the
+    // interpreter's compiled method bodies need the URI bridge even when no AOT source names it.
+    if check_result
+        .required_libraries
+        .iter()
+        .any(|library| library == "elephc_magician")
+        && php_version >= elephc::php_version::PhpVersion::Php85
+        && !check_result
+            .required_libraries
+            .iter()
+            .any(|library| library == "elephc_uri")
+    {
+        check_result.required_libraries.push("elephc_uri".to_string());
+    }
+    // Mirror `pipeline::backend`: an eval host emits the callable wrapper of every
+    // runtime-bridge builtin, so it links the bridges those wrappers call.
+    if ir_module.required_runtime_features.eval_bridge
+        || check_result
+            .required_libraries
+            .iter()
+            .any(|library| library == "elephc_magician")
+    {
+        for library in elephc::builtins::registry::eval_runtime_bridge_libraries() {
+            if !check_result.required_libraries.iter().any(|required| required == library) {
+                check_result.required_libraries.push(library.to_string());
+            }
+        }
+    }
+    // Mirror `pipeline::backend`: Core/mbstring INI overrides reach the shared request
+    // configuration only when the program uses the shared runtime. This is what makes
+    // `ini_get('filter.default_flags')` report the fixture `--INI--` value.
+    let configures_mbstring = ir_module.required_runtime_features.mbstring
+        || ir_module.required_runtime_features.mbregex
+        || ir_module.required_runtime_features.eval_bridge;
+    if configures_mbstring {
+        ir_module.required_runtime_features.mbstring_mime |= overrides.iter().any(|(name, _)| {
+            name == "mbstring.http_output_conv_mimetypes"
+        });
+        ir_module.mbstring_startup = Some(elephc::mbstring_startup::arguments(&overrides));
     }
     // Mirror `pipeline::backend`: report the bridges this fixture actually links to
     // `extension_loaded()` / `get_loaded_extensions()`. Extension folding happens during
@@ -460,6 +771,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // Honor ELEPHC_REGALLOC so the whole codegen suite can be run under both
     // the linear-scan allocator (default) and the stack fallback.
     let regalloc_linear = !matches!(std::env::var("ELEPHC_REGALLOC").as_deref(), Ok("stack"));
+    let codegen_phase = fixture_phase_timing("codegen");
     let generated_user_asm = elephc::codegen::generate_user_asm_from_ir_with_options_and_features(
         &ir_module,
         gc_stats,
@@ -474,14 +786,18 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         false,
         elephc::codegen::WebIsolation::Worker,
     );
+    drop(codegen_phase);
     let mut runtime_features = ir_module.required_runtime_features;
     if let Ok(output) = &generated_user_asm {
         runtime_features.handler_state |= output.handler_state;
         runtime_features.object_clone |= output.object_clone;
+        runtime_features.addcslashes |= output.addcslashes;
     }
     let user_asm = generated_user_asm.map(|output| output.asm);
+    let runtime_phase = fixture_phase_timing("runtime-asm");
     let runtime_asm =
         elephc::codegen::generate_runtime_with_features(heap_size, target(), runtime_features);
+    drop(runtime_phase);
     let link_requirements = TestLinkRequirements::new(
         check_result.required_libraries,
         elephc::codegen::link_requirements_for_runtime_features(runtime_features),
@@ -498,6 +814,8 @@ fn set_fixture_linked_extensions(libraries: &[String]) {
             "elephc_tls" => Some("openssl"),
             "elephc_pdo" => Some("PDO"),
             "elephc_crypto" => Some("hash"),
+            "elephc_filter" => Some("filter"),
+            "elephc_uri" => Some("uri"),
             "elephc_bcmath" => Some("bcmath"),
             "elephc_gmp" => Some("gmp"),
             "elephc_random" => Some("random"),
@@ -534,6 +852,7 @@ pub(crate) fn lower_and_validate_ir_for_codegen_fixture(
     check_result: &elephc::types::CheckResult,
     source_path: &Path,
 ) -> elephc::ir::Module {
+    let lowering_phase = fixture_phase_timing("eir.lower");
     let mut module = elephc::ir_lower::lower_program_with_source_path(
         program,
         check_result,
@@ -541,9 +860,12 @@ pub(crate) fn lower_and_validate_ir_for_codegen_fixture(
         source_path,
     )
         .expect("AST-to-EIR lowering failed for codegen fixture");
+    drop(lowering_phase);
     if ir_opt_enabled_for_codegen_fixture() {
+        let _phase = fixture_phase_timing("eir.optimize");
         elephc::ir_passes::optimize_module(&mut module);
     }
+    let _phase = fixture_phase_timing("eir.validate");
     elephc::ir::validate_module(&module).expect("EIR validation failed for codegen fixture");
     module
 }
@@ -772,7 +1094,59 @@ pub(crate) fn compile_and_run_with_counters(source: &str) -> ProgramOutput {
 // capturing stdout and stderr from the resulting binary. Cleans up the temp directory.
 /// Provides the Compile and run capture helper used by the compiler module.
 pub(crate) fn compile_and_run_capture(source: &str) -> ProgramOutput {
-    compile_and_run_capture_with_optional_regex(source, false)
+    compile_and_run_capture_with_optional_regex(source, 8_388_608, false)
+}
+
+/// Compiles and captures a fixture while leaving php's display copy on stdout.
+///
+/// Used by fixtures that pin the released binary's real display surface rather than the
+/// codegen suite's historical stdout/stderr split.
+pub(crate) fn compile_and_run_capture_raw(source: &str) -> ProgramOutput {
+    compile_and_run_capture_with_regex_options(source, 8_388_608, false, false, true)
+}
+
+/// Compiles and captures a fixture with an explicit heap capacity.
+///
+/// Used by the PHPT matrix for `--INI-- memory_limit` fixtures: the heap capacity is the
+/// compile-time limit the fixture asks for, and the capture keeps the fatal on stderr.
+pub(crate) fn compile_and_run_capture_with_heap_size(
+    source: &str,
+    heap_size: usize,
+) -> ProgramOutput {
+    compile_and_run_capture_with_optional_regex(source, heap_size, false)
+}
+
+/// Compiles and runs a fixture with extra environment variables for the program.
+///
+/// The compiler process keeps its own environment: only the produced binary sees
+/// these overrides, so runtime policy switches do not leak between parallel tests.
+pub(crate) fn compile_and_run_capture_with_env(
+    source: &str,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> ProgramOutput {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (user_asm, runtime_asm, required_libraries) =
+        compile_source_to_asm_with_options_and_regex(
+            source, &dir, 8_388_608, false, false, false, false,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run_capture_with_env(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &required_libraries,
+        &default_link_paths(),
+        &[],
+        env,
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    output
 }
 
 /// Compiles and runs a fixture with stderr merged onto stdout, preserving write order.
@@ -814,15 +1188,68 @@ pub(crate) fn compile_and_run_capture_merged_with_heap(
     output
 }
 
+/// Compiles and runs a fixture with an explicit PHP compatibility version and merged output.
+pub(crate) fn compile_and_run_capture_merged_with_php_version(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+) -> ProgramOutput {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+
+    let (user_asm, runtime_asm, required_libraries) =
+        compile_source_to_asm_with_defines_repr_and_php_version(
+            source,
+            &dir,
+            &HashSet::new(),
+            8_388_608,
+            false,
+            false,
+            default_null_repr(),
+            php_version,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run_capture_merged(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &required_libraries,
+        &default_link_paths(),
+        &[],
+    );
+    let _ = fs::remove_dir_all(&dir);
+    output
+}
+
 /// Compiles and runs a fixture with the same explicit regex capability as `--with-regex`.
 pub(crate) fn compile_and_run_capture_with_regex(source: &str) -> ProgramOutput {
-    compile_and_run_capture_with_optional_regex(source, true)
+    compile_and_run_capture_with_optional_regex(source, 8_388_608, true)
+}
+
+/// Compiles and runs a heap-debug fixture with `--with-regex`, so eval'd code reaches the
+/// regex provider while the leak summary still covers its allocations.
+pub(crate) fn compile_and_run_with_heap_debug_and_regex(source: &str) -> ProgramOutput {
+    compile_and_run_capture_with_regex_options(source, 8_388_608, true, true, false)
 }
 
 /// Compiles and captures one fixture while optionally enabling managed regex support.
 fn compile_and_run_capture_with_optional_regex(
     source: &str,
+    heap_size: usize,
     with_regex: bool,
+) -> ProgramOutput {
+    compile_and_run_capture_with_regex_options(source, heap_size, with_regex, false, false)
+}
+
+/// Compiles and captures one fixture with the given heap capacity, regex and heap-debug options.
+fn compile_and_run_capture_with_regex_options(
+    source: &str,
+    heap_size: usize,
+    with_regex: bool,
+    heap_debug: bool,
+    raw: bool,
 ) -> ProgramOutput {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
@@ -832,17 +1259,28 @@ fn compile_and_run_capture_with_optional_regex(
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options_and_regex(
-            source, &dir, 8_388_608, false, false, false, with_regex,
+            source, &dir, heap_size, false, false, heap_debug, with_regex,
         );
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
-    let output = assemble_and_run_capture(
-        &user_asm,
-        &runtime_obj,
-        &dir,
-        &required_libraries,
-        &default_link_paths(),
-        &[],
-    );
+    let output = if raw {
+        assemble_and_run_capture_raw(
+            &user_asm,
+            &runtime_obj,
+            &dir,
+            &required_libraries,
+            &default_link_paths(),
+            &[],
+        )
+    } else {
+        assemble_and_run_capture(
+            &user_asm,
+            &runtime_obj,
+            &dir,
+            &required_libraries,
+            &default_link_paths(),
+            &[],
+        )
+    };
 
     let _ = fs::remove_dir_all(&dir);
     output
@@ -864,6 +1302,7 @@ pub(crate) fn compile_and_run_with_heap_debug(source: &str) -> ProgramOutput {
 /// runs the same binary at `$argc == 1` and `$argc == 2`, so both arms run under CI.
 pub(crate) fn compile_and_run_per_argv(source: &str, argvs: &[&[&str]]) -> Vec<String> {
     compile_and_capture_per_argv(source, false, argvs)
+        .0
         .into_iter()
         .zip(argvs)
         .map(|(output, args)| {
@@ -879,6 +1318,22 @@ pub(crate) fn compile_and_run_per_argv(source: &str, argvs: &[&[&str]]) -> Vec<S
         .collect()
 }
 
+/// Compiles once without heap debugging and captures each run, including nonzero exits.
+pub(crate) fn compile_and_run_capture_per_argv(
+    source: &str,
+    argvs: &[&[&str]],
+) -> Vec<ProgramOutput> {
+    compile_and_capture_per_argv(source, false, argvs).0
+}
+
+/// Captures ordinary executions and their exact assembly without enabling heap diagnostics.
+pub(crate) fn compile_and_run_capture_and_asm_per_argv(
+    source: &str,
+    argvs: &[&[&str]],
+) -> (Vec<ProgramOutput>, String) {
+    compile_and_capture_per_argv(source, false, argvs)
+}
+
 /// Heap-debug counterpart of [`compile_and_run_per_argv`]: compiles `source` once with heap
 /// debugging and returns every run's captured output, one per argument vector, without asserting
 /// success, so a fixture can check each arm's output and leak summary.
@@ -886,6 +1341,14 @@ pub(crate) fn compile_and_run_with_heap_debug_per_argv(
     source: &str,
     argvs: &[&[&str]],
 ) -> Vec<ProgramOutput> {
+    compile_and_capture_per_argv(source, true, argvs).0
+}
+
+/// Captures per-argument heap-debug runs and their shared assembly without recompiling.
+pub(crate) fn compile_and_run_with_heap_debug_and_asm_per_argv(
+    source: &str,
+    argvs: &[&[&str]],
+) -> (Vec<ProgramOutput>, String) {
     compile_and_capture_per_argv(source, true, argvs)
 }
 
@@ -894,7 +1357,7 @@ fn compile_and_capture_per_argv(
     source: &str,
     heap_debug: bool,
     argvs: &[&[&str]],
-) -> Vec<ProgramOutput> {
+) -> (Vec<ProgramOutput>, String) {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
@@ -914,12 +1377,27 @@ fn compile_and_capture_per_argv(
         argvs,
     );
 
+    if heap_debug {
+        let _phase = fixture_phase_timing("diagnostics");
+        super::diagnostics::preserve_heap_failures(source, &user_asm, &outputs, argvs);
+    }
+    let _phase = fixture_phase_timing("cleanup");
     let _ = fs::remove_dir_all(&dir);
-    outputs
+    (outputs, user_asm)
 }
 
 /// Returns the exact user assembly with a heap-debug fixture's output for target-specific CI diagnostics.
 pub(crate) fn compile_and_run_with_heap_debug_and_asm(source: &str) -> (ProgramOutput, String) {
+    compile_heap_debug_with_asm(source, 8_388_608)
+}
+
+/// Runs a stress fixture with its required live heap while retaining all heap-debug checks.
+pub(crate) fn compile_and_run_with_heap_debug_sized(source: &str, heap_size: usize) -> ProgramOutput {
+    compile_heap_debug_with_asm(source, heap_size).0
+}
+
+/// Shares compilation, exact assembly capture and failure diagnostics across debug heap budgets.
+fn compile_heap_debug_with_asm(source: &str, heap_size: usize) -> (ProgramOutput, String) {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
@@ -927,7 +1405,7 @@ pub(crate) fn compile_and_run_with_heap_debug_and_asm(source: &str) -> (ProgramO
     fs::create_dir_all(&dir).unwrap();
 
     let (user_asm, runtime_asm, required_libraries) =
-        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, true);
+        compile_source_to_asm_with_options(source, &dir, heap_size, false, true);
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
     let output = assemble_and_run_capture(
         &user_asm,
@@ -938,6 +1416,7 @@ pub(crate) fn compile_and_run_with_heap_debug_and_asm(source: &str) -> (ProgramO
         &[],
     );
 
+    super::diagnostics::preserve_heap_failure(source, &user_asm, &output);
     let _ = fs::remove_dir_all(&dir);
     (output, user_asm)
 }
@@ -1014,6 +1493,25 @@ fn compile_and_run_with_heap_size_and_optional_regex(
     heap_size: usize,
     with_regex: bool,
 ) -> String {
+    compile_and_run_with_options(source, heap_size, with_regex, false)
+}
+
+/// Compiles and runs one fixture and returns the binary's raw stdout, diagnostics included.
+///
+/// php writes its display copy of warning/notice diagnostics through the output layer, and
+/// a few fixtures assert that interleaving directly (output buffering flags, for example).
+/// Every other fixture keeps the harness split, where diagnostics land on stderr.
+pub(crate) fn compile_and_run_raw(source: &str) -> String {
+    compile_and_run_with_options(source, 8_388_608, false, true)
+}
+
+/// Compiles, runs and either splits php's display diagnostics or returns the raw surface.
+fn compile_and_run_with_options(
+    source: &str,
+    heap_size: usize,
+    with_regex: bool,
+    raw: bool,
+) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
@@ -1026,7 +1524,9 @@ fn compile_and_run_with_heap_size_and_optional_regex(
         );
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
 
-    let elephc_out = assemble_and_run(
+    // The raw surface matches what php writes: the PHP cross-check below must see the
+    // display copies, and only the harness convention strips them afterwards.
+    let elephc_out = assemble_and_run_raw(
         &user_asm,
         &runtime_obj,
         &dir,
@@ -1053,7 +1553,11 @@ fn compile_and_run_with_heap_size_and_optional_regex(
     }
 
     let _ = fs::remove_dir_all(&dir);
-    elephc_out
+    if raw {
+        elephc_out
+    } else {
+        split_display_diagnostics(elephc_out, String::new()).0
+    }
 }
 
 // Convenience wrapper that calls `compile_and_run_with_heap_size` with the default
@@ -1061,6 +1565,28 @@ fn compile_and_run_with_heap_size_and_optional_regex(
 /// Provides the Compile and run helper used by the compiler module.
 pub(crate) fn compile_and_run(source: &str) -> String {
     compile_and_run_with_heap_size(source, 8_388_608)
+}
+
+/// Clears compiler INI overrides on every exit path, including a panicking compile.
+struct IniOverrideGuard;
+
+impl Drop for IniOverrideGuard {
+    /// Restores the thread-local and process-wide override slots after one fixture.
+    fn drop(&mut self) {
+        elephc::codegen::set_ini_overrides(Vec::new());
+        TEST_INI_OVERRIDES.with(|slot| slot.borrow_mut().clear());
+    }
+}
+
+/// Compiles and runs a fixture with compiler-level INI overrides, resetting them afterwards.
+pub(crate) fn compile_and_run_capture_with_ini(
+    source: &str,
+    ini: &[(String, String)],
+) -> ProgramOutput {
+    TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
+    elephc::codegen::set_ini_overrides(ini.to_vec());
+    let _guard = IniOverrideGuard;
+    compile_and_run_capture(source)
 }
 
 /// Compiles and runs a fixture with the same explicit regex capability as `--with-regex`.
@@ -1127,6 +1653,46 @@ pub(crate) fn compile_and_run_with_env(
         &default_link_paths(),
         &[],
         env,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    output
+}
+
+/// Compiles and runs a fixture for `php_version` with `--with-regex`, so eval'd regex calls
+/// reach the provider under that version profile.
+pub(crate) fn compile_and_run_with_regex_and_php_version(
+    source: &str,
+    php_version: elephc::php_version::PhpVersion,
+) -> String {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = std::env::temp_dir().join(format!(
+        "elephc_test_regex_php_version_{}_{:?}_{}",
+        pid, tid, id
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    let (user_asm, runtime_asm, requirements) =
+        compile_source_to_asm_with_defines_repr_regex_and_php_version(
+            source,
+            &dir,
+            &HashSet::new(),
+            8_388_608,
+            false,
+            false,
+            false,
+            default_null_repr(),
+            true,
+            php_version,
+        );
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let output = assemble_and_run(
+        &user_asm,
+        &runtime_obj,
+        &dir,
+        &requirements,
+        &default_link_paths(),
+        &[],
     );
     let _ = fs::remove_dir_all(&dir);
     output
@@ -1201,7 +1767,9 @@ fn compile_and_run_with_repr(source: &str, null_repr: elephc::codegen::NullRepr)
     );
     let runtime_obj = runtime_obj_for_asm(&runtime_asm);
 
-    let elephc_out = assemble_and_run(
+    // The raw surface matches what php writes: the PHP cross-check below must see the
+    // display copies, and only the harness convention strips them afterwards.
+    let elephc_out = assemble_and_run_raw(
         &user_asm,
         &runtime_obj,
         &dir,
@@ -1228,7 +1796,7 @@ fn compile_and_run_with_repr(source: &str, null_repr: elephc::codegen::NullRepr)
     }
 
     let _ = fs::remove_dir_all(&dir);
-    elephc_out
+    normalize_display_stdout(elephc_out)
 }
 
 /// Returns `user_asm` with the compiled script's embedded path removed, for needle assertions.

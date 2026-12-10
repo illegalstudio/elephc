@@ -16,6 +16,7 @@ mod methods;
 mod state;
 mod switches;
 mod tail;
+mod ternary;
 mod tries;
 mod writes;
 
@@ -41,6 +42,7 @@ fn dce_block_with_guards(body: Vec<Stmt>, mut guards: GuardState) -> Vec<Stmt> {
     let mut eliminated = Vec::new();
     let mut stmts = body.into_iter();
     while let Some(stmt) = stmts.next() {
+        let stmt = ternary::discarded_ternary_as_if(stmt);
         let has_tail = !stmts.as_slice().is_empty();
         let mut use_tail_sink = has_tail
             && matches!(
@@ -51,7 +53,9 @@ fn dce_block_with_guards(body: Vec<Stmt>, mut guards: GuardState) -> Vec<Stmt> {
             // Tail-sinking copies the tail into each branch of the if/switch/try.
             // Declarations (functions, classes, interfaces, enums, traits, externs)
             // are hoisted and must stay singular — sinking one into multiple
-            // branches would emit duplicate symbols and fail the assembler.
+            // branches would emit duplicate symbols and fail the assembler. A `const`
+            // or literal `define()` stays singular too: the constant prescan only reads
+            // it where it stands.
             // Control-flow statements (if/switch/try/loops) must also stay singular:
             // sinking them duplicates nested control flow and produces exponential
             // AST growth (each successive if duplicates the remaining tail).
@@ -67,16 +71,25 @@ fn dce_block_with_guards(body: Vec<Stmt>, mut guards: GuardState) -> Vec<Stmt> {
             // with two retypes as silently printing `|s` for `a1|s`. The other pass that
             // clones is the single-case switch rewrite in `control::switch`, which vetoes
             // itself through the same walker.
+            // A branch that boxes a local on ONE of its paths receives no tail either
+            // (`CheckResult::branch_boxed_store_sites`). The local is `mixed` after the join and
+            // the tail was checked against that. A copy sunk into the path that skips the store
+            // would be lowered against the concrete value that path still holds:
+            // `preg_match_all($p, $s, $m); if ($c) { $m = "x"; } return strlen($m);` reached
+            // the checked-builtin path with the capture array and panicked the compiler. Left
+            // where it stands, the tail reads the joined local.
             // Fall back to plain per-statement DCE when the tail contains any of them.
             if stmts_contain_declaration(stmts.as_slice())
                 || stmts_contain_control_flow(stmts.as_slice())
                 || stmts_carry_local_binding_decision(stmts.as_slice())
+                || stmt_boxes_a_local_on_one_path(&stmt)
             {
                 use_tail_sink = false;
                 dce_stmt_with_guards(stmt, &guards)
             } else {
                 let tail = stmts.by_ref().collect();
-                dce_stmt_with_tail(stmt, tail, &guards)
+                let profile = stmt.profile();
+                crate::source::with_parse_mode(profile, || dce_stmt_with_tail(stmt, tail, &guards))
             }
         } else {
             dce_stmt_with_guards(stmt, &guards)
@@ -127,6 +140,7 @@ fn stmt_contains_control_flow(stmt: &Stmt) -> bool {
         | StmtKind::DoWhile { .. }
         | StmtKind::For { .. }
         | StmtKind::Foreach { .. } => true,
+        StmtKind::ExprStmt(Expr { kind: ExprKind::Ternary { .. }, .. }) => true,
         StmtKind::Synthetic(body)
         | StmtKind::NamespaceBlock { body, .. }
         | StmtKind::IncludeOnceGuard { body, .. } => stmts_contain_control_flow(body),
@@ -171,10 +185,31 @@ mod tests {
         // singular because their remaining tail still contains control flow.
         assert_eq!(eliminated.len(), 512);
     }
+
+    /// A `const` or literal `define()` after an `if` stays at the top level, where the constant
+    /// prescan reads it, while a tail of ordinary statements is still sunk.
+    #[test]
+    fn constant_declarations_are_not_tail_sunk() {
+        for (tail, kept) in [
+            ("define('PLUG_DIR', '/x/plugins'); echo PLUG_DIR;", 3),
+            ("const PLUG_DIR = '/x/plugins'; echo PLUG_DIR;", 3),
+            ("echo 'tail';", 1),
+        ] {
+            let source = format!("<?php if ($argc > 5) {{ echo 'many'; }} {tail}");
+            let tokens = crate::lexer::tokenize(&source).expect("tokenize constant tail fixture");
+            let statements = crate::parser::parse(&tokens).expect("parse constant tail fixture");
+            let eliminated = dce_block(statements);
+            assert_eq!(eliminated.len(), kept, "{tail}");
+            if kept == 3 {
+                assert!(crate::codegen_support::stmt_declares_scanned_constant(&eliminated[1]), "{tail}");
+            }
+        }
+    }
 }
 
 /// Returns true when `stmt` is, or recursively contains, a symbol-emitting
-/// declaration. Recurses through control-flow and grouping bodies.
+/// declaration or a constant declaration the prescan reads in place. Recurses
+/// through control-flow and grouping bodies.
 fn stmt_contains_declaration(stmt: &Stmt) -> bool {
     match &stmt.kind {
         StmtKind::FunctionDecl { .. }
@@ -186,6 +221,11 @@ fn stmt_contains_declaration(stmt: &Stmt) -> bool {
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }
         | StmtKind::ExternGlobalDecl { .. } => true,
+        // The constant prescan reads `const` and literal `define()` statements only where they
+        // stand, so a copy sunk into branches would hide the constant from every function.
+        StmtKind::ConstDecl { .. } | StmtKind::ExprStmt(_) => {
+            crate::codegen_support::stmt_declares_scanned_constant(stmt)
+        }
         StmtKind::Synthetic(body)
         | StmtKind::NamespaceBlock { body, .. }
         | StmtKind::IncludeOnceGuard { body, .. }
@@ -709,6 +749,9 @@ fn dce_stmt_in_source_mode(stmt: Stmt, guards: &GuardState) -> Vec<Stmt> {
             body,
         } => {
             let function_guards = GuardState::for_params(&params);
+            let reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
+            let return_facts = ReturnBoundaryFacts::new(return_type.as_ref(),
+                params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &body);
             vec![Stmt {
                 kind: StmtKind::FunctionDecl {
                     by_ref_return,
@@ -720,11 +763,12 @@ fn dce_stmt_in_source_mode(stmt: Stmt, guards: &GuardState) -> Vec<Stmt> {
                     variadic_by_ref,
                     variadic_type,
                     return_type,
-                    body: with_function_scope(|| {
+                    body: with_return_boundary_facts(Some(&return_facts), ||
+                        with_reference_parameter_scope(by_ref_return, reference_parameters, || {
                         crate::optimize::generator_bodies::rewrite_preserving_yield(body, |body| {
                             dce_block_with_guards(body, function_guards)
                         })
-                    }),
+                    })),
                 },
                 span,
                 source_mode,

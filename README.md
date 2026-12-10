@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  A PHP-to-native compiler that takes a subset of PHP and compiles it directly to native assembly. Standalone executables and compiler release archives target <strong>macOS ARM64</strong>, <strong>Linux ARM64</strong>, and <strong>Linux x86_64</strong>; a macOS host also cross-compiles libraries for <strong>iOS ARM64</strong> devices and the <strong>iOS ARM64 Simulator</strong>. Ordinary source is AOT-compiled with no opcode fallback; experimental <code>eval()</code> can embed an optional interpreter bridge when runtime parsing is required.
+  A PHP-to-native compiler that takes a subset of PHP and compiles it directly to native assembly. Standalone executables and compiler release archives target <strong>macOS ARM64</strong>, <strong>Linux ARM64</strong>, and <strong>Linux x86_64</strong>. A macOS host also cross-compiles libraries for <strong>iOS ARM64</strong> devices and the <strong>iOS ARM64 Simulator</strong>. <strong>Magician</strong>, Elephc's embedded PHP interpreter, powers the REPL and runs PHP fragments that need runtime evaluation.
 </p>
 
 <p align="center">
@@ -37,6 +37,21 @@
 PHP file information is available through `finfo`, the six fileinfo functions and
 all eleven `FILEINFO_*` constants. Run `elephc native add libmagic` in the project;
 use `--with-fileinfo` for opaque dynamic eval. See [fileinfo](docs/php/fileinfo.md).
+
+FTP and explicit FTPS clients are available through all 36 `ftp_*` functions, the
+`FTP\Connection` class and the eleven `FTP_*` constants, with no native package to
+install; use `--with-ftp` for opaque dynamic eval. See [FTP](docs/php/ftp.md).
+
+Interactive line editing is available through all 13 `readline*` functions and the
+`READLINE_LIB` constant: emacs key bindings, history files, completion callbacks and
+the callback interface, with no native package to install; use `--with-readline` for
+opaque dynamic eval. See [Readline](docs/php/readline.md).
+
+PHP archive handling is available through `ZipArchive` and the deprecated
+`zip_*` API, backed by libzip 1.11.4 from the managed native catalog with AES
+encryption, extraction, comments, mtimes, external attributes, and glob/pattern
+adds. Run `elephc native add libzip` in the project; use `--with-zip` for opaque
+dynamic eval. See [Zip](docs/php/zip.md).
 
 ## Support the project
 
@@ -70,16 +85,17 @@ See [showcases/http-server/](showcases/http-server/) for full source and build i
 
 An independently maintained showcase: the shareware episode of DOOM played from the original `DOOM1.WAD`, entirely in PHP compiled to a native binary. A BSP column renderer draws DOOM's own 320x200 frame with textured walls, floors and sky, sprites and sector lighting, and the game runs doors, lifts, switches, pickups and the status bar at 35 tics per second.
 
-https://github.com/user-attachments/assets/6bc3012a-4e59-4061-b53d-ca2152cb0845
+https://github.com/user-attachments/assets/ddc1e089-2c38-422c-b3e3-6a8d6b7623da
 
-[Download the walkthrough (MP4)](https://raw.githubusercontent.com/getelephc/static/main/assets/doom/0.27.6/doom-walkthrough.mp4).
+[Download the walkthrough (MP4)](https://raw.githubusercontent.com/getelephc/static/main/assets/doom/v0.1.3/doom-walk.mp4).
 
 See [getelephc/doom](https://github.com/getelephc/doom) for full source, tests and build instructions. The game is developed in its own repository.
 
 ## Benchmarks
 
 CI measures native execution against equivalent C and PHP fixtures, plus
-Magician eval and buffer/array workloads. The nightly statistics workflow keeps
+Magician eval and buffer/array workloads. PHP runs with OPcache and the tracing
+JIT enabled. The nightly statistics workflow keeps
 the histories and graphs current. Times exclude compilation and linking.
 
 <picture>
@@ -109,8 +125,6 @@ I made the project as modular as possible. Every function has its own codegen fi
 
 You can write PHP using the constructs documented in the [docs](docs/). Classes with single inheritance, interfaces, `instanceof`, nullsafe access (`?->`), abstract classes, final classes, methods and typed/static properties, PHP-style static property redeclarations, constructor property promotion, traits, constructors, instance/static methods, case-insensitive PHP symbol lookup for functions/classes/methods, `self::` / `parent::` / `static::` with late static binding, `readonly` properties and classes, enums, PHP 8 attributes on declarations, named arguments, first-class callables, typed function and method parameters and returns, `try` / `catch` / `finally` / `throw`, visibility modifiers, union and nullable types, copy-on-write arrays, associative arrays with PHP insertion order and integer/numeric-string key normalization, array union with `+`, closures, generator functions and generator closures with `yield` / `yield from`, namespaces, includes, compile-time Composer/SPL autoloading, class/introspection helpers, `PDO` database access (`PDO` / `PDOStatement` / `PDOException`) with SQLite, PostgreSQL, MySQL/MariaDB, and optional DBLIB, Firebird, ODBC, Informix, IBM, SQLSRV, and Oracle drivers, image creation and manipulation (GD raster I/O, drawing, transforms/filters, Exif/IPTC metadata, and the `Imagick`/`Gmagick`/Cairo object APIs) on a pure-Rust codec/raster bridge, and PHP 8.1-style `Fiber` coroutines on the three executable/release hosts: macOS ARM64, Linux ARM64, and Linux x86_64. The iOS compile targets are library-only and do not run Fibers.
 
-Experimental [`eval()` support](docs/php/eval.md) AOT-lowers eligible literal fragments and falls back to the optional, statically linked Magician interpreter for dynamic fragments. Runnable examples live in [`examples/eval/`](examples/eval/), [`examples/eval-globals/`](examples/eval-globals/), [`examples/eval-throw/`](examples/eval-throw/) for throwing a class declared by `eval()`, and the opt-in regex example [`examples/eval_regex/`](examples/eval_regex/).
-
 The standard-library surface also includes immutable [`BcMath\Number`](docs/php/bcmath.md)
 decimal arithmetic and operators, [`WeakReference` and `WeakMap`](docs/php/core-symbols.md)
 for caches that do not retain their keys, and a small
@@ -122,7 +136,7 @@ For performance-oriented code, elephc exposes compiler extensions beyond standar
 Then compile and run:
 
 ```bash
-elephc myfile.php
+elephc build myfile.php
 ./myfile
 ```
 
@@ -134,7 +148,7 @@ echo "Hello from LFC!\n";
 ```
 
 ```bash
-elephc hello.lfc
+elephc build hello.lfc
 ./hello
 ```
 
@@ -144,7 +158,7 @@ files keep their extension-enabled profile. See
 [LFC source files](docs/beyond-php/lfc-source-files.md).
 
 Compiled programs profile at the PHP level, with **one command that does not
-change with the environment**. Build with `--with-monitoring` and `elephc
+change with the environment**. Build with `--instrument` and `elephc
 monitor` reads the binary you ran, or the service already serving traffic at
 `https://host:9411`.
 
@@ -166,12 +180,34 @@ program you launch, a mutual handshake for one you connect to, a signed
 `X-Elephc-Query` header for a single production request. A project's performance
 budget lives in a `.elephc` file and fails the build when it is exceeded, and
 every profile carries a W3C Trace Context identity, so it joins whatever
-distributed trace its caller already belongs to. See
+distributed trace its caller already belongs to. A service started with `--apm`
+also counts every request per route, and `elephc apm <addr>` turns
+those counters into rates, latency percentiles, error shares and queries per
+request, with the service's CPU and memory, live, stored and charted; a consumer's
+messages, a library's export calls and any method named with `--apm-transaction`
+are transactions too, sent to a collector by builds made with `--apm`
+([Transaction monitoring](docs/beyond-php/apm.md)). See
 [Profiling](docs/beyond-php/profiling.md).
 
 The compiler is experimental and evolving. Not everything PHP supports is implemented, and you will find bugs. But as the DOOM showcase demonstrates, you can build real, non-trivial programs with it today.
 
 If you want to contribute, you're welcome. Mi casa es tu casa.
+
+## Magician, the runtime PHP interpreter
+
+Magician runs PHP source supplied at runtime through `eval()` and powers the
+stateful `elephc repl`. The compiler statically links Magician when an `eval()`
+call needs it. Eligible literal fragments compile to native code without pulling
+in the interpreter.
+
+Evaluated code can work with the caller's variables, call native functions and
+methods, and define functions, classes and constants at runtime. The
+[`eval()` reference](docs/php/eval.md) documents the supported PHP subset,
+available builtins and compatibility limits. Start with the
+[interactive REPL](docs/compiling/repl.md) or try the runnable examples for
+[evaluation](examples/eval/), [globals](examples/eval-globals/),
+[throwing an eval-defined exception](examples/eval-throw/) and
+[optional regex support](examples/eval_regex/).
 
 ## Learn how a compiler works
 
@@ -181,13 +217,13 @@ elephc is designed to be read. The code generation and runtime layers are heavil
 
 There are several ways to make PHP easier to distribute or faster to run: bundling a PHP runtime into one executable, encrypting bytecode, running through the Zend VM with JIT, or compiling selected hot paths while falling back to opcodes for dynamic code.
 
-elephc takes a narrower but cleaner route: it is a from-scratch compiler for a static subset of PHP. It parses PHP source, type-checks it, lowers it to target-specific assembly, assembles and links it into a native executable, and ships only the small runtime routines needed by the generated program. Ordinary supported constructs are native code. Eligible literal `eval()` fragments can also be lowered ahead of time; fragments that require runtime parsing use the optional Magician interpreter bridge.
+elephc takes a narrower but cleaner route: it is a from-scratch compiler for a static subset of PHP. It parses PHP source, type-checks it, lowers it to target-specific assembly, assembles and links it into a native executable, and ships only the runtime routines needed by the generated program. Ordinary supported constructs are native code.
 
 That tradeoff is intentional:
 
 - **Less long-tail compatibility** than a VM-backed PHP implementation.
 - **More mechanical transparency**: readable assembly output, source maps, line-by-line commented codegen, and a documented memory model.
-- **No hidden external PHP runtime dependency**: the generated binary does not need PHP, the Zend Engine, or a loader extension. A program that needs dynamic `eval()` embeds its optional interpreter bridge directly in the standalone binary.
+- **Standalone executables** ship with their runtime helpers, including Magician when needed, and run without an installed PHP interpreter or Zend Engine.
 - **Native-oriented extensions**: `extern`, `ptr`, `buffer<T>`, and `packed class` let PHP-shaped code cross into systems, FFI, game, and performance-sensitive workloads.
 
 That does not mean elephc has to live outside the existing PHP ecosystem. The CLI produces standalone executables, shared libraries (`--emit cdylib`), static libraries (`--emit staticlib`; `--emit lib` is an alias), and PHP 8.5 extensions (`--emit phpext`). That opens a practical middle path: keep a framework such as WordPress, Laravel, or Symfony running on PHP, then compile static, performance-sensitive modules into native libraries or PHP extensions.
@@ -288,12 +324,34 @@ xattr -cr elephc
 > target-aware assembly emitter.
 
 ```bash
-# Compile tagged PHP or tagless LFC source to a native binary
-elephc hello.php
-./hello
-elephc hello.lfc
+# Show the command summary, or the full reference for one command
+elephc
+elephc help build
 
-# Start an eval-backed interactive session with multiline input and cached startup
+# Control presentation explicitly (Ember palette by default on a terminal)
+elephc build --color=always app.php
+NO_COLOR=1 elephc build --ascii app.php
+
+# Inspect the optional capabilities this binary can link
+elephc capabilities
+
+# Compile tagged PHP or tagless LFC source to a native binary
+elephc build hello.php
+./hello
+elephc build hello.lfc
+
+# Build and run immediately, forwarding arguments after `--`
+elephc run hello.php -- --verbose
+
+# Inspect the toolchain/project, or create the project manifest
+elephc doctor
+elephc init
+
+# Write the final artifact somewhere else, or inspect an intermediate stage
+elephc build -o build/hello hello.php
+elephc build --emit ir hello.php
+
+# Start the Magician-powered PHP REPL with multiline input and cached startup
 elephc repl
 elephc repl --php-version 8.4 --no-history
 
@@ -307,13 +365,16 @@ elephc --version
 elephc -V
 
 # Custom heap size (default: 128 MB)
-elephc --heap-size=16777216 heavy.php
+elephc build --heap-size=16777216 heavy.php
+
+# Lower the runtime memory ceiling (PHP's memory_limit)
+elephc build --ini memory_limit=8M app.php
 
 # Enable runtime heap verification while debugging ownership issues
-elephc --heap-debug heavy.php
+elephc build --heap-debug heavy.php
 
 # Print allocation/free counters to stderr while debugging GC behavior
-elephc --gc-stats heavy.php
+elephc build --gc-stats heavy.php
 
 # Profile a program at the PHP level: bar table on stdout (runtime helper time
 # translated to causes like heap allocation or Mixed cell boxing), Speedscope
@@ -326,62 +387,90 @@ elephc monitor --attach <pid> --live
 
 # Embed the profiling capability (dormant until asked); the .key sidecar it
 # writes lets `elephc monitor <host:port>` profile the service in production
-elephc --with-monitoring app.php
+elephc build --instrument app.php
+elephc build --instrument='App\Hot::*,{main}' app.php
+
+# Transaction monitoring: a service started with --apm counts every request
+# per route; the `apm` command reads the table, keeps a history and serves the
+# monitor page with its Transactions view
+elephc build --web --instrument shop.php
+ELEPHC_PROBE_ADDR=127.0.0.1:9411 ./shop --listen 0.0.0.0:8080 --apm
+elephc apm 127.0.0.1:9411 --key shop.key --store /var/lib/shop-apm --serve 127.0.0.1:9000
+
+# Record each run of a script as a transaction in the same history
+elephc apm bin/console --store /var/lib/shop-apm -- app:import --force
+
+# Empty a running service's route table (the monitor page has the same action)
+elephc apm 127.0.0.1:9411 --reset-routes --key shop.key
+
+# Beyond HTTP: a consumer counts each Messenger message, a named method counts
+# each call, a library counts each call its host makes into an export; built
+# with --apm, they send their counters to a listening collector
+elephc build --apm --apm-collector 10.0.0.5:9412 \
+    --apm-transaction 'App\Jobs\Importer::importBatch' bin/console.php
+elephc build --emit staticlib --target ios-arm64 --apm --apm-collector 192.168.1.20:9412 Renderer.php
+elephc monitor --apm --listen 0.0.0.0:9412 --key console.key --store /var/lib/shop-apm
+
+# Correlate the per-request logs of several services into distributed traces
+elephc trace stitch api.log worker.log --html trace.html
 
 # Embed exact per-function call counters (printed to stderr at exit)
-elephc --counters app.php
+elephc build --counters app.php
 
 # Enable compile-time feature branches
-elephc --define DEBUG app.php
+elephc build --define DEBUG app.php
 
 # Reject elephc extensions in every physical PHP file (.lfc stays extension-enabled)
-elephc --strict-php app.php
+elephc build --strict-php app.php
 
 # Make an incompatible local retype a compile error instead of a warning
-elephc --strict-locals app.php
+elephc build --strict-locals app.php
 
 # Print per-phase compiler timings
-elephc --timings hello.php
+elephc build --timings hello.php
 
 # Emit assembly and a simple source-map sidecar
-elephc --emit-asm --source-map hello.php
+elephc build --emit-asm --source-map hello.php
 
 # Run the front-end checks without writing assembly or a binary
-elephc --check hello.php
+elephc build --check hello.php
 
 # Fall back to stack-only value placement (default is linear-scan registers)
-elephc --regalloc=stack hot.php
+elephc build --regalloc=stack hot.php
 
 # Disable the EIR optimization passes (identity folding, peepholes, dead instruction elimination, …) for A/B comparison
-elephc --no-ir-opt hot.php
+elephc build --no-ir-opt hot.php
 
 # Link extra native libraries or frameworks for FFI
-elephc app.php -l sqlite3 -L /opt/homebrew/lib --framework Cocoa
+elephc build app.php -l sqlite3 -L /opt/homebrew/lib --framework Cocoa
 
-# Force-enable an optional bridge (pdo, mysqli, tls, crypto, bcmath, gmp, random, mbstring, iconv, phar, tz, image, pcntl, xml, fileinfo, tokenizer, eval, regex, curl, web)
-elephc app.php --with-pdo --with-crypto
+# List optional capabilities, then force-enable two bridges
+elephc --print-capabilities
+elephc build app.php --with pdo,crypto
+# The one-capability spelling is equivalent
+elephc build app.php --with-pdo --with-crypto
 # Force-inject the mysqli surface (links the shared elephc_pdo bridge, without the PDO classes)
-elephc app.php --with-mysqli
+elephc build app.php --with-mysqli
 # --with-eval force-links Magician; normal eval use is detected automatically
-elephc app.php --with-eval
+elephc build app.php --with-eval
 
 # Build a shared library exporting #[Export] functions instead of an executable
-elephc --emit cdylib module.php
+elephc build --emit cdylib module.php
 
 # Build a module loaded by real PHP 8.5, using its matching development SDK
-ELEPHC_PHPEXT_PHP_CONFIG=/path/to/php-config elephc --emit phpext --heap-size=1048576 module.php
+ELEPHC_PHPEXT_PHP_CONFIG=/path/to/php-config elephc build --emit phpext --heap-size=1048576 module.php
 php -n -d extension=./module.so app.php
 # Export a global constant too; #[Export] final classes expose their public PHP surface
-elephc --emit phpext --export-constant='Demo\VERSION' module.php
+elephc build --emit phpext --export-constant='Demo\VERSION' module.php
 
-# Pin the PHP compatibility profile and silence non-error output
-elephc --php-version 8.3 --quiet app.php
+# Pin the PHP compatibility profile and suppress progress lines
+elephc build --php-version 8.3 --quiet app.php
 
 # Declare, lock, and install the managed PCRE2 package for a regex project
 elephc native add pcre2
-elephc regex.php
+elephc build regex.php
 # Dynamic eval source needs the explicit regex capability
-elephc --with-regex eval_regex.php
+elephc build --with-regex eval_regex.php
 
 # Reproduce committed native state in CI (add --offline when already cached)
 elephc native install --locked
@@ -389,18 +478,22 @@ elephc native install --locked
 # Explicit target selection
 # Supported targets today: macos-aarch64, ios-arm64, ios-sim-arm64,
 # linux-aarch64, linux-x86_64
-elephc --target ios-arm64 --emit staticlib module.php
-elephc --target ios-sim-arm64 --emit staticlib module.php
-elephc --target linux-aarch64 hello.php
-elephc --target linux-x86_64 hello.php
+elephc build --target ios-arm64 --emit staticlib module.php
+elephc build --target ios-sim-arm64 --emit staticlib module.php
+elephc build --target linux-aarch64 hello.php
+elephc build --target linux-x86_64 hello.php
 
 # Compile a standalone prefork HTTP server binary
-elephc --web app.php                          # fastest; trusted application code
-elephc --web --web-isolation=pool app.php     # crash containment + concurrent handlers
-elephc --web --web-isolation=request app.php  # discard all native state after each request
-elephc --web --web-lifecycle=application bootstrap.php # retain one application per worker
+elephc build --web app.php                          # fastest; trusted application code
+elephc build --web --web-isolation=pool app.php     # crash containment + concurrent handlers
+elephc build --web --web-isolation=request app.php  # discard all native state after each request
+elephc build --web --web-lifecycle=application bootstrap.php # retain one application per worker
 ./app --listen 127.0.0.1:8080
 ./app --listen 0.0.0.0:8080 --workers 4
+./app --listen unix:/run/elephc/app.sock  # no TCP port; front it with a proxy
+# Add --trusted-proxy unix when the edge overwrites client Forwarded / X-Forwarded-*.
+# Edge deployment examples (Caddy, nginx, HAProxy, Traefik, Apache, Ferron):
+# docs/beyond-php/web-edge.md
 
 # Bound what one request may cost: bytes, and the time it may take to send them.
 # Both apply in every isolation mode. `--body-read-timeout 0` removes the deadline
@@ -426,13 +519,14 @@ For the smallest regex first run:
 ```bash
 cd examples/hello-preg
 elephc native add pcre2
-elephc main.php
+elephc build main.php
 ./main
 ```
 
 `elephc native` manages a small, runtime/builtin-oriented catalog of verified C
 sources: PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, nghttp2 1.70.0, libssh2 1.11.1,
-curl 8.21.0, Oniguruma 6.9.10, and libxml2 2.15.3. Adding curl declares and links its complete
+curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, bzip2 1.0.8,
+XZ Utils 5.8.1, and libzip 1.11.4. Adding curl declares and links its complete
 pinned dependency closure. This is intentionally **not** the mechanism used for
 Composer packages, Rust bridge crates, compilers/SDKs, or arbitrary FFI
 libraries:
@@ -453,7 +547,7 @@ dependencies](docs/compiling/native-dependencies.md).
 Or via cargo:
 
 ```bash
-cargo run -- hello.php
+cargo run -- build hello.php
 ./hello
 ```
 
@@ -467,6 +561,7 @@ cargo run -- hello.php
 | [SDL audio](examples/sdl_audio/) | Audio playback with SDL2 via FFI |
 | [Hot-path buffers](examples/hot-path/) | `packed class` + `buffer<T>` for performance-critical data |
 | [FFI memory](examples/ffi-memory/) | Raw C memory patterns with `malloc`, `free`, `memcpy` via FFI |
+| [FFI callbacks](examples/ffi-callbacks/) | PHP closures called from C through libffi-backed function pointers (`qsort`) |
 
 ## FFI
 
@@ -491,6 +586,9 @@ raise(15);
 
 Notes:
 
+- The compiler's `extern` surface is separate from PHP's runtime `ext/ffi`
+  surface (`FFI::cdef`, `FFI::load`, `FFI\CData`, callbacks), documented in
+  [docs/php/ffi.md](docs/php/ffi.md).
 - `extern function`, `extern "lib" { ... }`, `extern global`, and `extern class` are supported.
 - `string` arguments are copied to temporary null-terminated C strings for the duration of the native call.
 - `string` return values are copied back into owned elephc strings.
@@ -565,7 +663,7 @@ The full list of supported constructs, operators, and control structures is in t
 - **Functions**: case-insensitive user and built-in function calls, default parameters, variadic/spread, pass by reference, named arguments, global variables, static locals, first-class callables, closures, arrow functions, static closures (`static function () { }`, `static fn () => ...`)
 - **Generators**: generator functions and closures, `yield`, key/value yields, `yield from`, `Generator::send()`, `throw()`, `getReturn()`, and `foreach` over `Iterator` / `IteratorAggregate`
 - **Fibers**: `Fiber`, `FiberError`, `Fiber::suspend()`, `Fiber::getCurrent()`, `start()`, `resume()`, `throw()`, `getReturn()`, state predicates, closure captures, guarded native stacks, and target-aware context switching on the three executable/release hosts (macOS ARM64, Linux ARM64, and Linux x86_64); the iOS compile targets are library-only and do not run Fibers
-- **Control flow**: if/elseif/else, while, do-while, for, foreach, switch, match, break/continue including multi-level depths, try/catch/finally/throw
+- **Control flow**: if/elseif/else, while, do-while, for, foreach, switch, match, break/continue including multi-level depths, try/catch/finally/throw, and [labels and `goto`](docs/php/control-structures.md#goto)
 - **Statements and literals**: `const` / `define()` constants, `global` declarations, `static` locals (with or without an initializer), `print` expressions, list unpacking, PHP numeric literal forms, heredoc / nowdoc strings, `declare(strict_types=1)` (per-file strict parameter binding, exactly as in PHP) and `declare(ticks=...)` directives
 - **Operators**: arithmetic with PHP 8 numeric-string coercion (`"1.5" + 3` is `float(4.5)`), comparison, `instanceof`, logical, bitwise, ternary, null coalescing (`??`), PHP 8.5 pipe (`|>`), assignment expressions for local and stabilized non-local targets, null coalescing assignment (`??=`), error control (`@`), and compound assignments
 - **Types**: union types (`int|string`), nullable (`?int`), `never` return type, `iterable` pseudo-type, inferred `resource|false` values for `fopen()` and `resource` values for standard streams, type casting, typed properties, typed function, method, closure, and arrow parameters and returns
@@ -573,13 +671,19 @@ The full list of supported constructs, operators, and control structures is in t
 - **FFI**: extern functions, extern blocks, extern globals, extern classes, pointer builtins
 - **Database (PDO)**: `PDO`, `PDOStatement`, `PDOException` with SQLite, PostgreSQL, MySQL/MariaDB, optional FreeTDS PDO_DBLIB, pure-Rust PDO_FIREBIRD, system-driver-manager PDO_ODBC, Client SDK PDO_INFORMIX/PDO_IBM, Microsoft ODBC PDO_SQLSRV, Oracle Instant Client PDO_OCI, and official CCI PDO_CUBRID drivers, positional `?` and named `:name` binds, fetch modes, transactions, and `foreach` over result sets
 - **Database (mysqli)**: a documented `mysqli` / `mysqli_stmt` / `mysqli_result` subset for MySQL/MariaDB over the same pure-Rust client — buffered independent results, prepared statements, `multi_query`, `mysqli_report` error modes, and the full procedural `mysqli_*` alias surface
+- **Database (PostgreSQL)**: procedural `pg_*` functions for connections, queries, results, COPY, and large objects over managed libpq. See the [PostgreSQL guide](docs/php/pgsql.md).
 - **Process control (PCNTL)**: `pcntl_fork`, wait/status helpers, `pcntl_exec`, signal handlers and async dispatch, masks, priorities, Linux affinity/namespaces, and macOS QoS; see the [PCNTL guide](docs/php/pcntl.md)
 - **Tokenizer**: `token_get_all`, `token_name`, `PhpToken` and all 154 PHP 8.5 constants, including `TOKEN_PARSE`; see the [Tokenizer guide](docs/php/tokenizer.md).
-- **XML**: the complete function, class and constant inventory of `ext/xml` (the `XMLParser` SAX parser, every handler, incremental `xml_parse()`, `xml_parse_into_struct()`, libxml2's error codes) and `ext/xmlwriter` (`XMLWriter` with memory and URI output) on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`, auto-linked or `--with-xml`), natively and inside `eval()`; see the [XML guide](docs/php/xml.md) for documented behavioral differences and [runtime limits](docs/php/xml.md#runtime-limits)
+- **Tidy**: `ext/tidy` repairs malformed HTML with a pinned libtidy 5.8.0, exposing all 24 functions, the `tidy` and `tidyNode` objects, and all 161 `TIDY_*` constants from the native catalog (`elephc native add libtidy`, auto-linked or `--with-tidy`), natively and inside `eval()`; the full php-src `ext/tidy` case corpus is migrated into Rust codegen tests; see the [Tidy guide](docs/php/tidy.md)
+- **FTP**: `ext/ftp` FTP and explicit FTPS clients through a pure-Rust bridge with no native dependency, exposing all 36 `ftp_*` functions, the `FTP\Connection` class and the 11 `FTP_*` constants: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6 (`EPSV`/`EPRT`), and TLS session reuse on data connections (auto-linked or `--with-ftp`), natively and inside `eval()`; the full php-src `ext/ftp` case corpus is migrated into Rust codegen tests; see the [FTP guide](docs/php/ftp.md)
+- **Readline**: `ext/readline` as a GNU Readline build of PHP exposes it, through a pure-Rust line editor with no native dependency: all 13 `readline*` functions and `READLINE_LIB`, emacs editing keys, history and history files, completion callbacks, the callback interface and `readline_info()` (auto-linked or `--with-readline`), natively and inside `eval()`; terminal sessions are checked screen by screen against PHP with GNU Readline. Redirected input is read without echo; see the [Readline guide](docs/php/readline.md)
+- **XML**: the complete function, class and constant inventory of `ext/xml` (the `XMLParser` SAX parser, every handler, incremental `xml_parse()`, `xml_parse_into_struct()`, libxml2's error codes) and `ext/xmlwriter` (`XMLWriter` with memory and URI output), plus SimpleXML (`SimpleXMLElement`, `SimpleXMLIterator`, parsing, mutation, namespaces and XPath), on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`, auto-linked or `--with-xml`), natively and inside `eval()`; see the [XML guide](docs/php/xml.md) for documented behavioral differences and [runtime limits](docs/php/xml.md#runtime-limits)
 - **Date/time**: `DateTime`, `DateTimeImmutable`, `DateTimeInterface`, `DateTimeZone`, `DateInterval`, `DatePeriod`, the PHP 8.3 date exception hierarchy, DST-aware formatting via a bundled IANA timezone database, and `ext/calendar` Julian-Day functions
-- **Crypto**: `md5()`/`sha1()`/`hash()`/`hash_hmac()` hashing and OpenSSL-compatible symmetric ciphers (`openssl_encrypt()`/`openssl_decrypt()`, AES CBC/CTR/ECB/GCM) through a pure-Rust bridge with no system OpenSSL dependency
+- **Crypto**. `md5()`, `sha1()`, `hash()`, and `hash_hmac()` use the Rust hashing bridge. `openssl_encrypt()` and `openssl_decrypt()` use the managed `openssl-crypto` package for ciphers including AES CBC, CTR, ECB, and GCM. See [OpenSSL symmetric encryption](docs/php/strings.md#symmetric-encryption-openssl-compatible).
+- **Zip**. `ZipArchive`, the deprecated procedural `zip_*` functions, and the `zip://` stream wrapper use the managed libzip package. See the [Zip guide](docs/php/zip.md).
 - **Random**: PHP's `ext/random` — `mt_srand`/`srand`/`rand`/`mt_rand`/`mt_getrandmax`/`getrandmax`, `random_bytes`, `random_int`, `lcg_value`, `array_rand()`'s multi-key form, the `Random\Engine\Mt19937`, `PcgOneseq128XslRr64`, `Xoshiro256StarStar` and `Secure` engines, `Random\Randomizer` (`nextInt`, `nextFloat`, `getFloat`, `getInt`, `getBytes`, `getBytesFromString`, `shuffleArray`, `shuffleBytes`, `pickArrayKeys`), `Random\IntervalBoundary` and the `Random\*` exception hierarchy, matching php-src 8.5's streams, serialization and deprecations; see the [Random guide](docs/php/random.md)
-- **Native extensions**: complete PHP 8.5.10 `mbstring` function and constant inventory, complete `iconv` conversion and MIME helpers, the full php-src 8.5 [`GMP`](docs/php/gmp.md) surface over a pinned libgmp 6.3.0, plus the supported `curl` easy, multi, share, callback, stream, and multipart API through pay-for-use bridges
+- **URI**: PHP 8.5's `ext/uri` — `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, `Uri\UriComparisonMode`, `Uri\WhatWg\UrlValidationErrorType`, the `Uri\*` exception hierarchy, and php-src `ext/uri` case parity (the embedded Rust case table emulates the test-only `zend_test` parser helper); see the [URI guide](docs/php/uri.md)
+- **Native extensions**: complete PHP 8.5.10 `mbstring` function and constant inventory, complete `iconv` conversion and MIME helpers, the full php-src 8.5 [`GMP`](docs/php/gmp.md) surface over a pinned libgmp 6.3.0, the complete [`ext/sodium`](docs/php/sodium.md) surface over a pinned libsodium 1.0.22, the core `password_*` provider (bcrypt without libsodium; Argon2 gated by the sodium prelude), plus the supported `curl` easy, multi, share, callback, stream, and multipart API through pay-for-use bridges
 - **OPcache**: the API reports the compiled script manifest and a live cache for dynamic `include`/`require` through `eval()`, with optional persistent file caching, revalidation, admission limits, blacklists, and preloading; see the [OPcache guide](docs/php/opcache.md)
 - **Environment**: `getenv()` answers a single variable or the whole environment, `putenv()` sets and removes, and `$_ENV` / `$_SERVER` carry the process environment plus `$_SERVER['argv']` in ordinary CLI programs
 - **Web server (`--web`)**: standalone prefork HTTP server binaries with compile-time `worker` (default), persistent `pool`, or fork-per-`request` isolation; request superglobals and `php://input`; `header()`/`http_response_code()` response control; and PHP-compatible sessions — `$_SESSION`, the complete `session_*()` API, file persistence, custom save handlers, strict mode, cookies and cache limiters, and trans-SID rewriting
@@ -589,9 +693,9 @@ The full list of supported constructs, operators, and control structures is in t
 
 </details>
 
-### Built-in functions (1146)
+### Built-in functions
 
-The generated builtin documentation currently exposes 1146 PHP-visible entries across arrays, buffers, class introspection, databases, dates, filesystems, GMP, I/O, images, JSON, math/BCMath, multibyte strings, networking, process control, regex, SPL, streams, strings, types, web and XML, and elephc's pointer extensions. The exhaustive list, signatures, availability, and implementation links are generated from the shared contract in [Built-in functions](docs/php/builtins.md); keeping one generated index avoids a second hand-maintained list drifting here.
+The [built-in function reference](docs/php/builtins.md) is generated from the shared builtin contract. It lists every public entry in the contract with its signature and availability in compiled code and `eval()`.
 
 ### Constants
 
@@ -609,20 +713,20 @@ User-defined constants are also supported via `const NAME = value;` and `define(
 ## How it works
 
 ```
-Physical source (`.php` or `.lfc`) → source classification → Lexer → Parser (AST) → Magic constants (per-file) → strict-PHP audit (PHP files only) → Conditional (ifdef/--define) → Autoload registry build (Composer + SPL rules) → Resolver (include declaration discovery, include/require inlining, per-file constants, once guards, function variant marks) → NameResolver (namespaces/use/FQNs) → Autoload run (class-triggered file insertion) → function-argument introspection desugaring → OPcache manifest bake → Optimizer (constant folding) → Type checking + generic specialization → Optimizer (constant propagation) → Optimizer (control-flow pruning) → Optimizer (control-flow normalization) → Optimizer (dead-code elimination) → Optimizer (declaration reachability) → EIR lowering + validation → fixed-point EIR optimization → register allocation → EIR codegen → assembly/source-map write → runtime cache → read-only native requirement resolution → typed link plan → as + ld → native executable
+Physical source (`.php` or `.lfc`) → source classification → Lexer → Parser (AST) → Magic constants (per-file) → strict-PHP audit (PHP files only) → Conditional (ifdef/--define) → goto lowering (per file) → Autoload registry build (Composer + SPL rules) → Resolver (include declaration discovery, include/require inlining, per-file constants, once guards, function variant marks) → NameResolver (namespaces/use/FQNs) → Autoload run (class-triggered file insertion) → function-argument introspection desugaring → OPcache manifest bake → Optimizer (constant folding) → Type checking + generic specialization → Optimizer (constant propagation) → Optimizer (control-flow pruning) → Optimizer (control-flow normalization) → Optimizer (dead-code elimination) → Optimizer (declaration reachability) → EIR lowering + validation → fixed-point EIR optimization → register allocation → EIR codegen → assembly/source-map write → runtime cache → read-only native requirement resolution → typed link plan → as + ld → native executable
 ```
 
 The compiler emits human-readable assembly for the selected target. You can inspect the `.s` file to see exactly what your PHP becomes:
 
 ```bash
-elephc hello.php
+elephc build hello.php
 cat hello.s
 ```
 
 Linked executables are stripped of their symbol table, which is about a quarter of the file and which nothing reads at run time. Pass `--keep-symbols` when a profiler needs the names, or `--debug-info`, which keeps them as well as emitting DWARF:
 
 ```bash
-elephc --keep-symbols hello.php
+elephc build --keep-symbols hello.php
 ```
 
 If you add `--source-map`, elephc also writes `hello.map`, a compact JSON sidecar that maps emitted assembly lines back to PHP line/column pairs. If you add `--timings`, the compiler prints per-phase durations such as lexing, parsing, early optimization, type checking, constant propagation, post-check pruning, control-flow normalization, dead-code elimination, declaration reachability, runtime-cache preparation, code generation, assembling, and linking. For a program that uses generics, `--report-generics` instead prints how its monomorphized instantiations are distributed across templates, one line per template.
@@ -653,7 +757,7 @@ The static type system tracks these runtime shapes at compile time:
 - **Float** — 64-bit double-precision
 - **Str** — pointer + length pair
 - **Bool** — `true`/`false`, coerces to 0/1
-- **Void / null** — null sentinel value, coerces to 0/""
+- **Void / null** is used for `null` values and `void` return declarations. Null-capable scalar slots use tagged storage by default.
 - **Never** — non-returning function/method/closure return type
 - **Iterable** — type-erased array / `Traversable` pseudo-type
 - **Array** — indexed arrays with inferred element type; heterogeneous payloads widen to boxed `Mixed`
@@ -661,13 +765,14 @@ The static type system tracks these runtime shapes at compile time:
 - **Buffer** — fixed-size contiguous `buffer<T>` storage for hot-path values
 - **Mixed** — boxed runtime-tagged payload used for heterogeneous array values, union storage, and user-facing `mixed` hints
 - **Callable** — closures and callable function references
+- **DeclaredCallable** preserves the value passed to a `callable` declaration, including strings, arrays, invokable objects, and closures.
 - **Object** — heap-allocated class instances
 - **Packed** — nominal packed-record metadata used with pointers and buffers
 - **Pointer** — raw 64-bit addresses, optionally tagged via `ptr_cast<T>()`
 - **Resource** — stream handles such as successful `fopen()` results and standard streams
 - **Union** — declared union types lowered to boxed tagged runtime payloads
 
-The checker also carries the internal `False` subtype and the two-word `TaggedScalar` codegen shape used by the default tagged null representation.
+The compiler also tracks the `False` subtype, `Narrow` buffer element widths, and the two-word `TaggedScalar` codegen shape used by the default tagged null representation.
 
 A variable's type is set at first assignment. Compatible types (int/float/bool/null) can be reassigned between each other. An untyped local may also change type outright, in three shapes. `unset()` then reassign ENDS the binding — the name is unbound afterwards and the next assignment binds it fresh at any type, with no diagnostic in either mode. A straight-line reassignment and a branch-divergent assignment (boxed as `Mixed` storage) are a warning rather than an error by default, and `--strict-locals` makes those two an error again. A typed local, a type-hinted parameter, or a class property always stays strict. See [`--strict-locals`](docs/compiling/cli-reference.md#strict-locals-mode).
 
@@ -695,8 +800,9 @@ High-level map of the source tree. The codebase contains more focused helper sub
 
 ```
 src/
-├── lib.rs               # Public module exports
-├── main.rs              # CLI binary entry point
+├── lib.rs               # Module tree: compiler API plus crate-private CLI modules
+├── main.rs              # CLI binary entry point: calls entry::run, declares no modules
+├── entry.rs             # Top-level command dispatch
 ├── cli.rs               # Command-line argument parsing and options
 ├── pipeline.rs          # Frontend/backend compilation pipeline
 ├── link_plan.rs         # Ordered typed archives/libraries and Linux link mode
@@ -704,7 +810,6 @@ src/
 ├── linker/              # Assembler/linker rendering, bridges, SDK, archive handling
 ├── native_deps/         # Curated native CLI/catalog/cache/recipe/resolver
 ├── timings.rs           # Phase timing collection/reporting
-├── span.rs              # Source position tracking (line, col)
 ├── conditional/         # Build-time `ifdef` pass driven by --define
 ├── docblock.rs          # Per-file generic PHPDoc annotation application
 ├── docblock/            # Declaration binding and generic member annotations
@@ -737,19 +842,6 @@ src/
 ├── list_id_prelude/     # Identifier-list prelude detection and baked table data
 ├── var_export_prelude.rs # var_export prelude injection entry point
 ├── var_export_prelude/  # var_export prelude usage detection
-│
-├── lexer/               # Source text → token stream
-│   ├── token.rs         # Token enum
-│   ├── scan.rs          # Main scanning loop, operators
-│   ├── literals.rs      # Literal scanning entry point
-│   ├── literals/        # Identifier, number, and string scanners
-│   └── cursor.rs        # Byte-level source reader
-│
-├── parser/              # Tokens → AST (Pratt parser)
-│   ├── ast/             # ExprKind, StmtKind, BinOp, CastType
-│   ├── expr/            # Expression parsing helpers and Pratt parser passes
-│   ├── stmt/            # Statement parsing, OOP, namespaces, FFI
-│   └── control.rs       # if, while, for, foreach, do-while, switch, try/catch/finally
 │
 ├── types/               # Static type checking
 │   ├── mod.rs           # check() entry point and type exports
@@ -800,24 +892,33 @@ src/
 
 crates/
 ├── elephc-builtin-contract/ # Dependency-neutral builtin catalog and signatures
+├── elephc-chopper/
+│   └── src/
+│       ├── scanner/     # Shared PHP byte scanner
+│       └── syntax/      # Compiler lexer, Pratt parser and AST, source spans, TOKEN_PARSE
 ├── elephc-bcmath/       # Exact arbitrary-precision decimal bridge
 ├── elephc-gmp/          # php-src GMP surface over pinned libgmp 6.3.0
+├── elephc-sodium/       # php-src Sodium surface over pinned libsodium 1.0.22
+├── elephc-password/     # core password_* bcrypt provider
 ├── elephc-crypto/       # Hashing, HMAC, and OpenSSL-compatible crypto bridge
 ├── elephc-curl/         # Static libcurl easy, multi, share, callback, and multipart bridge
 ├── elephc-iconv/        # Character-set conversion and MIME header bridge
 ├── elephc-image/        # GD/Exif/Imagick/Gmagick/Cairo image bridge
 ├── elephc-instr/        # Exact profiling instrumentation runtime
-├── elephc-magician/     # Optional EvalIR interpreter staticlib for dynamic eval
+├── elephc-magician/     # Embedded PHP interpreter for runtime eval and the REPL
 ├── elephc-mbstring/     # Shared PHP 8.5.10 mbstring engine and native bridge
 ├── elephc-monitoring-contract/ # Typed monitoring policy shared by the compiler and bridges
 ├── elephc-pcntl/        # Unix process control, wait, exec, and signal bridge
 ├── elephc-pdo/          # Multi-driver PDO bridge
+├── elephc-pgsql/        # Procedural PostgreSQL bridge over managed libpq
 ├── elephc-phar/         # PHAR/tar/zip bridge
+├── elephc-zip/          # ext/zip bridge over the catalog's static libzip
 ├── elephc-probe/        # Sampled profiling and authenticated service endpoint
 ├── elephc-random/       # PHP ext/random engines, CSPRNG, and global Mt19937 state bridge
 ├── elephc-tls/          # TLS stream bridge
 ├── elephc-tz/           # IANA timezone bridge
-├── elephc-xml/          # ext/xml and ext/xmlwriter bridge over the catalog's static libxml2
+├── elephc-tidy/         # ext/tidy bridge over the catalog's static libtidy
+├── elephc-xml/          # XML parser, writer, and SimpleXML bridge over static libxml2
 └── elephc-web/          # Prefork HTTP server bridge
 ```
 

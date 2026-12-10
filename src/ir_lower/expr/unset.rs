@@ -8,6 +8,8 @@
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
 
 use super::*;
+mod mixed_dimension;
+mod opaque_property_dimension;
 
 mod property_elements;
 use property_elements::*;
@@ -32,6 +34,21 @@ pub(super) fn lower_unset_locals(
     for arg in args {
         let removal = match &arg.kind {
             ExprKind::Variable(name) => {
+                let deferred_intl_iterator = matches!(
+                    ctx.local_type(name).codegen_repr(),
+                    PhpType::Object(class_name)
+                        if crate::ir_lower::expr::class_extends_class(
+                            ctx,
+                            class_name.trim_start_matches('\\'),
+                            "IntlIterator",
+                        ) && !object_class_has_destructor(ctx, &class_name)
+                );
+                if !deferred_intl_iterator {
+                    // Every other local keeps the eager safe point: elephc has no
+                    // root-buffer threshold collector, so deferring a general object
+                    // cycle would retain it until an explicit gc_collect_cycles().
+                    unconditional = true;
+                }
                 ctx.unset_local(name, null, Some(arg.span));
                 None
             }
@@ -51,12 +68,34 @@ pub(super) fn lower_unset_locals(
         };
         if let Some(removal) = removal {
             changed = Some(super::unset_collection::combine_removals(ctx, changed, removal, arg.span));
-        } else {
+        } else if !matches!(arg.kind, ExprKind::Variable(_)) {
             unconditional = true;
         }
     }
-    super::unset_collection::collect_after_unset(ctx, changed, unconditional, expr.span);
+    if unconditional || changed.is_some() {
+        super::unset_collection::collect_after_unset(ctx, changed, unconditional, expr.span);
+    }
     Some(null)
+}
+
+/// Returns whether an object class declares or inherits a PHP `__destruct`.
+fn object_class_has_destructor(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let key = crate::names::php_symbol_key("__destruct");
+    let mut current = Some(class_name.trim_start_matches('\\').to_string());
+    while let Some(name) = current {
+        let Some(info) = ctx.classes.get(name.as_str()) else {
+            return false;
+        };
+        if info
+            .methods
+            .keys()
+            .any(|method| crate::names::php_symbol_key(method) == key)
+        {
+            return true;
+        }
+        current = info.parent.clone();
+    }
+    false
 }
 
 /// Returns true when an `unset(...)` target has direct EIR lowering.
@@ -64,8 +103,11 @@ pub(super) fn unset_target_supported(ctx: &LoweringContext<'_, '_>, arg: &Expr) 
     match &arg.kind {
         ExprKind::Variable(_) => true,
         ExprKind::ArrayAccess { array, .. } => {
-            unset_array_access_has_object_receiver(ctx, array)
+            globals_nested_unset_target(arg)
+                || unset_array_access_has_object_receiver(ctx, array)
                 || unset_array_access_has_local_array_receiver(ctx, array)
+                || mixed_dimension::supports(ctx, array)
+                || opaque_property_dimension::supports(ctx, array)
                 || unset_array_access_property_array_type(ctx, array).is_some()
                 || unset_array_access_has_array_access_property_receiver(ctx, array)
                 || unset_array_access_static_php_array_receiver(ctx, array).is_some()
@@ -83,6 +125,31 @@ pub(super) fn unset_target_supported(ctx: &LoweringContext<'_, '_>, arg: &Expr) 
         }
         _ => false,
     }
+}
+
+/// Returns true when an unset target is a nested element of `$GLOBALS['literal']`.
+///
+/// The target is lowered by snapshotting the global array into a temporary, unsetting through it,
+/// and publishing the temporary back to program storage. The direct `unset($GLOBALS['name'])`
+/// form is handled separately.
+fn globals_nested_unset_target(arg: &Expr) -> bool {
+    fn root_name(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::ArrayAccess { array, index } => {
+                if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+                    if let ExprKind::StringLiteral(name) = &index.kind {
+                        return Some(name);
+                    }
+                }
+                root_name(array)
+            }
+            _ => None,
+        }
+    }
+    let ExprKind::ArrayAccess { array, .. } = &arg.kind else {
+        return false;
+    };
+    root_name(array).is_some()
 }
 
 /// Returns true when an array-access unset receiver is a plain array/hash local whose element the
@@ -127,14 +194,7 @@ pub(super) fn unset_array_access_has_object_receiver(
     ctx: &LoweringContext<'_, '_>,
     array: &Expr,
 ) -> bool {
-    let ty = match &array.kind {
-        ExprKind::Variable(name) => ctx
-            .local_types
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| infer_expr_type_syntactic(array)),
-        _ => infer_expr_type_syntactic(array),
-    };
+    let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, array);
     type_satisfies_array_access_for_ir(ctx, &ty)
 }
 
@@ -159,15 +219,75 @@ pub(super) fn lower_unset_array_access(
     index: &Expr,
     expr: &Expr,
 ) -> Option<LoweredValue> {
-    let can_gate = super::unset_collection::key_has_no_callbacks(ctx, index);
+    let can_gate = super::unset_collection::key_can_gate_removal(ctx, index);
+    if matches!(array.kind, ExprKind::Variable(_))
+        && unset_array_access_has_object_receiver(ctx, array)
+    {
+        let (key, key_temp) = evaluate_once(ctx, index, expr);
+        let owner = key_temp
+            .as_ref()
+            .filter(|name| Ownership::php_type_needs_lifetime_tracking(&ctx.local_type(name)))
+            .map(|name| ctx.local_slots[name]);
+        if let Some(slot) = owner {
+            register_owned_call_operand(ctx, slot, expr.span);
+        }
+        let removed = lower_unset_array_access_from_key(ctx, array, &key, expr, can_gate);
+        if let Some(slot) = owner {
+            unregister_owned_call_operand(ctx, slot, expr.span);
+        }
+        release_evaluated_once(ctx, key_temp, expr.span);
+        removed
+    } else {
+        lower_unset_array_access_from_key(ctx, array, index, expr, can_gate)
+    }
+}
+
+/// Selects storage after object-variable key side effects and returns a safe collection gate.
+fn lower_unset_array_access_from_key(
+    ctx: &mut LoweringContext<'_, '_>,
+    array: &Expr,
+    index: &Expr,
+    expr: &Expr,
+    can_gate: bool,
+) -> Option<LoweredValue> {
+    // `unset($GLOBALS['a'][...])` mutates the global array in place. Snapshot the global into a
+    // temporary, unset through that temporary, then publish it back; unsetting a detached
+    // `$GLOBALS` projection would leave the global entry untouched.
+    if let Some((temp, rewritten, name)) =
+        crate::ir_lower::stmt::capture_globals_array_target(ctx, array, expr.span, false)
+    {
+        let _ = lower_unset_array_access_from_key(ctx, &rewritten, index, expr, can_gate);
+        let updated = ctx.load_local(&temp, Some(expr.span));
+        ctx.store_program_global(&name, updated, Some(expr.span));
+        return None;
+    }
+    // `unset($GLOBALS['name'])` removes the program-global binding itself, not an entry in a
+    // detached projection. Clearing the written marker is what makes the name answer false to
+    // `isset` / `array_key_exists` and warn again on a direct read.
+    if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
+        if let ExprKind::StringLiteral(name) = &index.kind {
+            if ctx.has_program_global_storage(name) {
+                let null = lower_null(ctx, expr);
+                if ctx.in_main {
+                    ctx.unset_local(name, null, Some(expr.span));
+                } else {
+                    ctx.store_program_global(name, null, Some(expr.span));
+                    ctx.clear_global_written(name, Some(expr.span));
+                }
+                return None;
+            }
+        }
+    }
     if let ExprKind::PropertyAccess { object, property } = &array.kind {
         if let Some(property_ty) = unset_array_access_property_array_type(ctx, array) {
             if let Some(message) = readonly_property_element_unset_message(ctx, object, property) {
                 lower_unset_readonly_property_element(ctx, object, property, &message, index, expr);
                 return None;
             }
-            lower_unset_property_array_element(ctx, object, property, &property_ty, index, expr);
-            return None;
+            let removed =
+                lower_unset_property_array_element(ctx, object, property, &property_ty, index, expr);
+            let reports = can_gate && property_element_unset_reports_removal(ctx, object, property);
+            return reports.then_some(removed);
         }
         if unset_array_access_has_array_access_property_receiver(ctx, array) {
             lower_unset_array_access_property_offset(ctx, array, object, property, index, expr);
@@ -175,7 +295,15 @@ pub(super) fn lower_unset_array_access(
         }
     }
     if let Some((receiver, property)) = unset_array_access_static_php_array_receiver(ctx, array) {
-        lower_unset_static_property_array_element(ctx, receiver, property, index, expr);
+        let removed = lower_unset_static_property_array_element(ctx, receiver, property, index, expr);
+        return removed.filter(|_| can_gate);
+    }
+    if opaque_property_dimension::supports(ctx, array) {
+        opaque_property_dimension::lower(ctx, array, index, expr);
+        return None;
+    }
+    if mixed_dimension::supports(ctx, array) {
+        mixed_dimension::lower(ctx, array, index, expr);
         return None;
     }
     if let ExprKind::Variable(name) = &array.kind {
@@ -203,15 +331,16 @@ pub(super) fn lower_unset_array_access(
             _ => {}
         }
     }
-    let synthetic = Expr::new(
-        ExprKind::MethodCall {
-            object: Box::new(array.clone()),
-            method: "offsetUnset".to_string(),
-            args: vec![index.clone()],
-        },
-        expr.span,
+    let ty = array_cast_source::array_cast_source_type_for_ir(ctx, array);
+    let object = lower_expr(ctx, array);
+    native_dimension_probes::lower(
+        ctx,
+        object,
+        &ty,
+        index,
+        elephc_builtin_contract::ObjectDimension::Unset,
+        expr,
     );
-    lower_expr(ctx, &synthetic);
     None
 }
 
@@ -311,6 +440,12 @@ pub(super) fn unset_property_access_has_direct_lowering(
     property: &str,
     member: &Expr,
 ) -> bool {
+    if needs_native_xml_property_dispatch(ctx, object, property) { return true; }
+    if checked_object_expr_class(ctx, object, member).is_none()
+        && matches!(unset_operand_type(ctx, object).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    {
+        return true;
+    }
     matches!(
         property_unset_action(ctx, object, property, member),
         Some(
@@ -318,18 +453,32 @@ pub(super) fn unset_property_access_has_direct_lowering(
                 | UnsetPropertyAction::Noop
                 | UnsetPropertyAction::ClearSlot
                 | UnsetPropertyAction::RemoveDynamic
+                | UnsetPropertyAction::RuntimeClass
         )
     )
 }
 
-/// Lowers `unset($object->property)` for magic and no-op property targets.
 /// Lowers `unset($object->property)` for magic, no-op, fixed-slot and dynamic property targets.
-pub(super) fn lower_unset_property_access(
+pub(crate) fn lower_unset_property_access(
     ctx: &mut LoweringContext<'_, '_>,
     object: &Expr,
     property: &str,
     expr: &Expr,
 ) {
+    if needs_native_xml_property_dispatch(ctx, object, property) {
+        let object = lower_member_receiver(ctx, object, expr);
+        lower_boxed_xml_property_unset(ctx, object, property, expr);
+        return;
+    }
+    // An eval barrier can widen a named receiver to Mixed. The runtime-name ladder
+    // still resolves its physical slot and access rights on the current object.
+    if checked_object_expr_class(ctx, object, expr).is_none()
+        && matches!(unset_operand_type(ctx, object).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    {
+        let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
+        lower_unset_dynamic_property_access(ctx, object, &name, expr);
+        return;
+    }
     let action = property_unset_action(ctx, object, property, expr);
     match action {
         Some(UnsetPropertyAction::Magic) => {
@@ -358,6 +507,10 @@ pub(super) fn lower_unset_property_access(
                     Some(expr.span),
                 );
             });
+        }
+        Some(UnsetPropertyAction::RuntimeClass) => {
+            let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
+            lower_unset_dynamic_property_access(ctx, object, &name, expr);
         }
         Some(UnsetPropertyAction::Fallback) | None => {}
     }
@@ -391,26 +544,18 @@ pub(super) fn unset_dynamic_property_access_has_direct_lowering(
     )
 }
 
-/// Returns an unset operand's type from local storage or a known user/extern signature.
-///
-/// Same shape as `unset_array_access_has_object_receiver`: the checker's local type is the
-/// authority for a plain variable. User/extern calls retain their declared result type so an
-/// effectful string name can be classified without evaluating it. Builtins keep their existing
-/// syntactic hints, since a generic contract can be wider than its checked string result.
+/// Predicts unset receiver/member results while preserving narrow builtin name hints.
 fn unset_operand_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> PhpType {
     match &expr.kind {
-        ExprKind::Variable(name) => ctx
-            .local_types
-            .get(name)
-            .cloned()
+        ExprKind::Variable(name) => ctx.local_types.get(name).cloned()
             .unwrap_or_else(|| infer_expr_type_syntactic(expr)),
         ExprKind::FunctionCall { name, .. }
-            if ctx.functions.contains_key(name.as_str())
-                || ctx.extern_functions.contains_key(name.as_str()) =>
+            if ctx.functions.contains_key(name.as_str()) || ctx.extern_functions.contains_key(name.as_str()) =>
         {
             call_return_type(ctx, name.as_str(), &[])
         }
-        _ => infer_expr_type_syntactic(expr),
+        ExprKind::FunctionCall { .. } => infer_expr_type_syntactic(expr),
+        _ => super::array_cast_source::array_cast_source_type_for_ir(ctx, expr),
     }
 }
 
@@ -430,6 +575,17 @@ pub(super) fn lower_unset_dynamic_property_access(
     let property = crate::ir_lower::expr::property_access::coerce_runtime_property_name(
         ctx, property, expr.span,
     );
+    let ty = ctx.builder.value_php_type(object.value);
+    if ctx.classes.contains_key("SimpleXMLElement")
+        && (matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+            || matches!(ty.codegen_repr(), PhpType::Object(ref class)
+                if class.is_empty() || ctx.interfaces.contains_key(class))
+            || singular_object_class(&ty).is_some_and(|(class, _)|
+                crate::types::builtin_classes::has_native_dimensions(class, ctx.classes)))
+    {
+        lower_boxed_xml_dynamic_property_unset(ctx, object, property, expr);
+        return;
+    }
     // The removal CAN THROW: a name this scope may not reach raises php's catchable access
     // `Error`. Retiring the owning temporaries only afterwards meant a caught refusal skipped
     // both releases and leaked the receiver and the key. Pinning parks them for the window the
@@ -541,6 +697,9 @@ pub(super) enum UnsetPropertyAction {
     /// undeclared name on an `#[AllowDynamicProperties]` class), where PHP's `unset()`
     /// really is a key removal.
     RemoveDynamic,
+    /// The receiver's runtime class is only known through a boxed `Mixed`/union value, so the
+    /// literal name still dispatches through the runtime class ladder.
+    RuntimeClass,
 }
 
 /// Selects the PHP-visible `unset()` behavior for a statically known object property operand.
@@ -550,13 +709,22 @@ pub(super) fn property_unset_action(
     property: &str,
     member: &Expr,
 ) -> Option<UnsetPropertyAction> {
-    let (class_name, _) = checked_object_expr_class(ctx, object, member)?;
+    let Some((class_name, _)) = checked_object_expr_class(ctx, object, member) else {
+        return matches!(
+            unset_operand_type(ctx, object).codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)
+        )
+        .then_some(UnsetPropertyAction::RuntimeClass);
+    };
     // Every `stdClass` property is a hash entry, so `unset()` is a plain key removal and
     // `stdClass` declares no magic methods that could intercept it.
     if is_builtin_stdclass_name(&class_name) {
         return Some(UnsetPropertyAction::RemoveDynamic);
     }
     let class_info = ctx.classes.get(class_name.as_str())?;
+    if crate::types::builtin_classes::native_property_method(&class_name, property,
+        elephc_builtin_contract::ObjectProperty::Unset, ctx.classes).is_some()
+    { return Some(UnsetPropertyAction::Magic); }
     // php 7.4 removed shadow properties: a strict ancestor's `private $p` is not in this class's
     // by-name table, so `unset($child->p)` removes the DISTINCT dynamic entry of that name and
     // leaves the ancestor's slot alone. The accessibility ladder below still answers for that
@@ -576,7 +744,9 @@ pub(super) fn property_unset_action(
         }
         return Some(UnsetPropertyAction::RemoveDynamic);
     }
-    if class_info.allow_dynamic_properties && class_info.visible_property(property).is_none() {
+    if class_info.dynamic_property_hash_is_name_addressable()
+        && class_info.visible_property(property).is_none()
+    {
         return Some(dynamic_property_unset_action(ctx, &class_name));
     }
     if property_is_accessible_for_ir(ctx, &class_name, class_info, property) {
@@ -608,7 +778,10 @@ pub(super) fn lower_magic_property_unset(
         ExprKind::StringLiteral(property.to_string()),
         expr.span,
     )];
-    lower_method_call_with_receiver(ctx, object, "__unset", &args, Op::MethodCall, expr);
+    let method = native_property_method_for_value(ctx, object.value, property,
+        elephc_builtin_contract::ObjectProperty::Unset).unwrap_or("__unset");
+    // Preserve the receiver selected by the runtime-subclass or native-property guard.
+    lower_method_call_with_receiver_direct(ctx, object, method, &args, Op::MethodCall, expr);
 }
 
 /// Lowers `__unset` for nullable receivers, doing nothing when the receiver is null.
@@ -651,7 +824,10 @@ pub(super) fn lower_nullable_magic_property_unset(
         ExprKind::StringLiteral(property.to_string()),
         expr.span,
     )];
-    lower_method_call_with_receiver(ctx, object, "__unset", &args, Op::MethodCall, expr);
+    let method = native_property_method_for_value(ctx, object.value, property,
+        elephc_builtin_contract::ObjectProperty::Unset).unwrap_or("__unset");
+    // Preserve the receiver selected by the runtime-subclass or native-property guard.
+    lower_method_call_with_receiver_direct(ctx, object, method, &args, Op::MethodCall, expr);
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(merge);

@@ -55,9 +55,22 @@ pub enum Area {
     /// `ext/xml` and `ext/xmlwriter` surfaces declared by the xml prelude (plus the one
     /// registry builtin `xml_parse_into_struct`).
     Xml,
+    /// `ext/tidy` surface declared by the tidy prelude over the `elephc_tidy` bridge.
+    Tidy,
+    /// `ext/filter` surface declared by the filter prelude over the `elephc_filter` bridge.
+    Filter,
+    /// `ext/ftp` surface declared by the ftp prelude over the `elephc_ftp` bridge.
+    Ftp,
     /// The `ext/random` surface declared by the random prelude: its procedural functions,
     /// `Random\*` classes, `MT_RAND_*` constants, and internal helpers.
     Random,
+    /// The `ext/sodium` procedural surface backed by the `elephc_sodium` bridge and the
+    /// managed `libsodium` native package.
+    Sodium,
+    /// The core `password` extension's Argon2 provider, implemented over `elephc_sodium`.
+    Password,
+    /// The managed ICU-backed `ext/intl` procedural surface.
+    Intl,
 }
 
 /// Describes how a PHP-visible catalog entry reaches executable behavior.
@@ -89,6 +102,12 @@ pub enum TypeSpec {
     Bool,
     /// PHP `object`.
     Object,
+    /// A fully qualified PHP class or interface name.
+    Class(&'static str),
+    /// A parameter or return position with no PHP type declaration.
+    Untyped,
+    /// PHP singleton `true`.
+    True,
     /// PHP singleton `false`, distinct from the broader `bool` type.
     False,
     /// PHP singleton `null`, including an explicit null alternative in a union.

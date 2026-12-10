@@ -257,6 +257,8 @@ fn packed_field_refs_curl(field: &PackedField) -> bool {
 /// The `match` is exhaustive so a newly added `ExprKind` cannot silently bypass detection.
 fn expr_refs_curl(expr: &Expr) -> bool {
     match &expr.kind {
+        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_curl),
+        ExprKind::Reference(inner) => expr_refs_curl(inner),
         // Leaves and identifier-only forms carry no curl reference.
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
@@ -423,6 +425,8 @@ fn stmt_refs_curl(stmt: &Stmt) -> bool {
         StmtKind::RefAssign { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }

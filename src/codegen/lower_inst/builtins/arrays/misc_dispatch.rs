@@ -22,20 +22,6 @@ pub(crate) fn lower_array_keys(ctx: &mut FunctionContext<'_>, inst: &Instruction
     keys::lower_array_keys(ctx, inst)
 }
 
-/// Lowers `array_rand()` for indexed arrays.
-pub(crate) fn lower_array_rand(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "array_rand", 1)?;
-    let array = expect_operand(inst, 0)?;
-    require_indexed_array_builtin(ctx.value_php_type(array)?, "array_rand")?;
-    ctx.load_value_to_result(array)?;
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rdi, rax");                                // pass the indexed-array pointer as the random-key helper argument
-    }
-    crate::codegen::random::publish_elephc_random_function_pointers(ctx.emitter);
-    abi::emit_call_label(ctx.emitter, "__rt_array_rand");
-    store_if_result(ctx, inst)
-}
-
 /// Lowers `range()` for integer endpoints through the shared runtime constructor.
 ///
 /// PHP's optional `$step` becomes the helper's third argument. Its sign never chooses the
@@ -222,13 +208,35 @@ pub(crate) fn lower_krsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
 }
 
 /// Lowers `natsort()` for indexed integer arrays through the natural-sort runtime wrapper.
+///
+/// A promoted integer list is a hash. Natural order follows the decimal spelling, which
+/// differs from numeric order for negatives, so the hash uses that comparator. String
+/// hashes stay on the indexed refusal.
 pub(crate) fn lower_natsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if integer_hash_value_sort(ctx, inst)? {
+        return lower_hash_link_sort(ctx, inst, "__rt_hash_natsort");
+    }
     lower_indexed_array_sort(ctx, inst, "natsort", "__rt_natsort", None)
 }
 
 /// Lowers `natcasesort()` for indexed integer arrays through the case-insensitive wrapper.
+///
+/// Integer values have no case, so a promoted integer list uses the same natural-order
+/// value sort as `natsort()`.
 pub(crate) fn lower_natcasesort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if integer_hash_value_sort(ctx, inst)? {
+        return lower_hash_link_sort(ctx, inst, "__rt_hash_natsort");
+    }
     lower_indexed_array_sort(ctx, inst, "natcasesort", "__rt_natcasesort", None)
+}
+
+/// Reports whether this receiver is a hash whose values are integers.
+fn integer_hash_value_sort(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
+    let array = expect_operand(inst, 0)?;
+    Ok(matches!(
+        ctx.value_php_type(array)?.codegen_repr(),
+        PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Int
+    ))
 }
 
 /// Lowers `shuffle()` for indexed arrays with 8-byte slots by mutating the source array in place.
@@ -309,7 +317,7 @@ pub(super) fn lower_array_edge_key(
     ctx.load_value_to_reg(array, arg0)?;
     if array_ty.codegen_repr() == PhpType::Mixed {
         // PHP checks the `array` parameter at run time: a `mixed` holding no array is a TypeError.
-        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, arg0)?;
+        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, "#1 ($array)", arg0)?;
     }
     abi::emit_load_int_immediate(ctx.emitter, arg1, which);
     abi::emit_call_label(ctx.emitter, "__rt_array_edge_key");
@@ -346,7 +354,7 @@ fn lower_array_edge_value(
     ctx.load_value_to_reg(array, arg0)?;
     if array_ty.codegen_repr() == PhpType::Mixed {
         // PHP checks the `array` parameter at run time: a `mixed` holding no array is a TypeError.
-        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, arg0)?;
+        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, "#1 ($array)", arg0)?;
     }
     abi::emit_load_int_immediate(ctx.emitter, arg1, which);
     abi::emit_call_label(ctx.emitter, "__rt_array_edge_value");
@@ -373,9 +381,10 @@ pub(super) fn require_array_like_operand(ty: PhpType, name: &str) -> Result<()> 
 pub(super) fn two_hash_operand_needs_conversion(ty: PhpType, name: &str) -> Result<bool> {
     match ty.codegen_repr() {
         PhpType::AssocArray { .. } => Ok(false),
-        PhpType::Array(elem) if matches!(*elem, PhpType::Int | PhpType::Float | PhpType::Bool) => {
-            Ok(true)
-        }
+        // `__rt_array_to_hash` retains strings, heap values and inline tagged scalars alike,
+        // so every indexed element shape can feed a hash-based operand. Keeping this open
+        // also makes an empty `[]` operand (array<never>) convertible.
+        PhpType::Array(_) => Ok(true),
         other => Err(CodegenIrError::unsupported(format!(
             "{} hash operand PHP type {:?}",
             name, other

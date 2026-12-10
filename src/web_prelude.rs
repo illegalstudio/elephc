@@ -21,7 +21,7 @@
 //!   `session_set_save_handler()`.
 //! - Process-environment copying is omitted when source access and introspection cannot observe it.
 
-use crate::parser::ast::{BinOp, Program, Stmt, StmtKind};
+use crate::parser::ast::{BinOp, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::synthetic_class::{
     e_binop, e_call, e_const, e_int, e_static_prop, s_assign, s_expr, s_if, s_try,
 };
@@ -74,6 +74,71 @@ pub(crate) fn program_observes_environment(program: &[Stmt]) -> bool {
     environment::is_observable(program, &usage::collect_environment(program))
 }
 
+/// Detects `$_REQUEST` observers in the discarded autoload probe before web injection.
+pub(crate) fn program_observes_request(program: &[Stmt]) -> bool {
+    request_is_observable(program, &usage::collect_environment(program))
+}
+
+/// Which request superglobals the handler body can actually observe.
+///
+/// The prelude used to build every one of them on every request. That is the
+/// PHP-FPM model, but most of the work is invisible to the program: a handler
+/// that never names `$_REQUEST` cannot tell whether it was populated. The scan
+/// is the same conservative channel set as `environment::is_observable`, so
+/// `$GLOBALS`, storage aliases, `compact`, eval, and unknown callables all keep
+/// the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SuperglobalNeeds {
+    /// Build `$_ENV` from the process environment.
+    pub(crate) env: bool,
+    /// Build `$_REQUEST` by merging `$_GET` and `$_POST`.
+    pub(crate) request: bool,
+}
+
+impl SuperglobalNeeds {
+    /// Every superglobal, used where the source cannot be scanned (printing
+    /// round-trips, parity gates).
+    #[cfg(test)]
+    pub(crate) const ALL: Self = Self {
+        env: true,
+        request: true,
+    };
+}
+
+/// Decides which superglobals a scanned program can observe.
+///
+/// Environment observability is owned by `environment::is_observable`, which
+/// covers storage variables, aliases, callables, and eval. `$_REQUEST` uses the
+/// same conservative channels because every one of them can hand the whole
+/// variable table to code this walk cannot see.
+fn superglobal_needs(program: &[Stmt], usage: &usage::Usage) -> SuperglobalNeeds {
+    SuperglobalNeeds {
+        env: environment::is_observable(program, usage),
+        request: request_is_observable(program, usage),
+    }
+}
+
+/// Decides whether a program can observe `$_REQUEST`.
+///
+/// The scan uses the same conservative channels as the environment probe:
+/// direct names, storage slots, compact/eval, and calls whose target is unknown.
+fn request_is_observable(program: &[Stmt], usage: &usage::Usage) -> bool {
+    ["_REQUEST", "GLOBALS"]
+        .iter()
+        .any(|name| usage.variables.contains(*name) || usage.storage_variables.contains(*name))
+        || ["eval", "get_defined_vars", "compact"]
+            .iter()
+            .any(|name| usage.references(name))
+        || ["eval", "get_defined_vars"]
+            .iter()
+            .any(|name| usage.literals.contains(*name))
+        // `compact('_REQUEST')` names the array through a literal; the autoload
+        // probe scans a different closure shape than the entry program.
+        || usage.literals.contains("_REQUEST")
+        || (usage.callable_names.has_unknown_target()
+            && usage::has_reachable_unknown_callable(program, usage))
+}
+
 /// The catch-all wrapper: the whole handler body goes inside its `try` so an uncaught exception
 /// becomes a 500 before response commitment, or aborts an already-streaming response, instead of
 /// crashing the worker (the process would otherwise die and the master would respawn it, dropping
@@ -89,7 +154,7 @@ pub(crate) fn web_wrap_stmt() -> Stmt {
             vec![s_assign("__elephc_wrap", e_int(0))],
             vec![(
                 vec!["\\Throwable"],
-                Some("__elephc_exc"),
+                Some(crate::apm_prelude::WEB_CATCH_VAR),
                 vec![s_expr(e_call(
                     "elephc_web_handle_uncaught_exception",
                     vec![],
@@ -204,7 +269,7 @@ pub fn inject_if_web(
     preload_path: Option<&std::path::Path>,
 ) -> Program {
     inject_if_web_with_autoload_usage(
-        program, web, php_version, ini_overrides, inventory, preload_path, false,
+        program, web, php_version, ini_overrides, inventory, preload_path, false, false,
     )
 }
 
@@ -217,6 +282,7 @@ pub(crate) fn inject_if_web_with_autoload_usage(
     inventory: &mut crate::optimize::reachability::PreludeInventory,
     preload_path: Option<&std::path::Path>,
     autoload_observes_environment: bool,
+    autoload_observes_request: bool,
 ) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         inject_if_web_on_compiler_stack(
@@ -227,6 +293,7 @@ pub(crate) fn inject_if_web_with_autoload_usage(
             inventory,
             preload_path,
             autoload_observes_environment,
+            autoload_observes_request,
         )
     })
 }
@@ -240,18 +307,21 @@ fn inject_if_web_on_compiler_stack(
     inventory: &mut crate::optimize::reachability::PreludeInventory,
     preload_path: Option<&std::path::Path>,
     autoload_observes_environment: bool,
+    autoload_observes_request: bool,
 ) -> Program {
     if !web {
         return program;
     }
     let program = lift_preload_to_startup(program, preload_path);
     let user_usage = usage::collect_environment(&program);
+    let superglobals = superglobal_needs(&program, &user_usage);
     let needs_callable_session_handler = user_usage.references("session_set_save_handler")
         || user_usage.dynamic_function_call;
     let mut combined = build::web_declarations_with_environment(
         php_version,
         ini_overrides,
-        autoload_observes_environment || environment::is_observable(&program, &user_usage),
+        superglobals.env || autoload_observes_environment,
+        superglobals.request || autoload_observes_request,
     );
     if !needs_callable_session_handler {
         combined.retain(|stmt| !is_callable_session_handler_decl(&stmt.kind));
@@ -287,10 +357,10 @@ fn inject_if_web_on_compiler_stack(
     // The catch-all try wrap below reorders the top level (declarations hoisted
     // out, executables wrapped). That reordering is unsafe across namespace
     // boundaries: a `namespace X;` / `namespace X { … }` would be separated from
-    // the declarations it scopes, leaving them in the wrong namespace. For
-    // namespaced programs (e.g. a framework with `App\…` classes) skip the wrap
-    // entirely — such programs do their own error handling — and keep B1's
-    // uncaught-exception → 500 net only for flat, non-namespaced programs.
+    // the declarations it scopes, leaving them in the wrong namespace. A namespaced
+    // program — a framework's `App\…` classes, or the PDO prelude's `Pdo\…` ones —
+    // is wrapped once the name resolver has flattened its namespaces instead
+    // (`wrap_resolved_catch_all`).
     if combined.iter().any(|s| {
         matches!(
             s.kind,
@@ -299,28 +369,61 @@ fn inject_if_web_on_compiler_stack(
     }) {
         return combined;
     }
+    wrap_in_catch_all(combined, web_wrap_stmt())
+}
 
-    // Partition the top level: hoistable declarations (functions, classes, externs)
-    // stay outside the try so they resolve normally — externs in particular are NOT
-    // resolved when nested in a try. Everything executable goes inside a catch-all
-    // try so an uncaught exception becomes a 500 instead of crashing the worker.
+/// Partitions the top level: hoistable declarations (functions, classes, externs) stay
+/// outside the try so they resolve normally — externs in particular are NOT resolved when
+/// nested in a try. Everything executable goes inside the catch-all `wrapper`, so an
+/// uncaught exception becomes a 500 instead of crashing the worker.
+fn wrap_in_catch_all(program: Program, mut wrapper: Stmt) -> Program {
     let mut decls: Program = Vec::new();
     let mut exec: Program = Vec::new();
-    for stmt in combined {
+    for stmt in program {
         if is_hoistable_decl(&stmt.kind) {
             decls.push(stmt);
         } else {
             exec.push(stmt);
         }
     }
-
-    let mut wrapper = web_wrap_stmt();
     let StmtKind::Try { try_body, .. } = &mut wrapper.kind else {
         unreachable!("the catch-all wrapper is built as a Try");
     };
     *try_body = exec;
     decls.push(wrapper);
     decls
+}
+
+/// The runtime entry a catch-all calls to answer an uncaught exception.
+const UNCAUGHT_HANDLER: &str = "elephc_web_handle_uncaught_exception";
+
+/// Whether a catch body is a `--web` catch-all's: it answers the exception as uncaught.
+pub(crate) fn answers_uncaught(body: &[Stmt]) -> bool {
+    body.iter().any(|stmt| {
+        matches!(&stmt.kind, StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. })
+            if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER))
+    })
+}
+
+/// Whether a resolved program's top level already runs inside a catch-all.
+fn has_catch_all(program: &[Stmt]) -> bool {
+    program.iter().any(|stmt| {
+        matches!(&stmt.kind, StmtKind::Try { catches, .. } if catches.iter().any(|clause| answers_uncaught(&clause.body)))
+    })
+}
+
+/// Wraps a `--web` program the injection left unwrapped — a namespaced one — in the
+/// catch-all, once the name resolver has flattened its namespaces and declarations no
+/// longer depend on where they sit. Without it, an exception nothing caught ended the
+/// worker (exit 255, the report lost in the response buffer) where PHP answers a 500.
+pub fn wrap_resolved_catch_all(program: Program) -> Program {
+    if has_catch_all(&program) {
+        return program;
+    }
+    let wrapper = crate::name_resolver::resolve(vec![web_wrap_stmt()])
+        .expect("the --web catch-all resolves")
+        .remove(0);
+    wrap_in_catch_all(program, wrapper)
 }
 
 /// Returns true for the heavy legacy callable-handler declarations that ordinary
@@ -345,6 +448,10 @@ fn is_hoistable_decl(kind: &StmtKind) -> bool {
     matches!(
         kind,
         StmtKind::FunctionDecl { .. }
+            // The dispatcher between the variants of a function an included file declares:
+            // a declaration like the others. The mark choosing a variant stays where its
+            // include runs.
+            | StmtKind::FunctionVariantGroup { .. }
             | StmtKind::ClassDecl { .. }
             | StmtKind::EnumDecl { .. }
             | StmtKind::PackedClassDecl { .. }
@@ -368,13 +475,93 @@ mod tests {
     //! - Bootstrap session support remains while optional APIs and callable handlers are pruned.
 
     use super::*;
-    use crate::parser::ast::{Expr, ExprKind};
+
 
 
     /// Parses a PHP fixture before web-prelude injection.
     fn parse(source: &str) -> Program {
         let tokens = crate::lexer::tokenize(source).expect("fixture must tokenize");
         crate::parser::parse(&tokens).expect("fixture must parse")
+    }
+
+    /// Returns the superglobal build decisions for one source fixture.
+    fn needs(source: &str) -> SuperglobalNeeds {
+        let program = parse(source);
+        let usage = usage::collect_environment(&program);
+        superglobal_needs(&program, &usage)
+    }
+
+    /// A handler that never names `$_ENV` or `$_REQUEST` must not pay to build them.
+    #[test]
+    fn plain_handler_skips_invisible_superglobals() {
+        assert_eq!(
+            needs("<?php echo 'ok';"),
+            SuperglobalNeeds {
+                env: false,
+                request: false,
+            }
+        );
+    }
+
+    /// Spelling a superglobal in the source keeps its bootstrap.
+    #[test]
+    fn spelled_superglobals_are_built() {
+        assert_eq!(
+            needs("<?php echo $_ENV['HOME'];"),
+            SuperglobalNeeds {
+                env: true,
+                request: false,
+            }
+        );
+        assert_eq!(
+            needs("<?php echo $_REQUEST['q'];"),
+            SuperglobalNeeds {
+                env: false,
+                request: true,
+            }
+        );
+    }
+
+    /// A string subscript or `compact()` names the superglobal without spelling it.
+    #[test]
+    fn literal_references_keep_the_superglobal() {
+        assert_eq!(
+            needs("<?php print_r(compact('_ENV'));"),
+            SuperglobalNeeds {
+                env: true,
+                request: true,
+            }
+        );
+        assert_eq!(
+            needs("<?php echo compact('_REQUEST')['_REQUEST'];"),
+            SuperglobalNeeds {
+                env: true,
+                request: true,
+            }
+        );
+    }
+
+    /// Every channel that enumerates globals must see the complete set.
+    #[test]
+    fn global_enumeration_forces_every_superglobal() {
+        for source in [
+            "<?php foreach ($GLOBALS as $name => $value) {}",
+            "<?php print_r(get_defined_vars());",
+            "<?php $code = 'echo 1;'; eval($code);",
+        ] {
+            assert_eq!(needs(source), SuperglobalNeeds::ALL, "{source}");
+        }
+    }
+
+    /// Any eval can reach the whole variable table, so it keeps both superglobals.
+    #[test]
+    fn eval_keeps_every_superglobal() {
+        for source in [
+            "<?php eval('echo 1;');",
+            "<?php eval('echo $_ENV[\"HOME\"];');",
+        ] {
+            assert_eq!(needs(source), SuperglobalNeeds::ALL, "{source}");
+        }
     }
 
     /// Every maintained profile in declaration order, for exhaustive table checks.

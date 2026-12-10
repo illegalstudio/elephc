@@ -27,6 +27,28 @@ FIXTURE_DIR="$SCRIPT_DIR/fixtures/ios-fileinfo-link"
 ELEPHC_BIN="$PROJECT_DIR/target/debug/elephc"
 NATIVE_CACHE="${ELEPHC_NATIVE_CACHE:?ELEPHC_NATIVE_CACHE must name the isolated CI cache}"
 SDK_PATH="$(xcrun --sdk "$APPLE_SDK" --show-sdk-path)"
+LOCK="$PROJECT_DIR/examples/fileinfo/elephc.lock"
+
+# Read the pinned package fields from the same lock the compiler installed, so a recipe
+# revision bump does not leave a stale hardcoded path here.
+lock_field() {
+  local package="$1"
+  local field="$2"
+  awk -v package="$package" -v field="$field" '
+    /^\[\[package\]\]/ { name = ""; next }
+    /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name); next }
+    name == package && index($0, field " = ") == 1 {
+      value = $0; sub("^" field " = ", "", value); gsub(/"/, "", value); print value; exit
+    }
+  ' "$LOCK"
+}
+
+LIBMAGIC_VERSION="$(lock_field libmagic version)"
+LIBMAGIC_RECIPE="$(lock_field libmagic recipe)"
+PCRE2_VERSION="$(lock_field pcre2 version)"
+PCRE2_RECIPE="$(lock_field pcre2 recipe)"
+test -n "$LIBMAGIC_VERSION" && test -n "$LIBMAGIC_RECIPE"
+test -n "$PCRE2_VERSION" && test -n "$PCRE2_RECIPE"
 
 TOOLCHAIN_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/elephc-ios-toolchain/$ELEPHC_TARGET"
 mkdir -p "$TOOLCHAIN_DIR"
@@ -49,13 +71,23 @@ export "ELEPHC_NATIVE_AR_${TARGET_ENV}=$AR_WRAPPER"
 export "ELEPHC_NATIVE_RANLIB_${TARGET_ENV}=$RANLIB_WRAPPER"
 
 echo "==> building compiler and materializing libmagic for $ELEPHC_TARGET"
-(cd "$PROJECT_DIR" && cargo build --bin elephc)
+if [[ ${ELEPHC_CI_PREBUILT_COMPILER:-0} == 1 ]]; then
+    test -x "$PROJECT_DIR/target/debug/elephc"
+else
+    (cd "$PROJECT_DIR" && cargo build --bin elephc)
+fi
 "$ELEPHC_BIN" native install --locked \
   --target "$ELEPHC_TARGET" \
   --manifest-path "$PROJECT_DIR/examples/fileinfo/elephc.toml"
 
 echo "==> cross-building the Rust fileinfo, phar and TLS bridges for $RUST_TARGET"
-(cd "$PROJECT_DIR" && cargo build -p elephc-fileinfo -p elephc-phar -p elephc-tls --target "$RUST_TARGET")
+if [[ ${ELEPHC_CI_PREBUILT_IOS_BRIDGES:-0} == 1 ]]; then
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_fileinfo.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
+else
+    (cd "$PROJECT_DIR" && cargo build -p elephc-fileinfo -p elephc-phar -p elephc-tls --target "$RUST_TARGET")
+fi
 BRIDGE_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_fileinfo.a"
 PHAR_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
 TLS_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
@@ -78,8 +110,13 @@ find_native_archive() {
   printf '%s\n' "$found"
 }
 
-SHIM_ARCHIVE="$(find_native_archive libmagic 5.46 1 libelephc_magic_database.a)"
-LIBMAGIC_ARCHIVE="$(find_native_archive libmagic 5.46 1 libmagic.a)"
+SHIM_ARCHIVE="$(find_native_archive libmagic "$LIBMAGIC_VERSION" "$LIBMAGIC_RECIPE" libelephc_magic_database.a)"
+LIBMAGIC_ARCHIVE="$(find_native_archive libmagic "$LIBMAGIC_VERSION" "$LIBMAGIC_RECIPE" libmagic.a)"
+# The merged libmagic recipe compiles magic regexes with PCRE2, so the iOS link must
+# carry the same three archives the catalog declares as pcre2's ordered outputs.
+PCRE2_SHIM_ARCHIVE="$(find_native_archive pcre2 "$PCRE2_VERSION" "$PCRE2_RECIPE" libelephc_pcre2_shim.a)"
+PCRE2_POSIX_ARCHIVE="$(find_native_archive pcre2 "$PCRE2_VERSION" "$PCRE2_RECIPE" libpcre2-posix.a)"
+PCRE2_CORE_ARCHIVE="$(find_native_archive pcre2 "$PCRE2_VERSION" "$PCRE2_RECIPE" libpcre2-8.a)"
 
 WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/elephc-ios-fileinfo-link.XXXXXX")"
 cleanup() {
@@ -95,7 +132,7 @@ cp "$PROJECT_DIR/examples/fileinfo/elephc.toml" "$WORK_DIR/elephc.toml"
 cp "$PROJECT_DIR/examples/fileinfo/elephc.lock" "$WORK_DIR/elephc.lock"
 
 echo "==> compiling fileinfo-using PHP as an $ELEPHC_TARGET staticlib"
-"$ELEPHC_BIN" --with-fileinfo --target "$ELEPHC_TARGET" --emit staticlib "$WORK_DIR/main.php"
+"$ELEPHC_BIN" build --with-fileinfo --target "$ELEPHC_TARGET" --emit staticlib "$WORK_DIR/main.php"
 test -s "$WORK_DIR/libmain.a"
 test -s "$WORK_DIR/libmain.h"
 
@@ -115,6 +152,9 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$TLS_ARCHIVE" \
   "$SHIM_ARCHIVE" \
   "$LIBMAGIC_ARCHIVE" \
+  "$PCRE2_SHIM_ARCHIVE" \
+  "$PCRE2_POSIX_ARCHIVE" \
+  "$PCRE2_CORE_ARCHIVE" \
   -lz \
   -lbz2 \
   -o "$WORK_DIR/ios-fileinfo-host"

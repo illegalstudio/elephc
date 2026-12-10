@@ -6,8 +6,12 @@
 //!
 //! Key details:
 //! - Parameter names, types, defaults, by-ref flags, and variadics remain index-aligned.
+//! - The optional bytecode image is an execution cache. Equality, cloning of the
+//!   source body, and serde skip it so a compiled body cannot change PHP identity.
 
+use super::bytecode::CompiledBody;
 use super::*;
+use std::sync::Arc;
 
 /// One lexical variable captured by a runtime eval closure literal.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
@@ -49,7 +53,14 @@ pub struct EvalFunction {
     parameter_is_by_ref: Vec<bool>,
     parameter_is_variadic: Vec<bool>,
     return_type: Option<EvalParameterType>,
+    /// Whether the declaration is spelled `function &name()`.
+    returns_by_ref: bool,
     body: Vec<EvalStmt>,
+    /// `declare(strict_types=...)` mode of the fragment that declared this function.
+    strict_types: bool,
+    /// Compiled body for the positional slice. Absent when the tree walker runs this function.
+    #[serde(skip, default)]
+    bytecode: Option<Arc<CompiledBody>>,
 }
 
 impl PartialEq for EvalFunction {
@@ -64,7 +75,9 @@ impl PartialEq for EvalFunction {
             && self.parameter_is_by_ref == other.parameter_is_by_ref
             && self.parameter_is_variadic == other.parameter_is_variadic
             && self.return_type == other.return_type
+            && self.returns_by_ref == other.returns_by_ref
             && self.body == other.body
+            && self.strict_types == other.strict_types
     }
 }
 
@@ -87,12 +100,28 @@ impl EvalFunction {
             parameter_is_by_ref,
             parameter_is_variadic,
             return_type: None,
+            returns_by_ref: false,
             body,
+            strict_types: false,
+            bytecode: None,
         }
     }
 
-    /// Returns a copy of this function with source-location metadata attached.
-    pub const fn with_source_location(mut self, source_location: EvalSourceLocation) -> Self {
+    /// Returns this function with the declaring fragment's `declare(strict_types=...)` mode.
+    pub const fn with_strict_types(mut self, strict_types: bool) -> Self {
+        self.strict_types = strict_types;
+        self
+    }
+
+    /// Returns the `declare(strict_types=...)` mode of the fragment that declared this function.
+    pub const fn strict_types(&self) -> bool {
+        self.strict_types
+    }
+
+    /// Returns this function with source-location metadata attached.
+    ///
+    /// Not `const`: the compiled body is an `Arc`, and moving it is not a const operation.
+    pub fn with_source_location(mut self, source_location: EvalSourceLocation) -> Self {
         self.source_location = Some(source_location);
         self
     }
@@ -140,6 +169,17 @@ impl EvalFunction {
     pub fn with_return_type(mut self, return_type: Option<EvalParameterType>) -> Self {
         self.return_type = return_type;
         self
+    }
+
+    /// Returns this function marked as declared with a by-reference return (`function &f()`).
+    pub fn with_returns_by_ref(mut self, returns_by_ref: bool) -> Self {
+        self.returns_by_ref = returns_by_ref;
+        self
+    }
+
+    /// Returns whether the declaration is spelled `function &name()`.
+    pub const fn returns_by_ref(&self) -> bool {
+        self.returns_by_ref
     }
 
     /// Returns the original source spelling of this eval-declared function name.
@@ -195,6 +235,16 @@ impl EvalFunction {
     /// Returns the dynamic EvalIR statements that form the function body.
     pub fn body(&self) -> &[EvalStmt] {
         &self.body
+    }
+
+    /// Returns the compiled positional body, when this function was admitted to the slice.
+    pub(crate) fn bytecode(&self) -> Option<&Arc<CompiledBody>> {
+        self.bytecode.as_ref()
+    }
+
+    /// Attaches the compiled positional body produced for this function.
+    pub(crate) fn set_bytecode(&mut self, bytecode: Arc<CompiledBody>) {
+        self.bytecode = Some(bytecode);
     }
 }
 

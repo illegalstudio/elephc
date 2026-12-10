@@ -21,8 +21,75 @@ pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
     let data = std::fs::read(path).ok()?;
+    let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
-    extract_archive_entry(&data, entry, public_key.as_ref())
+    extract_archive_entry(&data, entry, public_key.as_ref(), openssl_expected, require_hash())
+}
+
+/// Reports whether a path is readable under the current `phar.require_hash` policy.
+///
+/// A missing path is valid because `Phar`/`PharData` create new archives. An existing
+/// archive that fails signature validation is not, so the OOP constructor can raise
+/// php-src's `UnexpectedValueException` instead of silently presenting an empty
+/// archive. Data archives (`PharData`) stay unsigned in PHP, so `is_data` relaxes the
+/// require-hash policy while keeping a present signature authenticated.
+pub fn archive_is_valid(archive_path: &[u8], is_data: bool) -> bool {
+    let Some(path) = std::str::from_utf8(archive_path).ok() else {
+        return false;
+    };
+    let path = std::path::Path::new(path);
+    if !path.exists() {
+        return true;
+    }
+    crate::compression::archive_signature_is_valid(path, is_data)
+}
+
+/// Returns the php-src rejection message for an archive the OOP constructor must refuse.
+///
+/// The boolean validity probe only tells the constructor that opening failed; this
+/// diagnostic pass names the same cause php-src reports (missing signature, or a
+/// keyless signature downgraded under a trusted `<archive>.pubkey`). Returns `None`
+/// when the path is missing or the archive passes the active policy. A non-UTF-8
+/// path is rejected, matching `archive_is_valid()`.
+pub fn archive_validation_error(archive_path: &[u8], is_data: bool) -> Option<String> {
+    // A path that is not valid UTF-8 cannot be opened by PHP's filesystem layer
+    // either. `archive_is_valid()` already rejects it, so report a rejection here
+    // instead of returning `None` (which the constructor reads as "valid").
+    let path_text = match std::str::from_utf8(archive_path) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            return Some(format!(
+                "phar \"{}\" is not a valid phar archive",
+                String::from_utf8_lossy(archive_path)
+            ));
+        }
+    };
+    let path = std::path::Path::new(&path_text);
+    if !path.exists() {
+        return None;
+    }
+    if crate::compression::archive_signature_is_valid(path, is_data) {
+        return None;
+    }
+    // Reaching this point means the archive was rejected. A read or decompression
+    // failure is a rejection cause too, not "no error": otherwise a truncated gzip
+    // PHAR would be accepted as an empty object.
+    let generic = || format!("phar \"{path_text}\" is not a valid phar archive");
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(_) => return Some(generic()),
+    };
+    let data = match uncompressed_archive_bytes(&raw) {
+        Some(data) => data,
+        None => return Some(generic()),
+    };
+    let openssl_expected = archive_public_key_path(path).exists();
+    Some(crate::signature::signature_rejection_message(
+        &path_text,
+        &data,
+        openssl_expected,
+        is_data,
+    ))
 }
 
 /// Extracts `entry` from already-loaded archive bytes.
@@ -32,7 +99,7 @@ pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
 /// filesystem path from which to load `<archive>.pubkey`; use [`extract_url_bytes`]
 /// when signature authentication is required.
 pub fn extract_entry_bytes(archive: &[u8], entry: &[u8]) -> Option<Vec<u8>> {
-    extract_archive_entry(archive, entry, None)
+    extract_archive_entry(archive, entry, None, false, false)
 }
 
 /// Extracts one entry after authenticating and dispatching the archive family.
@@ -43,20 +110,34 @@ fn extract_archive_entry(
     archive: &[u8],
     entry: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
 ) -> Option<Vec<u8>> {
     // Whole-archive gzip/bzip2 wrappers are decoded transparently before extraction.
     if archive.starts_with(b"\x1f\x8b") {
-        return extract_archive_entry(&decompress_gzip_stream(archive)?, entry, public_key);
+        return extract_archive_entry(
+            &decompress_gzip_stream(archive)?,
+            entry,
+            public_key,
+            openssl_expected,
+            require_hash,
+        );
     }
     if archive.starts_with(b"BZh") {
-        return extract_archive_entry(&decompress_bzip2_stream(archive)?, entry, public_key);
+        return extract_archive_entry(
+            &decompress_bzip2_stream(archive)?,
+            entry,
+            public_key,
+            openssl_expected,
+            require_hash,
+        );
     }
     if archive.starts_with(b"PK\x03\x04") || archive.starts_with(b"PK\x05\x06") {
-        parse_zip_entry_with_public_key(archive, entry, public_key)
+        parse_zip_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
     } else if archive.get(257..262) == Some(b"ustar") {
-        parse_tar_entry_with_public_key(archive, entry, public_key)
+        parse_tar_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
     } else {
-        parse_native_phar_entry_with_public_key(archive, entry, public_key)
+        parse_native_phar_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
     }
 }
 
@@ -92,15 +173,15 @@ pub fn put_entry_bytes(
     }
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
+    // A `.pubkey` sidecar expects an OpenSSL signature; this implicit rebuild
+    // would replace it with SHA1 and leave the sidecar in place.
+    if !implicit_rebuild_allowed(path) {
+        return None;
+    }
     let mut archive = if path.exists() {
         parse_archive_path(path)?
     } else {
-        Archive {
-            entries: Vec::new(),
-            format: format_for_new_archive_path(path),
-            metadata: Vec::new(),
-            stub: Vec::new(),
-        }
+        empty_archive_for_path(path)
     };
     upsert_entry(&mut archive.entries, entry_name, payload);
     let out = build_archive_value(&archive)?;
@@ -130,6 +211,9 @@ pub fn delete_entry_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<()> 
     }
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
+    if !implicit_rebuild_allowed(path) {
+        return None;
+    }
     let mut archive = parse_archive_path(path)?;
     remove_entry(&mut archive.entries, entry_name)?;
     let out = build_archive_value(&archive)?;
@@ -154,6 +238,9 @@ pub fn set_archive_compression(archive_path: &[u8], compression_code: usize) -> 
     let compression = compression_from_php_constant(compression_code)?;
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
+    if !implicit_rebuild_allowed(path) {
+        return None;
+    }
     let mut archive = parse_archive_path(path)?;
     if matches!(archive.format, ArchiveFormat::Tar) {
         return None;
@@ -189,6 +276,9 @@ pub(super) fn get_stub_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
 pub(super) fn set_metadata_bytes(archive_path: &[u8], metadata: &[u8]) -> Option<()> {
     let path_str = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(path_str);
+    if !implicit_rebuild_allowed(path) {
+        return None;
+    }
     let mut archive = read_or_new_archive(path)?;
     archive.metadata = metadata.to_vec();
     std::fs::write(path, build_archive_value(&archive)?).ok()?;
@@ -205,8 +295,17 @@ pub(super) fn set_stub_bytes(archive_path: &[u8], stub: &[u8]) -> Option<()> {
     }
     let path_str = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(path_str);
+    if !implicit_rebuild_allowed(path) {
+        return None;
+    }
     let mut archive = read_or_new_archive(path)?;
     archive.stub = stub.to_vec();
+    // A stub makes this an executable phar. PHP signs new executable archives with its
+    // default algorithm; a `PharData` container keeps `None` because it never persists a
+    // stub on construction.
+    if archive.signature_flag.is_none() {
+        archive.signature_flag = Some(PHAR_SHA256_SIGNATURE_TYPE);
+    }
     std::fs::write(path, build_archive_value(&archive)?).ok()?;
     Some(())
 }
@@ -216,11 +315,28 @@ pub(super) fn read_or_new_archive(path: &std::path::Path) -> Option<Archive> {
     if path.exists() {
         parse_archive_path(path)
     } else {
-        Some(Archive {
-            entries: Vec::new(),
-            format: format_for_new_archive_path(path),
-            metadata: Vec::new(),
-            stub: Vec::new(),
-        })
+        Some(empty_archive_for_path(path))
+    }
+}
+
+/// Builds the empty archive a missing path would create.
+///
+/// A native `.phar` is an executable archive by convention, so it starts with PHP's
+/// default SHA-256 signature. Tar and ZIP containers start unsigned: a `PharData`
+/// entry write is an explicit data archive, and PHP never signs those unless
+/// `setSignatureAlgorithm()` is called. Executable `Phar` construction in a tar/ZIP
+/// path persists its default stub through [`set_stub_bytes`], which adds the same
+/// default signature. Unsigned legacy archives stay readable only while
+/// `phar.require_hash` is relaxed.
+pub(super) fn empty_archive_for_path(path: &std::path::Path) -> Archive {
+    let format = format_for_new_archive_path(path);
+    let signature_flag = matches!(format, ArchiveFormat::NativePhar)
+        .then_some(PHAR_SHA256_SIGNATURE_TYPE);
+    Archive {
+        entries: Vec::new(),
+        format,
+        metadata: Vec::new(),
+        stub: Vec::new(),
+        signature_flag,
     }
 }

@@ -144,6 +144,37 @@ $map["age"] = "30";      // add new key
 
 Associative arrays use a hash table runtime. If later values do not match the first value type, the checker widens to internal `mixed` runtime shape.
 
+An integer key that skips a slot, or is negative, makes an array a hash, as in PHP: `$a = [1, 2];
+$a[5] = 3;` gives `{"0":1,"1":2,"5":3}` and `$h->items[1] = 6` on a fresh object holding `[]`
+gives `{"1":6}`, never a zero-filled gap. An `array<int>` local written under a key elephc
+cannot bound (a loop counter, `$j + 1`, a value read from another array) keeps its raw integer
+slots, and the write itself switches the storage to a hash only when a key actually skips a slot
+at run time, so a sort or a scatter over integers runs on packed storage. Such an array crosses
+calls raw: an `array<int>` parameter or return takes it as it is, and an untyped parameter of an
+ordinary function receives it through a copy of that function compiled with the parameter typed
+`array<int>` (callers passing anything else, and dynamic calls, keep the original; backtraces
+and `function_exists()` see only the original). Any other use (another parameter, iteration,
+a builtin) gets the boxed `array<mixed>` view, packed or hash.
+A local that a reference, a by-reference call argument, `unset()` or a closure can reach becomes a
+hash at the skipping write instead, and an array whose values widen to `mixed` relies on the boxed
+writer, which makes the same run-time switch. An untyped property's storage is chosen from every
+write in its class, so any integer key there other than a literal `0` selects hash storage for
+that property, and later `$h->items[] = $v` appends continue from PHP's next integer key.
+
+Assigning to an offset of a variable that does not exist yet creates an empty array before the
+write, exactly as PHP does, and emits no `Undefined variable` diagnostic:
+
+```php
+<?php
+$map["name"] = "Alice";   // $map becomes ["name" => "Alice"]
+$list[] = 1;              // $list becomes [1]
+foreach ([1, 2, 3] as $value) { $totals[] = $value * 2; }
+```
+
+The implicit container is published after the key and right-hand side expressions run, so an
+exception in either leaves the variable undefined. A loop body reads the container already
+created by its previous iteration instead of resetting it.
+
 Keys follow PHP's array-key normalization. Integer keys remain integers, booleans and floats normalize to integer keys, `null` normalizes to the empty-string key, numeric strings such as `"1"` normalize to the integer key `1`, and strings with leading zeroes such as `"01"` remain string keys. This applies to literals, reads and writes, `foreach`, `array_keys()`, `array_search()`, `array_key_exists()`, `array_flip()`, JSON object keys, and array union.
 
 ```php
@@ -328,32 +359,82 @@ echo $b[0];   // 9
 
 The same applies to function parameters and mutating built-ins (`array_push()`, `sort()`, `shuffle()`, etc.).
 
-### Reference elements in array literals are not supported
+### Reference elements in array literals
 
 PHP lets an array literal hold a *reference* to a variable, so writing through the
-array writes through to that variable:
+array writes through to that variable, and vice versa:
 
 ```php
 <?php
 $first = 1;
-$r = [&$first];   // not supported by elephc
+$r = [&$first];
 $r[0] = 9;
-echo $first;      // PHP: 9
+echo $first;      // 9
+$first = 12;
+echo $r[0];       // 12
 ```
 
-elephc rejects this at compile time:
+elephc stores such an entry as a managed reference cell inside an associative
+hash, so the same code works for bare elements (`[&$a]`), keyed elements
+(`['k' => &$a]`), the legacy `array(&$a)` spelling, and element reference
+assignments (`$data['k'] = &$value`). A filtered value written through the
+reference is visible through the aliased variable as well.
+
+Assigning a reference to an element that already holds one rebinds that entry
+instead of writing through its old cell. `$a = [&$y]; $a[0] = &$x;` leaves `$y`
+unchanged, makes `$a[0]` alias `$x`, and keeps the element's key position.
+
+`var_dump()` prints PHP's `&` marker while the reference cell is shared:
 
 ```text
-error[3:12]: Reference elements in array literals (`[&$x]`) are not supported:
-an array element cannot alias a variable's storage.
+array(1) {
+  [0]=>
+  &int(1)
+}
 ```
 
-The same applies to keyed elements (`['k' => &$a]`) and the legacy
-`array(&$a)` spelling. elephc's arrays store plain values, and its only
-reference form points *into* array storage (`$b =& $a[0]`), never out of it —
-an element aliasing a local variable would be a pointer to a stack slot the
-array can outlive. Assign the value and copy back afterwards, or alias an
-existing element with `$b =& $a[0]`.
+After `unset($first)` the cell has a single owner and the marker disappears,
+matching PHP.
+
+Current limits: a reference element must name a variable. Referencing another
+container place (`[&$items[0]]`, `[&$object->prop]`), `$GLOBALS`, and a bare reference after a
+spread (`[...$items, &$value]`) are rejected with a compile-time diagnostic.
+Writing a reference into a declared object property (`$object->value = &$value`) is
+supported: it replaces the property's old reference binding with the source local's cell.
+A static property target (`Class::$property = &$value`) is supported only while the property
+has no prior reference alias; rebinding an already-aliased static slot is rejected. The
+`$GLOBALS` element target, property array elements, nested elements and temporary array bases
+are rejected; alias the source direction with `$value =& $object->property` or
+`$value =& Class::$property` instead.
+Appending a reference (`$array[] = &$value`, including nested appends) is also
+rejected: the writer would have to allocate the new key and bind its cell before
+the source read. Alias an existing element with `$b =& $a[0]` when that is the
+storage you need.
+
+Reference elements also constrain later array operations:
+
+- `array_shift()`, `array_unshift()`, `array_reverse()`, `array_merge()`,
+  `sort()`, `rsort()` and `shuffle()` preserve reference-cell identity. The
+  user-comparator sorts (`usort()`, `uasort()`, `uksort()`) and `array_splice()`
+  refuse a concrete reference-promoted hash with a named unsupported-feature
+  error instead of detaching the cells. When the same hash is reached through a
+  boxed `array &$a` receiver, `array_splice()` currently returns an empty array
+  and leaves the storage unchanged. `array_values()` and the slicing helpers
+  return detached snapshots rather than PHP's references. Perform the reorder
+  before creating references, or rebuild into a fresh array.
+- `call_user_func_array()` applies the callback parameter's own passing mode to
+  each argument: a by-value parameter receives a copy of the current value, and a
+  by-reference parameter writes through to the referenced variable, matching PHP.
+- A nested bind (`$a[0][1] = &$value`) requires the parent element to already
+  hold an array; auto-vivifying an unknown parent is not supported. The bind may
+  also make `var_dump()` show the intermediate container with a `&` marker where
+  PHP shows an ordinary array. The aliasing itself is correct.
+- `unset($a[0][1])` after a nested reference bind is not supported; unset the
+  alias or rebuild the array.
+- `unset()` (or a `null` assignment) of a variable followed by a reference
+  write (`unset($a); $a['k'] = &$value;`) re-creates the container like PHP and
+  keeps the alias live; the killed slot is replaced instead of widening its
+  unset null into boxed storage.
 
 ## Multi-dimensional arrays
 ```php
@@ -445,8 +526,9 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_pop()` | `array_pop($arr): mixed` | Remove and return last element |
 | `in_array()` | `in_array(mixed $needle, array $haystack, bool $strict = false): bool` | Search for a value. Omitted or `false` strictness uses PHP loose comparison for supported scalar/string values; `true` requires type-identical membership. A `mixed` haystack (for example a `json_decode()` result) is searched at run time; a non-array payload raises a `TypeError`. |
 | `array_keys()` | `array_keys($arr): array` | Returns the array keys |
-| `array_values()` | `array_values($arr): array` | Returns copy of values. A `mixed` argument holding an array is accepted; a non-array payload raises a `TypeError` |
+| `array_values()` | `array_values($arr): array` | Returns copy of values. A `mixed` argument holding an array is accepted; a non-array payload raises a `TypeError`. A reference element is extracted as a detached snapshot of its current value, unlike PHP, which keeps the reference |
 | `array_key_exists()` | `array_key_exists($key, $arr): bool` | Check if key exists |
+| `key_exists()` | `key_exists($key, $arr): bool` | Alias of `array_key_exists()` |
 | `array_search()` | `array_search($needle, $haystack, $strict = false): int\|string\|false` | Search for value, returning an integer index for indexed arrays, the first matching associative-array key, or `false` if not found. `$strict` compares with `===` |
 | `array_slice()` | `array_slice($arr, $offset [, $length [, $preserve_keys]]): array` | Extract a slice from an indexed OR associative array. `$offset` and `$length` count positions in insertion order, not keys, and must be literal only for `$preserve_keys`, which must be a literal `true`/`false`. `$preserve_keys` keeps the source INTEGER keys; string keys survive either way, so `array_slice(["x"=>1,"y"=>2], 1, 1)` is `["y"=>2]` with or without it, while `array_slice([5=>1,9=>2], 1, 1)` is `[0=>2]` without and `[9=>2]` with. Indexed **string** arrays are supported: the slice copies each element's `{pointer, length}` pair and owns its own bytes, so writing into the result never disturbs the source. A `mixed` or declared `array` source is sliced by its runtime storage (a hash keeps its string keys and renumbers integer keys) and returns the boxed `array` type; a direct call then needs `$preserve_keys` to be `false`, while a callable (`array_slice(...)`, also through `call_user_func_array()` with a runtime argument array) applies the flag at run time. |
 | `array_splice()` | `array_splice($arr, $offset [, $length [, $replacement]]): array` | Remove a slice in place and return the removed elements. `$replacement` is inserted where the removed slice was: an array contributes its values, a bare scalar is treated as a one-element array, and `null` or `[]` inserts nothing. A replacement whose element type differs from the receiver's promotes the receiver to a heterogeneous array exactly as PHP does (`$a = [1,2,3]; array_splice($a, 1, 1, ["x"]);` leaves `[1, "x", 3]`). That promotion needs a receiver whose storage this call can retype, so it does not apply when the receiver is a by-reference parameter, a `&$x` binding, or an object/static property — those keep a named compile error instead of a mistyped insertion. `$replacement` may be the receiver itself: `array_splice($a, 1, 1, $a)` inserts what `$a` held on the way in, because PHP evaluates the replacement before the removal runs (`[1,2,3]` becomes `[1,1,2,3,3]`). That holds for every receiver form — a local, a property, a static property, a container element, a by-reference parameter, or a `&$x` binding naming the same array — and for every argument spelling. |
@@ -458,16 +540,25 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_combine()` | `array_combine($keys, $values): array` | Create array from keys/values |
 | `array_fill()` | `array_fill($start, $num, $value): array` | Fill with values. A negative `$num` throws `\ValueError`, and so does a `$num` above `2147483647` (`array_fill(): Argument #2 ($count) is too large`). |
 | `array_fill_keys()` | `array_fill_keys($keys, $value): array` | Fill with values using keys |
+| `array_change_key_case()` | `array_change_key_case($arr, $case = CASE_LOWER): array` | Lowercase (`CASE_LOWER`) or uppercase (`CASE_UPPER`) every string key with ASCII rules. Integer keys are kept. When two keys collide the first position and the last value win |
 | `array_pad()` | `array_pad($arr, $size, $value): array` | Pad to length; a negative `$size` pads on the left. A `$size` whose magnitude exceeds `1073741824` — including `PHP_INT_MIN`, whose magnitude is not representable — throws `\ValueError`. |
 | `range()` | `range($start, $end, $step = 1): array` | Sequential integers. `$step`'s sign never picks the direction (`$start` vs `$end` does); a zero step, a negative step on an increasing range, or a step wider than the spanned interval raises `ValueError`, and so does a range of more than `1073741823` elements (`The supplied range exceeds the maximum array size: start=… end=… step=…`, naming the ordered endpoints and `abs($step)`) |
-| `array_diff()` | `array_diff($arr1, $arr2): array` | Values in $arr1 not in $arr2 |
-| `array_intersect()` | `array_intersect($arr1, $arr2): array` | Values in both |
+| `array_diff()` | `array_diff($arr1, $arr2): array` | Values in $arr1 not in $arr2, compared as strings. Preserves the first array's keys, including sparse and string keys. |
+| `array_intersect()` | `array_intersect($arr1, $arr2): array` | Values in both, compared as strings. Preserves the first array's keys, including sparse and string keys, for associative or dynamic operands. |
 | `array_diff_key()` | `array_diff_key($arr1, $arr2): array` | Keys in $arr1 not in $arr2 |
 | `array_intersect_key()` | `array_intersect_key($arr1, $arr2): array` | Keys in both |
 | `array_diff_assoc()` | `array_diff_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is absent from $arr2 (values compared as `(string)$a === (string)$b`). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_intersect_assoc()` | `array_intersect_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is present in $arr2 (values compared as strings). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_udiff()` | `array_udiff($arr1, $arr2, $cmp): array` | Two-array form: keeps values absent from $arr2, preserving $arr1 keys and value types. The comparator result is cast to int before testing equality with zero. Supports closures, function names and first-class callables. |
 | `array_uintersect()` | `array_uintersect($arr1, $arr2, $cmp): array` | Two-array form: keeps values also present in $arr2, preserving $arr1 keys and value types. The comparator result is cast to int before testing equality with zero. |
+| `array_diff_ukey()` | `array_diff_ukey($arr1, $arr2, $key_cmp): array` | Keeps entries of $arr1 whose key has no equal key in $arr2 according to $key_cmp. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_intersect_ukey()` | `array_intersect_ukey($arr1, $arr2, $key_cmp): array` | Keeps entries of $arr1 whose key has an equal key in $arr2 according to $key_cmp. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_diff_uassoc()` | `array_diff_uassoc($arr1, $arr2, $key_cmp): array` | Keeps entries of $arr1 that have no entry in $arr2 with the same value (compared as strings) and an equal key according to $key_cmp. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_intersect_uassoc()` | `array_intersect_uassoc($arr1, $arr2, $key_cmp): array` | Keeps entries of $arr1 that have an entry in $arr2 with the same value (compared as strings) and an equal key according to $key_cmp. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_udiff_assoc()` | `array_udiff_assoc($arr1, $arr2, $value_cmp): array` | Keeps entries of $arr1 whose key is absent from $arr2 or whose value differs from the $arr2 value under that key according to $value_cmp. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_uintersect_assoc()` | `array_uintersect_assoc($arr1, $arr2, $value_cmp): array` | Keeps entries of $arr1 whose key exists in $arr2 with an equal value according to $value_cmp. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_udiff_uassoc()` | `array_udiff_uassoc($arr1, $arr2, $value_cmp, $key_cmp): array` | Keeps entries of $arr1 that have no entry in $arr2 with an equal value and an equal key according to the two comparators. Two-array form. Comparator results are cast to int before testing equality with zero. |
+| `array_uintersect_uassoc()` | `array_uintersect_uassoc($arr1, $arr2, $value_cmp, $key_cmp): array` | Keeps entries of $arr1 that have an entry in $arr2 with an equal value and an equal key according to the two comparators. Two-array form. Comparator results are cast to int before testing equality with zero. |
 | `array_unique()` | `array_unique($arr): array` | Remove duplicates, keeping each survivor's original key — an indexed input therefore returns a sparse, hash-shaped result (keys `0, 1, 3` for `[1,2,2,3,1]`), exactly as in PHP |
 | `array_reverse()` | `array_reverse($arr, $preserve_keys = false): array` | Reverse order. `$preserve_keys` must be a literal `bool` in AOT mode because it changes the result shape: `true` keeps the original integer keys, producing an integer-keyed array. A declared `array` source, and a callable such as `array_reverse(...)` called through `call_user_func_array()`, take the flag at run time. |
 | `array_flip()` | `array_flip($arr): array` | Exchange keys and values, normalizing integer and numeric-string result keys. A `mixed` argument holding an array is accepted; a non-array payload raises a `TypeError` |
@@ -483,19 +574,20 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_last()` | `array_last($arr): mixed` | (PHP 8.5) Last value in insertion order, or `null` if the array is empty |
 | `key()` | `key($arr): int\|string\|null` | Key under the array's internal pointer, or `null` once the pointer is off either end |
 | `current()` | `current($arr): mixed` | Element under the array's internal pointer, or `false` once the pointer is off either end |
+| `pos()` | `pos($arr): mixed` | Alias of `current()` |
 | `next()` | `next(&$arr): mixed` | Advance the internal pointer one position and return the new element, or `false` |
 | `prev()` | `prev(&$arr): mixed` | Rewind the internal pointer one position and return the new element, or `false` |
 | `reset()` | `reset(&$arr): mixed` | Move the internal pointer to the first element and return it, or `false` for an empty array |
 | `end()` | `end(&$arr): mixed` | Move the internal pointer to the last element and return it, or `false` for an empty array |
-| `sort()` | `sort($arr): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused |
-| `rsort()` | `rsort($arr): bool` | Sort descending. Same element types as `sort()` |
+| `sort()` | `sort($arr): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused. Reference cells survive the reorder and the keys are renumbered from zero |
+| `rsort()` | `rsort($arr): bool` | Sort descending. Same element types and reference-cell behavior as `sort()` |
 | `asort()` | `asort($arr): bool` | Sort by value, maintain keys |
 | `arsort()` | `arsort($arr): bool` | Sort by value desc, maintain keys |
 | `ksort()` | `ksort($arr, $flags = SORT_REGULAR): bool` | Sort by key ascending, comparing keys under `$flags`. On an indexed array this is a no-op, because its keys are already the ascending slot positions `0..n-1` |
 | `krsort()` | `krsort($arr, $flags = SORT_REGULAR): bool` | Sort by key descending, comparing keys under `$flags`. A non-empty indexed array is promoted to associative storage so its numeric keys can appear in descending iteration order |
 | `natsort()` | `natsort($arr): bool` | Natural order sort |
 | `natcasesort()` | `natcasesort($arr): bool` | Case-insensitive natural sort |
-| `shuffle()` | `shuffle($arr): bool` | Randomly shuffle (in-place) |
+| `shuffle()` | `shuffle($arr): bool` | Randomly shuffle (in-place). Hash-backed arrays are supported and keep their reference cells; keys are renumbered from zero |
 | `array_multisort()` | `array_multisort($arr1, $arr2): bool` | Sort equal-length indexed arrays in place by ascending row order: compare `$arr1`, then `$arr2` for ties. AOT accepts two concrete integer arrays or two boxed scalar arrays (for example through declared `array` parameters), not one of each. Concrete string/float arrays, associative arrays, sort flags, and more than two arrays are unsupported. |
 | `array_rand()` | `array_rand(array $array, int $num = 1): int\|string\|array` | Pick one random key, or an array of keys when `$num > 1`; consumes the seeded Mt19937 state |
 | `array_map()` | `array_map($callback, $arr): array` | Apply callback to each element |
@@ -504,6 +596,7 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_walk()` | `array_walk($arr, $callback): bool` | Call a callback on each element. Boxed PHP arrays support writable value references and keys, subject to the reference-escape restrictions below. |
 | `array_walk_recursive()` | `array_walk_recursive($arr, $callback): bool` | Apply a callback to non-array leaves. The concrete-array path requires homogeneous scalar leaves and passes values without keys. The boxed PHP-array path supports writable leaf references and keys, subject to the restrictions below. |
 | `array_find()` | `array_find($arr, $callback): mixed` | (PHP 8.4) Returns the first element for which `$callback($value)` is truthy, or `null` if none match. |
+| `array_find_key()` | `array_find_key($arr, $callback): int\|string\|null` | (PHP 8.4) Returns the key of the first element for which `$callback($value, $key)` is truthy, or `null` if none match. |
 | `array_any()` | `array_any($arr, $callback): bool` | (PHP 8.4) `true` if `$callback($value)` is truthy for at least one element. |
 | `array_all()` | `array_all($arr, $callback): bool` | (PHP 8.4) `true` if `$callback($value)` is truthy for every element. |
 | `usort()` | `usort($arr, $callback): bool` | Sort with user comparison |
@@ -513,6 +606,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `call_user_func_array()` | `call_user_func_array($callback, $args): mixed` | Call with args from array |
 | `function_exists()` | `function_exists(string $name): bool` | Check if a global or fully-qualified function name is defined. A literal name const-folds; any other string expression is matched case-insensitively at run time against the functions this binary declares |
 | `isset()` | `isset($var, ...$vars): int` | Check that every variable or offset is defined and not null. Like PHP, the probed variable does not have to exist: `isset($neverDefined)` is `false`, `empty($neverDefined)` is `true`, `$neverDefined ?? "d"` is `"d"`, and `unset($neverDefined)` is a no-op. A name that is *also* assigned elsewhere in the same scope must still be defined before it is probed |
+
+The eight keyed callback variants (`array_diff_ukey()` through `array_uintersect_uassoc()`) compare every entry of the first array with the entries of the second. PHP sorts both arrays with the comparator first, so the comparator is called in a different order and a different number of times. One result differs: when a key comparator reports two keys of the first array as equal (for example `"a"` and `"A"` under `strcasecmp`), PHP keeps only the first of them in `array_intersect_ukey()` and `array_uintersect_uassoc()`, while elephc keeps both. A non-array argument throws PHP's `TypeError`.
 
 `array_filter()` preserves integer and string keys, including holes, and supports declared PHP arrays with heterogeneous values. Its callback can receive values (`0`), both value and key (`ARRAY_FILTER_USE_BOTH`, `1`), or keys (`ARRAY_FILTER_USE_KEY`, `2`). PHP profiles through 8.5 treat other integer modes as value-only; PHP 8.6 rejects them with a catchable `ValueError`, including for empty arrays and null callbacks. The `ARRAY_FILTER_USE_VALUE` name is available in PHP 8.6. Callback results use PHP truthiness rather than requiring a boolean return.
 
@@ -527,7 +622,7 @@ currently accepts one source array, not the multi-array zip form.
 > When a parameter is declared only as `array`, its element type is initially unknown. Array-callback checking preserves explicit callback parameter declarations and uses them to type the closure body instead of fabricating an `int` element. Known element types are still checked normally, and this contextual rule does not make `mixed` globally compatible with object, array, or other refcounted declarations. `array_map()` currently rejects known object-element arrays because its callback runtime does not yet support that input layout.
 > `call_user_func_array()` also accepts dynamic indexed and associative argument arrays for callbacks with a known signature, including userland variadic callbacks. When a callable value has no single static signature at the call site, elephc emits an AOT runtime dispatch over user functions and closure/FCC wrappers available in that codegen context, then applies the matched target's descriptor metadata: parameter names, defaults, by-reference flags, variadic position, return shape, captures, hidden receiver arguments, and callable shape. Runtime string callback names dispatch over user functions, supported builtins, and public static-method strings by case-insensitive name matching, materialize the matched descriptor, and invoke its generated descriptor invoker. Descriptor invokers receive a temporary boxed Mixed clone of the argument container and inspect its runtime tag to handle indexed arrays and associative hashes through the same signature-level wrapper, so the source `$args` remains usable with its original static layout after the call. String keys bind named parameters; unconsumed string and numeric keys are copied into `...$rest` for variadic callbacks. Dynamic arrays passed to by-reference callback parameters use temporary reference cells, so callback writes do not mutate the source argument array.
 
-Unannotated callback parameters are typed from the array in every array builtin that takes a callback — `array_all()`, `array_any()`, `array_filter()`, `array_find()`, `array_map()`, `array_reduce()`, `array_udiff()`, `array_uintersect()`, `array_walk()`, `array_walk_recursive()`, `uasort()`, `uksort()` and `usort()`. Value parameters get the element type and key parameters get the key type, so `array_filter($words, fn($v) => strlen($v) > 3)`, `uksort($byName, fn($a, $b) => strlen($a) <=> strlen($b))` and `array_walk($byName, function ($v, $k) { echo strlen($k); })` all check without hand-written type hints. Explicit hints stay authoritative.
+Unannotated callback parameters are typed from the array in every array builtin that takes a callback: `array_all()`, `array_any()`, `array_filter()`, `array_find()`, `array_find_key()`, `array_map()`, `array_reduce()`, `array_udiff()`, `array_uintersect()`, `array_walk()`, `array_walk_recursive()`, `uasort()`, `uksort()` and `usort()`. Value parameters get the element type and key parameters get the key type, so `array_filter($words, fn($v) => strlen($v) > 3)`, `uksort($byName, fn($a, $b) => strlen($a) <=> strlen($b))` and `array_walk($byName, function ($v, $k) { echo strlen($k); })` all check without hand-written type hints. Explicit hints stay authoritative.
 
 ### Walking boxed PHP arrays
 
@@ -548,7 +643,10 @@ completion; their results can be used as boolean expressions.
 ### Mixed-valued associative arrays
 
 `array_reverse()`, `array_shift()`, `array_unshift()`, and `rsort()` also support
-associative arrays whose values use boxed `mixed` storage. Reverse honors
+associative arrays whose values use boxed `mixed` storage. Hash-backed value sorts use a
+stable merge schedule with the shared PHP `<=>` comparator; PHP leaves the relative order of
+`NAN` comparisons unspecified, so the position of a `NAN` can differ from a particular PHP
+build even though every ordered scalar keeps PHP's ordering. Reverse honors
 `$preserve_keys`; shift and unshift renumber numeric keys while preserving string
 keys. `rsort()` sorts supported scalar values in descending order and renumbers
 the keys. Mutations preserve copy-on-write snapshots and retain removed values
@@ -621,8 +719,10 @@ directions, matching PHP 8's stable sorts.
 
 Two boundaries are worth stating:
 
-- `SORT_LOCALE_STRING` observes the process locale, and elephc has no PHP-visible
-  `setlocale()`, so the locale is always `C` — where collation is byte order. The one place it
+- `SORT_LOCALE_STRING` collates through libc `strcoll`, so it follows the locale
+  [`setlocale()`](./strings.md) selects — `ksort($a, SORT_LOCALE_STRING)` after
+  `setlocale(LC_COLLATE, "de_DE.UTF-8")` uses German ordering. A program that never calls
+  `setlocale()` stays in the `C` locale, where collation is byte order; the one place it then
   differs from `SORT_STRING` is a key with an embedded NUL, which a C string ends at.
 - `SORT_NATURAL | SORT_FLAG_CASE` folds ASCII `a`–`z` and nothing else. php-src folds each
   byte through the process's `LC_CTYPE` table, so its answer above `0x7F` follows the host C
@@ -634,8 +734,12 @@ Two boundaries are worth stating:
 
 The sort flags are not accepted by `sort()`, `rsort()`, `asort()` or `arsort()` yet.
 
-For indexed storage, ascending `ksort()` leaves keys `0..n-1` in place. Descending `krsort()`
-promotes a non-empty indexed array to associative storage, preserving each numeric key/value pair:
+For indexed storage, ascending `ksort()` with `SORT_REGULAR`, `SORT_NUMERIC`, or `SORT_NATURAL`
+leaves keys `0..n-1` in place: those flags already order the decimal keys numerically.
+`SORT_STRING` and `SORT_LOCALE_STRING` promote the list to an associative array first, because
+`"10"` sorts before `"2"`. Descending `krsort()`, and the key-preserving value sorts
+`asort()`, `arsort()`, `uasort()`, `uksort()`, `natsort()`, and `natcasesort()`, also promote a
+packed list so each original key stays attached to its value:
 
 ```php
 $values = ["zero", "one", "two"];
@@ -655,8 +759,42 @@ PHP's own key comparison is not transitive (for `10`, `"20a"` and `6`, PHP repor
 case elephc's result and PHP's result are both consistent with the comparison but can differ,
 because each resolves the cycle through its own sort algorithm.
 
-`uasort()`, `uksort()`, `natsort()` and `natcasesort()` do not yet accept an associative array and
-report a clear unsupported-feature error.
+`uasort()` and `uksort()` on an associative array of 8-byte values or integer keys relink that
+hash. `natsort()` and `natcasesort()` do the same when the values are integers. Natural order
+compares the decimal spelling, so non-negative integers come out in numeric order and negative
+integers sort before them by magnitude: `[-2, -10, -1, 3]` orders as `-1, -2, -10, 3`. A
+string-valued associative array still reports a clear unsupported-feature error for those four
+sorts. `uksort()` over string keys does too: the comparator receives each key as a string, which
+the hash user-sort ABI does not pass yet.
+
+The type checker decides where a packed list becomes an int-keyed hash, and the compiled code
+converts it at exactly that call, so every later use of the variable reads the hash. The list
+stays packed, and the sort renumbers its keys as before, when other code may hold the same
+storage under a type the compiler cannot update:
+
+- a global, a `static` local, a by-reference parameter, a variable passed by reference to a
+  user function, or a variable captured by reference;
+- a variable with a declared type;
+- a variable that shares a reference (`$r = &$a`) with a name rebound inside a loop, a `try`
+  block, or only one branch of an `if`;
+- a sort inside a `switch` case, or in an operand that may not run (`$c ? asort($a) : 0`).
+
+`krsort()` has no packed form, so outside those references it still turns the list into a hash
+in all of these places, as it always has. Through such a reference it reports an
+unsupported-feature error instead of reading the other name's storage as a list.
+
+A list sorted in only one branch of an `if` reads as the int-keyed hash after the branch on
+both paths: a list is a hash keyed `0..n-1`, so the two layouts join without changing any value.
+
+Once a list has become an int-keyed hash, `usort()`, `array_unshift()`, and `array_splice()`
+renumber it back into a list, as PHP does. Unpacking it (`f(...$a)`), `vprintf()`,
+`vsprintf()`, `call_user_func_array()`, and `array_merge()` use its values in order.
+`array_diff()` and `array_intersect()` still renumber the keys they keep.
+
+`array_walk()` passes each key to a callback that declares a second parameter, on a packed list
+and on an int-keyed hash alike. On a concrete local array, a callback that assigns through its
+first parameter (`function (&$value, $key)`) still does not write the value back into the array;
+a boxed PHP array (an `array` parameter, for example) does.
 
 `usort()` and `uasort()` sort arrays of **objects** as well as scalars. The comparator receives each element as its object handle, so an unannotated comparator's parameters are typed from the array element automatically — `usort($items, fn($a, $b) => $a->weight <=> $b->weight)` works without writing `($a, $b)` type hints, and `usort($dates, fn($a, $b) => $a <=> $b)` over `DateTime`/`DateTimeImmutable` compares by instant. Explicit hints (`function (Item $a, Item $b)`) are equally accepted. `usort()` also sorts arrays of **strings**: `usort($words, fn($a, $b) => strlen($a) <=> strlen($b))` reorders the string array in place, keeps elements the comparator reports equal in their original relative order, and renumbers the keys from zero like PHP. `uasort()` and `uksort()` over a string array still report a clear unsupported-feature error, because they must preserve the original key association.
 
@@ -752,3 +890,9 @@ therefore quadratic; prefer `foreach` when you do not need the pointer.
 current variable scope. Magician's materialized named scope makes that behavior
 feasible, but these functions are not wired into the compiler or interpreter
 today. Use an associative array explicitly in portable elephc code.
+
+Erased dynamic properties and `mixed` static properties do not currently have an attached element-removal path and report an unsupported target. With SimpleXML enabled, nested array-element receivers select their current value after the unset keys run: native XML and ArrayAccess objects retain handle mutations. An array value in that erased storage raises an explicit `Error` and leaves its parent unchanged. Declared array properties and ordinary `mixed` instance properties use the attached property removal support described above.
+
+When a property receiver's class is erased, native SimpleXML removal is selected at runtime. A false or null base is quiet. Ordinary properties holding SimpleXML or ArrayAccess objects retain handle mutations, including nullable and interface-typed holders. An array property without an attached storage path raises an explicit `Error` instead of modifying a discarded copy. Known declared and `mixed` instance properties retain the attached removal path. Resolved calls returning an erased value by reference remain unsupported as `unset()` receivers; unresolved or overridable calls raise an explicit `Error` when their result is an array. Proven by-value array results can be discarded safely, and object results retain handle mutations.
+
+For SimpleXML property-dimension removal, computed roots and names run before the key; property traversal and static storage loads follow it. Property fetches materialize missing child names, including the final property: `unset($xml->child[1])` on `<r/>` leaves `<r><child/></r>`. Intermediate dimensions never create siblings; a missing XML dimension reports PHP's indirect-modification notice and leaves the tree unchanged. Missing ordinary array keys in these receiver chains stay quiet.

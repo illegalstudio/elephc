@@ -14,10 +14,10 @@ pub(super) fn lower_first_class_callable_new(ctx: &mut FunctionContext<'_>, inst
     let target = callable_target_data(ctx, inst)?.to_string();
     let strict_php = instruction_strict_php_profile(inst);
     if emit_static_late_bound_first_class_callable(ctx, &target)? {
-        return store_if_result(ctx, inst);
+        return store_callable_descriptor(ctx, inst);
     }
     if emit_instance_method_first_class_callable(ctx, inst, &target)? {
-        return store_if_result(ctx, inst);
+        return store_callable_descriptor(ctx, inst);
     }
     if let Some(descriptor) = first_class_callable_descriptor(ctx, &target, strict_php)? {
         let owns_string_return = descriptor.owns_string_return;
@@ -65,6 +65,92 @@ pub(super) fn lower_first_class_callable_new(ctx: &mut FunctionContext<'_>, inst
         emit_runtime_closure_descriptor_with_captures(ctx, &descriptor_label, &[], &[])?;
     } else {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    }
+    store_callable_descriptor(ctx, inst)
+}
+
+/// Returns whether the prelude helpers a builtin's wrapper calls exist in the lowered module,
+/// as the ordinary runtime callable table requires (`array_rand`, XML and GMP wrappers forward
+/// to prelude functions). A literal name injects and roots them; a recorded name whose helpers
+/// are still absent is skipped instead of failing codegen, and invoking it then reports the
+/// runtime-only builtin error.
+fn declared_callable_wrapper_helpers_present(ctx: &FunctionContext<'_>, key: &str) -> bool {
+    crate::builtins::registry::callable_wrapper_prelude_helpers(key).iter().all(|helper| {
+        ctx.module.functions.iter().any(|function| php_symbol_key(&function.name) == php_symbol_key(helper))
+    })
+}
+
+/// Builds runtime string dispatch cases for the function names a declared `callable` kept as
+/// a string literal (`module.declared_callable_names`).
+///
+/// Runtime string dispatch only pre-emits wrappers for builtins with a runtime-selected
+/// wrapper contract. A literal name was resolved by the checker like a first-class callable,
+/// so its static descriptor is built the same way `name(...)` builds it and the string still
+/// invokes after it reached the callee as a plain PHP string. User functions are already
+/// covered by the ordinary user-function cases.
+pub(super) fn declared_callable_name_cases(
+    ctx: &mut FunctionContext<'_>,
+    candidate_names: Option<&[String]>,
+    strict_php: bool,
+) -> Result<Vec<crate::codegen_support::callable_dispatch::RuntimeCallableCase>> {
+    let names: Vec<String> = ctx.module.declared_callable_names.iter().cloned().collect();
+    let mut cases = Vec::new();
+    for name in names {
+        let key = php_symbol_key(name.trim_start_matches('\\'));
+        if candidate_names.is_some_and(|candidates| !candidates.iter().any(|candidate| *candidate == key))
+            || ctx.module.functions.iter().any(|function| php_symbol_key(&function.name) == key)
+            || crate::builtins::registry::lookup(&key).is_none()
+            || !declared_callable_wrapper_helpers_present(ctx, &key)
+        {
+            continue;
+        }
+        let Some(descriptor) = first_class_callable_descriptor(ctx, &key, strict_php)? else {
+            continue;
+        };
+        let Some(entry_label) = descriptor.entry_label.clone() else {
+            continue;
+        };
+        let invoker_label = descriptor.sig.as_ref().map(|sig| {
+            emit_runtime_callable_invoker_in_class(
+                ctx, sig, &[], descriptor.owns_string_return, false, None,
+            )
+        });
+        let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
+            ctx.data,
+            &entry_label,
+            Some(&key),
+            descriptor.kind,
+            descriptor.sig.as_ref(),
+            &[],
+            &[],
+            descriptor.invocation,
+            invoker_label.as_deref(),
+        );
+        cases.push(crate::codegen_support::callable_dispatch::RuntimeCallableCase {
+            label: entry_label,
+            descriptor_label,
+            php_name: Some(key),
+        });
+    }
+    Ok(cases)
+}
+
+/// Keeps descriptor storage and captures while removing object identity for implicit callables.
+fn store_callable_descriptor(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let origin = match inst.op {
+        Op::CallableValueNew => Some(callable_descriptor::CALLABLE_DESC_ORIGIN_STRING),
+        Op::CallableArrayNew => Some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY),
+        _ => None,
+    };
+    if let Some(origin) = origin {
+        // The shared constructor leaves its descriptor in the result register. Releasing only
+        // its handle preserves the descriptor's owner, captures, and fresh physical identity.
+        abi::emit_call_label(ctx.emitter, "__rt_object_handle_release");
+        // The runtime copy is private to this value, so it can record the PHP string or array
+        // the callable came from, which gettype(), get_class() and `::class` report.
+        callable_descriptor::emit_mark_runtime_descriptor_origin(
+            ctx.emitter, abi::int_result_reg(ctx.emitter), origin,
+        );
     }
     store_if_result(ctx, inst)
 }
@@ -200,7 +286,11 @@ pub(super) fn emit_instance_method_first_class_callable(
         .get(&method_key)
         .cloned()
         .unwrap_or_else(|| normalized_class.clone());
-    if !class_method_body_exists(ctx, &impl_class, &method_key) {
+    // Only resume has the ordinary descriptor ABI among the bodyless Fiber instance methods.
+    // Start needs its dedicated argument array; state predicates need a hidden state operand.
+    let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
+        .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
+    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
         return Err(CodegenIrError::unsupported(format!(
             "instance first-class callable '{}' without emitted method body",
             target
@@ -216,7 +306,11 @@ pub(super) fn emit_instance_method_first_class_callable(
     let invoker_label = emit_runtime_callable_invoker_in_class(
         ctx, &sig, &captures, owns_string_return, true, Some(&impl_class),
     );
-    let declared_name = format!("{}::{}", impl_class, method_name);
+    let declared_name = format!(
+        "{}::{}",
+        impl_class,
+        super::callables::declared_method_name(ctx, &impl_class, &normalized_class, &method_key, method_name),
+    );
     let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
         ctx.data,
         &entry_label,

@@ -30,6 +30,22 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_deref_loop");                             // peel another nested wrapper
     emitter.label("__rt_mixed_deref_done");
     emitter.instruction("ret");                                                 // return the borrowed concrete box
+    emitter.label_global("__rt_mixed_deref_reference");
+    emitter.label("__rt_mixed_deref_reference_loop");
+    emitter.instruction("cbz x0, __rt_mixed_deref_reference_done");             // null has no nested cell
+    emitter.instruction("ldr x9, [x0]");                                        // inspect the current boxed tag
+    emitter.instruction("cmp x9, #7");                                          // persistent wrappers own their child box
+    emitter.instruction("b.eq __rt_mixed_deref_reference_nested");              // follow the persistent wrapper
+    emitter.instruction("cmp x9, #11");                                         // hash entries store a managed reference cell
+    emitter.instruction("b.ne __rt_mixed_deref_reference_done");                // ordinary values are already concrete
+    emitter.instruction("ldr x0, [x0, #8]");                                    // read the managed reference cell behind the marker
+    emitter.instruction("ldr x0, [x0]");                                        // read the boxed value the cell owns
+    emitter.instruction("b __rt_mixed_deref_reference_loop");                   // peel another nested wrapper
+    emitter.label("__rt_mixed_deref_reference_nested");
+    emitter.instruction("ldr x0, [x0, #8]");                                    // follow the owned boxed child
+    emitter.instruction("b __rt_mixed_deref_reference_loop");                   // peel another nested wrapper
+    emitter.label("__rt_mixed_deref_reference_done");
+    emitter.instruction("ret");                                                 // return the borrowed concrete box
     emitter.label_global("__rt_reference_is");
     emitter.instruction("cbz x0, __rt_reference_is_false");                     // null is not a persistent reference
     emitter.instruction("ldr x9, [x0]");                                        // inspect the raw wrapper tag
@@ -86,6 +102,22 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // follow the owned boxed child
     emitter.instruction("jmp __rt_mixed_deref_loop");                           // peel the remaining nested wrappers
     emitter.label("__rt_mixed_deref_done");
+    emitter.instruction("ret");                                                 // return the borrowed concrete value
+    emitter.label_global("__rt_mixed_deref_reference");
+    emitter.label("__rt_mixed_deref_reference_loop");
+    emitter.instruction("test rax, rax");                                       // null has no nested cell
+    emitter.instruction("jz __rt_mixed_deref_reference_done");                  // return the concrete boxed value
+    emitter.instruction("cmp QWORD PTR [rax], 7");                              // persistent wrappers own their child box
+    emitter.instruction("je __rt_mixed_deref_reference_nested");                // follow the persistent wrapper
+    emitter.instruction("cmp QWORD PTR [rax], 11");                             // hash entries store a managed reference cell
+    emitter.instruction("jne __rt_mixed_deref_reference_done");                 // ordinary values are already concrete
+    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // read the managed reference cell behind the marker
+    emitter.instruction("mov rax, QWORD PTR [rax]");                            // read the boxed value the cell owns
+    emitter.instruction("jmp __rt_mixed_deref_reference_loop");                 // peel the remaining nested wrappers
+    emitter.label("__rt_mixed_deref_reference_nested");
+    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // follow the owned boxed child
+    emitter.instruction("jmp __rt_mixed_deref_reference_loop");                 // peel the remaining nested wrappers
+    emitter.label("__rt_mixed_deref_reference_done");
     emitter.instruction("ret");                                                 // return the borrowed concrete value
     emitter.label_global("__rt_reference_is");
     emitter.instruction("test rax, rax");                                       // recognize a null input
@@ -144,6 +176,12 @@ fn emit_array_reference_copy(emitter: &mut Emitter) {
         emitter.instruction("cmp x9, #1");                                      // recognize a PHP reference wrapper
         emitter.instruction("b.ne __rt_reference_array_copy_retain");           // retain ordinary nested Mixed values
         emitter.instruction("ldr w9, [x0, #-12]");                              // count the original reference owners before copying the array
+        emitter.instruction("ldr x10, [x0, #-8]");                              // exclude the collector's temporary root
+        emitter.instruction("ubfx x10, x10, #18, #1");                          // isolate the artificial collector owner
+        emitter.instruction("sub w9, w9, w10");                                 // preserve PHP sharing independently of collection
+        super::super::reference_cells::subtract_validation_pins(
+            emitter, "x0", "x9", "x10", "x11", "__rt_reference_array_copy",
+        );
         emitter.instruction("cmp w9, #1");                                      // does only the original array slot own this reference?
         emitter.instruction("b.ne __rt_reference_array_copy_retain");           // keep references shared with another live owner
         emitter.label("__rt_reference_array_copy_clone");
@@ -159,7 +197,15 @@ fn emit_array_reference_copy(emitter: &mut Emitter) {
         emitter.instruction("jne __rt_incref");                                 // retain ordinary boxed slots
         emitter.instruction("cmp QWORD PTR [rax + 16], 1");                     // recognize the persistent reference marker
         emitter.instruction("jne __rt_incref");                                 // retain ordinary nested Mixed values
-        emitter.instruction("cmp DWORD PTR [rax - 12], 1");                     // does only the original array slot own this reference?
+        emitter.instruction("mov ecx, DWORD PTR [rax - 12]");                   // count the original reference owners before copying the array
+        emitter.instruction("mov r10, QWORD PTR [rax - 8]");                    // exclude the collector's temporary root
+        emitter.instruction("shr r10, 18");                                     // position the artificial collector owner
+        emitter.instruction("and r10d, 1");                                     // isolate the artificial collector owner
+        emitter.instruction("sub ecx, r10d");                                   // preserve PHP sharing independently of collection
+        super::super::reference_cells::subtract_validation_pins(
+            emitter, "rax", "rcx", "r10", "r11", "__rt_reference_array_copy",
+        );
+        emitter.instruction("cmp ecx, 1");                                      // does only the original array slot own this reference?
         emitter.instruction("je __rt_mixed_clone");                             // detach an orphan reference into an ordinary PHP value
         emitter.instruction("jmp __rt_incref");                                 // preserve references shared with another live owner
     }

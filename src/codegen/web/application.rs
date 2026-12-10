@@ -52,6 +52,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         "_json_validate_idx", "_json_validate_ptr", "_json_validate_len",
         "_json_decode_assoc", "_json_error_source_ptr", "_json_error_source_len",
         "_json_error_candidate_ptr", "_json_error_location_active", "_json_last_error",
+        "_preg_last_error", "_preg_exec_error",
         "_json_error_line", "_json_error_column", "_json_error_scan_count", "_json_error_scan_bytes",
         "_ser_value_counter", "_ser_legacy_active", "_unser_legacy_active",
         "_ser_obj_count", "_unser_count", "_unser_active", "_php_backtrace_next_line",
@@ -91,7 +92,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         abi::load_at_offset(emitter, abi::int_result_reg(emitter), 24);
         cleanup.call(emitter, "__rt_decref_hash", false);
     }
-    for symbol in ["_cstr_base", "_cstr2_base", "_print_r_base"] {
+    for symbol in ["_cstr_base", "_cstr2_base", "_print_r_ptr"] {
         abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
         cleanup.call(emitter, "__rt_heap_free_safe", false);
@@ -104,6 +105,10 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     cleanup.call(emitter, "__rt_gc_collect_cycles_explicit", false);
     cleanup.call(emitter, "__rt_gc_proofs_refresh_pending", false);
     cleanup.call(emitter, "__rt_web_inventory_prune", false);
+    if module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {
+        let pg_end = emitter.target.extern_symbol("elephc_pg_request_end");
+        cleanup.call(emitter, &pg_end, false);
+    }
     cleanup.finish(emitter);
     let done = "__rt_web_application_request_clean";
     abi::emit_branch_if_int_result_zero(emitter, done);
@@ -158,6 +163,31 @@ mod tests {
         }
     }
 
+    /// A linked PgSql worker cleans pooled connections after PHP destructors have run.
+    #[test]
+    fn application_request_retires_pgsql_transactions_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.extern_decls.push(crate::ir::ExternDecl {
+                name: "elephc_pg_ini_boot".into(),
+                params: vec![],
+                return_type: crate::ir::IrType::I64,
+                return_php_type: PhpType::Int,
+                return_abi: crate::types::ExternAbiType::INT64,
+                link_libs: vec!["elephc_pgsql".into()],
+            });
+            let mut emitter = Emitter::new(target);
+            emit(&mut emitter, &module, &DataSection::new());
+            let assembly = emitter.output();
+            let begin = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_request_end"))).unwrap();
+            let request = &assembly[begin..];
+            let collect = request.find("__rt_gc_collect_cycles_explicit").unwrap();
+            let pg_end = request.find(&target.extern_symbol("elephc_pg_request_end")).unwrap();
+            assert!(pg_end > collect, "{name}");
+        }
+    }
+
     /// Every supported ABI retains the arena and emits protected cleanup before cycle collection.
     #[test]
     fn application_boundaries_preserve_heap_on_every_target() {
@@ -175,6 +205,12 @@ mod tests {
             assert!(request.contains("__rt_cleanup_call"), "{name}");
             assert!(request.find("__rt_decref_hash").unwrap() < request.find("__rt_gc_collect_cycles_explicit").unwrap(), "{name}");
             assert!(request.contains("__rt_web_inventory_prune"), "{name}");
+            let cleanup = assembly.find(&format!("{}:\n", target.extern_symbol("elephc_web_application_request_end"))).unwrap();
+            let cleanup = &assembly[cleanup..end];
+            let capture = &cleanup[cleanup.find("_print_r_ptr").unwrap()..];
+            assert!(capture.find("__rt_heap_free_safe").unwrap() < capture.find("_print_r_cap").unwrap(),
+                "{name}: the growable capture must be freed before resetting its capacity");
+            assert!(!cleanup.contains("_print_r_base"), "{name}: removed print_r buffer symbol");
         }
     }
 }

@@ -1,0 +1,30 @@
+bool(true)
+string(10) "pgsql link"
+bool(false)
+bool(true)
+string(12) "pgsql result"
+string(2) "42"
+pg_num_rows(): supplied resource is not a valid PostgreSQL result resource
+bool(true)
+bool(false)
+string(7) "Unknown"
+bool(true)
+string(17) "resource (closed)"
+pg_num_rows(): supplied resource is not a valid PostgreSQL result resource
+1
+int(0)
+bool(true)
+string(18) "pgsql large object"
+bool(true)
+bool(false)
+Could not execute LegacyTypedRow::__construct()
+Cannot assign string to property LegacyTypedRow::$value of type int
+Exception pg_fetch_object(): Argument #3 ($class) must be empty when the specified class (stdClass) does not have a constructor
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+string(21) "pgsql link persistent"
+bool(true)
+pg_query(): Argument #1 ($connection) must be of type resource, bool given

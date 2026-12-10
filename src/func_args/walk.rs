@@ -62,6 +62,8 @@ pub(super) struct Rewriter {
     capture_all_frames: bool,
     rewrite_introspection: bool,
     saw_backtrace: bool,
+    /// True for the backtrace detector, which must not walk compiler-injected prelude bodies.
+    detect_only: bool,
 }
 
 impl Rewriter {
@@ -73,6 +75,15 @@ impl Rewriter {
             capture_all_frames,
             rewrite_introspection,
             saw_backtrace: false,
+            detect_only: false,
+        }
+    }
+
+    /// Creates the read-only backtrace detector used before the rewrite pass.
+    pub(super) fn new_detector() -> Self {
+        Self {
+            detect_only: true,
+            ..Self::new(false, false)
         }
     }
 
@@ -90,10 +101,25 @@ impl Rewriter {
 
     /// Rewrites one statement, recursing into every nested statement and expression.
     fn walk_stmt(&mut self, stmt: &mut Stmt) {
+        if self.detect_only
+            && stmt.source_mode == crate::source::SourceMode::Internal
+            && matches!(
+                stmt.kind,
+                StmtKind::FunctionDecl { .. }
+                    | StmtKind::ClassDecl { .. }
+                    | StmtKind::EnumDecl { .. }
+                    | StmtKind::TraitDecl { .. }
+                    | StmtKind::InterfaceDecl { .. }
+            )
+        {
+            return;
+        }
         match &mut stmt.kind {
             // Statements with no expression and no nested body.
             StmtKind::Break(_)
             | StmtKind::Continue(_)
+            | StmtKind::Goto(_)
+            | StmtKind::GotoLabel(_)
             | StmtKind::IncludeOnceMark { .. }
             | StmtKind::NamespaceDecl { .. }
             | StmtKind::UseDecl { .. }
@@ -377,6 +403,12 @@ impl Rewriter {
     /// three introspection calls.
     fn walk_expr(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
+            ExprKind::Runtime(runtime) => {
+                for value in runtime.exprs_mut() {
+                    self.walk_expr(value);
+                }
+            },
+            ExprKind::Reference(inner) => self.walk_expr(inner),
             // A string literal is the only leaf that can name a callable, and every
             // dynamic backtrace form (literal `call_user_func*`, a callable held in a
             // variable, a callable array entry) spells the name through one.
@@ -590,7 +622,7 @@ impl Rewriter {
         let ExprKind::FunctionCall { name, args } = &expr.kind else {
             return;
         };
-        if name_is_backtrace(name) || name_is_eval(name) {
+        if (name_is_backtrace(name) && !backtrace_ignores_arguments(args)) || name_is_eval(name) {
             self.saw_backtrace = true;
         }
         if !self.rewrite_introspection {
@@ -693,6 +725,14 @@ fn literal_call_user_func_introspection(
     }
 }
 
+/// A direct metadata-only backtrace never needs argument snapshots in caller frames.
+fn backtrace_ignores_arguments(args: &[Expr]) -> bool {
+    matches!(args.first().map(|arg| &arg.kind),
+        Some(ExprKind::IntLiteral(options)) if options & 2 != 0)
+        || matches!(args.first().map(|arg| &arg.kind),
+            Some(ExprKind::ConstRef(name)) if name.as_str() == "DEBUG_BACKTRACE_IGNORE_ARGS")
+}
+
 /// Returns whether an unqualified name segment spells one of PHP's Core backtrace builtins.
 ///
 /// Both spellings are matched case-insensitively, exactly as PHP resolves function names.
@@ -753,7 +793,7 @@ fn string_literal_names_backtrace(literal: &str) -> bool {
 /// this gate off the compiler's allocation path for every program, including the ones that
 /// never mention a backtrace.
 pub(super) fn program_uses_backtrace(program: &mut [Stmt]) -> bool {
-    let mut detector = Rewriter::new(false, false);
+    let mut detector = Rewriter::new_detector();
     detector.walk_stmts(program);
     detector.saw_backtrace
 }

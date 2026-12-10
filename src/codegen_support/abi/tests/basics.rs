@@ -45,6 +45,24 @@ fn test_emit_branch_if_equal_wide() {
     assert_eq!(x86_64.output(), "    je equal_label\n");
 }
 
+/// Raw receiver and comparison checks use wide transfers on every supported ARM64 target.
+#[test]
+fn test_emit_raw_zero_and_unequal_branches_on_all_targets() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        let register = if target.arch == Arch::AArch64 { "x1" } else { "rdx" };
+        emit_branch_if_zero_wide(&mut emitter, register, "zero");
+        emit_branch_if_not_equal_wide(&mut emitter, "unequal");
+        let expected = if target.arch == Arch::AArch64 {
+            "    cbnz x1, 1f\n    b zero\n1:\n    b.eq 1f\n    b unequal\n1:\n"
+        } else {
+            "    test rdx, rdx\n    je zero\n    jne unequal\n"
+        };
+        assert_eq!(emitter.output(), expected, "{name}");
+    }
+}
+
 /// Tests frame setup and teardown for a small frame (64 bytes).
 /// Verifies that the prologue allocates 64 bytes, saves FP/LR at sp+#48,
 /// sets up x29 as the frame pointer, and that restore/return undo this correctly
@@ -123,4 +141,29 @@ fn test_emit_preserve_and_restore_return_value_for_strings() {
             "    ldur x2, [x29, #-24]\n",
         )
     );
+}
+
+/// The `--web` exit with the bridge's return value tells the exit hook that
+/// value, as every other exit does: the hook decides from it whether the run
+/// and an open transaction failed, and was told whatever the output flush
+/// left in the argument register (review).
+#[test]
+fn test_web_exit_tells_the_hook_the_exit_status() {
+    for (target, stash, argument, hook_call) in [
+        (Target::new(Platform::MacOS, Arch::AArch64), "mov x19, x0", "mov x0, x19", "bl _elephc_probe_apm_flush"),
+        (Target::new(Platform::Linux, Arch::X86_64), "mov rbx, rax", "mov edi, ebx", "call elephc_probe_apm_flush"),
+    ] {
+        let mut emitter = Emitter::new(target);
+        emitter.exit_hook = Some(hook_call.split_whitespace().last().unwrap().to_string());
+        emit_exit_with_result_reg(&mut emitter);
+        let asm = emitter.output();
+        let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+        let hook = lines.iter().position(|line| line.starts_with(hook_call)).expect("the hook is called");
+        let flush = lines.iter().position(|line| line.contains("__rt_ob_flush_all")).expect("output is flushed");
+        assert!(lines[..flush].iter().any(|line| line.starts_with(stash)), "{asm}");
+        assert!(
+            lines[flush + 1..hook].iter().any(|line| line.starts_with(argument)),
+            "the status is loaded between the flush and the hook:\n{asm}"
+        );
+    }
 }

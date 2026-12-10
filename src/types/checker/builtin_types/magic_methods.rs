@@ -84,7 +84,13 @@ pub(crate) fn patch_magic_method_signatures(checker: &mut Checker) {
                 param.1 = PhpType::Str;
             }
             if let Some(param) = sig.params.get_mut(1) {
-                param.1 = PhpType::Array(Box::new(PhpType::Never));
+                // A GENERIC array hint, not `Array(Never)`. The magic-dispatch path
+                // (`$obj->missing(...)`) specializes this from the real arguments, and a
+                // DIRECT `$obj->__call($name, $args)` call sharpens it through
+                // `sharpens_to_call_site_array`, which only recognizes a generic hint.
+                // `Array(Never)` matched neither and stayed as the placeholder, so every
+                // element read lowered as `Never` and returned null.
+                param.1 = PhpType::Array(Box::new(PhpType::Mixed));
             }
         }
         // `__callStatic` is a static method, so it lives in `static_methods`.
@@ -93,7 +99,14 @@ pub(crate) fn patch_magic_method_signatures(checker: &mut Checker) {
                 param.1 = PhpType::Str;
             }
             if let Some(param) = sig.params.get_mut(1) {
-                param.1 = PhpType::Array(Box::new(PhpType::Never));
+                // A declared array parameter gets the generic array hint. An untyped
+                // `$arguments` keeps the `Never` placeholder so the checker still allows
+                // indexing while the lowerer presents the slot as `mixed`.
+                param.1 = if matches!(param.1, PhpType::Array(_)) {
+                    PhpType::Array(Box::new(PhpType::Mixed))
+                } else {
+                    PhpType::Array(Box::new(PhpType::Never))
+                };
             }
         }
     }

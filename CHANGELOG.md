@@ -5,6 +5,210 @@ Releases are listed newest first.
 
 ## [Unreleased]
 
+## [0.27.11] - 2026-12-04
+
+- Added procedural PostgreSQL support in compiled code and `eval()` through managed libpq 18.7, including parameterized queries, COPY, and large objects. PHP 8.0 profiles expose resource handles and 8.1+ profiles expose `PgSql` objects.
+- Added PHP's FTP extension in compiled code and `eval()`, with FTP and explicit FTPS, active and passive transfers, IPv6, nonblocking transfers, and PHP streams for local I/O.
+- Added `ZipArchive`, the legacy `zip_*` functions, and read-only `zip://` streams through managed libzip, including compression, encryption, and entry streams. Zip checks `open_basedir` against resolved paths and reports PHP-version-specific deprecations for `zip_*`.
+- Added PHP 8.5's Sodium functions, constants, and `SodiumException` through managed libsodium. Core `password_*` functions now support bcrypt independently and enable Argon2i and Argon2id when Sodium is loaded.
+- Expanded cURL with outgoing-header capture, `CURLOPT_PREREQFUNCTION`, compiled HTTP/2 push callbacks, and stream-backed `CURLFile` uploads. `curl_file_create()` has a shared signature and works with named arguments and callbacks in `eval()`.
+- Improved `finfo` and `mime_content_type()` for custom magic databases, stream inputs, warnings, and `open_basedir` checks. Added `pack()` in compiled code, including literal `eval()` fragments compiled ahead of time.
+- Added inline HTML after PHP close tags and `<?= ... ?>` re-entry, including inside alternative control structures. Physical PHP files still require an opening `<?php` tag.
+- Changed compiled CLI diagnostics to honor PHP's `display_errors` routing. Displayed diagnostics go to stdout by default and can be sent to stderr or suppressed.
+- Added the standalone `difffuzz` tool to compare compiled programs with PHP and minimize reproducible differences.
+- Improved native source downloads with retries for expired GitHub asset URLs and transient connection failures, plus a checksum-verified GNU mirror for GMP.
+- Fixed key-preserving sorts on eligible lists and preserved iteration order and references when passing sorted arrays to callables.
+- Fixed boolean type narrowing across calls and improved `preg_match_all()` capture typing. Runtime `eval()` now accepts the legacy `S` and `X` regex modifiers as no-ops.
+- Fixed scalar locals that may become `null` in loops so a skipped loop keeps the entry value and a later null assignment reads back as null.
+- Fixed user-defined `main()` functions colliding with the script body. EIR and source maps identify the script body as `{main}`.
+- Fixed `TOKEN_PARSE` diagnostics for invalid references in arrow functions nested inside arrays.
+- Fixed `array_combine()` to throw `ValueError` when the key and value arrays have different lengths.
+- Fixed ownership cleanup when a declared `int` return raises `TypeError`, including exception chaining when cleanup invokes a throwing destructor.
+- Fixed x86_64 C-ABI library entries to preserve the host's callee-saved registers. The compiler now diagnoses exports that use reserved runtime symbol prefixes.
+- Fixed `DateTime` hydration and timezone handling, including timezone aliases and fixed abbreviations. Fixed large numbered backreferences in `mb_ereg_replace()`.
+- Hardened PHAR archive validation and diagnostics for missing or downgraded signatures. Aligned session setting changes and restoration with PHP 8.5.13's upload-progress guards.
+
+## [0.27.10] - 2026-11-26
+
+- Changed source compilation to require `elephc build <source-file>`, with options after `build`. Added `elephc check <source-file>` for analysis without code generation. Legacy invocations print a migration hint.
+- Added PHP 8.5's `ext/filter` surface, including validation, sanitization, callbacks, request input, and the `FILTER_*` and `INPUT_*` constants. `filter.default` and `filter.default_flags` apply to request input and `parse_str()`.
+- Added `posix_kill()`, `posix_isatty()`, `posix_geteuid()`, `posix_getpgrp()`, `posix_get_last_error()`, `posix_errno()` and `posix_strerror()` to compiled code and `eval()`.
+- Added project and per-entry monitoring configuration in `elephc.toml`, transaction include and exclude rules, and budgets. Expanded APM with dated captures, process-tree metrics and trace links, and added a timeline to exact profiles. Entry overrides honor `enabled = false`.
+- Added optional trailing parameters to method overrides, interface implementations and interface redeclarations. Backed enum case values can now use supported constant expressions.
+- Added `$flags` and `$offset` to `preg_match()` and `$offset` to `preg_match_all()` in compiled code and `eval()`. Compiled `preg_grep()` now compiles its pattern once per call.
+- Added `addcslashes()` and `parse_str()` to compiled code, string-offset reads and writes through boxed strings, and implicit array creation on the first offset write to a null or unset local.
+- Added reference elements in array literals and reference assignment to local array elements. Supported array reordering operations preserve their aliases, and unsupported mutation paths emit a diagnostic.
+- Unified PHP scanning and parsing for the compiler, `eval()`, the REPL and `TOKEN_PARSE`. Improved tokenizer throughput and matched PHP more closely on delimiter warnings, `__halt_compiler()` and variable-variable expressions.
+- Reduced generated binary size by sharing callable dispatch and compacting mbstring's codec tables. Eligible literal UTF-8 checks with `mb_check_encoding()` no longer pull in the mbstring bridge.
+- Reused cached runtime objects when their emitted assembly is identical across compiler builds.
+- Reduced compiler memory use for large PHP applications such as the WordPress port. On Linux, large assembly files are assembled in chunks. The compiler also shares repeated property and callable dispatch.
+- Added `#[ReturnTypeWillChange]` handling for `Iterator` and `ArrayAccess`. ArrayAccess appends now pass a null offset, and `spl_object_id()` and `spl_object_hash()` accept runtime-typed objects and closures.
+- Fixed class-typed parameters, returns and properties to check runtime-typed values at the boundary and raise a catchable `TypeError` for incompatible values.
+- Fixed runtime-typed values passed to declared scalar parameters or returned as `string`, `float` or `bool` to follow PHP's strict and weak coercion rules, including catchable `TypeError` for invalid values. Fixed out-of-range float array reads returning stale data.
+- Fixed guarded assignments and `elseif` chains losing a narrowed union type. Array builders now preserve checked element storage for boxed values proven to have the declared element type.
+- Fixed `is_a()` and `is_subclass_of()` with target names selected at runtime, including names declared by `eval()` when the eval bridge is linked.
+- Fixed callable arrays for private and protected methods to respect the calling scope. Late-bound `static::` calls now resolve private-method cases against the called class, and `Closure::fromCallable()` uses the same name resolution as invocation for declared `callable` values.
+- Fixed trait methods imported along more than one path and checked compatibility of abstract trait requirements. Added trait `as final` adaptations and corrected diagnostics for member modifiers, enum declarations and invalid promoted defaults.
+- Fixed namespaced calls in Composer-autoloaded files to see functions declared elsewhere in the program. INI, OPcache and version helpers now work when only autoloaded code calls them.
+- Fixed `eval()` support for `@`, throw expressions, `const` statements, by-reference callable declarations and trailing commas in parameter lists, closure `use` lists and `unset()`.
+- Fixed compiled `preg_*` delimiter and modifier handling, empty matches and split limits. `preg_match()` now compiles patterns with embedded NUL bytes by length.
+- Fixed `setlocale()` candidate validation and environment-locale fallback. Corrected weak and strict `exit()` and `die()` status handling, including string output and nullable values.
+- Fixed x86_64 eval bridge calls to preserve the host's callee-saved registers.
+- Fixed APM wrapper temporaries leaking into PHP variable introspection.
+- Fixed property access through runtime-typed receivers to preserve PHP's magic accessor order, raise errors on invalid writes, and release temporary values.
+- Fixed shared `include_once` and `require_once` declarations and callable lookup by public name. Fixed references to named globals, initialized null locals missing from `get_defined_vars()`, and top-level `define()` calls after conditionals losing their type information.
+- Fixed array assignments to request superglobals in `--web` builds, method adapters dropping surplus arguments, and untyped parameters losing closure values.
+- Security: hardened PHAR signature verification, session upload-progress settings and session ID validation, mbstring encoding names and regex replacements, URI serialization limits and `DateTime` hydration. Executable PHARs require a signature under the default `phar.require_hash` setting. Added PHAR OpenSSL SHA-256 and SHA-512 signing.
+- Security: updated the `url` dependency to 2.5.9 for RUSTSEC-2026-0592.
+
+## [0.27.9] - 2026-11-20
+
+- Added PHP 8.5's `uri` extension: `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, `Uri\UriComparisonMode`, `Uri\WhatWg\UrlValidationError` and their exceptions, linked automatically when a program uses `Uri\` (or forced with `--with-uri`) on PHP 8.5 profiles and checked against 332 cases ported from php-src's `ext/uri` tests.
+- Added `memory_limit` enforcement: `--ini memory_limit`, `ini_get()`, `ini_set()`, `ini_restore()` and `ini_get_all()` follow php-src's quantity parsing, and allocations past the limit, including string growth, stop with PHP's `Allowed memory size ... exhausted` fatal error and exit status 255.
+- Added `goto` statements and labels in compiled code and `eval()`; compiled code reports PHP's diagnostics for undefined and duplicate labels and for jumps into loops, `switch` or `finally`, and explicitly refuses jumps into a `catch`, across `switch` cases or across namespaces, while `eval()` reports invalid jumps as a parse error.
+- Added `ext/tidy` through a managed libtidy 5.8.0 bridge: the `tidy` and `tidyNode` classes, all 24 `tidy_*` functions, 161 `TIDY_*` constants and `ob_tidyhandler`, in compiled and `eval()` code.
+- Added transaction monitoring with `elephc monitor --apm`: per-route request counts, latency percentiles, error shares, database and network work for `--web` services, script runs, library calls and Symfony Messenger messages, with a live view, daily on-disk history, a Transactions page, alert budgets, `--with-apm` builds, `--apm-collector` push collection and `--apm-transaction` named transactions.
+- Added an edge deployment profile for `--web`: Unix domain sockets with `--listen unix:<path>`, `--trusted-proxy` with right-to-left `X-Forwarded-For` and `Forwarded` resolution, and ready-made Caddy, nginx, HAProxy, Traefik, Apache and Ferron configurations.
+- Improved `--web` throughput with `TCP_NODELAY`, fewer per-request allocations and on-demand `$_ENV` and `$_REQUEST` construction, plus a macOS acceptor that spreads accepted connections fairly across prefork workers.
+- Completed `ext/ctype`: all 11 predicates classify bytes under the active `LC_CTYPE` locale, including PHP's deprecated integer fallback; added libc-backed `setlocale()` (with array and fallback candidates) and `nl_langinfo(CODESET)`, and PCRE no longer forces a `C.UTF-8` locale.
+- Added `preg_grep()`, `preg_last_error()`, `preg_last_error_msg()`, `PREG_GREP_INVERT`, the `PREG_*_ERROR` codes and the `PCRE_VERSION` constants in compiled code and `eval()`; a match error now makes `preg_*` calls return `false` or `null` like PHP instead of reporting no match.
+- Added the 14 `DATE_*` constants and `E_DEPRECATED` reports, enabled per target PHP version, for reads of deprecated builtin constants such as `DATE_RFC7231`, `DateTimeInterface::RFC7231`, `MT_RAND_PHP` and `E_STRICT`, including inside constant expressions, defaults, enum cases and attribute arguments, which follow php-src's timing and line apart from the exceptions listed in the DateTime guide.
+- Added dynamic first-class callable syntax such as `$method(...)` on variables, grouped expressions and array elements, honoring the creation scope for private and protected methods.
+- Changed `eval()` fragments and interpreted includes to bind top-level functions and simple classes, interfaces and traits before their first statement, as PHP does.
+- Improved runtime `is_callable()` string lookups by binary-searching the builtin name table on AArch64 and x86_64; user function names now match case-insensitively, and builtin and user names accept a leading `\`.
+- Fixed declared `callable` parameters and return values turning the caller's value into a Closure: they keep the original string, array, object or Closure, accept runtime-selected names and callable arrays, and raise PHP's catchable `TypeError` when the value is not callable; a builtin selected only at run time must also be named literally elsewhere to be invoked through `callable`.
+- Fixed `Closure::fromCallable()` with literal `"Class::method"` strings, `===` between closures, and repeated conversions of the same name returning one shared closure.
+- Fixed parameters declared `T $p = null` not becoming implicitly nullable: they now receive `null`, and the compiler reports PHP 8.4's implicit-nullable deprecation under 8.4 and later profiles; by-reference, intersection-typed and `#[Export]` parameters keep their declared type.
+- Fixed PHPDoc generics rejecting or miscompiling templated interface methods, templated overrides, broken `@template-covariant` markers and type arguments on built-in interfaces, and made `instanceof` hold for every instantiation of a template.
+- Fixed abstract trait methods being treated as definitions: they are now requirements that a concrete method, an inherited (including `final`) method or another trait's method with an identical signature satisfies, and their implementations accept `#[\Override]`.
+- Fixed valid syntax being rejected: trailing commas in closure `use` lists and `match` arm conditions, semi-reserved keywords as method names in trait adaptations, and bare `exit;` and `die;`; an empty `use ()` is now rejected as in PHP.
+- Fixed covariant return checks rejecting overrides that return a class whose name sorts after the overriding class, or any enum, including enums narrowing `UnitEnum` and `BackedEnum` returns.
+- Fixed enum case `->value` and `->name` reads in instance property, promoted-constructor and method parameter defaults being rejected, and a mistyped promoted default compiling instead of reporting an error.
+- Fixed `DateTime` and `DateTimeImmutable` fluent methods returning the base class instead of `static`; immutable variants clone the receiver and keep subclass properties, and `parent::` calls to them link.
+- Fixed indexed array literals mixing instances of related classes being stored as boxed values, which corrupted reads through `array<Base>` locals and parameters, skipped element destructors and failed to compile when stored into `array<Base>` properties.
+- Fixed Composer-autoloaded classes losing the `WeakMap` and `WeakReference` declarations when the entry program never names them.
+- Fixed `Mt19937` seeds to follow PHP's weak integer coercion (rejecting non-integer seeds only under `strict_types`), `array_rand()` through string and runtime-selected callables, legacy `MT_RAND_PHP` range scaling, and the call-site location reported by prelude deprecations.
+- Fixed typed properties accepting incompatible values written through a by-reference parameter, `declare(strict_types=...)` being ignored in `eval()` fragments for user function, method and closure arguments and return values and for GMP calls, assignments on binary-operator right operands failing to parse in `eval()`, and missing GMP constants in `eval()`.
+- Fixed `implode()` and `join()` reporting the wrong overload or operand type, and invalid array operands in `eval()` aborting instead of throwing a catchable `TypeError`.
+- Fixed NaN values coerced to string missing the `unexpected NAN value was coerced to string` warning under the PHP 8.5 profile.
+
+## [0.27.8] - 2026-11-13
+
+- Added SimpleXML in compiled and `eval()` code, including live document views, XPath, namespaces, subclass hooks and DOM interoperability through the managed libxml2 package.
+- Added the complete selected-profile mysqli function, class, method and constant surface, including TLS, reference-bound statements, streamed results, asynchronous queries and client statistics.
+- Added the OpenSSL 3.6.4 default-provider symmetric-cipher catalog, including authenticated encryption, through the managed `openssl-crypto` package.
+- Added HAVAL, Tiger, Snefru, GOST, MurmurHash3 and xxHash variants to the hashing bridge.
+- Added a guarded bytecode execution path for eligible runtime `eval()` fragments, with cached executable bodies and an explicit call stack.
+- Added managed native-package requirements to `--print-capabilities`, allowing packaged bridge probes to prepare their dependencies automatically.
+- Added complete development downloads for the latest main commit, including the compiler, bridge archives, checksums and provenance.
+- Improved integer accumulators and nested loop counters by keeping eligible values and seeds out of heap boxes while preserving overflow-to-float behavior.
+- Reduced allocations in checked arithmetic stored into integer properties, passed to float parameters, or used in numeric identity and null comparisons.
+- Improved typed-array fills, reductions and callbacks, plus string, multibyte, encoding, JSON, hashing and scalar builtin hot paths.
+- Improved element writes through typed and inferred array properties by mutating their separated container in place while preserving copy-on-write and destructor visibility.
+- Reduced object-hash iteration allocations and automatic cycle-collection work after leaf unsets, with collection budgets proportional to heap size.
+- Reduced compilation cost for opaque eval programs and deeply nested array literals by sharing operator dispatch and callable metadata.
+- Changed benchmark PHP baselines to require OPcache and tracing JIT, reporting unavailable JIT configurations explicitly.
+- Reduced allocations in eligible variadic `min()` and `max()` results, including numeric winners from runtime-typed arguments.
+- Reduced integer `foreach` key allocations by reusing exclusively owned cells while preserving copied keys.
+- Improved loops using local packed element views by hoisting buffer descriptors and forwarding record addresses.
+- Fixed variadic `min()` and `max()` preserving the winning argument's value and type, including mixed operands, ties, NaN and signed zero; heterogeneous argument lists now infer `mixed`.
+- Fixed loose comparisons and `switch` dispatch for booleans, iterable arrays, objects and NaN/null, preserving warning-handler mutations, exceptions and callable identity.
+- Fixed scalar `??` and `?:` results with null defaults losing nullability, including typed-array misses, literals and property writes.
+- Fixed local values being read through stale storage types after divergent branches, switches, loop breaks and continues.
+- Fixed sparse integer and static string-key array writes losing keys or filling gaps with zeroes, while retaining packed storage for proven dense writes.
+- Fixed typed array builders, subclass elements and hash-foreach appends losing their declared layout, and converted list arguments to declared `array<K, V>` parameter storage.
+- Fixed typed local and array-element writeback through broader by-reference parameters, preserving value validation, argument order and cleanup.
+- Fixed enum-case property defaults and their Reflection values, including scoped aliases, constant expressions and lazy branches.
+- Fixed valid function-body errors being discarded during checker recovery, including functions reached through callbacks and first-class callables.
+- Fixed lazily initialized nullable object locals remaining nullable after their initialization guard.
+- Fixed loop counters reseeded from non-null packed fields being rejected after intervening control flow.
+- Fixed dynamic method results, `__call` forwarding and catchable errors on non-object receivers, including user methods named like Fiber state predicates.
+- Fixed complete, fresh declaring-class reflectors across compiled and eval code, enum reflector identity, typed member collections and public mirror reference storage.
+- Fixed leaks in throwing property setters, generated array keys, coalesced writes and scalar branch merges.
+- Fixed literal scalar `settype()` calls on mixed locals losing mutations or retaining replaced values across loops and shared storage.
+- Fixed native mbstring and iconv shortcuts bypassing argument checks, callbacks, live encoding settings, regex limits or observable state updates.
+- Fixed `trim()`, `ltrim()` and `rtrim()` character-range expansion and invalid-range warnings in compiled and eval code.
+- Fixed PHP regex delimiters beyond slash and braced `${n}` replacement backreferences.
+- Fixed Linux x86_64 interface dispatch corrupting fifth and sixth argument words, including string arguments.
+- Fixed x86_64 web workers losing host registers across handler calls, and enabled per-request `--heap-debug` reports under `--web`.
+- Fixed nested array-property appends emitting a missing-key warning for silently created buckets while preserving warnings from key expressions.
+- Fixed autoload-only Random, BCMath, GMP and timezone-list usage missing its prelude, including namespaced global function fallback.
+- Fixed recursive iterator traversal, Countable return validation, object projections in recursive array merges and SimpleXML stream-wrapper failures.
+- Fixed property-backed reference views and ownership becoming stale across compiled and runtime eval boundaries.
+- Fixed managed native downloads failing on transient GitHub release errors by retrying the exact verified release asset through the public API.
+- Security: updated bundled SQLite to 3.54.1, addressing the crafted database/WAL information disclosure described by CVE-2026-119375.
+
+## [0.27.7] - 2026-11-03
+
+- Added `--emit phpext` to export functions, final classes and selected constants as real PHP 8.5 NTS/ZTS extensions on Linux x86_64/ARM64 and macOS ARM64.
+- Added `elephc extension` commands to build and statically link supported PECL, PIE and local C extensions, including their classes, callbacks, constants and INI settings.
+- Added opt-in persistent web applications with `--web-lifecycle=application` in worker isolation, bootstrapping once per worker while preserving application state across fresh requests.
+- Added GMP arbitrary-precision integers, including all 51 functions, operators, casts and serialization in compiled and `eval()` code, backed by the managed `gmp` package.
+- Added PHP fileinfo functions and `finfo` in compiled and `eval()` code, using the managed `libmagic` package with its database embedded in the binary.
+- Added PHP Random engines and `Random\Randomizer`, seeded procedural generators, secure random bytes, and associative and multi-key `array_rand()` support.
+- Added `token_get_all()`, `token_name()`, `PhpToken` and PHP 8.5 token constants in compiled and `eval()` code, with byte-preserving tokens and catchable `TOKEN_PARSE` errors.
+- Added `memory_get_usage()`, `memory_get_peak_usage()` and `memory_reset_peak_usage()`, plus elephc-only allocation/free counters, in compiled and `eval()` code.
+- Added PHP 8.5 `array_first()` and `array_last()` in compiled code, returning values in insertion order without moving the internal pointer.
+- Added `array_push()` support for associative receivers, preserving automatic integer keys, copy-on-write and the updated count.
+- Added string-offset assignment for concrete string locals and boxed storage, including negative offsets, space padding, copy-on-write and assignment-expression results.
+- Added whole packed-record copies between compatible buffer elements, including embedded records and padding.
+- Added nested native pointer types such as `ptr<ptr<u8>>` and typed pointer buffers for C output parameters.
+- Changed native-width generic specializations to accept PHP `int` and `float` values while retaining element widths and conversions in buffer storage.
+- Added assignment expressions inside runtime `eval()` call arguments, conditions and returns.
+- Changed the default runtime heap from 8 MB to 128 MB, with unused pages left untouched.
+- Improved small-block allocation and reuse with exact size classes, splitting and consolidation before reporting heap exhaustion.
+- Improved buffer-heavy code by hoisting stable object-buffer reads across numeric accumulators and inlining checked scalar accessors, packed writers and throwing guards.
+- Improved reused, nested and dynamically bounded numeric loops with guarded integer paths while preserving overflow-to-float behavior.
+- Reduced arithmetic allocations at integer destinations and in numeric comparisons and casts by retaining eligible values in scalar or stack storage.
+- Reduced generated code for short-circuit conditions and runtime `eval()` calls by branching directly and sharing equivalent callable invokers.
+- Reduced per-request overhead by skipping unobservable `$_ENV` copies and reusing mbstring INI string-identity metadata.
+- Reduced unnecessary automatic cycle collection after callback-free array unsets that remove no key.
+- Improved uncaught exception reports with user-frame stack traces and previous exception chains, and corrected backtrace call-site locations.
+- Improved dead-code optimization in generators while preserving generator identity when their last `yield` becomes unreachable.
+- Reduced compilation work for statically known `eval()` callables with literal source.
+- Fixed nullable fallback assignments and compound guards losing proven value types across control flow, including typed returns and property arguments.
+- Fixed catch-variable and global rebinding cleanup, preserving replacement values and reachable outer handlers when displaced owners throw.
+- Fixed `foreach` value/key binding order and ownership across iterator callbacks, reference aliases and throwing destructors.
+- Fixed nullable integer closure captures losing their null flag and guarded local reads misinterpreting nullable or reference storage.
+- Fixed optimization dropping output, exceptions, argument checks or catch-only stores around static calls, including lexical and late-static dispatch.
+- Fixed `array_intersect_key()` and `array_diff_key()` result hashes leaking after use.
+- Fixed callable descriptors and Fiber wrappers losing generator classification, defaults, declared return types, deprecation and by-reference return metadata.
+- Fixed web handlers crashing after successful JSON responses in pool and per-request isolation by preserving host registers through request reset and cleanup.
+- Fixed destructors being skipped for objects retained only by reference cycles at program or web-request shutdown.
+- Fixed calls returning borrowed string parameters or builtin string views freeing the caller's source string.
+- Fixed subclass-only methods and properties after `instanceof` narrowing, preserving dynamic dispatch and ownership of call arguments and results.
+- Fixed `stream_select()` crashing on null descriptor sets, including nullable arrays.
+- Fixed predefined Core attributes on promoted constructor parameters being assigned to unsupported property or parameter targets, including Reflection metadata.
+- Fixed guarded readonly `$this` property types being lost across calls when the property cannot change.
+- Fixed runtime buffer overruns and truncated or corrupted large-output operations, including printing, JSON, serialization, regex replacements, shell output, string transforms and numeric formatting.
+- Fixed ownership tracing through closure captures, native containers and suspended Generator/Fiber frames, including cycle collection and `finally` cleanup of abandoned coroutines.
+- Fixed leaks and premature frees in scalar casts, array probes, method arguments, nullable static objects, stream filters and converted array/hash builtins.
+- Fixed `preg_replace_callback()` leaking private buffers and match owners when callbacks throw, while preserving retained matches and the original exception.
+- Fixed `var_dump()` and `print_r()` ignoring computed `__debugInfo()`, including nested output, invalid returns and exceptions.
+- Fixed JSON handling of malformed UTF-8 and long number tokens, including substitute and ignore recovery.
+- Fixed regex failure return values, invalid `preg_match_all()` flags, capture preservation on failed `preg_match()`, and extended-mode modifiers and leading verbs.
+- Fixed element unsets through supported instance and static array properties, preserving keys, copy-on-write, ArrayAccess callbacks and readonly checks.
+- Fixed captured closures passed to extern C callbacks using the wrong entry point, and released retained callback descriptors at shutdown and request reset.
+- Fixed untyped closure parameters being treated as integers and by-reference variadic writes or named arguments corrupting caller storage.
+- Fixed magic property reads and `isset()`/`empty()`/`??` on boxed receivers, preserving accessor selection and evaluating coalescing receivers once.
+- Fixed heterogeneous hash writes and indexed arrays promoted to hashes, preserving runtime value types, keys and printed or serialized output.
+- Fixed static associative-property element writes being lost when a key or value expression reassigns the property.
+- Fixed Reflection array constants and parameter defaults, preserving nested values, PHP key rules, binary strings and constant names; class array defaults are resolved before typed metadata.
+- Fixed Reflection public property views and supported subclass initialization, keeping compiler backing slots hidden and metadata protected from writes.
+- Fixed guarded interface receivers losing concrete property and method types during reads, writes, probes and unsets.
+- Fixed typed instance and static properties passed to by-reference user calls, including constructors, nullsafe calls and supported variadic arguments.
+- Fixed standalone `null` parameter and return declarations, keeping their return requirements distinct from `void`.
+- Fixed runtime class checks for nullable or false-valued object arguments and preserved eval-declared class names in compiled diagnostics.
+- Fixed generic class and function specializations disappearing behind terminal statements or failing through include dispatch, including `elephc test` suites.
+- Fixed string casts of stored missing typed-array elements, producing real empty strings without losing ownership through loops and calls.
+- Fixed multi-case `switch` statements with `case null` on non-pointer subjects, preserving PHP loose-comparison rules.
+- Fixed ordering and spaceship comparisons between strings and `mixed` values being rejected after type narrowing.
+- Fixed array literals containing method results from dynamically dispatched receivers being stamped with an unrelated integer type.
+- Fixed incomplete-class identity checks and Linux x86_64 dumps of objects created by restricted `unserialize()`.
+- Fixed explicit visibility scopes for runtime-selected `Closure::bind()` and `bindTo()` calls, preserving bound copies and callback operand lifetimes.
+- Fixed `sort()` and `rsort()` on float arrays, including stable signed-zero ordering and PHP-compatible `NAN` placement; inconsistent comparator loops now terminate.
+- Fixed reserved words inside qualified namespace names in compiled and `eval()` code.
+
 ## [0.27.6] - 2026-10-25
 
 - Added C-width integer and floating-point storage for packed fields and `buffer<T>` elements, with natural C alignment and width-preserving reads and writes.
@@ -873,7 +1077,12 @@ Releases are listed newest first.
 ## [0.1.0] - 2026-03-22
 - Initial compiler: echo, variables, integers, arithmetic and string concatenation, comparison operators, control flow (`if`/`while`/`for`/`break`/`continue`), functions, logical/assignment/increment operators.
 
-[Unreleased]: https://github.com/illegalstudio/elephc/compare/v0.27.6...HEAD
+[Unreleased]: https://github.com/illegalstudio/elephc/compare/v0.27.11...HEAD
+[0.27.11]: https://github.com/illegalstudio/elephc/compare/v0.27.10...v0.27.11
+[0.27.10]: https://github.com/illegalstudio/elephc/compare/v0.27.9...v0.27.10
+[0.27.9]: https://github.com/illegalstudio/elephc/compare/v0.27.8...v0.27.9
+[0.27.8]: https://github.com/illegalstudio/elephc/compare/v0.27.7...v0.27.8
+[0.27.7]: https://github.com/illegalstudio/elephc/compare/v0.27.6...v0.27.7
 [0.27.6]: https://github.com/illegalstudio/elephc/compare/v0.27.5...v0.27.6
 [0.27.5]: https://github.com/illegalstudio/elephc/compare/v0.27.4...v0.27.5
 [0.27.4]: https://github.com/illegalstudio/elephc/compare/v0.27.3...v0.27.4

@@ -4,7 +4,7 @@
 //! SKIPS the loop body, runs the statement after the loop, and exits 0.
 //!
 //! Called from:
-//! - `cargo test --test foreach_non_iterable_tests` through Rust's test harness.
+//! - `cargo test --test integration foreach_non_iterable_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an isolated temp dir,
@@ -18,8 +18,11 @@
 //!   The dynamic (`array|false`) form was the field repro: `foreach (opcache_get_configuration()
 //!   ['directives'] as $k => $v)` under `--ini opcache.restrict_api=…`.
 //! - Expected warning texts were captured from reference PHP 8.5.6 with
-//!   `php -d xdebug.mode=off` (Xdebug overloads warning rendering). elephc does not synthesize
-//!   the ` in <file> on line <n>` tail php-src appends, so assertions compare the message BODY.
+//!   `php -d xdebug.mode=off` (Xdebug overloads warning rendering). The compiled binary's
+//!   display copy carries php's ` in <file> on line <n>` tail on stdout; `run_binary` splits
+//!   the display lines back to stderr and strips the tail, so assertions compare the message
+//!   BODY and its count while `scripts/curl/php_src_tests/` remains the authority for the raw
+//!   CLI surface.
 //! - PHP names the offending VALUE, not its declared type: a bool prints `true`/`false`, never
 //!   `bool`. `union_holding_true_names_the_value` and `static_false_and_true_name_the_value`
 //!   pin that, since it is the one case a static type cannot answer on its own.
@@ -33,6 +36,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
@@ -87,7 +93,9 @@ fn compile(dir: &Path, source: &str, stem: &str) -> (PathBuf, String) {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     let output = cmd.output().expect("failed to spawn elephc");
@@ -112,7 +120,7 @@ fn run_binary(bin: &Path) -> (String, String) {
         "compiled binary exited non-zero (70 means the foreach fatal is back):\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    (
+    display_diagnostics::split(
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
@@ -150,10 +158,21 @@ fn union_probe(pick_len: usize) -> String {
 fn assert_skipped_with_warning(bin: &Path, type_name: &str) {
     let (stdout, stderr) = run_binary(bin);
     assert_eq!(stdout, "before\nafter\n", "loop body must not run");
+    let source_path = bin.with_extension("php");
+    let source = fs::read_to_string(&source_path).expect("fixture source");
+    let line = source
+        .lines()
+        .position(|line| line.contains("foreach ("))
+        .map(|index| index + 1)
+        .expect("fixture has a foreach");
+    let path = fs::canonicalize(&source_path).expect("canonical fixture source");
     assert_eq!(
         stderr,
-        format!("{WARNING_PREFIX}{type_name} given\n"),
-        "runtime warning must match reference PHP's message body"
+        format!(
+            "\n{WARNING_PREFIX}{type_name} given in {} on line {line}\n",
+            path.display()
+        ),
+        "runtime warning must match reference PHP's message and caller location"
     );
 }
 
@@ -300,9 +319,13 @@ fn statements_after_the_loop_still_run() {
     let (bin, _) = compile(&dir, source, "sequence_probe");
     let (stdout, stderr) = run_binary(&bin);
     assert_eq!(stdout, "one\ntwo\nthree=7\nfour\n");
+    let source_path = fs::canonicalize(&dir).expect("canonical test dir").join("sequence_probe.php");
     assert_eq!(
         stderr,
-        format!("{WARNING_PREFIX}false given\n{WARNING_PREFIX}int given\n")
+        format!(
+            "\n{WARNING_PREFIX}false given in {path} on line 4\n\n{WARNING_PREFIX}int given in {path} on line 6\n",
+            path = source_path.display()
+        )
     );
 }
 
@@ -325,7 +348,9 @@ fn opcache_restricted_configuration_repro_exits_zero() {
     let php = dir.join("opcache_probe.php");
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(&dir);
     cmd.arg("--ini").arg("opcache.restrict_api=/nowhere").arg(&php);
     let output = cmd.output().expect("failed to spawn elephc");

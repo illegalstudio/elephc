@@ -161,6 +161,25 @@ pub(crate) const CONCAT_TEMP_HEAP_KIND: u32 = 7;
 /// Independently owned reference cell whose payload descriptor occupies bits 8 through 14.
 pub(crate) const REFERENCE_CELL_HEAP_KIND: u32 = 8;
 
+/// Property descriptor rows preserve the payload tag and mark a native reference-cell slot.
+pub(crate) const SERPROP_REFERENCE_PROPERTY_FLAG: u64 = 1 << 8;
+/// Serialization rows mark unconstrained Mixed cells that can share a canonical PHP wrapper.
+pub(crate) const SERPROP_MIXED_REFERENCE_PROPERTY_FLAG: u64 = 1 << 9;
+/// Property metadata authenticates an owned scalar cell that may adopt a canonical PHP wrapper.
+pub(crate) const CANONICAL_SCALAR_PROPERTY_FLAG: u64 = 1 << 10;
+
+/// JSON property descriptors preserve the payload tag and mark an indirect reference cell.
+pub(crate) const JSON_REFERENCE_PROPERTY_FLAG: u64 = 1 << 8;
+/// JSON omits declared properties whose native initialization marker is still unset.
+pub(crate) const JSON_DECLARED_PROPERTY_FLAG: u64 = 1 << 9;
+
+/// Heap-header flag marking a string whose native identity is registered with mbstring.
+///
+/// Heap identity registration hooks (bind, copy, fresh, and persist) set this bit.
+/// Collector passes preserve it on non-graph string headers, and `__rt_heap_free()` uses it
+/// to skip the full bridge callback for strings without native identity metadata.
+pub(crate) const MBSTRING_IDENTITY_TRACKED: u32 = 1 << 24;
+
 /// Heap-owned callable descriptor with typed capture metadata.
 pub(crate) const CALLABLE_HEAP_KIND: u32 = 9;
 
@@ -415,6 +434,37 @@ pub(crate) const THROWABLE_CREATION_LINE_OFFSET: u64 = 32;
 /// Normal source spans are u32, so their creation-line values never set this bit.
 /// Keeping this flag in the metadata word also preserves it through object cloning.
 pub(crate) const THROWABLE_SCANNED_LOCATION_FLAG: u64 = 1 << 63;
+
+/// Records the prepared CALL SITE as a freshly allocated Throwable's creation location.
+///
+/// A throw raised by a runtime builtin is created at the call that reached it:
+/// `prepare_call_site` published that line into `_php_diagnostic_line` immediately before the
+/// builtin ran, and php names it in the uncaught report (`... in <file> on line N`) exactly as it
+/// names a user `new`. A zero line — no prepared call site — stays unknown instead of inventing
+/// an origin. The scratch register is preserved on the stack, so callers may keep their own
+/// scratch state live across this store.
+pub(crate) fn emit_throwable_creation_line_from_call_site(emitter: &mut Emitter, payload_reg: &str) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x9, x10, [sp, #-16]!");                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "str x9, [{}, #{}]",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("ldp x9, x10, [sp], #16");                      // restore scratch
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push r11");                                    // preserve scratch across the call-site load
+            super::abi::emit_load_symbol_to_reg(emitter, "r11", "_php_diagnostic_line", 0);
+            emitter.instruction(&format!(
+                "mov QWORD PTR [{} + {}], r11",
+                payload_reg, THROWABLE_CREATION_LINE_OFFSET
+            ));                                                                 // the builtin's call site is this Throwable's creation line
+            emitter.instruction("pop r11");                                     // restore scratch
+        }
+    }
+}
 
 /// Clears the creation-line slot of a freshly allocated Throwable payload in `payload_reg`.
 ///

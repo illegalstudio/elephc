@@ -30,6 +30,8 @@ pub mod __elephc_curl_easy_getinfo_double;
 pub mod __elephc_curl_easy_getinfo_long;
 pub mod __elephc_curl_easy_id;
 pub mod __elephc_curl_easy_init;
+pub mod __elephc_curl_easy_setopt_null;
+pub mod __elephc_curl_easy_from_id;
 pub mod __elephc_curl_easy_pause;
 pub mod __elephc_curl_easy_perform;
 pub mod __elephc_curl_easy_reset;

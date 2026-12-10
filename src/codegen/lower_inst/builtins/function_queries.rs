@@ -66,7 +66,11 @@ pub(in crate::codegen::lower_inst) fn literal_function_exists(
     bare_name: &str,
     strict_php: bool,
 ) -> bool {
-    ctx.function_by_name(bare_name).is_some_and(|function| function.source_name.is_none())
+    if crate::ftp_prelude::hides_function(&ctx.module.class_infos, bare_name) {
+        return false;
+    }
+    ctx.function_by_name(bare_name).is_some_and(|function|
+        function.has_source_identity() && function.source_name.is_none())
         || ctx.has_extern_function(bare_name)
         || is_php_visible_builtin_function_for_target(
             bare_name,
@@ -198,6 +202,9 @@ fn dynamic_function_exists_candidates(
         let Some(bare) = function_exists_needle(name) else {
             return;
         };
+        if crate::ftp_prelude::hides_function(&ctx.module.class_infos, bare) {
+            return;
+        }
         if !seen.insert(php_symbol_key(bare)) {
             return;
         }
@@ -212,8 +219,11 @@ fn dynamic_function_exists_candidates(
         push(&group.name, Some(symbol));
     }
     for function in ctx.module.functions.iter().chain(ctx.module.closures.iter()) {
-        // Private implementation variants have physical entries, not PHP declarations.
-        if function.source_name.is_some() { continue; }
+        // Private implementation variants have physical entries, not PHP declarations, and
+        // the script body is no PHP function at all.
+        if !function.has_source_identity() || function.source_name.is_some() || function.flags.is_main {
+            continue;
+        }
         push(&function.name, None);
     }
     for extern_decl in &ctx.module.extern_decls {

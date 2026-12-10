@@ -106,7 +106,7 @@ pub(crate) fn lower_is_iterable(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let ty = ctx.value_php_type(value)?;
     let result = match ty {
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => true,
-        PhpType::Object(name) => object_type_implements_iterable(ctx, &name),
+        PhpType::Object(name) => object_type_is_php_iterable(ctx, &name),
         PhpType::Int
         | PhpType::Float
         | PhpType::Str
@@ -121,13 +121,19 @@ pub(crate) fn lower_is_iterable(ctx: &mut FunctionContext<'_>, inst: &Instructio
         | PhpType::Resource(_)
         | PhpType::Narrow(_)
         | PhpType::TaggedScalar => false,
-        PhpType::Mixed | PhpType::Union(_) => {
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {
             emit_mixed_is_iterable(ctx, value)?;
             return store_if_result(ctx, inst);
         }
     };
     emit_static_bool(ctx, result);
     store_if_result(ctx, inst)
+}
+
+/// Returns whether a statically known class satisfies PHP's `is_iterable()` surface.
+fn object_type_is_php_iterable(ctx: &FunctionContext<'_>, type_name: &str) -> bool {
+    object_type_implements_iterable(ctx, type_name)
+        && elephc_builtin_contract::interface_is_php_visible(type_name, "Traversable")
 }
 
 /// Emits runtime `is_iterable()` checks for a boxed Mixed or Union value.
@@ -345,8 +351,17 @@ fn emit_object_countable_check(ctx: &mut FunctionContext<'_>) {
         abi::int_arg_reg_name(target, 1),
         countable_id as i64,
     );
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), 1);
-    abi::emit_call_label(ctx.emitter, "__rt_exception_matches"); // test the object's runtime interface list for Countable
+    // Use the compiler-internal interface table: FFI\CData hides Countable from PHP-visible
+    // `class_implements()` while count() and is_countable() still use its internal handler.
+    match target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x0, [x0]");                            // load the object's runtime class id
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rdi]");                // load the object's runtime class id
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_class_implements_interface");  // test the internal interface table for Countable
 }
 
 /// Emits runtime `is_countable()` for a boxed Mixed or Union value.
@@ -449,11 +464,27 @@ pub(crate) fn lower_is_array(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
 }
 
 /// Lowers `is_object()`: true for objects and Closures, including boxed runtime tags 6 and 10.
+/// A callable descriptor without an object handle (an implicit string or array callable) is no
+/// object.
 pub(crate) fn lower_is_object(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "is_object", 1)?;
     let value = expect_operand(inst, 0)?;
     match ctx.value_php_type(value)? {
-        PhpType::Object(_) | PhpType::Callable => emit_static_bool(ctx, true),
+        // An object-typed word is not always a live object: a missed array read answers PHP's
+        // null-container sentinel while the checker keeps the element's `Object` type. The
+        // null-container check keeps `is_object()` false there and lets nullable method
+        // receivers fatal before their arguments run.
+        PhpType::Object(_) => {
+            predicates::emit_object_truthiness(ctx, value)?;
+        }
+        // A callable descriptor is an object only when it is a Closure; an implicit string or
+        // array callable (`'strlen'` passed as a `callable`) has no object handle.
+        ty @ PhpType::Callable => predicates::emit_closure_identity(ctx, value, &ty, true)?,
+        ty @ (PhpType::Mixed | PhpType::Union(_))
+            if matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) =>
+        {
+            predicates::emit_closure_identity(ctx, value, &ty, true)?;
+        }
         PhpType::Mixed | PhpType::Union(_) => {
             predicates::emit_mixed_tag_membership(ctx, value, &[6, 10])?;
         }

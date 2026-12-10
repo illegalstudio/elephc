@@ -52,7 +52,7 @@ echo count(get_class_vars($names["first"])),
         let main = module
             .functions
             .iter()
-            .find(|function| function.name == "main")
+            .find(|function| function.flags.is_main)
             .unwrap_or_else(|| panic!("{target}: main is lowered"));
         assert!(
             type_predicates(main, PhpTypePredicate::String) >= 6,

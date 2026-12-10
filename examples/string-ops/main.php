@@ -17,6 +17,9 @@ echo "str_ends_with: " . (str_ends_with($str, "!") ? "yes" : "no") . "\n";
 
 // Extracting
 echo "\n--- Extract ---\n";
+echo "strrchr(/): " . strrchr("/var/log/app.log", "/") . "\n";
+echo "strspn(digits): " . strspn("2026-12-06", "0123456789") . "\n";
+echo "strcspn(@): " . strcspn("user@example.com", "@") . "\n";
 echo "substr(7): " . substr($str, 7) . "\n";
 echo "substr(0, 5): " . substr($str, 0, 5) . "\n";
 echo "strstr(@): " . strstr("user@example.com", "@") . "\n";
@@ -241,3 +244,35 @@ $num = "9";
 $num++;
 echo "'9'++  : ";
 var_dump($num);
+
+// Comparing versions and natural order
+echo "\n--- Versions and natural order ---\n";
+echo "version_compare(8.5.10, 8.6.0-dev): " . version_compare("8.5.10", "8.6.0-dev") . "\n";
+echo "1.0.0 >= 1.0.0-rc1: " . (version_compare("1.0.0", "1.0.0-rc1", ">=") ? "yes" : "no") . "\n";
+$files = ["img12.png", "img10.png", "img2.png", "img1.png"];
+usort($files, "strnatcmp");
+echo "natural order: " . implode(", ", $files) . "\n";
+echo "substr_compare: " . substr_compare("Hello, World!", "world", -6, 5, true) . "\n";
+
+// Tokenizing keeps its position between calls
+echo "\n--- Tokens ---\n";
+$word = strtok("alpha beta\tgamma", " \t");
+while ($word !== false) {
+    echo "token: " . $word . "\n";
+    $word = strtok(" \t");
+}
+
+// Distances, keys and counters
+echo "\n--- Similarity ---\n";
+echo "levenshtein: " . levenshtein("kitten", "sitting") . "\n";
+echo "similar_text: " . similar_text("World", "Word", $percent) . " (" . round($percent, 2) . "%)\n";
+echo "soundex: " . soundex("Robert") . " " . soundex("Rupert") . "\n";
+echo "str_increment: " . str_increment("Az") . ", str_decrement: " . str_decrement("Ba") . "\n";
+echo "htmlspecialchars_decode: " . htmlspecialchars_decode("&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;") . "\n";
+echo "stripcslashes: " . stripcslashes('tab\\there') . "\n";
+echo "http_build_query: " . http_build_query(["q" => "elephc compiler", "page" => 2, "tags" => ["php", "native"]]) . "\n";
+$header = unpack("Cversion/nlength/a4tag", "\x01\x00\x2aELPH");
+if ($header !== false) {
+    echo "unpack: v" . $header["version"] . " len=" . $header["length"] . " tag=" . $header["tag"] . "\n";
+}
+echo "get_html_translation_table: " . strtr("Crème brûlée & <tea>", get_html_translation_table(HTML_ENTITIES)) . "\n";

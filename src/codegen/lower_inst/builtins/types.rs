@@ -11,16 +11,18 @@
 
 use crate::codegen::abi;
 use crate::codegen::emit::Emitter;
-use crate::codegen::emit_box_current_value_as_mixed;
+use crate::codegen::{emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed};
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
-use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
+use crate::ir::{Immediate, Instruction, IrHeapKind, IrType, LocalSlotId, Op, ValueDef, ValueId};
 use crate::names::php_symbol_key;
 use crate::types::{ClassInfo, PhpType};
 
 use super::super::super::context::FunctionContext;
 use super::super::predicates;
 use super::{expect_operand, load_value_to_first_int_arg, store_if_result};
+
+mod class_string_relation;
 
 /// Lowers `intval($value, $base)`, PHP's two-argument integer conversion.
 ///
@@ -109,7 +111,57 @@ pub(crate) fn lower_settype(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     };
     let slot = super::super::local_slot_for_loaded_value(ctx, value)?;
     emit_settype_conversion(ctx, value, &target_ty)?;
-    store_settype_local_result(ctx, slot, &target_ty)?;
+    if ctx.local_stores_ref_cell_pointer(slot) {
+        // The operand is a `load_ref_cell` view, so the slot holds the cell pointer rather than
+        // the value. Storing the converted scalar into the slot would overwrite that pointer.
+        // Publish through the cell instead; the property/parameter temporary is boxed Mixed.
+        let payload = ctx.ref_cell_payload_type(slot)?.codegen_repr();
+        if payload == PhpType::Mixed {
+            if target_ty.codegen_repr() == PhpType::Str {
+                // Integer, float, boolean and scalar-to-string conversions can leave the
+                // bytes in `_concat_buf`, which a later string operation overwrites. A boxed
+                // source conversion reports its ownership in the PHP return flag; persist a
+                // borrowed result, transfer an owned one.
+                let raw = ctx.raw_value_php_type(value)?.codegen_repr();
+                if matches!(raw, PhpType::Mixed | PhpType::Union(_)) {
+                    let owned = ctx.next_label("settype_string_owned");
+                    let boxed = ctx.next_label("settype_string_boxed");
+                    abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
+                    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+                    abi::emit_jump(ctx.emitter, &boxed);
+                    ctx.emitter.label(&owned);
+                    emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Str);
+                    ctx.emitter.label(&boxed);
+                } else {
+                    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+                }
+            } else {
+                emit_box_current_owned_value_as_mixed(ctx.emitter, &target_ty);
+            }
+            crate::codegen::lower_inst::local_stores::publish_current_ref_cell_value(
+                ctx,
+                slot,
+                &PhpType::Mixed,
+                crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Retire,
+            )?;
+        } else if payload == target_ty.codegen_repr() {
+            // The cell already has the requested representation, so the conversion is a no-op
+            // for the caller's storage. Publish the converted value through the cell instead of
+            // rejecting a typed reference parameter (`settype($intRef, "int")`).
+            crate::codegen::lower_inst::local_stores::publish_current_ref_cell_value(
+                ctx,
+                slot,
+                &payload,
+                crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Retire,
+            )?;
+        } else {
+            return Err(CodegenIrError::unsupported(format!(
+                "settype() cannot retype a native reference with {payload:?} payload"
+            )));
+        }
+    } else {
+        store_settype_local_result(ctx, slot, &target_ty)?;
+    }
     emit_bool_result(ctx, true);
     store_if_result(ctx, inst)
 }
@@ -130,7 +182,7 @@ pub(crate) fn lower_class_alias(ctx: &mut FunctionContext<'_>, inst: &Instructio
 ///
 /// Fixed untyped slots selected by reachable property `unset()` operations are widened to
 /// boxed `Mixed` and lowered through `PropUnset`, so they do not reach this fallback. Packed
-/// fields, by-reference property slots, and dynamic shapes whose magic behavior depends on
+/// fields, borrowed or untyped reference-property slots, and dynamic shapes whose magic behavior depends on
 /// runtime state remain deliberately unsupported.
 ///
 /// A BY-REFERENCE INDEXED ARRAY is the shape named here. `unset()` removes a key without
@@ -153,7 +205,7 @@ pub(super) fn lower_unset_builtin(
          properties and of declared `array` static properties, ArrayAccess offsets, \
          __unset()-backed properties, declared fixed object properties, and dynamic \
          object properties). \
-         Packed fields, by-reference property slots, and runtime-dependent magic \
+         Packed fields, borrowed or untyped reference-property slots, and runtime-dependent magic \
          property shapes are not supported. An element of a by-reference INDEXED array \
          (`function f(array &$a) {{ unset($a[1]); }}`) would leave a key hole, so the \
          local must become a hash, and the caller's slot still says `array<T>`; the \
@@ -283,6 +335,7 @@ fn emit_settype_string_conversion(ctx: &mut FunctionContext<'_>, value: ValueId)
         }
         PhpType::Float => {
             ctx.load_value_to_result(value)?;
+            crate::codegen::lower_inst::predicates::emit_nan_string_coercion_probe(ctx);
             abi::emit_call_label(ctx.emitter, "__rt_ftoa");
         }
         PhpType::Int => {
@@ -445,11 +498,14 @@ pub(crate) fn lower_class_name_lookup(
     inst: &Instruction,
     name: &str,
 ) -> Result<()> {
-    super::ensure_arg_count_between(inst, name, 0, 1)?;
+    // `$value::class` lowers to get_class() with a hidden literal `true` second operand, so a
+    // non-object reports `Cannot use "::class" on <type>` rather than get_class()'s message.
+    super::ensure_arg_count_between(inst, name, 0, 2)?;
     if inst.operands.is_empty() {
         emit_no_arg_class_name_lookup(ctx, name);
         return store_if_result(ctx, inst);
     }
+    let class_constant = name == "get_class" && inst.operands.len() == 2;
 
     let value = expect_operand(inst, 0)?;
     let value_ty = ctx.value_php_type(value)?;
@@ -465,19 +521,72 @@ pub(crate) fn lower_class_name_lookup(
             emit_dynamic_object_class_name(ctx, name);
         }
         PhpType::Callable => {
+            // An invokable object converted to a callable is that object, not a Closure.
+            let invokable = ctx.next_label("get_class_callable_invokable");
+            let done = ctx.next_label("get_class_callable_done");
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            ctx.load_value_to_reg(value, result_reg)?;
+            emit_implicit_callable_class_lookup_errors(ctx, name, result_reg, class_constant);
+            emit_branch_to_invokable_receiver(ctx, result_reg, &invokable);
             let result = if name == "get_class" {
                 b"Closure".as_slice()
             } else {
                 b"".as_slice()
             };
             emit_string_result(ctx, result);
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&invokable);
+            abi::emit_reg_move(ctx.emitter, result_reg, match ctx.emitter.target.arch {
+                Arch::AArch64 => "x1",
+                Arch::X86_64 => "rdi",
+            });
+            emit_dynamic_object_class_name(ctx, name);
+            ctx.emitter.label(&done);
         }
         PhpType::Mixed | PhpType::Union(_) if super::has_eval_context(ctx) => {
-            return super::lower_eval_object_class_name(ctx, inst, value, name);
+            // The eval bridge names an object (tag 6, which an eval-declared class or closure is)
+            // and answers "" for anything else. Every other value takes the native lookup: it
+            // names a callable descriptor's Closure or invokable class, and get_class() and
+            // `::class` reject any other non-object (a declared callable keeps its string or
+            // array) with PHP's TypeError. get_parent_class() accepts a class name, which may
+            // name an eval-declared class, so only a callable descriptor leaves the bridge there.
+            let eval_object = ctx.next_label("get_class_mixed_eval_object");
+            let done = ctx.next_label("get_class_mixed_eval_done");
+            ctx.load_value_to_result(value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("cmp x0, #6");                      // runtime tag 6 is an object, native or eval-declared
+                    ctx.emitter.instruction(&format!("b.eq {eval_object}"));    // the eval bridge knows every object's class
+                    if name != "get_class" {
+                        ctx.emitter.instruction("cmp x0, #10");                 // runtime tag 10 is a callable descriptor
+                        ctx.emitter.instruction(&format!("b.ne {eval_object}")); // a class name may name an eval-declared class
+                    }
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("cmp rax, 6");                      // runtime tag 6 is an object, native or eval-declared
+                    ctx.emitter.instruction(&format!("je {eval_object}"));      // the eval bridge knows every object's class
+                    if name != "get_class" {
+                        ctx.emitter.instruction("cmp rax, 10");                 // runtime tag 10 is a callable descriptor
+                        ctx.emitter.instruction(&format!("jne {eval_object}")); // a class name may name an eval-declared class
+                    }
+                }
+            }
+            ctx.load_value_to_result(value)?;
+            emit_mixed_object_class_name(ctx, name, class_constant);
+            if inst.result_php_type.codegen_repr() == PhpType::Mixed {
+                emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+            }
+            store_if_result(ctx, inst)?;
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&eval_object);
+            super::lower_eval_object_class_name(ctx, inst, value, name)?;
+            ctx.emitter.label(&done);
+            return Ok(());
         }
         PhpType::Mixed | PhpType::Union(_) => {
             ctx.load_value_to_result(value)?;
-            emit_mixed_object_class_name(ctx, name);
+            emit_mixed_object_class_name(ctx, name, class_constant);
         }
         PhpType::Str if name == "get_parent_class" => {
             let class_name = const_string_operand(ctx, value)?;
@@ -646,11 +755,66 @@ pub(crate) fn lower_is_a_relation(
     let object = expect_operand(inst, 0)?;
     let target = expect_operand(inst, 1)?;
     let exclude_self = name == "is_subclass_of";
-    if matches!(ctx.value_php_type(object)?, PhpType::Mixed | PhpType::Union(_))
-        && super::has_eval_context(ctx)
+    if matches!(ctx.value_php_type(object)?, PhpType::Str) {
+        match optional_const_string_operand(ctx, target)? {
+            // `Closure` has no class-info entry for the static walk, so even a literal name
+            // takes the runtime comparison (`is_a('Closure', 'Closure', true)`).
+            Some(target_class) if optional_const_string_operand(ctx, object)?.is_none()
+                || super::super::objects::is_closure_class_name(&target_class) =>
+            {
+                return class_string_relation::lower(ctx, inst, object, &target_class, exclude_self);
+            }
+            _ => {}
+        }
+    }
+    // A target known only at runtime (`is_a($name, $name, true)`) cannot be folded: the static
+    // walk below needs a literal target and answered `false` for every such call.
+    if matches!(ctx.value_php_type(target)?, PhpType::Str)
+        && optional_const_string_operand(ctx, target)?.is_none()
     {
+        if matches!(
+            ctx.value_php_type(object)?,
+            PhpType::Str | PhpType::Object(_) | PhpType::Callable | PhpType::Mixed | PhpType::Union(_)
+        ) {
+            return class_string_relation::lower_runtime_target(ctx, inst, object, target, exclude_self);
+        }
+    }
+    // A boxed subject with a literal target can hold an object, a closure or a class NAME, so it
+    // takes the runtime-target path, which dispatches on the runtime tag; the literal target
+    // prunes its ancestor table to the related class-likes. The object-only paths below
+    // answered `false` for a name (`is_a($mixed, 'Foo', true)`) and for is_subclass_of().
+    let object_ty = ctx.value_php_type(object)?;
+    if matches!(object_ty, PhpType::Mixed | PhpType::Union(_))
+        && matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && matches!(ctx.value_php_type(target)?, PhpType::Str)
+        && optional_const_string_operand(ctx, target)?.is_some()
+    {
+        return class_string_relation::lower_runtime_target(ctx, inst, object, target, exclude_self);
+    }
+    // `Closure` has no class-info entry, so the walks below answered `false` for every closure.
+    // It is final and implements nothing: is_a() matches exactly a Closure object (a native
+    // closure, or an eval closure through the eval bridge), and is_subclass_of() never matches.
+    if matches!(object_ty, PhpType::Callable | PhpType::Mixed | PhpType::Union(_)) {
         if let Some(target_class) = optional_const_string_operand(ctx, target)? {
-            return super::lower_eval_object_is_a(ctx, inst, object, &target_class, exclude_self);
+            if super::super::objects::is_closure_class_name(&target_class) {
+                if exclude_self {
+                    emit_bool_result(ctx, false);
+                    return store_if_result(ctx, inst);
+                }
+                return super::super::objects::lower_closure_class_check(ctx, inst, object);
+            }
+        }
+    }
+    if matches!(ctx.value_php_type(object)?, PhpType::Mixed | PhpType::Union(_)) {
+        if let Some(target_class) = optional_const_string_operand(ctx, target)? {
+            if ctx.module.required_runtime_features.eval_bridge {
+                return super::lower_eval_object_is_a(ctx, inst, object, &target_class, exclude_self);
+            }
+            if !exclude_self {
+                return super::super::objects::lower_mixed_is_a_literal_target(
+                    ctx, inst, object, &target_class,
+                );
+            }
         }
     }
     // `$allow_string` decides whether a string first operand names a class, and the two builtins
@@ -847,7 +1011,26 @@ pub(crate) fn lower_is_resource(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     match ctx.raw_value_php_type(value)? {
         PhpType::Resource(_) => emit_bool_result(ctx, true),
-        PhpType::Mixed | PhpType::Union(_) => predicates::emit_mixed_tag_eq(ctx, value, 9)?,
+        ty if ty.codegen_repr() == PhpType::Mixed
+            && matches!(ctx.value_ir_type(value)?, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) => {
+            ctx.load_value_to_result(value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction("cmp x0, #9");                      // a live resource must have the resource tag
+                    ctx.emitter.instruction("cset x0, eq");                     // normalize the tag predicate to a boolean
+                    ctx.emitter.instruction("bic x0, x0, x1, lsr #63");         // negative payloads belong to explicitly closed resources
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction("cmp rax, 9");                      // a live resource must have the resource tag
+                    ctx.emitter.instruction("sete al");                         // record whether this is a resource
+                    ctx.emitter.instruction("test rdi, rdi");                   // closed resource payloads carry a negative display id
+                    ctx.emitter.instruction("setns r10b");                      // identify the open handle
+                    ctx.emitter.instruction("and al, r10b");                    // combine the tag and ownership state
+                    ctx.emitter.instruction("movzx rax, al");                   // return a canonical PHP boolean
+                }
+            }
+        }
         _ => emit_bool_result(ctx, false),
     }
     store_if_result(ctx, inst)
@@ -993,7 +1176,7 @@ pub(crate) fn lower_get_resource_id(
 ) -> Result<()> {
     super::ensure_arg_count(inst, "get_resource_id", 1)?;
     let value = expect_operand(inst, 0)?;
-    super::io::load_stream_fd_to_result(ctx, value, "get_resource_id")?;
+    super::io::load_any_resource_payload_to_result(ctx, value, "get_resource_id")?;
     emit_resource_display_id_to_int(ctx);
     store_if_result(ctx, inst)
 }
@@ -1004,13 +1187,13 @@ fn emit_no_arg_class_name_lookup(ctx: &mut FunctionContext<'_>, name: &str) {
     let result = if name == "get_parent_class" {
         parent_of(ctx, class_name)
     } else {
-        class_name.to_string()
+        crate::types::visible_class_name(&ctx.module.class_infos, class_name).to_string()
     };
     emit_string_result(ctx, result.as_bytes());
 }
 
 /// Emits dynamic class-name lookup for an object pointer already loaded in the result register.
-fn emit_dynamic_object_class_name(ctx: &mut FunctionContext<'_>, name: &str) {
+pub(in crate::codegen::lower_inst) fn emit_dynamic_object_class_name(ctx: &mut FunctionContext<'_>, name: &str) {
     let empty_label = ctx.next_label("get_class_empty");
     let done_label = ctx.next_label("get_class_done");
     if ctx.module.required_runtime_features.eval_bridge {
@@ -1029,8 +1212,77 @@ fn emit_dynamic_object_class_name(ctx: &mut FunctionContext<'_>, name: &str) {
     }
 }
 
+/// Throws PHP's TypeError when the callable descriptor in `descriptor_reg` is an implicit
+/// callable, which PHP still sees as the string or array it came from: get_class() rejects it
+/// (`get_class(): Argument #1 ($object) must be of type object, string given`), and so does
+/// `::class` (`Cannot use "::class" on string`). Falls through for a Closure or an invokable
+/// object. get_parent_class() keeps its existing answer.
+fn emit_implicit_callable_class_lookup_errors(
+    ctx: &mut FunctionContext<'_>, name: &str, descriptor_reg: &str, class_constant: bool,
+) {
+    if name != "get_class" {
+        return;
+    }
+    let string_error = ctx.next_label("get_class_callable_string");
+    let array_error = ctx.next_label("get_class_callable_array");
+    let null_error = ctx.next_label("get_class_callable_null");
+    let object = ctx.next_label("get_class_callable_object");
+    // A missed read leaves null in the slot, not a descriptor whose words could be read.
+    crate::codegen_support::callable_descriptor::emit_branch_if_missing_descriptor(
+        ctx.emitter, descriptor_reg, &null_error,
+    );
+    crate::codegen_support::callable_descriptor::emit_branch_on_descriptor_origin(
+        ctx.emitter, descriptor_reg, &string_error, &array_error,
+    );
+    abi::emit_jump(ctx.emitter, &object);
+    for (label, type_name) in [(&string_error, "string"), (&array_error, "array"), (&null_error, "null")] {
+        ctx.emitter.label(label);
+        if class_constant {
+            super::super::exceptions::emit_type_error(
+                ctx, &format!("Cannot use \"::class\" on {type_name}"),
+            );
+        } else {
+            emit_class_lookup_type_error(ctx, name, type_name);
+        }
+        abi::emit_jump(ctx.emitter, &object);
+    }
+    ctx.emitter.label(&object);
+}
+
+/// Branches to `receiver_label` with the receiver object in the second payload register (`x1` /
+/// `rdi`) when the callable descriptor in `descriptor_reg` is an invokable object converted to a
+/// callable (kind `ObjectInvoke`); falls through otherwise.
+pub(super) fn emit_branch_to_invokable_receiver(ctx: &mut FunctionContext<'_>, descriptor_reg: &str, receiver_label: &str) {
+    use crate::codegen_support::callable_descriptor as desc;
+    let invoke = desc::CALLABLE_DESC_KIND_OBJECT_INVOKE;
+    let receiver = desc::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
+    let skip = ctx.next_label("get_class_not_invokable");
+    // A missed read leaves no descriptor whose kind could be read.
+    desc::emit_branch_if_missing_descriptor(ctx.emitter, descriptor_reg, &skip);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));    // load the callable descriptor kind
+            ctx.emitter.instruction(&format!("cmp x9, #{invoke}"));             // is this an invokable object's descriptor?
+            ctx.emitter.instruction(&format!("b.ne {skip}"));                   // any other callable reports Closure
+            ctx.emitter.instruction(&format!("ldr x1, [{descriptor_reg}, #{receiver}]")); // load the captured receiver object
+            ctx.emitter.instruction(&format!("b {receiver_label}"));            // report the receiver object's class
+            ctx.emitter.label(&skip);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp QWORD PTR [{descriptor_reg}], {invoke}")); // is this an invokable object's descriptor?
+            ctx.emitter.instruction(&format!("jne {skip}"));                    // any other callable reports Closure
+            ctx.emitter.instruction(&format!("mov rdi, QWORD PTR [{descriptor_reg} + {receiver}]")); // load the captured receiver object
+            ctx.emitter.instruction(&format!("jmp {receiver_label}"));          // report the receiver object's class
+            ctx.emitter.label(&skip);
+        }
+    }
+}
+
 /// Emits class-name lookup for a boxed Mixed value that may contain an object.
-fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str) {
+///
+/// With `class_constant` (`$value::class`), a non-object throws `Cannot use "::class" on <type>`
+/// rather than get_class()'s argument TypeError.
+fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class_constant: bool) {
     let object_label = ctx.next_label("get_class_mixed_object");
     let closure_label = ctx.next_label("get_class_mixed_closure");
     let string_label = ctx.next_label("get_parent_class_mixed_string");
@@ -1101,6 +1353,13 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str) {
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&closure_label);
+    // An invokable object converted to a callable is that object: report its receiver's class.
+    let payload = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    emit_implicit_callable_class_lookup_errors(ctx, name, payload, class_constant);
+    emit_branch_to_invokable_receiver(ctx, payload, &object_label);
     if name == "get_class" {
         emit_string_result(ctx, b"Closure");
     } else {
@@ -1126,17 +1385,30 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str) {
         }
     }
     ctx.emitter.label(&false_label);
-    emit_class_lookup_type_error(ctx, name, "false");
+    emit_mixed_class_lookup_type_error(ctx, name, "false", class_constant);
     ctx.emitter.label(&true_label);
-    emit_class_lookup_type_error(ctx, name, "true");
+    emit_mixed_class_lookup_type_error(ctx, name, "true", class_constant);
     for (_, type_name, label) in &error_labels {
         ctx.emitter.label(label);
-        emit_class_lookup_type_error(ctx, name, type_name);
+        emit_mixed_class_lookup_type_error(ctx, name, type_name, class_constant);
     }
     ctx.emitter.label(&fallback_error_label);
-    emit_class_lookup_type_error(ctx, name, "unknown");
+    emit_mixed_class_lookup_type_error(ctx, name, "unknown", class_constant);
 
     ctx.emitter.label(&done_label);
+}
+
+/// Throws the TypeError for a non-object `Mixed` payload: get_class()'s argument error, or, for
+/// `$value::class`, `Cannot use "::class" on <type>`, where PHP names a boolean `bool`.
+fn emit_mixed_class_lookup_type_error(
+    ctx: &mut FunctionContext<'_>, name: &str, type_name: &str, class_constant: bool,
+) {
+    if class_constant {
+        let type_name = if matches!(type_name, "true" | "false") { "bool" } else { type_name };
+        super::super::exceptions::emit_type_error(ctx, &format!("Cannot use \"::class\" on {type_name}"));
+    } else {
+        emit_class_lookup_type_error(ctx, name, type_name);
+    }
 }
 
 /// Resolves an unboxed dynamic class-name string for `get_parent_class()`.
@@ -1429,6 +1701,16 @@ fn static_relation_holds(
     let object_class = object_class.trim_start_matches('\\');
     let target_class = target_class.trim_start_matches('\\');
     let target_key = php_symbol_key(target_class);
+    if exclude_self && super::class_relations::reflection_hidden_interface(ctx, target_class) {
+        // `Box` names a generic class template, and php-src's `Box` is the one class every
+        // instantiation stands for: `is_subclass_of` holds for a class EXTENDING an
+        // instantiation, never for the instantiation itself.
+        return Ok(lookup_class(ctx, object_class)
+            .and_then(|info| info.parent.clone())
+            .is_some_and(|parent| {
+                class_interfaces_contain(ctx, parent.trim_start_matches('\\'), &target_key)
+            }));
+    }
     if !exclude_self && php_symbol_key(object_class) == target_key {
         return Ok(true);
     }
@@ -1465,9 +1747,10 @@ fn class_interfaces_contain(
     target_key: &str,
 ) -> bool {
     lookup_class(ctx, object_class).is_some_and(|info| {
-        info.interfaces
-            .iter()
-            .any(|name| php_symbol_key(name.trim_start_matches('\\')) == target_key)
+        info.interfaces.iter().any(|name| {
+            elephc_builtin_contract::interface_is_php_visible(object_class, name)
+                && php_symbol_key(name.trim_start_matches('\\')) == target_key
+        })
     })
 }
 
@@ -1506,6 +1789,10 @@ fn declared_names(ctx: &FunctionContext<'_>, name: &str) -> Result<Vec<String>> 
             "get_declared_traits" => ctx.module.trait_table.names.clone(),
             _ => unreachable!(),
         };
+    }
+    if name == "get_declared_interfaces" {
+        // A class template's marker interface is not an interface php-src would declare.
+        names.retain(|interface| !super::class_relations::reflection_hidden_interface(ctx, interface));
     }
     Ok(names)
 }
@@ -1568,6 +1855,9 @@ fn emit_string_array_fill_x86_64(ctx: &mut FunctionContext<'_>, names: &[String]
 }
 
 /// Looks up a class by PHP-style case-insensitive name.
+///
+/// The written name of a PHPDoc template resolves to the instantiation that owns it
+/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
 fn lookup_class<'a>(ctx: &'a FunctionContext<'_>, name: &str) -> Option<&'a ClassInfo> {
     let clean = name.trim_start_matches('\\');
     let key = php_symbol_key(clean);
@@ -1575,6 +1865,12 @@ fn lookup_class<'a>(ctx: &'a FunctionContext<'_>, name: &str) -> Option<&'a Clas
         .class_infos
         .iter()
         .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == key)
+        .or_else(|| {
+            ctx.module.class_infos.iter().find(|(_, info)| {
+                info.owns_php_name
+                    && info.php_name.as_deref().is_some_and(|php_name| php_symbol_key(php_name) == key)
+            })
+        })
         .map(|(_, info)| info)
 }
 
@@ -1594,13 +1890,19 @@ fn parent_of(ctx: &FunctionContext<'_>, class_name: &str) -> String {
     ctx.module
         .class_infos
         .get(class_name.trim_start_matches('\\'))
-        .and_then(|info| info.parent.clone())
+        .and_then(|info| info.parent.as_deref())
+        .map(|parent| crate::types::visible_class_name(&ctx.module.class_infos, parent).to_string())
         .unwrap_or_default()
 }
 
 /// Returns a known class's parent, distinguishing parentless from invalid names.
 fn parent_of_existing(ctx: &FunctionContext<'_>, class_name: &str) -> Option<String> {
-    lookup_class(ctx, class_name).map(|info| info.parent.clone().unwrap_or_default())
+    lookup_class(ctx, class_name).map(|info| {
+        info.parent
+            .as_deref()
+            .map(|parent| crate::types::visible_class_name(&ctx.module.class_infos, parent).to_string())
+            .unwrap_or_default()
+    })
 }
 
 /// Returns a string literal value defined by a `ConstStr` operand.

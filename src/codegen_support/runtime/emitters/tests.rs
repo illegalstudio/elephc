@@ -29,7 +29,7 @@ fn eval_scope_exports_are_unique_and_native_fragments_do_not_require_rust() {
                 assert_eq!(asm.lines().filter(|line| *line == label).count(), 1,
                     "{name}, bridge={bridge}: duplicate or missing {entry}");
             }
-            for entry in ["__elephc_eval_scope_free_v2", "__elephc_eval_scope_set_v2", "__elephc_eval_scope_unset_v2"] {
+            for entry in ["__elephc_eval_scope_free_v2", "__elephc_eval_scope_set_v2", "__elephc_eval_scope_unset_v2", "__elephc_eval_context_free_v2"] {
                 assert_eq!(asm.contains(&target.extern_symbol(entry)), bridge,
                     "{name}, bridge={bridge}: wrong dependency on {entry}");
             }
@@ -105,6 +105,30 @@ fn test_runtime_can_omit_regex_helpers() {
     assert!(!asm.contains("__rt_preg_match:"));
     assert!(!asm.contains("__rt_preg_replace:"));
     assert!(!asm.contains("__rt_preg_split:"));
+}
+
+/// Verifies `addcslashes()` only pays for its helper when lowered code or the descriptor
+/// invoker can reference it.
+#[test]
+fn test_runtime_can_gate_addcslashes_helper() {
+    for target in [
+        Target::new(Platform::MacOS, Arch::AArch64),
+        Target::new(Platform::Linux, Arch::X86_64),
+    ] {
+        let mut omitted = Emitter::new(target);
+        emit_runtime(&mut omitted, RuntimeFeatures::none());
+        assert!(!omitted.output().contains("__rt_addcslashes:"), "{target:?}");
+
+        let mut included = Emitter::new(target);
+        emit_runtime(
+            &mut included,
+            RuntimeFeatures {
+                addcslashes: true,
+                ..RuntimeFeatures::none()
+            },
+        );
+        assert!(included.output().contains("__rt_addcslashes:"), "{target:?}");
+    }
 }
 
 /// Verifies the shared mbstring helper is omitted when neither AOT nor eval requires it.
@@ -541,43 +565,57 @@ fn concat_headroom_guard_is_emitted_for_every_architecture() {
 #[test]
 fn x86_64_runtime_cross_assembles() {
     let target = Target::parse("linux-x86_64").unwrap();
-    let mut emitter = Emitter::new(target);
-    emitter.concat_capacity = 8 * 1024 * 1024;
-    emitter.emit_text_prelude();
-    emit_runtime(&mut emitter, RuntimeFeatures::all());
-    let mut asm = emitter.output();
-    asm.push('\n');
-    asm.push_str(&crate::codegen_support::runtime::emit_runtime_data_fixed(
-        8 * 1024 * 1024,
-        target,
-        crate::php_version::PhpVersion::Php85,
-    ));
-    // CI's linux-aarch64 runner does not install clang; the test still runs on
-    // linux-x86_64 and macOS. Skip rather than turn a missing cross tool into a
-    // failure that hides the runtime defects this test is meant to catch.
-    let clang_available = std::process::Command::new("clang")
-        .arg("--version")
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false);
-    if !clang_available {
-        eprintln!("clang unavailable; skipping x86_64 runtime cross-assembly");
-        return;
+    // The all-features build covers every gated helper; the empty build covers the
+    // fallback arms (notably the user-wrapper-disabled `__rt_fopen` path).
+    for (label, features) in [
+        ("all", RuntimeFeatures::all()),
+        ("none", RuntimeFeatures::none()),
+    ] {
+        let mut emitter = Emitter::new(target);
+        emitter.concat_capacity = 8 * 1024 * 1024;
+        emitter.emit_text_prelude();
+        emit_runtime(&mut emitter, features);
+        let mut asm = emitter.output();
+        asm.push('\n');
+        asm.push_str(&crate::codegen_support::runtime::emit_runtime_data_fixed(
+            8 * 1024 * 1024,
+            target,
+            crate::php_version::PhpVersion::Php85,
+            features,
+        ));
+        // CI's linux-aarch64 runner does not install clang; the test still runs on
+        // linux-x86_64 and macOS. Skip rather than turn a missing cross tool into a
+        // failure that hides the runtime defects this test is meant to catch.
+        let clang_available = std::process::Command::new("clang")
+            .arg("--version")
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !clang_available {
+            eprintln!("clang unavailable; skipping x86_64 runtime cross-assembly");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "elephc-x86-asm-{}-{label}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("rt.s");
+        let obj = dir.join("rt.o");
+        std::fs::write(&src, asm).unwrap();
+        let status = std::process::Command::new("clang")
+            .args(["-target", "x86_64-unknown-linux-gnu", "-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&obj)
+            .status()
+            .expect("clang available");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            status.success(),
+            "x86_64 runtime must cross-assemble with {label} features"
+        );
     }
-    let dir = std::env::temp_dir().join(format!("elephc-x86-asm-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("rt.s");
-    let obj = dir.join("rt.o");
-    std::fs::write(&src, asm).unwrap();
-    let status = std::process::Command::new("clang")
-        .args(["-target", "x86_64-unknown-linux-gnu", "-c"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&obj)
-        .status()
-        .expect("clang available");
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(status.success(), "x86_64 runtime must cross-assemble");
 }
 
 /// x86_64 heap-backed transient reservations must carry the full ELPH kind word.
@@ -653,6 +691,41 @@ fn preg_match_capture_rejects_removed_e_modifier_before_compile() {
         assert!(
             count.contains(count_reject),
             "{name}: count-only preg_match must reject /e"
+        );
+    }
+}
+
+/// `__rt_preg_strip` records PHP's `/r` modifier as the shim's private
+/// `PCRE2_EXTRA_CASELESS_RESTRICT` bit on every supported target.
+#[test]
+fn preg_strip_records_caseless_restrict_modifier() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        emit_runtime(
+            &mut emitter,
+            RuntimeFeatures {
+                regex: true,
+                ..RuntimeFeatures::none()
+            },
+        );
+        let asm = emitter.output();
+        let body = helper_body(&asm, "__rt_preg_strip");
+        let (compare, materialize, record) = match target.arch {
+            Arch::AArch64 => ("cmp w9, #114", "mov x12, #0x80000", "orr x3, x3, x12"),
+            Arch::X86_64 => ("cmp r8d, 114", "or rcx, 0x80000", "or rcx, 0x80000"),
+        };
+        assert!(
+            body.contains(compare),
+            "{name}: __rt_preg_strip does not inspect the /r modifier"
+        );
+        assert!(
+            body.contains(materialize),
+            "{name}: __rt_preg_strip does not materialize the /r compile flag"
+        );
+        assert!(
+            body.contains(record),
+            "{name}: __rt_preg_strip does not record PCRE2_EXTRA_CASELESS_RESTRICT"
         );
     }
 }

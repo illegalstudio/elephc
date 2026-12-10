@@ -12,6 +12,10 @@
 
 mod array_literals;
 mod array_references;
+mod bytecode;
+mod bytecode_calls;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod bytecode_signals;
 mod builtins_arrays_core;
 mod builtins_arrays_iterators;
 mod builtins_arrays_sets;
@@ -65,17 +69,24 @@ mod closures;
 mod control_flow;
 mod core;
 mod dynamic_calls;
+mod early_binding;
 mod enums;
 mod expressions;
+mod fragment_constructs;
 mod functions_namespaces;
+mod jumps;
 mod method_arguments;
 mod native_scope;
+mod null_object_boundaries;
 mod opcache_script_cache;
 mod operand_ownership;
+mod magic_property_owners;
 mod operand_string_sources;
 mod operand_shared_runtime;
 mod native_ref_cleanup;
+mod nested_dimension_unset;
 mod static_members;
+mod static_dimension_writes;
 mod generics;
 mod support;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

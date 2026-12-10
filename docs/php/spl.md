@@ -557,7 +557,11 @@ composite arrays, matching PHP.
 objects through `hasChildren()`. `RecursiveIteratorIterator` supports
 `LEAVES_ONLY`, `SELF_FIRST`, and `CHILD_FIRST`; it keeps a live stack of source
 sub-iterators so `getDepth()`, `getInnerIterator()`, and `getSubIterator()`
-track the active cursors. `RecursiveCallbackFilterIterator` preserves closure
+track the active cursors. The traversal follows php-src's
+`RS_START`/`RS_TEST`/`RS_SELF`/`RS_CHILD`/`RS_NEXT` state machine: `valid()`
+re-queries the active sub-iterator each time, `hasChildren()` runs once per
+element before any descent, and `getChildren()` is called only when entering
+`RS_CHILD`. `RecursiveCallbackFilterIterator` preserves closure
 and first-class-callable capture environments, including branch-selected
 descriptor environments and runtime-selected callable-array variables or
 literals, when it wraps child iterators. `RecursiveRegexIterator` wraps child
@@ -614,7 +618,11 @@ echo iterator_apply(new Range(), "tick", ["!"]);
 ```
 
 AOT constraints: `iterator_to_array()` accepts literal or dynamic scalar
-`preserve_keys` values and applies PHP truthiness at runtime. `iterator_apply()`
+`preserve_keys` values and applies PHP truthiness at runtime. The source of
+`iterator_to_array()`, `iterator_count()` and `iterator_apply()` may be a
+union-typed variable that a guard narrowed to `iterable` or to a `Traversable`
+object, such as a `string|iterable $files` inside
+`if ($files instanceof Traversable)`. `iterator_apply()`
 accepts statically known Traversable objects and runtime-dispatched
 `Traversable` or `iterable` values; if an `iterable` value is an array at
 runtime, the program aborts because PHP's `iterator_apply()` signature requires

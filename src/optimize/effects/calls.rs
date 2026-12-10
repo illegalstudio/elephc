@@ -16,7 +16,8 @@ use crate::types::PhpType;
 /// Uses thread-local `ACTIVE_FUNCTION_EFFECTS` for user-defined functions. Falls back to
 /// Registry builtins consume their shared descriptor; unknown calls remain conservative.
 pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Effect {
-    let effect = with_active_function_effects(|effects| effects.and_then(|effects| effects.get(name).copied()))
+    let effect = with_active_function_effects(|effects| effects.and_then(|effects|
+        effects.get(name).copied()))
     .unwrap_or_else(|| {
         if let Some(def) = crate::builtins::registry::lookup(name) {
             let arg_types = semantic_optimizer_arg_types(def, args);
@@ -27,12 +28,37 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
                 span: crate::span::Span::dummy(),
             };
             let effects = crate::builtins::semantics::resolve_builtin_effects(def, &input);
-            if let Some((callback_index, intrinsic_effects)) = builtin_callback_effects(def) {
-                let callback_effect = args
-                    .get(callback_index)
-                    .map(expr_call_effect)
-                    .unwrap_or_else(conservative_call_effect);
-                return Effect::from_eir(intrinsic_effects).combine(callback_effect);
+            if let Some((callback_indices, intrinsic_effects)) = builtin_callback_effects(def) {
+                // A set operation with a value and a key comparator runs both.
+                let callback_effect = callback_indices
+                    .into_iter()
+                    .map(|callback_index| {
+                        args.get(callback_index)
+                            .map(|callback| {
+                                // The builtin binds each runtime value through the callable
+                                // invoker's scalar checks, exactly as a call through a
+                                // callable value does.
+                                expr_call_effect(callback)
+                                    .combine(super::callable_value_binding_effect(callback, args))
+                            })
+                            .unwrap_or_else(conservative_call_effect)
+                    })
+                    .fold(Effect::PURE, |effect, callback| effect.combine(callback));
+                let mut intrinsic = Effect::from_eir(intrinsic_effects);
+                // `array_map()` throws only when a source array arrives boxed (`mixed`/union)
+                // and the lowering's array guard rejects it. Literal sources cannot reach that
+                // arm, so keep the throw bit only when a source is not statically an array.
+                if def.name.eq_ignore_ascii_case("array_map")
+                    && args.get(1).is_some_and(|arg| {
+                        matches!(arg.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                    })
+                    && args.iter().skip(2).all(|arg| {
+                        matches!(arg.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                    })
+                {
+                    intrinsic = intrinsic.without_may_throw();
+                }
+                return intrinsic.combine(callback_effect);
             }
             Effect::from_eir(effects)
         } else {
@@ -48,19 +74,42 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
     }
 }
 
-/// Returns the callback operand and callback-free intrinsic effects for a typed runtime builtin.
+/// Returns whether binding a builtin's runtime values to the callback's parameters can throw.
+///
+/// The builtin passes container elements whose types are only known at run time, so a declared
+/// non-nullable `int`/`float`/`string`/`bool` parameter can reject one with `TypeError` even
+/// when the callback body is pure. Only a closure literal's parameters are visible here; a
+/// builtin's first-class callable is never checked, and any other callback (a user function's
+/// first-class callable, an alias) is assumed to declare one.
+pub(super) fn callback_binding_may_throw(callback: &Expr) -> bool {
+    let params = match &callback.kind {
+        ExprKind::Closure { params, .. } => params,
+        // A builtin bound as a callback keeps its own argument rules: the runtime check only
+        // covers user callables (a user function cannot reuse a builtin's name).
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+            return crate::builtins::registry::lookup(name.as_str()).is_none();
+        }
+        _ => return true,
+    };
+    params.iter().any(|(_, hint, default, by_ref)| {
+        !*by_ref
+            && matches!(hint, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
+            && !matches!(default, Some(Expr { kind: ExprKind::Null, .. }))
+    })
+}
+
+/// Returns the callback operands and callback-free intrinsic effects for a typed runtime builtin.
 fn builtin_callback_effects(
     def: &crate::builtins::registry::BuiltinDef,
-) -> Option<(usize, crate::ir::Effects)> {
+) -> Option<(Vec<usize>, crate::ir::Effects)> {
     let crate::builtins::semantics::BuiltinLowering::Runtime(
         crate::ir::RuntimeCallTarget::Function(target),
     ) = def.spec.semantics.lowering
     else {
         return None;
     };
-    target
-        .string_callback_operand_index()
-        .map(|index| (index, target.intrinsic_effects()))
+    let indices: Vec<usize> = target.string_callback_operand_indices().collect();
+    (!indices.is_empty()).then(|| (indices, target.intrinsic_effects()))
 }
 
 /// Returns the full conservative barrier used for an unresolved callable target.
@@ -113,9 +162,18 @@ fn semantic_optimizer_arg_types(
         .collect()
 }
 
-/// Computes the effect for a closure body by delegating to `block_effect`.
-pub(super) fn closure_body_call_effect(body: &[Stmt]) -> Effect {
-    block_effect(body)
+/// Computes a closure body's effect with its own reference parameters and captures in scope.
+fn closure_body_call_effect(callee: &Expr) -> Option<Effect> {
+    let ExprKind::Closure { params, return_type, body, variadic, variadic_by_ref,
+        captures, capture_refs, by_ref_return, .. } = &callee.kind else { return None; };
+    let mut references = reference_parameter_names(params, variadic.as_deref(), *variadic_by_ref);
+    references.extend(capture_refs.iter().cloned());
+    let values = closure_value_binding_names(params, captures, capture_refs,
+        variadic.as_deref(), *variadic_by_ref);
+    let facts = ReturnBoundaryFacts::new(return_type.as_ref(),
+        params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), body);
+    Some(with_return_boundary_facts(Some(&facts), || with_reference_value_scope(values, ||
+        with_reference_parameter_scope(*by_ref_return, references, || block_effect(body)))))
 }
 
 /// Computes the effect for an expression that may be called at runtime.
@@ -125,9 +183,9 @@ pub(super) fn closure_body_call_effect(body: &[Stmt]) -> Effect {
 /// - `Closure` → delegates to `closure_body_call_effect`
 /// - All other expressions → conservatively returns an observable, throwing call barrier
 pub(in crate::optimize) fn expr_call_effect(callee: &Expr) -> Effect {
+    if let Some(effect) = closure_body_call_effect(callee) { return effect; }
     match &callee.kind {
         ExprKind::FirstClassCallable(target) => callable_target_call_effect(target),
-        ExprKind::Closure { body, .. } => closure_body_call_effect(body),
         ExprKind::Variable(name) => callable_alias_effect(name),
         _ => conservative_call_effect(),
     }
@@ -164,13 +222,9 @@ pub(super) fn callable_target_call_effect(target: &CallableTarget) -> Effect {
 
 /// Returns the effect for a closure alias expression, if the expression is a closure.
 ///
-/// For `ExprKind::Closure`, returns `Some(closure_body_call_effect(body))`. For all other
-/// variants, returns `None`.
+/// Shares the same lexical reference scope as direct closure-call summaries.
 pub(super) fn closure_alias_effect(expr: &Expr) -> Option<Effect> {
-    match &expr.kind {
-        ExprKind::Closure { body, .. } => Some(closure_body_call_effect(body)),
-        _ => None,
-    }
+    closure_body_call_effect(expr)
 }
 
 /// Merges a collection of optional call effects into a single optional effect.
@@ -235,6 +289,29 @@ pub(in crate::optimize) fn instance_method_call_effect(
             })
             .unwrap_or_else(conservative_call_effect)
     })
+}
+
+/// Resolves a return representation only when every closed-world dispatch target agrees.
+pub(in crate::optimize) fn instance_method_result_type(
+    object: &Expr, method_name: &str,
+) -> Option<crate::types::PhpType> {
+    let receiver = resolve_instance_receiver(object, method_name)?;
+    let targets = instance_dispatch_targets(&receiver, method_name)?;
+    with_active_function_effects(|functions| {
+        let functions = functions?;
+        let mut results = targets.iter().map(|key| functions.method_result_type(key));
+        let first = results.next()??;
+        results.all(|result| result.as_ref() == Some(&first)).then_some(first)
+    })
+}
+
+/// Reads the declared result of a statically resolved method without assuming dynamic dispatch.
+pub(in crate::optimize) fn static_method_result_type(
+    receiver: &crate::parser::ast::StaticReceiver, method_name: &str,
+) -> Option<crate::types::PhpType> {
+    let class = resolve_static_receiver_class(receiver)?;
+    with_active_function_effects(|functions|
+        functions?.method_result_type(&method_effect_key(&class, method_name)))
 }
 
 /// Resolves a named instance-property read for syntactically bounded receiver classes.
@@ -355,6 +432,7 @@ fn resolve_property_receiver(object: &Expr) -> Option<InstanceEffectReceiver> {
                     class_name: name.as_str().to_string(),
                     exact: true,
                 }),
+                crate::parser::ast::StaticReceiver::Dynamic(_) => None,
             }
         }
         _ => None,
@@ -483,6 +561,7 @@ fn resolve_instance_receiver(
                     class_name: name.as_str().to_string(),
                     exact: true,
                 }),
+                crate::parser::ast::StaticReceiver::Dynamic(_) => None,
             }
         }
         _ => None,
@@ -659,5 +738,6 @@ pub(super) fn resolve_static_receiver_class(receiver: &crate::parser::ast::Stati
                 .and_then(|context| context.parent_name.clone())
         }),
         crate::parser::ast::StaticReceiver::Static => None,
+        crate::parser::ast::StaticReceiver::Dynamic(_) => None,
     }
 }

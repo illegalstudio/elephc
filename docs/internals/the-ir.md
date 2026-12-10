@@ -13,12 +13,12 @@ into assembly.
 **Authoritative source audit for this spec:**
 
 - `src/types/model.rs`
-- `src/parser/ast/expr.rs`
-- `src/parser/ast/stmt.rs`
-- `src/parser/ast/operators.rs`
-- `src/parser/ast/types.rs`
-- `src/parser/ast/oop.rs`
-- `src/parser/ast/ffi.rs`
+- `crates/elephc-chopper/src/syntax/parser/ast/expr.rs`
+- `crates/elephc-chopper/src/syntax/parser/ast/stmt.rs`
+- `crates/elephc-chopper/src/syntax/parser/ast/operators.rs`
+- `crates/elephc-chopper/src/syntax/parser/ast/types.rs`
+- `crates/elephc-chopper/src/syntax/parser/ast/oop.rs`
+- `crates/elephc-chopper/src/syntax/parser/ast/ffi.rs`
 - `src/ir/`
 - `src/ir_lower/`
 - `src/codegen/`
@@ -46,6 +46,7 @@ PHP source
   -> Parser
   -> Magic constants
   -> Conditional compilation
+  -> goto lowering
   -> Resolver
   -> NameResolver
   -> Autoload insertion
@@ -534,6 +535,14 @@ leak the nested receiver whenever the source destructor throws; retaining the
 source pin during its release would instead expose the same source to cleanup
 twice.
 
+A write routed to an accessor (`__set` through `DynamicPropSet`, or a set hook
+through its `__propset_<p>` method call) pins the owning source the same way
+for the call, because the accessor can throw: an explicit `throw`, or the
+typed-property guard on the hook's own raw backing write. The pin is detached
+after the call returns and before the source's normal release. The receiver
+lease stays with `PropertyWriteReceiver`, so the accessor call publishes no
+second record for it.
+
 Borrowed receivers and sources keep their existing owners. A source whose
 reference moves into a known slot follows that slot's transfer discipline rather
 than receiving an additional post-store release. These rules live in
@@ -619,15 +628,37 @@ When `php_return_status` is set, `restore_concat_offset_after_nested_call` calls
 Each instruction and terminator carries an `Effects` summary. The builder
 assigns a conservative opcode or semantic-descriptor default; after the complete
 module is lowered, an effect-refinement fixed point may replace the summary on
-explicitly refinable direct calls, named static calls (including inherited
-implementations), instance calls, and property reads. Forwarding static receivers
-and unresolved closure, descriptor, or pipe targets retain conservative defaults
-until their target is proven by a lowering-specific contract. Final
-effects are immutable after validation and remain PHP-observable.
+explicitly refinable direct calls, static calls, instance calls, and property
+reads. Named static receivers include inherited implementations; `self::` and
+`parent::` resolve in the enclosing lexical class. A `static::` call unions all
+concrete implementations in that class's checked descendant hierarchy, including
+callable static bodies declared on abstract classes. Abstract declarations retain
+failure effects and any throwing parameter guards or warning-capable argument
+coercions that run before dispatch, so a discarded call cannot erase them. An opaque
+eval bridge gives late-static calls the full eval-call effects, including
+exceptions, output and global mutation, because it can introduce further
+overrides. Without that barrier, when the lexical class has no static vtable
+slot, such as for a private method, `static::` uses its implementation directly
+and does not union unrelated descendant methods. Unresolved closure, descriptor, pipe,
+function-variant and eval call opcodes retain their defaults, and the validator
+rejects narrower effects for them. Lowering-specific builtin and runtime
+contracts remain refinable. Final effects are immutable after validation and
+remain PHP-observable.
 
-Caller-visible summaries omit `ConcatReset`: it restores frame-private scratch
-bookkeeping rather than PHP state. The instruction itself retains `writes_global`
-so intra-function passes preserve its ordering. Genuine PHP-global writes,
+Call summaries include throwing guards for `false` and `null` parameter
+declarations even when the callee body is pure. Argument-coercion effects use the
+call's operand layout: lexical `self::` and `parent::` calls to instance methods
+omit the implicit receiver from parameter matching, while ordinary instance
+calls include that receiver on both sides.
+Warning-capable argument coercions also retain `may_throw`, because a PHP warning
+handler can throw an exception before the callee runs.
+
+Caller-visible summaries omit `ConcatReset`, `PushCallOperandOwner` and
+`PopCallOperandOwner`: they restore scratch offsets or publish temporary owner
+slots within the current frame rather than changing PHP state. The instructions
+retain their global-state effects so intra-function passes preserve their
+ordering. Actual ownership acquisition and retirement still contribute their
+effects, including possible destructors. Genuine PHP-global writes,
 output, allocation, and exception effects continue to flow into call summaries.
 
 ```rust
@@ -737,15 +768,26 @@ Each instruction has:
 | `StoreLocal(slot, value)` | value | `Void` | `writes_local`, maybe `refcount_op` |
 | `UnsetLocal(slot)` | none | `Void` | `writes_local` |
 | `ZeroLocalSlot(slot)` | none | `Void` | `writes_local` |
+| `PromoteLocalRefCell(slot, owner)` | none | `Void` | `reads_local`, `writes_local`, `writes_heap`, `alloc_heap`, `refcount_op` |
 | `LoadRefCell(slot)` | none | value or address | `reads_local`, maybe `reads_heap` |
 | `StoreRefCell(slot, value)` | value | `Void` | `writes_local`, maybe `writes_heap`, `refcount_op` |
 | `LoadGlobal(name)` | none | declared type | `reads_global` |
+| `LoadGlobalRefCell(name)` | none | `Pointer` to the boxed global symbol | `reads_global` |
 | `StoreGlobal(name, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
 | `LoadStaticLocal(slot)` | none | slot type | `reads_global` |
 | `StoreStaticLocal(slot, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
 | `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects |
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
-| `StoreStaticProperty(class, property, value)` | value | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
+| `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
+
+A `PromoteLocalRefCell` for a typed property carries the
+`Immediate::PropertyRefCell { slot, owner, suffix_and_type }` shape instead of a
+plain `LocalSlotPair`. The packed word holds the static diagnostic-suffix data id
+and the property accepting-type code; `StoreRefCell` reads both from the promoted
+temporary so the runtime guard can reject an incompatible callee write before
+coercion. The packing keeps the immediate at three words so `Instruction` stays
+inside its stack budget. Ordinary local and variadic promotions keep the plain
+slot pair and carry no property metadata.
 
 `UnsetLocal` and `ZeroLocalSlot` both clear a slot at its own storage type and
 differ only in the bit pattern, which is what each caller needs. `UnsetLocal`
@@ -771,6 +813,32 @@ slot ends in the state one whose store never ran is already in.
 | `IBitAnd`, `IBitOr`, `IBitXor`, `IShl`, `IShrA` | `I64`, `I64` | `I64` | pure |
 | `FAdd`, `FSub`, `FMul`, `FDiv`, `FPow`, `FNeg` | `F64` operands | `F64` | pure or libcall |
 | `MixedNumericBinop(add\|sub\|mul)` | mixed/union operands | mixed/scalar | `reads_heap`, maybe `alloc_heap`, `may_warn`, `may_fatal`, `may_deopt` |
+| `MixedMinMax(rule)` | two operands for a pair rule, three or more for a fold rule; each a raw `int`/`float` or a boxed Mixed cell | owned Mixed copy of the winner | `reads_heap`, `alloc_heap`, `refcount_op`, `may_deopt` |
+
+`MixedMinMax` is a whole variadic `min()` / `max()` call whose arguments are neither all
+statically `int` nor all statically `float`. Its `I64` immediate is a `MinMaxRule`:
+`MaxPair` and `MinPair` are the two-argument forms (`left >= right` and `left < right`
+select the left operand), `MaxFold` and `MinFold` take every argument of a longer call and
+replace the running result only on a strict win. One instruction carries the whole call
+because php-src's comparison mode is state that one argument leaves for the next: a call
+compares numbers directly while every argument so far is an `int` or a `float`, and
+switches for good to the generic `zend_compare` at the first other argument, or when a
+float meets an integer a double cannot represent. The modes differ only on an unordered
+(`NAN`) comparison. Numerically a two-argument call returns its right operand and a longer
+call keeps its running result; generically `zend_compare` reports the pair as "greater",
+so a two-argument `max()` keeps its left operand and a longer `max()` takes the later
+argument, while `min()` behaves the same in both modes.
+
+A call whose operand may hold a GMP object (statically, or runtime-typed in a program that
+declares GMP) never becomes a selection: it keeps the prelude reducer, which follows the
+same modes, because the GMP comparator is PHP code that may throw. Operands are only read.
+The result is a detached copy that keeps the winner's runtime tag, so call lowering treats
+it as fresh and releases every owned argument. It must be a copy: a result that shared the
+winning operand's cell would change when that operand's variable is written through a
+reference, which mutates the cell in place. With only proven numeric operands the selection
+is a numeric observation and a frame-cell producer, and a runtime-typed selection that is
+only read keeps a guarded frame cell (see
+[Frame-local checked numeric cells](the-codegen.md#frame-local-checked-numeric-cells)).
 
 `BinOp::Div` follows PHP division behavior and may produce float. `BinOp::Pow`
 preserves PHP exponentiation result rules.
@@ -782,7 +850,7 @@ preserves PHP exponentiation result rules.
 | `ICmp(predicate)` | `I64`, `I64` | `I64` bool | pure |
 | `FCmp(predicate)` | `F64`, `F64` | `I64` bool | pure |
 | `StrEq`, `StrCmp`, `StrLooseEq` | `Str`, `Str` | `I64` or compare int | `reads_heap` only if non-static bytes require helper reads |
-| `StrictEq`, `StrictNotEq` | typed values | `I64` bool | pure for scalars, `reads_heap` for mixed/refcounted |
+| `StrictEq`, `StrictNotEq` | typed values | `I64` bool | pure for scalars, `reads_heap` for mixed/refcounted; a `Mixed` operand against `null` tests the unwrapped runtime tag without boxing the null |
 | `LooseEq`, `LooseNotEq`, `Spaceship` | typed values | `I64` or compare int | may coerce, `reads_heap`, `may_warn`, `may_deopt` |
 | `IsNull`, `IsTruthy`, `IsEmpty` | typed value | `I64` bool | pure for scalars, `reads_heap` for mixed/containers |
 | `InstanceOf` | value, target metadata | `I64` bool | `reads_heap`, `reads_global`, maybe `may_deopt` |
@@ -804,6 +872,72 @@ preserves PHP exponentiation result rules.
 | `ArrayToMixed`, `HashToMixed` | array/hash | `Heap(Mixed)` | `alloc_heap`, `refcount_op` |
 | `ArrayToPointerWords` | owned array bound to a pointer-array slot | `Heap(Array)` with raw `?ptr<T>` words | `reads_heap`, `writes_heap`, `alloc_heap`, `refcount_op` |
 | `MixedCastBool`, `MixedCastInt`, `MixedCastFloat`, `MixedCastString` | `Heap(Mixed)` | scalar/string | `reads_heap`, maybe `alloc_concat`, `may_warn` |
+| `ScalarParamGuard` | `Heap(Mixed)` bound to a declared `int`/`float`/`string`/`bool` | converted `I64`/`F64` for `int`/`float`, none otherwise | `reads_heap`, `alloc_heap`, `may_throw` |
+
+A boxed operand written as a container element is first projected to the type
+the checker proved for it. A hash `foreach` binding, a guard-narrowed `mixed`
+local and a branch merge are boxed cells in EIR while the checker types them as
+one scalar or a concrete array, and the checker's container type follows that
+type, not the box. Lowering reads `CheckResult::element_value_views`
+(`src/ir_lower/expr/element_values.rs`) at the three places an element is
+formed, a local append, a local keyed write and an array literal: a scalar is
+extracted with `Cast`, and a local's own array or hash with `MixedUnbox`, so no
+`ArrayToMixed` / `HashToMixed` is emitted for a container that is empty or
+already stores that type. A boxed local read at such a site produces the
+projected value itself, which is what keeps a literal's predicted storage and its
+lowered items in agreement. An operand without a published view, and one whose
+type the container does not store, still widen the container as described below.
+
+An `if`, ternary or `match` merge reconciles a local array whose arms disagree on
+the element storage by boxing every arm's elements (`ArrayToMixed`, or
+`ArrayToHash` / `HashToMixed` when an arm holds a hash). An arm that still holds
+the empty `array<never>` it entered with has nothing to box: it adopts the
+layout the other arms agree on, which is the type the checker joins the two to.
+`$out = []; if ($c) { $out[] = $v; }` therefore leaves `$out` an `array<int>` on
+both paths, and an empty arm joined with a typed hash becomes that hash on its
+own edge.
+
+A local indexed-array append or offset write emits `ArrayToMixed` only when the
+stored value cannot share the element storage. An object whose class is the
+element class, a subclass of it, or an implementation of the element interface
+is a nominal upcast: every object element is one counted object pointer, so an
+`array<Actor>` builder keeps its object slots when `new Player()` is written.
+The checker's loop-storage fixed point joins element writes with the same
+nominal rule, so a loop does not widen the builder before its header either.
+Wider, sibling and unrelated classes still widen to boxed `mixed` slots.
+
+Integer arithmetic appended to a declared `array<int>` local is the other write
+that keeps the element storage. The checker types `int + int`, `int * int` and
+an accumulator as `mixed` (overflow promotes them to float), proves from the
+value's shape alone that it is an `int`, such an overflowed float, or `null` read
+before a local's first store (`src/types/checker/integer_locals.rs`), and
+records an `int|float` append contract in
+`CheckResult::array_append_element_types`. `coerce_declared_array_append`
+(`src/ir_lower/stmt/array_write_storage.rs`) narrows the value before
+`ArrayPush` with `TypedLocalCheckedToInt`, the narrowing a declared `int`
+local also uses, here always strict: an int forwards, and every overflowed float
+or `null` throws `TypeError: Array write violates typed local array<int>`, the
+message eval raises for the same write. A tagged `?int` or a `null` is boxed
+first, so the narrowing reads its runtime tag. Unlike a declared `int` property
+or a coercive `int` local, which accept the float `PHP_INT_MIN - 1` rounds to,
+the generic contract accepts no float. An owned boxed source is released after
+the narrowing. The loop-storage fixed point, which runs before a loop body is
+checked, receives the same appends through `ElementStorageFacts::integer_appends`,
+judged with the same test (`Checker::appended_value_is_integer_arithmetic`). The
+test reads no flow fact, so the loop contract keeps `array<int>` exactly when the
+body converts, wherever the locals the value reads are assigned.
+
+An indexed array literal joins the classes of its items instead. Items of
+related classes allocate object slots typed as their nearest common class: one
+item's class when the others extend or implement it, otherwise the nearest
+class they all extend, so `[new First(), new Second()]` is `array<Base>` when
+both extend `Base`. This is the element the checker infers for the literal
+(`Checker::common_object_type`), which `merge_ir_literal_element_type`
+(`ir_lower::expr::object_element_join`) and the loop-storage literal inference
+both mirror. The three must agree: a literal built with boxed `mixed` slots and
+bound to a declared `array<Base>` local would be read as object pointers.
+Classes with no common class, including two that only share an interface, keep
+boxed `mixed` slots in every layer.
 
 ### Strings
 
@@ -997,6 +1131,14 @@ reference cell by `$r = &$o->x` — there the container lives inside the cell, s
 split reads and republishes through the cell and every alias of the reference sees
 the result.
 
+Element writes into an indexed array or hash property take the same borrowed
+container: `$o->items[$k] = $v` and `$o->items[] = $v` lower to `PropGetForWrite`
+immediately followed by `HashSet`, `HashAppend`, `ArraySet` or `ArrayPush`, with no
+`Acquire` and no `PropSet` of the container. The backend recognizes the
+`PropGetForWrite` producer behind the write's receiver and publishes the helper's
+returned pointer into the slot only when the write relocated the container; the
+memory model's notes on property element writes give the ownership argument.
+
 The receiver has to outlive the loop, because the borrowed container's only owner
 is the property slot inside it. A receiver that names stable backing storage does
 that by itself: a variable or `$this`, optionally followed by a chain of plain
@@ -1037,7 +1179,7 @@ drifting apart silently.
 | Op | Operands | Result | Effects |
 |---|---|---|---|
 | `IterStart` | iterable value | iterator state | `reads_heap`, maybe `alloc_heap`, `may_deopt` |
-| `IterCurrentKey` | iterator state | key value | `reads_heap`, maybe `may_deopt` |
+| `IterCurrentKey` | iterator state, optional key-variable slot | key value | `reads_heap`, maybe `may_deopt` |
 | `IterCurrentValue` | iterator state | value | `reads_heap`, maybe `may_deopt` |
 | `IterNext` | iterator state | `I64` bool | `reads_heap`, `writes_heap`, maybe `may_deopt` |
 | `IterEnd` | iterator state | `Void` | maybe `refcount_op` |
@@ -1045,7 +1187,25 @@ drifting apart silently.
 | `SplRuntimeCall` | runtime helper, args | typed value | helper effect summary |
 
 `foreach` over arrays/hashes uses container-specific iterator operations.
+Hash iteration yields each entry as a boxed `Mixed`. A by-value loop over a hash
+whose value type is a concrete class asks `IterCurrentValue` for the owned object
+itself, so the loop variable keeps the class type, as it does over an indexed
+object list, and appending it to a typed `array<C>` builder keeps object storage.
+The backend retains a plain object entry directly; only reference entries, nested
+boxes and null containers take the boxed path and are unboxed there, so the usual
+walk allocates no temporary cell.
 `foreach` over objects uses iterator dispatch metadata and may call user code.
+
+A by-value `foreach` over a source that is statically a PHP array passes the Mixed slot of
+its key variable as the `IterCurrentKey` immediate when that variable is a plain local. For
+an integer key the backend then calls `__rt_mixed_reuse_int_cell`, which rewrites the cell
+the slot still owns when its reference count is one and it holds a scalar, clears the slot
+and returns the cell as the instruction's owned result. A key that anything else still
+holds and a string key keep the allocating box. Such a fetch is emitted after the value
+has been published, so no destructor or handler can observe the emptied slot; the loop
+iterates a retained snapshot, so the key is the same one. Every other source (an object
+iterator, `iterable`, `mixed`) keeps the fetch before both publications and never names a
+slot. Passes treat the instruction as a writer of the named slot.
 
 ### Objects, Classes, Enums, and Attributes
 
@@ -1057,6 +1217,9 @@ drifting apart silently.
 | `PropGetForWrite(property)` | object | property type, **borrowed** | `reads_heap`, `writes_heap`, `alloc_heap`, `refcount_op`, `may_throw`, `may_warn`, `may_deopt` |
 | `PropSet(class_id, property, value)` | object, value | `Void` | `writes_heap`, `refcount_op`, maybe `may_deopt` |
 | `PackedFieldMixedToInt`, `PackedFieldMixedToFloat`, `PackedFieldMixedToBool` | boxed value bound for a packed or extern struct field, `TypeError` message prefix | raw `I64`, `F64` or bool payload: only the field's own runtime type passes (a float field also widens an int), anything else throws | `reads_heap`, `alloc_heap`, `may_throw` |
+| `PropertyBoundaryCheckedToInt` | checked add/sub/mul result bound for a declared `int` property, full `TypeError` message | raw `I64`: an int forwards, an overflowed float inside `[-2^63, 2^63)` truncates, any other float throws `Cannot assign float to property C::$p of type int`; it only reads the cell, so the producer can use a frame cell | `reads_heap`, `alloc_heap`, `may_throw` |
+| `TypedLocalCheckedToInt` | checked add/sub/mul or `++`/`--` result bound for a declared `int` local or `array<int>` element, with an `IntBoundary` immediate: the full `TypeError` message (an owned operand marks it with `ir::RETURN_INT_RELEASE_ON_REFUSAL`, and the refusal hands the box to the unwinder) and whether the binding is strict | raw `I64`: an int forwards; a coercive boundary (a local outside `strict_types`) binds a float inside the int range like an `int` parameter, and a strict one (`strict_types`, an `array<int>` element) throws for every float (`Typed local $t expects int`, `Array write violates typed local array<int>`); `CheckedIntSink` and `CheckedNumericChain` fuse it into the producer, which carries the same `IntBoundary` and leaves no box | `reads_heap`, `alloc_heap`, `may_throw` |
+| `ReferenceArgumentTypeError(message)` | complete call-site `TypeError` message | `Void`; always throws | `reads_global`, `alloc_heap`, `may_throw` |
 | `DynamicPropGet`, `DynamicPropSet` | object, property string/value | value or `Void` | `reads_heap`/`writes_heap`, `may_deopt`, maybe `may_warn` |
 | `NullsafePropGet`, `NullsafeMethodCall` | nullable object and metadata | nullable result | branch plus underlying op effects |
 | `MethodLookup` | object, method id | callable entry | `reads_heap`, `reads_global`, `may_deopt` |
@@ -1096,7 +1259,7 @@ Builtin calls use the checker's result recorded for their call span.
 | `ClosureCall` | descriptor/local callable, args | return type | target effect summary or conservative |
 | `ExprCall` | runtime callee expression, args | return type | conservative dynamic callable effects |
 | `FirstClassCallableNew` | target metadata, optional object receiver | `I64` callable descriptor | `alloc_heap`, `refcount_op` |
-| `CallableArrayNew` | receiver/class/function parts | callable descriptor or array | `alloc_heap`, `refcount_op` |
+| `CallableArrayNew` | target metadata, optional object receiver | `I64` callable descriptor flagged as an array callable | `alloc_heap`, `refcount_op` |
 | `CallableDescriptorInvoke` | descriptor, normalized mixed args | `Heap(Mixed)` or typed value | descriptor effect summary |
 | `PipeCall` | value, callable | callable return | evaluates value before callable invocation |
 
@@ -1109,6 +1272,132 @@ observable order:
 3. Store required hidden temporaries before ABI materialization.
 4. Materialize ABI parameters in callee signature order in the backend.
 5. Avoid temp preevaluation for ref-like and mutating parameters.
+
+#### Runtime scalar parameter checks
+
+A value the checker types as `mixed` (or as a union a scalar parameter can
+refuse) that reaches a declared non-nullable `int`, `float`, `string` or `bool`
+parameter of a user callable is checked at run time, so `null`, arrays and
+non-`Stringable` objects throw PHP's `TypeError` instead of being coerced. The
+pieces must stay in agreement:
+
+1. **One rule.** `types::param_binding::runtime_scalar_guard_param` picks the
+   qualifying parameters (declared, by value, not variadic, exactly one of the
+   four scalars, no `= null` default) and `runtime_scalar_guard_needed` decides
+   whether an argument type can hold a refused value in coercive or
+   `strict_types` mode. The checker, the optimizer, EIR lowering and the
+   callable invoker all call these two predicates.
+2. **Checker-recorded sites.** `require_strict_types_param_binding` records the
+   span of each such argument in `CheckResult::scalar_guard_arg_sites`.
+   Lowering only guards recorded arguments (spread elements, which have no
+   record of their own, are guarded from their value type), so a local the
+   checker proves scalar emits nothing even when its storage is a boxed cell.
+3. **Optimizer.** `optimize::install_scalar_guard_arg_sites` installs the spans
+   for the post-typecheck passes: a call with a recorded argument stays
+   `may_throw` and keeps a reachable `catch (TypeError)`, even when the callee is
+   pure. A pass that opens a `try` reruns the checker once its callees'
+   summaries gained new guarded sites, so a guard inside a callee reaches the
+   caller's `catch`. The same set holds the value of every add/sub/mul stored
+   into a declared `int` local (`Checker::record_typed_int_local_store`), whose
+   overflow `TypedLocalCheckedToInt` may refuse, every boxed value stored into a
+   declared scalar local, and a declared `int` local's `++`/`--` (a declared
+   `string` local's too under `declare(strict_types=1)`)
+   (`Checker::bind_declared_scalar_local`, `Checker::record_declared_scalar_step`):
+   the store stays `may_throw`, so pruning never hoists it out of its `try` as a
+   prefix that cannot throw.
+4. **One instruction.** `ir_lower::expr::scalar_param_guards` emits one
+   `ScalarParamGuard` per checked operand, with no new basic block. Only a
+   boxed operand is checked, with one exception: an argument lowering types as
+   an array at a site the checker recorded is boxed first
+   (`box_recorded_array_argument`). The checker saw `mixed` there, and lowering
+   sees the array on the path where a branch stored nothing
+   (`$m = [1]; if ($c) { $m = $v; } f($m);`); without the box the array pointer
+   was passed as the scalar. The data
+   immediate encodes `"<mode><r><c>\u{1f}<prefix>\u{1f}<suffix>"`: `s`/`i`/`f`/`b`
+   select the coercive rule and their upper-case letter the strict one; an `r`
+   flag means the operands after the first are released when the check refuses
+   (the refused owned value and the call's other unpublished owned operands), so
+   the `TypeError` leaks nothing while the accepting path keeps its ordinary
+   ownership flow; a `c` flag means the prefix is the complete message, thrown
+   without the given type and suffix (a typed local's `Typed local $t expects T`).
+   For `int`/`float` the result is the converted scalar and an owned temporary
+   box is released after it.
+5. **Order.** PHP evaluates every argument before it checks parameters in
+   order. Positional lowering keeps a guarded `mixed` boxed and
+   `call_arg_coercion::coerce_operands_to_params_guarded` runs the checks during
+   operand normalization, after the last argument. When an omitted default can
+   throw, `named_args::check_supplied_scalar_params_before_defaults` runs the
+   checks of the supplied named arguments before the trailing defaults; an
+   omitted parameter declared before the last supplied one is filled first (a
+   by-reference one only when its default can throw, pinned until the trailing
+   defaults ran, its record retired in owner-stack order), as
+   PHP fills it before the callee checks anything (`f(b: $null)` for
+   `f(int $a = 1 % 0, string $b)` throws `DivisionByZeroError`). Both raise the
+   pending by-reference property checks of earlier parameters first
+   (`emit_property_type_guards_before`), and an accepted `Stringable` is
+   converted before the next parameter is checked. The call's owned operands
+   are published before the checks; a checked box is moved into its unwind
+   slot without a retain (`move_evaluated_call_argument_into_root`) and retires
+   after the call. A string converted after the last check that can throw stays
+   the call's own owned operand, so an accepted check persists it once, like
+   the unchecked conversion; an earlier one is published for the later checks.
+6. **Codegen** (`codegen::lower_inst::scalar_param_guard`). The hot path is a
+   tag load and one compare-and-branch; the refusal (peeling a nested cell,
+   the `Stringable` test, the class name lookup, building the message and
+   throwing) lives in the function's cold section (`emit_cold_path`).
+7. **Calls through a callable value** bind their arguments in the shared
+   per-signature descriptor invoker, which has no lowering context.
+   `runtime_callable_invoker::scalar_param_args` checks the boxed arguments
+   bound to guarded parameters, taking strictness from the invocation profile
+   word. Whether an invoker checks is part of its cache key, next to the
+   signature and the `{closure:file:line}` callee label a closure needs. A
+   callable the compiler resolves statically (`$f = $o->m(...); $f($v)`,
+   `call_user_func_array([$o, "m"], [$v])`, `$f = "f"; $f($v)`) does not reach
+   the invoker: lowering emits the direct call with `scalar_guards_unrecorded`
+   set, so its arguments are checked from their value types.
+8. **Exemptions.** Builtins (`declared_params: false`) and `extern` calls (their
+   `call_description` is cleared) are never checked. The methods of the
+   internal `ext/uri` prelude classes, called directly or through an invoker
+   whose declaring class is one of them, are checked only under
+   `strict_types=1` (without the "called in" suffix): in coercive mode PHP only
+   deprecates a `null` bound to an internal function's scalar parameter. A
+   method is not checked when an override in a subclass or implementor declares
+   a different parameter, since lowering only knows the receiver's static class
+   and PHP binds the method selected at run time.
+
+9. **Declared return values** reuse the same instruction. A `return` from a
+   function declaring `string`, `float` or `bool` whose expression the checker
+   types as `mixed` (or a refusable union) is recorded in the same site set
+   (`stmt_check`, through `optimize::active_scalar_return_needs_guard`), and
+   `return_boundaries` makes such a return `may_throw` with `TypeError`.
+   `ir_lower::stmt::return_coercions::guard_declared_scalar_return` checks only
+   recorded returns, through the shared `scalar_param_guards::emit_scalar_guard`
+   with the message `"<callable>(): Return value must be of type T, "` +
+   type name + `" returned"`. A returned owned temporary is pinned over the
+   check, so a refusal throws first and the unwinder releases the value (a
+   throwing destructor then chains the `TypeError`); the release flag is not
+   used. A checked value bound to `bool` converts by PHP truthiness. `int`
+   keeps its own `ReturnBoundaryMixedToInt`, whose refusal names the value
+   like the shared guard (an object by its class). Its returned owned
+   temporary is not pinned: the message prefix starts with
+   `ir::RETURN_INT_RELEASE_ON_REFUSAL`, and only the refusal path publishes
+   the operand as an unwind owner before throwing, so the unwinder releases it
+   in the same order while the accepting path, checked integer arithmetic
+   included, keeps no extra work.
+
+10. **Declared scalar locals** reuse the same instruction. A local declared
+   `int`, `float`, `string` or `bool` binds every store like a parameter of
+   that type while the binding still holds that type. The checker decides it
+   per store (`declared_scalar_binding`) and records the store in
+   `CheckResult::typed_scalar_store_sites`, which lowering reads
+   (`LoweringContext::declared_scalar_store`), so a declaration in a branch
+   that did not run constrains nothing after the branch. `ir_lower::expr::declared_scalar_locals`
+   rewrites a literal the rule decides (`int $t = "42"`), converts a concrete
+   scalar with the parameter's total cast, and checks a boxed value at a
+   recorded site with a `ScalarParamGuard` in complete-message mode
+   (`Typed local $t expects T`, released on refusal). Overflowed arithmetic and
+   a declared `int` local's `++`/`--` go through `TypedLocalCheckedToInt`
+   instead, coercive or strict like the file.
 
 ### Eval and Dynamic Symbols
 
@@ -1271,7 +1560,7 @@ Required properties:
 `--emit-ir` is a diagnostic output mode:
 
 ```bash
-cargo run -- --emit-ir examples/hello/main.php
+cargo run -- build --emit-ir examples/hello/main.php
 ```
 
 The compiler runs the normal frontend order through type checking and AST
@@ -1290,7 +1579,7 @@ Example:
 module target=macos-aarch64 {
   data str[0] = "hello\n"
 
-  function main() -> Void flags(main) {
+  function {main}() -> Void flags(main) {
     entry:
       v0: Str php=string own=persistent = const_str str[0]
       echo v0                              ; effects: output
@@ -1627,9 +1916,12 @@ the integer range; the store beside it is still typed. Loops of such updates now
 ### Bounded Mixed Counters
 
 `src/ir_passes/bounded_mixed_counter.rs` considers ordinary Mixed locals updated
-by increment/decrement and seeded with concrete PHP integers, or with checked or
-mixed `+`, `-`, `*` of raw integers and of the counters proven with them
-(`$j = $i + 1`). A seed producer becomes the matching `ichecked_*_to_int` on the
+by increment/decrement or by a constant compound step (`$i += c`, `$i -= c`), and
+seeded with concrete PHP integers, or with checked or mixed `+`, `-`, `*` of raw
+integers and of the counters proven with them (`$j = $i + 1`). Private slots in the
+executable main frame take part in the same proof; a runtime `include` (which hands
+the frame to evaluated code) or dynamic `eval` keeps main's counters boxed. A seed
+producer becomes the matching `ichecked_*_to_int` on the
 trial and, like an update, must be rewritten to unchecked arithmetic. A comparison
 of a counter with a checked `+`/`-` of raw integers (`$i < $n - 1`) stays a
 `php_rel_cmp`, since the bound may be an overflowed float; IntegerRange bounds the
@@ -1685,6 +1977,89 @@ CFG still validates. Both
 rewrites operate on EIR and preserve the original AST binding decisions and
 source metadata. See [the optimizer](the-optimizer.md) for the complete eligibility
 and code-growth limits.
+
+### Raw promotable loops
+
+`raw_promotable_loop` runs after guarded counter versioning. It matches an innermost
+straight-line loop whose mixed locals are updated only by add, subtract, multiply, or a
+unit increment, and whose header compares two integer-compatible values. The header test
+is a PHP relational compare, or an integer compare when an earlier pass already proved the
+counter in range. Such a counter is an integer header parameter: the copy keeps it in its
+own slot and recomputes the pure integer arithmetic that feeds the back edge. The other
+side of an update may be an overflow-checked integer temporary such as `$i * $i`, which
+gets its own overflow test. The header test may also be `==` or `!=`, and one side of it may be
+a bound the header recomputes (`$i < 5 + $n`), tested for overflow on every iteration. A
+counter kept in an `I64` local is stored to that same local, which covers top-level code.
+A header parameter read after the loop becomes a parameter of the exit block, filled by
+the mixed header and by every exit of the copy. When every
+carried seed and mixed bound is a PHP int at entry, the fast copy keeps those values in
+raw `I64` slots. Each update is a wrapping integer operation plus `IOverflows` while both
+operands are still integers. A fitting result stays on that copy. Signed overflow converts
+the original operands to `f64` and keeps that local as a raw float; other locals stay
+integers until they overflow. Later iterations of a promoted local use float arithmetic,
+including a float/integer pair, and never return the value to an integer. The original
+mixed loop remains for a seed that is not an int. Each representation is boxed once, at
+its own exit. A call, extra store, or non-straight body leaves the loop unchanged.
+Every update must read its own local (`$x = $x + $y`, not `$x = $y + $z`), which is what
+makes a promoted local stay a float, and a local joins the float set only on the edge where
+its own update stored a float. The fast copy reloads a carried local where the update runs,
+so a read that the mixed loop takes on the other side of that local's store, as in
+`$sum + $i++`, also leaves the loop unchanged. So does a loop with more than four updated
+locals, because the copy needs one block chain per reachable set of promoted locals.
+Codegen fuses each integer overflow test into the following branch when the result has a
+register or a flag-preserving stack slot, so the integer path is one flag-setting
+arithmetic instruction and one not-taken branch per update.
+
+
+### Lazy boxed accumulators
+
+`lazy_boxed_accumulator` runs once after the function passes converged, so
+`raw_promotable_loop` gets every straight-line loop first. It covers the loops that pass
+leaves alone: bodies with array reads, calls, branches, `break`, nested loops, and
+any number of accumulators. It does not copy the loop. A mixed local gets two raw
+companions for the whole function, an `I64` value and a tag. The tag is RAW when the
+companion holds the value and the mixed slot holds a stale but valid int box, and BOXED
+when the mixed slot holds the value. A function starts BOXED.
+
+A modeled update (`$s += x`, `-=`, `*=`, `++`, `--`) takes the fast path when the local and
+`x` are ints and the wrapping operation plus `IOverflows` does not overflow: it stores the
+companion and sets RAW. A modeled compare of a RAW local with an int is an `ICmp`. In
+every other case the code syncs and runs the original instructions on a fresh load, so
+float promotion, warnings, and errors come from the unchanged mixed code. A sync boxes the
+companion into the slot when the tag is RAW. One sits right before every other
+instruction that names the slot, such as a read, a plain store, or an unset. A
+by-reference argument is such a read, so the slot is current while the callee runs.
+Nothing is needed at function exit, because in RAW state the slot still owns a box the
+epilogue releases.
+
+A local is rewritten only when one of its updates sits in a loop that contains no sync for
+it. A local read on every iteration would be boxed again each time, so it stays mixed.
+A function that runs literal `eval` code is skipped, because the fragment reads locals by
+name and no instruction would trigger the sync.
+
+Both loop passes defer to codegen's frame-local numeric cells. That proof needs a read
+and its user in one block, and both rewrites split blocks, so a rewrite could send
+another local back to heap boxes. Each rewrite is therefore tried on a copy of the
+function, and `stack_numeric::FrameCells` is compared before and after, with the
+ownership finalizer applied to both. The lazy pass reloads a boxed slot in the block
+that unboxes its integer payload, keeping each borrowed numeric-cell read beside its
+consumer. Numeric buffer sums, overflow fallback and repeated packed-field loop seeds
+can therefore keep frame cells while retaining the lazy integer fast path. A proven
+numeric slot is still eligible for a companion, including loops with five or more
+accumulators. The loop copy may replace the cells of the mixed
+loop it keeps as a fallback, and the cell of an updated local that no other loop names.
+Any other lost cell rejects that rewrite.
+
+Numeric slot safety and the selected storage of its writers are separate proofs.
+After frame layout assigns producer and scalar-seed cells, codegen checks every
+store to each proven numeric slot. When all writers use that selected frame
+storage, retiring the slot only clears its pointer, regardless of the number of
+cells in the function. This avoids repeated runtime cleanup calls in loops with
+several accumulators. A writer without selected frame storage retains the normal
+numeric cleanup path, including heap decref.
+Process-entry initialization also revokes this EIR-only proof when it publishes
+a heap box for `$argc` or `$argv`, so their first explicit overwrite still
+releases the implicit owner. Unrelated numeric slots retain direct retirement.
 
 ### Boxed Numeric Chain Fusion
 
@@ -1935,7 +2310,9 @@ stack frame's `concat_base_offset`, and `concat_reset` rewinds `_concat_off` to 
 frame base; AST-to-EIR lowering already emits `acquire` / `str_persist` for any string
 that outlives a statement before emitting the original statement-boundary `concat_reset`.
 
-The pass runs two greatest-fixed-point analyses over reachable blocks:
+The pass runs two greatest-fixed-point analyses over reachable blocks; a
+post-fixed-point finalizer then hoists a loop-body reset into a unique preheader
+when the preheader can arrive dirty:
 
 1. **Forward clean-state elimination** tracks whether `_concat_off` is guaranteed
    to equal `concat_base_offset` on entry to each block and across each
@@ -1956,6 +2333,13 @@ The pass runs two greatest-fixed-point analyses over reachable blocks:
    non-inert instruction, `may_throw` / `may_fatal` instruction, or function exit.
    An earlier `concat_reset` whose outgoing paths all hit a later reset without
    intervening observation is neutralized to `nop`.
+3. **Loop preheader hoisting** (`ConcatResetHoist`, a post-fixed-point
+   finalizer) appends one marked reset to a loop's unique preheader when the
+   loop body still contains a reset after the two analyses. The clean state
+   propagates from the preheader through the header, so phase 1 then drops the
+   per-iteration body resets. The mark keeps both analyses from removing the
+   inserted reset, so the finalizer converges; it runs only for non-internal,
+   non-synthetic functions of at most 2,000 instructions with a back edge.
 
 ### Small-Function Inlining
 
@@ -2228,8 +2612,8 @@ preheader exists, so passes either skip the loop or create one when needed.
 
 ## AST Lowering Catalogue
 
-Lowering must cover every variant in `src/parser/ast/expr.rs` and
-`src/parser/ast/stmt.rs`. The catalogue below is exhaustive for the current
+Lowering must cover every variant in `crates/elephc-chopper/src/syntax/parser/ast/expr.rs` and
+`crates/elephc-chopper/src/syntax/parser/ast/stmt.rs`. The catalogue below is exhaustive for the current
 source tree.
 
 ### Supporting AST Metadata
@@ -2271,7 +2655,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `InstanceOf` | Lower value and target; fixed target uses metadata, expression target uses dynamic class-string/runtime lookup. |
 | `BoolLiteral` | `ConstBool`; `php_type = Bool`. |
 | `Null` | `ConstNull`; materialized as PHP null sentinel or void context. |
-| `Negate` | Lower inner; emit `INeg`, `FNeg`, or mixed numeric conversion/op. |
+| `Negate` | Lower inner; emit `FNeg`, `INeg` for an integer literal, the checked `0 - x` (`ICheckedSub`) for any other int, or mixed numeric conversion/op. |
 | `Not` | Lower inner; emit truthiness conversion and boolean negation. |
 | `BitNot` | Lower inner; emit integer/string/mixed bit-not semantics. |
 | `Throw` | Lower exception expression; emit `Throw` terminator or `ThrowException` path. |
@@ -2480,10 +2864,18 @@ The pass has four stages:
 2. **Intervals** (`intervals.rs`): blocks are numbered in reverse postorder and
    each value gets one contiguous `[start, end]` live interval. A value live
    across edges or a loop back-edge spans the intervening positions.
+   A loop-header parameter is then coalesced with one scalar backedge argument:
+   their intervals merge into one group, so the latch copy disappears and both
+   values share the register the scan assigns to the group. Alternate
+   predecessors keep their own edge copies because they can carry different
+   values.
 3. **Scan** (`regalloc.rs`): intervals are walked in start order against an
    active set; a free register from the matching pool is assigned, otherwise the
    use-weighted spill heuristic evicts the cheapest interval. Integer and float
-   values draw from separate pools.
+   values draw from separate pools. When both operands of an integer binary
+   operation already live in registers, the backend writes the result directly
+   into its allocated home instead of computing into the ABI result register and
+   copying it afterward.
 4. **Frame integration** (`codegen/frame.rs`): the allocation is stored in
    the frame layout, each used callee-saved register gets a save slot, and the
    value-access chokepoints (`load_value_to_result`, `load_value_to_reg`,

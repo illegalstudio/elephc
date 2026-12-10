@@ -15,6 +15,27 @@ use crate::types::{PhpType, TypeEnv};
 use super::super::super::Checker;
 
 impl Checker {
+    /// Accepts scalar names and objects with PHP's public string conversion contract.
+    pub(crate) fn valid_dynamic_property_name_type(&self, ty: &PhpType) -> bool {
+        match ty {
+            // PHP coerces every scalar, null, and array to a property-name string at run
+            // time (an array emits its "Array to string conversion" warning); only an
+            // object without __toString is rejected.
+            PhpType::Str | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False
+            | PhpType::Void | PhpType::Array(_) | PhpType::AssocArray { .. }
+            | PhpType::Mixed => true,
+            PhpType::Object(class) => self.object_type_implements_interface(class, "Stringable")
+                || self.classes.get(class).is_some_and(|info| {
+                    let key = crate::names::php_symbol_key("__toString");
+                    info.methods.get(&key).is_some_and(|sig| sig.return_type == PhpType::Str)
+                        && info.method_visibilities.get(&key)
+                            == Some(&crate::parser::ast::Visibility::Public)
+                }),
+            PhpType::Union(members) => members.iter().all(|member| self.valid_dynamic_property_name_type(member)),
+            _ => false,
+        }
+    }
+
     /// Infers the type of a property access expression (`$obj->prop`).
     ///
     /// Returns the declared property type on class/object, handles `Mixed`
@@ -140,7 +161,8 @@ impl Checker {
         }
         // `isset($n->p)` / `$n->p ?? $d` reach through a null receiver in PHP and answer
         // `false` / the default; only a probe context may do so.
-        if matches!(obj_ty, PhpType::Void) && self.null_probe_depth > 0 {
+        if self.null_probe_depth > 0 && matches!(obj_ty,
+            PhpType::Void | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Resource(_)) {
             return Ok(PhpType::Void);
         }
         Err(CompileError::new(
@@ -163,6 +185,15 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         let obj_ty = self.infer_type(object, env)?;
         self.record_member_receiver_type(expr.span, &obj_ty);
+        if let PhpType::Object(class_name) = &obj_ty {
+            if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+                && property == "cdata"
+            {
+                // Scalar CData yields the PHP scalar payload; aggregate/pointer CData yields
+                // a CData view, so the static result is dynamically tagged.
+                return Ok(PhpType::Mixed);
+            }
+        }
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
@@ -198,17 +229,15 @@ impl Checker {
         if nullsafe && matches!(obj_ty, PhpType::Void) {
             return Ok(PhpType::Void);
         }
+        if matches!(&obj_ty, PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")) {
+            return Ok(PhpType::Object("FFI\\CData".to_string()));
+        }
 
         let property_ty = self.infer_type(property, env)?;
-        // NOT relaxed for `int|float`, deliberately. Accepting it here only moves the refusal:
-        // the lowering has no arm for a boxed runtime property name and answers
-        // `dynamic_prop_set with runtime property name PHP type Mixed`, which is the same gap a
-        // genuinely `mixed` name hits. The checker's message is the better one until the backend
-        // grows that arm.
-        if !matches!(property_ty, PhpType::Str | PhpType::Int | PhpType::Mixed) {
+        if !self.valid_dynamic_property_name_type(&property_ty) {
             return Err(CompileError::new(
                 property.span,
-                "Dynamic property name must be string or integer",
+                "Dynamic property name must be string or integer, or a Stringable object",
             ));
         }
 
@@ -222,6 +251,7 @@ impl Checker {
 
         match obj_ty {
             PhpType::Object(_) | PhpType::Union(_) | PhpType::Mixed => Ok(PhpType::Mixed),
+            _ if self.null_probe_depth > 0 && !nullsafe => Ok(PhpType::Void),
             _ if nullsafe => {
                 self.nullsafe_object_receiver(&obj_ty, expr, "property access")?;
                 Ok(PhpType::Mixed)
@@ -249,6 +279,11 @@ impl Checker {
             return Ok(PhpType::Mixed);
         }
         if let Some(class_info) = self.classes.get(class_name) {
+            if !property.starts_with("__elephc_")
+                && crate::types::builtin_classes::has_native_dimensions(class_name, &self.classes)
+            {
+                return Ok(PhpType::Object(class_name.to_string()));
+            }
             if let Some(visibility) = class_info.property_visibilities.get(property) {
                 // `property_visibilities` answers for the PHYSICAL slot table, which still carries
                 // a strict ancestor's private slot under its plain name. php 7.4 removed shadow
@@ -271,6 +306,10 @@ impl Checker {
                     .map(String::as_str)
                     .unwrap_or(class_name);
                 if !self.can_access_member(declaring_class, visibility) {
+                    if let Some(getter) = class_info.methods.get("__get") {
+                        // Inaccessible declared properties use the same magic read as missing ones.
+                        return Ok(getter.return_type.clone());
+                    }
                     return Err(CompileError::new(
                         expr.span,
                         &format!(
@@ -296,6 +335,19 @@ impl Checker {
                 return Ok(PhpType::Mixed);
             }
             if let Some(sig) = class_info.methods.get("__get") {
+                if crate::types::builtin_classes::has_native_dimensions(class_name, &self.classes) {
+                    return Ok(PhpType::Object(class_name.to_string()));
+                }
+                // A stored dynamic entry wins over `__get()` and keeps the type it was
+                // assigned, so the read is `Mixed` whenever such storage may exist. Only a
+                // miss answers the accessor and its declared return type.
+                if class_info.dynamic_property_hash_is_name_addressable()
+                    || super::super::super::scope_dynamic_storage::dynamic_property_creation_is_readable(
+                        self, class_name, property,
+                    )
+                {
+                    return Ok(PhpType::Mixed);
+                }
                 return Ok(sig.return_type.clone());
             }
             if class_info.allow_dynamic_properties {
@@ -304,10 +356,28 @@ impl Checker {
                 // value is statically `Mixed` because we cannot infer it.
                 return Ok(PhpType::Mixed);
             }
+            // An ordinary PHP 8.5 write can create this exact undeclared name in the
+            // per-instance hash, and a readonly class can never hold one, so the read is a
+            // runtime warning plus null rather than a compile-time refusal in both cases.
+            // Enums never have dynamic storage, so a missing enum member stays PHP's
+            // compile-time Undefined-property error. Ordinary classes (including readonly
+            // ones) answer the read at run time instead.
+            if !self.enums.contains_key(class_name.trim_start_matches('\\'))
+                && (super::super::super::scope_dynamic_storage::dynamic_property_creation_is_readable(
+                    self, class_name, property,
+                ) || super::super::super::scope_dynamic_storage::class_forbids_dynamic_properties(
+                    self, class_name,
+                ))
+            {
+                return Ok(PhpType::Mixed);
+            }
             return Err(CompileError::new(
                 expr.span,
                 &format!("Undefined property: {}::{}", class_name, property),
             ));
+        }
+        if class_name.is_empty() || self.interfaces.contains_key(class_name) {
+            return Ok(PhpType::Mixed);
         }
         if self.awaits_generic_instantiation(class_name) {
             // Resolved by this round, spliced by the next one. `Mixed` keeps the rest of this
@@ -521,6 +591,10 @@ impl Checker {
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
             StaticReceiver::Named(class_name) => Ok(class_name.as_str().to_string()),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                expr.span,
+                "Dynamic class access is not supported for a static property",
+            )),
             StaticReceiver::Self_ => self.current_class.as_ref().cloned().ok_or_else(|| {
                 CompileError::new(expr.span, "Cannot use self:: outside class method scope")
             }),

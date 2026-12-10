@@ -19,6 +19,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_values(
     let evaluated_args = evaluated_args
         .into_iter()
         .map(|value| EvaluatedCallArg {
+            evaluation_owner: None,
             name: None,
             value,
             ref_target: None,
@@ -78,6 +79,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     context.push_called_class_scope(String::new());
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
         function.name(),
+        function.name(),
         function.params(),
         function.parameter_types(),
         function.parameter_defaults(),
@@ -116,7 +118,17 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     frame.bind_scope(&function_scope);
     frame.set_sensitive_parameters(function.parameter_attributes(), function.parameter_is_variadic());
     context.push_function_args(frame);
-    let result = binding_result.and_then(|()| execute_statements(function.body(), context, &mut function_scope, values));
+    // Argument binding above used the caller's mode, which is what PHP keys call-site coercion
+    // on. The body and its return coercion run under the declaring fragment's mode.
+    let caller_strict_types = context.strict_types();
+    context.set_strict_types(function.strict_types());
+    let result = binding_result.and_then(|()| {
+        if let Some(body) = function.bytecode().cloned() {
+            super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
+        } else {
+            execute_statements(function.body(), context, &mut function_scope, values)
+        }
+    });
     let persist_result = persist_static_locals(
         context,
         function.name(),
@@ -134,6 +146,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
         (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
+            function.name(),
             function.return_type(),
             None,
             None,
@@ -142,6 +155,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
             values,
         ),
     };
+    context.set_strict_types(caller_strict_types);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -152,6 +166,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     context.pop_called_class_scope();
     context.pop_class_scope();
     let return_result = finish_activation_scope(&mut function_scope, return_result, context, values);
+    let return_result = finish_native_bound_call(return_result, &evaluated_args, context, values);
     context.pop_function();
     return_result
 }
@@ -413,8 +428,12 @@ fn eval_closure_with_optional_binding(
         context.push_class_scope(binding.class_scope.clone());
         context.push_called_class_scope(binding.called_class.clone());
     }
+    // Each copy of a trait method creates its own closure op_array in php-src, so the
+    // closure's default cache is keyed by the class whose code created it as well.
+    let default_site = closure.default_site();
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
         &eval_closure_display_name(function, context),
+        &default_site,
         function.params(),
         function.parameter_types(),
         function.parameter_defaults(),
@@ -468,7 +487,17 @@ fn eval_closure_with_optional_binding(
         backtrace_object,
         backtrace_object.is_none(),
     );
-    let result = binding_result.and_then(|()| execute_statements(function.body(), context, &mut function_scope, values));
+    // Argument binding above used the caller's mode; the body and its return coercion run under
+    // the mode of the fragment that declared this closure.
+    let caller_strict_types = context.strict_types();
+    context.set_strict_types(function.strict_types());
+    let result = binding_result.and_then(|()| {
+        if let Some(body) = function.bytecode().cloned() {
+            super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
+        } else {
+            execute_statements(function.body(), context, &mut function_scope, values)
+        }
+    });
     let persist_result = persist_static_locals(
         context,
         function.name(),
@@ -496,6 +525,7 @@ fn eval_closure_with_optional_binding(
         | (_, _, Err(status), _)
         | (_, _, _, Err(status)) => Err(status),
         (Ok(()), Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
+            &eval_closure_display_name(function, context),
             function.return_type(),
             None,
             None,
@@ -504,6 +534,7 @@ fn eval_closure_with_optional_binding(
             values,
         ),
     };
+    context.set_strict_types(caller_strict_types);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -516,6 +547,7 @@ fn eval_closure_with_optional_binding(
     }
     let return_result = release_function_args(return_result, context, values);
     let return_result = finish_activation_scope(&mut function_scope, return_result, context, values);
+    let return_result = finish_native_bound_call(return_result, &evaluated_args, context, values);
     context.pop_function();
     return_result
 }
@@ -692,13 +724,17 @@ fn visit_static_var_declarations(
             }
             EvalStmt::ArrayAppendVar { .. }
             | EvalStmt::ArraySetVar { .. }
+            | EvalStmt::DimensionWrite { .. }
             | EvalStmt::Break
+            | EvalStmt::Goto(_)
+            | EvalStmt::Label(_)
             | EvalStmt::ClassDecl(_)
             | EvalStmt::Continue
             | EvalStmt::Echo(_)
             | EvalStmt::EnumDecl(_)
             | EvalStmt::Expr(_)
             | EvalStmt::Global { .. }
+            | EvalStmt::ConstDecl { .. }
             | EvalStmt::InterfaceDecl(_)
             | EvalStmt::DynamicPropertyArrayAppend { .. }
             | EvalStmt::DynamicPropertyArraySet { .. }
@@ -731,6 +767,7 @@ fn visit_static_var_declarations(
             | EvalStmt::StaticPropertySet { .. }
             | EvalStmt::TypedVar { .. }
             | EvalStmt::StoreVar { .. }
+            | EvalStmt::IncDecVar { .. }
             | EvalStmt::Throw(_)
             | EvalStmt::TraitDecl(_)
             | EvalStmt::UnsetArrayElement { .. }

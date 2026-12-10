@@ -28,7 +28,7 @@ fn compile_strict_cli_and_run(source: &str) -> String {
         .expect("failed to run elephc CLI");
     assert!(
         compile_out.status.success(),
-        "elephc --strict-php failed: {}",
+        "elephc build --strict-php failed: {}",
         String::from_utf8_lossy(&compile_out.stderr)
     );
 
@@ -250,7 +250,7 @@ fn test_strict_php_extension_syntax_fails() {
 /// Verifies strict PHP accepts an otherwise unused define for mixed PHP/LFC projects.
 #[test]
 fn test_strict_php_with_unused_define_is_valid() {
-    let output = compile_cli_file_and_run(
+    let output = compile_cli_file_and_run_with_flags(
         "<?php echo 1;",
         &["--strict-php", "--define", "FEATURE"],
     );
@@ -302,7 +302,7 @@ fn compile_strict_cli_and_run_expect_failure(source: &str) -> String {
         .expect("failed to run elephc CLI");
     assert!(
         compile_out.status.success(),
-        "elephc --strict-php failed: {}",
+        "elephc build --strict-php failed: {}",
         String::from_utf8_lossy(&compile_out.stderr)
     );
 

@@ -49,6 +49,12 @@ impl LocalSlotId {
     }
 }
 
+/// EIR name of the synthetic function holding the script's top-level statements.
+///
+/// It matches PHP's own `{main}` frame label and, unlike `main`, cannot be declared by a PHP
+/// program, so name-keyed function tables never confuse the script body with a user function.
+pub const MAIN_FUNCTION_NAME: &str = "{main}";
+
 /// EIR function body and its function-local tables.
 #[derive(Debug, Clone)]
 pub struct Function {
@@ -169,6 +175,8 @@ impl Function {
             ir_type,
             php_type,
             kind,
+            ref_cell_owner: None,
+            is_reference_argument_owner: false,
         });
         id
     }
@@ -273,6 +281,10 @@ pub struct LocalSlot {
     pub ir_type: IrType,
     pub php_type: PhpType,
     pub kind: LocalKind,
+    /// Hidden owner retired when eval detaches this PHP name from shared native storage.
+    pub ref_cell_owner: Option<LocalSlotId>,
+    /// Pending PHP argument binding transferred to the native parameter on callee entry.
+    pub is_reference_argument_owner: bool,
 }
 
 /// Role of a local slot in PHP/runtime semantics.
@@ -313,8 +325,15 @@ pub struct FunctionFlags {
     pub is_static: bool,
     /// `true` when the function/closure returns by reference (`function &f()` / `fn &()`).
     pub by_ref_return: bool,
+    /// The source declared PHP's standalone `null` return type. Its EIR body storage is Mixed
+    /// so a fallthrough can throw, but diagnostics still spell the type as `null`.
+    pub is_null_return: bool,
     /// `true` for compiler-generated bodies that have no user-written PHP source:
     /// property-default init thunks and builtin class methods (Reflection, SPL,
     /// DateTime) lowered into the module. Consumed by source-map emission.
     pub is_synthetic: bool,
+    /// Native C-ABI property declaration callback with a context and original boxed RHS.
+    pub is_native_reference_validator: bool,
+    /// Eager generator guard borrows arguments before the constructor captures their bindings.
+    pub is_eager_parameter_validator: bool,
 }

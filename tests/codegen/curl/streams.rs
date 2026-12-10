@@ -4,7 +4,7 @@
 //! `CURLOPT_STDERR`. All four used to answer `false` + PHP's unsupported-option warning.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl::streams` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl::streams` through Rust's test harness.
 //!
 //! Key details:
 //! - THE OPTIONS ARE IMPLEMENTED BY COMPOSITION, not by a new ABI. libcurl never receives
@@ -456,9 +456,18 @@ fn curl_debugfunction_shadows_stderr_permanently() {
         }}), "\n";
         "#
     ));
-    assert_eq!(output.stdout, "stderr/-\n-/cb\n-/cb\n-/-\n-/-\n-/-\n");
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    assert_eq!(stdout, "stderr/-\n-/cb\n-/cb\n-/-\n-/-\n-/-\n");
+    // `debugProbe()` closes each handle, and PHP 8.5 deprecates `curl_close()`; drop
+    // those known lines so the assertion still isolates the leaked-trace case.
+    let leaked: String = stderr
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !line.contains("Function curl_close() is deprecated since 8.5"))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert_eq!(
-        output.stderr, "",
+        leaked, "",
         "a shadowed debug sink must SWALLOW the trace, as php does — not fall through to \
          libcurl's default and print it to fd 2"
     );
@@ -619,4 +628,38 @@ fn curl_reset_clears_stream_options_and_copy_carries_them() {
         // `hello-curl` first: the reset handle's body reaching the terminal.
         "hello-curl\nreset-file-empty\nbool(true)\nhello-curl\ncopy-headers\ncopy-upload\n"
     );
+}
+
+/// A PHP-stream option whose resource was CLOSED after it was set is reset with php's
+/// "resource has gone away" warning when the transfer is set up.
+///
+/// `is_resource()` answers `false` for a `fclose()`d handle, which is what lets the prelude
+/// tell "closed since setopt" apart from "still open".
+#[test]
+fn curl_exec_resets_a_stream_closed_after_setopt() {
+    if skip_without_curl_native("curl_exec_resets_a_stream_closed_after_setopt") {
+        return;
+    }
+    let output = compile_and_run_capture(
+        r#"<?php
+$sink = fopen("php://temp", "w+");
+$ch = curl_init("file:///dev/null");
+curl_setopt($ch, CURLOPT_FILE, $sink);
+fclose($sink);
+curl_exec($ch);
+echo "done\n";
+"#,
+    );
+    // The binary renders PHP's display copy on stdout; the suite's split recovers the
+    // historical program-output/diagnostic split.
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    assert!(
+        stderr.contains(
+            "curl_exec(): CURLOPT_FILE resource has gone away, resetting to default"
+        ),
+        "stderr was: {stderr}"
+    );
+    // The splitter keeps php's separator newline in the program stream; this fixture has
+    // one diagnostic, so the separator is the only prefix to drop.
+    assert_eq!(stdout.strip_prefix('\n').unwrap_or(&stdout), "done\n");
 }

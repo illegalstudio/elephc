@@ -2,7 +2,7 @@
 //! End-to-end codegen coverage for target-aware PCNTL constants and process-control builtins.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests pcntl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext pcntl` through Rust's test harness.
 //!
 //! Key details:
 //! - Constant expectations are selected for the host target because signal and errno values follow libc.
@@ -1425,7 +1425,7 @@ fn test_pcntl_signal_uncatchable_signal_is_fatal() {
 /// Throws PHP's target-aware `ValueError` for an invalid handler-lookup signal.
 #[test]
 fn test_pcntl_signal_get_handler_rejects_invalid_signal() {
-    let out = compile_and_run_capture("<?php pcntl_signal_get_handler(999999);");
+    let out = compile_and_run_capture_raw("<?php pcntl_signal_get_handler(999999);");
     assert!(!out.success, "invalid signal unexpectedly succeeded");
     #[cfg(target_os = "macos")]
     assert!(
@@ -1696,7 +1696,7 @@ fn test_pcntl_dispatch_cleanup_catch_preserves_masked_snapshot() {
 /// Eval-side dispatch cannot make an escaping AOT handler skip its saved signal-mask restoration.
 #[test]
 fn test_pcntl_eval_dispatch_inside_aot_handler_keeps_unwind_mask() {
-    let out = compile_and_run(r#"<?php
+    let out = crate::support::compile_and_run_with_heap_debug(r#"<?php
         extern "System" {
             function getpid(): int;
             function kill(int $pid, int $signal): int;
@@ -1726,7 +1726,9 @@ fn test_pcntl_eval_dispatch_inside_aot_handler_keeps_unwind_mask() {
         pcntl_sigprocmask(SIG_SETMASK, $original);
         pcntl_signal(SIGUSR1, SIG_DFL);
     "#);
-    assert_eq!(out, "caught:clear|returned:clear");
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "caught:clear|returned:clear");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Reaps a real child through `pcntl_waitid()` and exposes target-aware siginfo fields.
@@ -2435,4 +2437,22 @@ fn test_pcntl_eval_macos_qos_explicit_default_and_target_surface() {
         ');"#,
     );
     assert_eq!(out, "visible|no-linux|default");
+}
+
+/// Verifies a run-time spread into a PCNTL builtin with omitted-default lowering checks its
+/// length: too many or too few elements throw a catchable `ArgumentCountError`, as in PHP. Too
+/// long a spread used to be accepted and too short a spread was an uncatchable fatal error.
+#[test]
+fn test_pcntl_runtime_spread_arity_throws_argument_count_error() {
+    let out = compile_and_run(
+        r#"<?php
+$s = [true]; if ($argc < 5) { $s[] = 1; }
+try { var_dump(pcntl_signal(SIGUSR1, SIG_DFL, ...$s)); } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$t = [SIG_DFL, true]; if ($argc < 5) { $t = []; }
+try { var_dump(pcntl_signal(SIGUSR1, ...$t)); } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
+$u = [SIG_DFL]; if ($argc > 5) { $u[] = false; }
+var_dump(pcntl_signal(SIGUSR1, ...$u));
+echo "end\n";"#,
+    );
+    assert_eq!(out, "ArgumentCountError\nArgumentCountError\nbool(true)\nend\n");
 }

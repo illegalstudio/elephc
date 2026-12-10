@@ -23,6 +23,9 @@ pub(super) fn begin_call_argument_evaluation(ctx: &mut LoweringContext<'_, '_>) 
         crate::ir_lower::context::CallArgumentEvaluationScope {
             expression_depth: ctx.expression_depth,
             owners: Vec::new(),
+            rooted_reference_value_views: std::collections::HashSet::new(),
+            live_property_reference_arguments: false,
+            pending_property_type_guards: Vec::new(),
         },
     );
 }
@@ -144,6 +147,31 @@ pub(super) fn root_evaluated_call_argument(
     value: LoweredValue,
     span: Span,
 ) -> LoweredValue {
+    root_call_argument(ctx, value, span, false)
+}
+
+/// Roots an evaluated argument like `root_evaluated_call_argument`, and also pins a borrowed
+/// `mixed` local load that rule leaves unpinned.
+///
+/// A deferred class-like parameter check reads its source after every later argument ran, so
+/// a later write to the same local must not free the boxed value that check inspects.
+pub(super) fn pin_evaluated_call_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let pinnable = Ownership::php_type_needs_lifetime_tracking(&ctx.builder.value_php_type(value.value))
+        && matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadLocal | Op::LoadStaticLocal));
+    root_call_argument(ctx, value, span, pinnable)
+}
+
+/// Shared body of the call-argument rooting helpers; `pin_borrowed` roots a borrowed load too.
+fn root_call_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+    pin_borrowed: bool,
+) -> LoweredValue {
     let php_type = ctx.builder.value_php_type(value.value);
     let borrowed_ref_cell_value = ctx.builder.value_defining_op(value.value) == Some(Op::LoadRefCell)
         && Ownership::php_type_needs_lifetime_tracking(&php_type);
@@ -151,7 +179,7 @@ pub(super) fn root_evaluated_call_argument(
         .call_argument_evaluation_scopes
         .last()
         .is_some_and(|scope| scope.expression_depth == ctx.expression_depth)
-        || (!ctx.value_needs_release_after_use(value) && !borrowed_ref_cell_value)
+        || (!pin_borrowed && !ctx.value_needs_release_after_use(value) && !borrowed_ref_cell_value)
     {
         return value;
     }
@@ -205,6 +233,70 @@ pub(super) fn root_evaluated_call_argument(
     }
 }
 
+/// Moves an owned boxed temporary into an unwind-visible slot that retires after the call.
+///
+/// `root_evaluated_call_argument` retains the value and releases the SSA owner, because its
+/// stored lease may become the call's own operand. A box that a deferred scalar parameter check
+/// reads is never passed to the callee (the check, or the conversion after it, passes a scalar),
+/// so the slot itself can own it: the store moves the reference without an `Acquire`/`Release`
+/// pair, and the slot is released with the call's other intermediates once the call returns,
+/// or by the unwinder when a check throws. Any other value takes the ordinary root.
+pub(super) fn move_evaluated_call_argument_into_root(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let ty = ctx.builder.value_php_type(value.value);
+    let movable = ctx
+        .call_argument_evaluation_scopes
+        .last()
+        .is_some_and(|scope| scope.expression_depth == ctx.expression_depth)
+        && ty.codegen_repr() == PhpType::Mixed
+        && ctx.value_is_owning_temporary(value)
+        && ctx.builder.value_defining_op(value.value) != Some(Op::LoadRefCell);
+    if !movable {
+        return root_evaluated_call_argument(ctx, value, span);
+    }
+    let temp_name = ctx.declare_owned_hidden_temp(ty.clone());
+    // An owned temporary's store moves its reference into the slot (see `pin_in_flight_owners`).
+    ctx.store_local(&temp_name, value, ty, None);
+    let slot = ctx.local_slots[&temp_name];
+    register_owned_call_operand(ctx, slot, span);
+    let borrowed_ty = ctx.builder.value_php_type(value.value);
+    let borrowed = ctx
+        .builder
+        .emit_with_effects(
+            Op::Borrow,
+            vec![value.value],
+            None,
+            value.ir_type,
+            borrowed_ty,
+            Ownership::Borrowed,
+            Op::Borrow.default_effects(),
+            Some(span),
+        )
+        .expect("call argument evaluation borrow produces a value");
+    // A slot-only owner: `finish_call_argument_evaluation` keeps it as an intermediate.
+    ctx.call_argument_evaluation_scopes
+        .last_mut()
+        .expect("call argument evaluation scope")
+        .owners
+        .push(crate::ir_lower::context::CallArgumentEvaluationOwner {
+            value: None,
+            borrow: None,
+            temp_name,
+            slot,
+            span,
+            ref_cell_payload: None,
+            scoped_receiver_alias: false,
+            pins_borrowed_source: false,
+        });
+    LoweredValue {
+        value: borrowed,
+        ir_type: value.ir_type,
+    }
+}
+
 /// Returns whether a final call operand is the lease transferred from source evaluation.
 ///
 /// The lifetime-pin marker distinguishes these operands from ordinary call roots. A
@@ -229,15 +321,18 @@ pub(super) fn finish_call_argument_evaluation(
     finish_call_argument_evaluation_with(ctx, operands, false)
 }
 
-/// `finish_call_argument_evaluation` for a user function call: a pin taken on a borrowed source
-/// stays a root released after the call while the operand keeps borrowing. Handed to the call,
-/// it became an owned operand that a conservative return-alias summary (`f($name, 0)` returning
-/// `mixed`) never released, leaking one reference per call.
+/// Transfers raw-string pins to alias comparison while retaining borrowed pins for boxed returns.
+///
+/// Raw string results may either alias a parameter or own a fresh allocation. Passing the pin
+/// as an owned operand lets the call transfer that exact owner on the alias branch and release
+/// it otherwise, without marking every possible result as borrowed. Boxed returns retain the
+/// separate pin because their conservative return summary does not transfer raw argument owners.
 pub(super) fn finish_user_call_argument_evaluation(
     ctx: &mut LoweringContext<'_, '_>,
     operands: &mut [crate::ir::ValueId],
+    result_type: &PhpType,
 ) -> Vec<CallArgumentIntermediate> {
-    finish_call_argument_evaluation_with(ctx, operands, true)
+    finish_call_argument_evaluation_with(ctx, operands, result_type.codegen_repr() != PhpType::Str)
 }
 
 /// Shared body of the two `finish_*` entries.
@@ -251,6 +346,11 @@ fn finish_call_argument_evaluation_with(
         .pop()
         .expect("call argument evaluation scope must be balanced");
     debug_assert_eq!(scope.expression_depth, ctx.expression_depth);
+    // PHP evaluates the complete argument list before entering the callee, so property
+    // by-reference checks run here rather than beside their source argument.
+    for guard in &scope.pending_property_type_guards {
+        super::call_arg_coercion::emit_property_type_guard(ctx, guard);
+    }
     let mut intermediates = Vec::new();
     for owner in scope.owners.into_iter().rev() {
         unregister_owned_call_operand(ctx, owner.slot, owner.span);
@@ -429,6 +529,10 @@ pub(super) fn root_non_aliasing_callback_operands(
                 // Query flags can throw for containers or invoke a NAN warning handler.
                 || matches!(target, crate::ir::RuntimeFnId::MemoryGetUsage
                     | crate::ir::RuntimeFnId::MemoryGetPeakUsage)
+                // A non-string ctype argument raises a deprecation that can enter a
+                // throwing user error handler, so its evaluated operand must survive
+                // that unwind path until the call returns.
+                || target.is_ctype()
         }
         _ => matches!(
             def.spec.semantics.argument_lowering,
@@ -508,7 +612,7 @@ pub(super) fn root_user_call_operands(
                 // the unwinder while the alias-returning callee runs; normal control still uses
                 // ReleaseUnlessAliases below to transfer the owner when it comes back unchanged.
                 for pin in pin_in_flight_owners(ctx, &[*operand], span) {
-                    roots.push((index, pin.slot));
+                    roots.push((index, pin.into_temporary_slot()));
                 }
             }
 
@@ -518,7 +622,7 @@ pub(super) fn root_user_call_operands(
             let claimed = if repeated {
                 *operand
             } else {
-                claim_transient_string_operand(ctx, *operand, span)
+                claim_owned_string_operand(ctx, *operand, span)
             };
             if claimed != *operand {
                 *operand = claimed;
@@ -527,19 +631,41 @@ pub(super) fn root_user_call_operands(
                 // The post-call release retires the pin without releasing and then decides the
                 // release against the result.
                 for pin in pin_in_flight_owners(ctx, &[claimed], span) {
-                    roots.push((index, pin.slot));
+                    roots.push((index, pin.into_temporary_slot()));
                 }
             }
-            // Source-order evaluation can already have acquired a borrowed string. Its
-            // evaluation slot was handed to this call, so keep that lease visible when
-            // an alias-capable callee throws before the ordinary post-call release.
+            // A later eval barrier can widen a heap local after this call is lowered.
+            // Its eventual load then owns a conversion or payload reference. Lease that value
+            // independently and let finalization prune the source release for concrete storage.
+            let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
             if !repeated
+                && !ctx.has_call_argument_guard(*operand)
                 && !roots.iter().any(|(owner_index, _)| *owner_index == index)
-                && ctx.builder.value_php_type(*operand).codegen_repr() == PhpType::Str
-                && matches!(ctx.builder.value_defining_op(*operand), Some(Op::Acquire | Op::EnsureOwned))
+                && Ownership::php_type_needs_lifetime_tracking(&ctx.builder.value_php_type(*operand))
+                && !matches!(ctx.builder.value_php_type(*operand).codegen_repr(), PhpType::Buffer(_))
+                && matches!(ctx.builder.value_defining_op(*operand), Some(Op::LoadLocal | Op::LoadStaticLocal
+                    | Op::LoadGlobal | Op::LoadRefCell | Op::LoadStaticProperty))
+                && ctx.value_needs_release_after_use(value)
+            {
+                let lease = crate::ir_lower::ownership::acquire_lifetime_pin_if_refcounted(
+                    ctx, value, Some(span),
+                );
+                crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+                *operand = lease.value;
+            }
+            // Pin every independent heap operand, including fresh objects and arrays, without
+            // changing its producer or the alias facts used by normal post-call retirement.
+            if !repeated
+                && !ctx.has_call_argument_guard(*operand)
+                && !roots.iter().any(|(owner_index, _)| *owner_index == index)
+                && Ownership::php_type_needs_lifetime_tracking(&ctx.builder.value_php_type(*operand))
+                && !matches!(ctx.builder.value_php_type(*operand).codegen_repr(), PhpType::Buffer(_))
+                && ctx.value_is_owning_temporary(LoweredValue {
+                    value: *operand, ir_type: ctx.builder.value_type(*operand),
+                })
             {
                 for pin in pin_in_flight_owners(ctx, &[*operand], span) {
-                    roots.push((index, pin.slot));
+                    roots.push((index, pin.into_temporary_slot()));
                 }
             }
             continue;
@@ -552,10 +678,10 @@ pub(super) fn root_user_call_operands(
     roots
 }
 
-/// Gives a transient string argument one releasing owner before a call that may hand it back.
+/// Gives an independently owned string argument one releasing owner across a call.
 ///
 /// The caller pins the claimed value across the call (see `root_user_call_operands`), so a throw
-/// out of the callee releases it through the unwind chain.
+/// out of the callee releases it through the unwind chain. Native dimension reads also claim their key.
 ///
 /// A fresh transient string (a `.`, interpolation or scalar-to-string result in concat scratch,
 /// or a heap block stamped `CONCAT_TEMP_HEAP_KIND`) has no owner that frees it: the first
@@ -566,8 +692,10 @@ pub(super) fn root_user_call_operands(
 /// retags the block as owned without copying it, so every later persist duplicates it, and the
 /// argument becomes an owning temporary whose release after the call is decided against the
 /// result (`ReleaseUnlessAliases`). Scratch and literal payloads pass through unchanged and their
-/// release stays a validated no-op.
-fn claim_transient_string_operand(
+/// release stays a validated no-op. Already owned strings, including Mixed-to-string casts,
+/// keep the same payload and lease, but gain the same unwind-visible record. Borrowed views
+/// are excluded, and an existing argument-evaluation pin already has the required owner shape.
+pub(super) fn claim_owned_string_operand(
     ctx: &mut LoweringContext<'_, '_>,
     operand: crate::ir::ValueId,
     span: Span,
@@ -575,14 +703,18 @@ fn claim_transient_string_operand(
     if ctx.builder.value_php_type(operand).codegen_repr() != PhpType::Str {
         return operand;
     }
-    // Only a FRESH transient is claimed. A builtin view or a string offset also has a no-op
-    // release, but its pointer belongs to a live string: claiming it would make the post-call
-    // release free that string.
-    if !ctx
+    if ctx.has_call_argument_guard(operand) || value_is_call_argument_evaluation_pin(ctx, operand) {
+        return operand;
+    }
+    // A builtin view or string offset belongs to another live value and cannot be claimed.
+    // Owned casts already owe the same normal release; their exceptional release was missing.
+    let transient = ctx
         .builder
         .value_defining_instruction(operand)
-        .is_some_and(crate::ir::Instruction::creates_transient_string)
-    {
+        .is_some_and(crate::ir::Instruction::creates_transient_string);
+    let detached = ctx.value_is_owning_mixed_string_cast(operand)
+        || ctx.value_is_owned_unboxed_local_load(operand);
+    if !transient && !detached {
         return operand;
     }
     ctx.emit_owned_value(
@@ -796,6 +928,13 @@ pub(super) fn root_method_receiver(
             }
         }
     }
+    root_value_for_later_use(ctx, value, span)
+}
+
+/// Keeps a value alive across replacement of the storage that lends its current owner.
+pub(crate) fn root_value_for_later_use(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
+) -> (LoweredValue, Option<crate::ir::LocalSlotId>) {
     let (value, owner) = root_owned_call_operand(ctx, value, span);
     let ty = ctx.builder.value_php_type(value.value);
     if owner.is_some() || !Ownership::php_type_needs_lifetime_tracking(&ty)
@@ -844,6 +983,31 @@ pub(crate) fn root_owned_call_operand(
     (rooted, Some(slot))
 }
 
+/// Roots the owned list-to-hash conversions argument lowering could not publish itself.
+///
+/// `coerce_operands_to_params` rebuilds a list bound to a declared `array<K, V>` parameter as an
+/// owned hash and hands it to the argument-evaluation scope of the call. A descriptor
+/// `ExprCall` has no such scope, so the conversion comes back unpublished: nothing would
+/// release it after the call, on the normal path or while unwinding. Each one is moved into a
+/// frame slot here; the caller retires the returned slots once the call has returned.
+pub(super) fn root_unpublished_argument_conversions(
+    ctx: &mut LoweringContext<'_, '_>,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) -> Vec<crate::ir::LocalSlotId> {
+    let mut roots = Vec::new();
+    for operand in operands.iter_mut() {
+        if ctx.builder.value_defining_op(*operand) != Some(Op::ArrayToHash) {
+            continue;
+        }
+        let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
+        let (rooted, slot) = root_owned_call_operand(ctx, value, span);
+        *operand = rooted.value;
+        roots.extend(slot);
+    }
+    roots
+}
+
 /// Makes a rooted operand visible even to a catch that preserves the current PHP activation.
 pub(crate) fn register_owned_call_operand(
     ctx: &mut LoweringContext<'_, '_>,
@@ -887,18 +1051,71 @@ pub(crate) fn retire_owned_call_operand(
     );
 }
 
-/// One in-flight owned temporary pinned in an unwind-visible frame slot for a single
-/// throwing instruction.
+/// One temporary owner or provisional local view protected across a throwing window.
 ///
-/// The pin does NOT move ownership. The slot receives a plain `OwnedTemp` store, which retains
-/// nothing, so the SSA temporary keeps its single reference and its ordinary post-instruction
-/// release stays correct on the normal path.
+/// Temporary pins use a non-retaining `OwnedTemp` store. Local views use guards whose
+/// cleanup is pruned when final frame storage lends its payload. Neither path releases
+/// its operand during normal retirement.
 #[derive(Clone)]
-pub(crate) struct PinnedInFlightOwner {
-    /// Hidden `OwnedTemp` the operand pointer is parked in for the throwing window.
-    temp_name: String,
-    /// Owner slot published in the unwind chain for the duration of that window.
-    slot: crate::ir::LocalSlotId,
+pub(crate) enum PinnedInFlightOwner {
+    /// An independent SSA owner parked in a non-retaining hidden slot.
+    Temporary {
+        /// Hidden `OwnedTemp` parking the pointer during the throwing window.
+        temp_name: String,
+        /// Owner slot published in the unwind chain for that window.
+        slot: crate::ir::LocalSlotId,
+    },
+    /// A local-load coercion that may own a retained payload after frame finalization.
+    LocalView { value: crate::ir::ValueId },
+}
+
+impl PinnedInFlightOwner {
+    /// Extracts the owner slot from a record returned by temporary-only pinning.
+    fn into_temporary_slot(self) -> crate::ir::LocalSlotId {
+        match self {
+            Self::Temporary { slot, .. } => slot,
+            Self::LocalView { .. } => unreachable!("a local-view guard has no temporary owner slot"),
+        }
+    }
+}
+
+/// Returns whether `value` is an in-flight owner a throwing window must publish: a temporary
+/// that OWNS independent storage with lifetime state (see [`pin_in_flight_owners`]).
+pub(crate) fn is_in_flight_owner(ctx: &LoweringContext<'_, '_>, value: crate::ir::ValueId) -> bool {
+    let value = LoweredValue { value, ir_type: ctx.builder.value_type(value) };
+    let explicit_lifetime_pin = ctx
+        .builder
+        .value_defining_instruction(value.value)
+        .is_some_and(|inst| {
+            inst.op == Op::Acquire && inst.immediate == Some(Immediate::Bool(true))
+        });
+    // The test is ownership of INDEPENDENT storage, not "this path emits a release".
+    // `value_needs_release_after_use` also answers yes for a plain `Str` load out of a PHP
+    // local, whose payload the local slot still owns: parking that pointer would let the
+    // record free storage the frame cleanup frees again (`explode("", $local)` double-freed
+    // exactly that way). Rooting can use the wider test because it acquires first; a pin
+    // acquires nothing, so it must see a temporary that owns what it parks. An explicit
+    // lifetime-pin acquire remains independent even while a container write temporarily
+    // marks its ordinary value operand borrowed.
+    if !explicit_lifetime_pin && !ctx.value_is_owning_temporary(value) {
+        return false;
+    }
+    // A transferred merge result owns its reference after take_owned_temp cleared the
+    // backing slot. Other local loads stay excluded, whatever provisional ownership says. `value_is_owned_unboxed_local_load` marks an array/hash/object load
+    // owned so a release can be emitted and pruned later, and the variable keeps owning the
+    // payload either way: publishing it would run the element destructors of a LIVE `$values`
+    // during the unwind, before the catch body that PHP runs first
+    // (`implode(",", $values)` with a throwing `__toString` reordered exactly that way).
+    if matches!(
+        ctx.builder.value_defining_op(value.value),
+        Some(Op::LoadLocal | Op::LoadStaticLocal | Op::LoadRefCell | Op::LoadGlobal),
+    ) && !ctx.value_is_taken_owned_temp(value.value) {
+        return false;
+    }
+    let ty = ctx.builder.value_php_type(value.value);
+    // A raw buffer carries no refcount, and a type with no lifetime state has nothing an
+    // unwind could strand.
+    !matches!(ty.codegen_repr(), PhpType::Buffer(_)) && Ownership::php_type_needs_lifetime_tracking(&ty)
 }
 
 /// Pins the owned SSA temporaries an instruction that can THROW is about to read.
@@ -929,50 +1146,14 @@ pub(crate) fn pin_in_flight_owners(
     let mut pinned: Vec<crate::ir::ValueId> = Vec::new();
     let mut records = Vec::new();
     for operand in operands {
-        if pinned.contains(operand) {
+        if pinned.contains(operand) || !is_in_flight_owner(ctx, *operand) {
             continue;
         }
         let value = LoweredValue {
             value: *operand,
             ir_type: ctx.builder.value_type(*operand),
         };
-        let explicit_lifetime_pin = ctx
-            .builder
-            .value_defining_instruction(value.value)
-            .is_some_and(|inst| {
-                inst.op == Op::Acquire && inst.immediate == Some(Immediate::Bool(true))
-            });
-        // The test is ownership of INDEPENDENT storage, not "this path emits a release".
-        // `value_needs_release_after_use` also answers yes for a plain `Str` load out of a PHP
-        // local, whose payload the local slot still owns: parking that pointer would let the
-        // record free storage the frame cleanup frees again (`explode("", $local)` double-freed
-        // exactly that way). Rooting can use the wider test because it acquires first; a pin
-        // acquires nothing, so it must see a temporary that owns what it parks. An explicit
-        // lifetime-pin acquire remains independent even while a container write temporarily
-        // marks its ordinary value operand borrowed.
-        if !explicit_lifetime_pin && !ctx.value_is_owning_temporary(value) {
-            continue;
-        }
-        // A load out of a variable is never such a temporary, whatever the provisional
-        // ownership says. `value_is_owned_unboxed_local_load` marks an array/hash/object load
-        // owned so a release can be emitted and pruned later, and the variable keeps owning the
-        // payload either way: publishing it would run the element destructors of a LIVE `$values`
-        // during the unwind, before the catch body that PHP runs first
-        // (`implode(",", $values)` with a throwing `__toString` reordered exactly that way).
-        if matches!(
-            ctx.builder.value_defining_op(value.value),
-            Some(Op::LoadLocal | Op::LoadStaticLocal | Op::LoadRefCell | Op::LoadGlobal),
-        ) {
-            continue;
-        }
         let ty = ctx.builder.value_php_type(value.value);
-        // A raw buffer carries no refcount, and a type with no lifetime state has nothing an
-        // unwind could strand.
-        if matches!(ty.codegen_repr(), PhpType::Buffer(_))
-            || !Ownership::php_type_needs_lifetime_tracking(&ty)
-        {
-            continue;
-        }
         let temp_name = ctx.declare_owned_hidden_temp(ty.clone());
         // Publishing an unwind owner is bookkeeping, not a PHP assignment that may
         // reclaim concat scratch still borrowed by a sibling call argument.
@@ -980,23 +1161,55 @@ pub(crate) fn pin_in_flight_owners(
         let slot = ctx.local_slots[&temp_name];
         register_owned_call_operand(ctx, slot, span);
         pinned.push(*operand);
-        records.push(PinnedInFlightOwner { temp_name, slot });
+        records.push(PinnedInFlightOwner::Temporary { temp_name, slot });
     }
     records
 }
 
+/// Carries a pin's storage identity to a consuming store using the ordinary by-reference load protocol.
+pub(crate) fn pinned_transfer_owner(
+    ctx: &mut LoweringContext<'_, '_>, pins: &[PinnedInFlightOwner], span: Span,
+) -> Option<crate::ir::ValueId> {
+    let temp_name = match pins.first()? {
+        PinnedInFlightOwner::Temporary { temp_name, .. } => temp_name,
+        PinnedInFlightOwner::LocalView { .. } => unreachable!("a local-view guard cannot transfer ownership"),
+    };
+    debug_assert_eq!(pins.len(), 1);
+    let owner = ctx.load_local(temp_name, Some(span));
+    ctx.builder.set_value_ownership(owner.value, Ownership::Borrowed);
+    Some(owner.value)
+}
+
+/// Releases argument owners after their call returns, clearing each slot before PHP cleanup.
+/// An escaping destructor therefore finds an empty record rather than releasing the owner twice.
+pub(crate) fn release_pinned_in_flight_owners(
+    ctx: &mut LoweringContext<'_, '_>, records: Vec<PinnedInFlightOwner>, span: Span,
+) {
+    for record in records.into_iter().rev() {
+        let slot = record.into_temporary_slot();
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+            Op::ReleaseLocalSlot.default_effects(), Some(span));
+        unregister_owned_call_operand(ctx, slot, span);
+    }
+}
+
 /// Retires in-flight pins in reverse publication order once the throwing window has closed.
 ///
-/// `UnsetLocal` zeroes the parking slot without releasing it: the reference never left the SSA
-/// temporary, and its own release still follows.
+/// Temporary parking slots are cleared without release; provisional local guards are
+/// detached. Each operand's ordinary consumer still owns its normal-path cleanup.
 pub(crate) fn unpin_in_flight_owners(
     ctx: &mut LoweringContext<'_, '_>,
     records: Vec<PinnedInFlightOwner>,
     span: Span,
 ) {
     for record in records.into_iter().rev() {
-        unregister_owned_call_operand(ctx, record.slot, span);
-        ctx.clear_owned_hidden_temp(&record.temp_name, Some(span));
+        match record {
+            PinnedInFlightOwner::Temporary { temp_name, slot } => {
+                unregister_owned_call_operand(ctx, slot, span);
+                ctx.clear_owned_hidden_temp(&temp_name, Some(span));
+            }
+            PinnedInFlightOwner::LocalView { value } => ctx.unguard_call_argument(value, span),
+        }
     }
 }
 

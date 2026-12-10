@@ -78,6 +78,53 @@ pub(crate) fn lower_gettype(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         emit_mixed_gettype(ctx, value)?;
         return store_if_result(ctx, inst);
     }
+    if ty == PhpType::Callable {
+        // An implicit callable is the string or array it came from; a Closure or an invokable
+        // object is an object.
+        let string_case = ctx.next_label("gettype_callable_string");
+        let array_case = ctx.next_label("gettype_callable_array");
+        let null_case = ctx.next_label("gettype_callable_null");
+        let done = ctx.next_label("gettype_callable_done");
+        let result = abi::int_result_reg(ctx.emitter);
+        ctx.load_value_to_reg(value, result)?;
+        // A missed read leaves null in the slot, not a descriptor.
+        crate::codegen_support::callable_descriptor::emit_branch_if_missing_descriptor(
+            ctx.emitter, result, &null_case,
+        );
+        crate::codegen_support::callable_descriptor::emit_branch_on_descriptor_origin(
+            ctx.emitter, result, &string_case, &array_case,
+        );
+        emit_type_name_result(ctx, b"object");
+        abi::emit_jump(ctx.emitter, &done);
+        emit_mixed_gettype_case(ctx, &string_case, b"string", &done);
+        emit_mixed_gettype_case(ctx, &array_case, b"array", &done);
+        emit_mixed_gettype_case(ctx, &null_case, b"NULL", &done);
+        ctx.emitter.label(&done);
+        return store_if_result(ctx, inst);
+    }
+    if matches!(ty, PhpType::Resource(_)) {
+        // A closed resource keeps its semantic type but carries the negative `-id` sentinel;
+        // PHP's gettype() names that state instead of pretending it is still live.
+        let live = ctx.next_label("gettype_resource_live");
+        let done = ctx.next_label("gettype_resource_done");
+        ctx.load_value_to_result(value)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("cmp x0, #0");                          // is the live resource id still positive?
+                ctx.emitter.instruction(&format!("b.ge {live}"));               // a negative payload is the closed sentinel
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rax, rax");                       // is the live resource id still positive?
+                ctx.emitter.instruction(&format!("jns {live}"));                // a negative payload is the closed sentinel
+            }
+        }
+        emit_type_name_result(ctx, b"resource (closed)");
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&live);
+        emit_type_name_result(ctx, b"resource");
+        ctx.emitter.label(&done);
+        return store_if_result(ctx, inst);
+    }
     let Some(type_name) = static_gettype_name(&ty) else {
         return Err(CodegenIrError::unsupported(format!(
             "gettype for PHP type {:?}",
@@ -138,8 +185,9 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     emit_branch_on_gettype_mixed_tag(ctx, 3, &boolean_case);
     emit_branch_on_gettype_mixed_tag(ctx, 4, &array_case);
     emit_branch_on_gettype_mixed_tag(ctx, 5, &array_case);
+    let callable_case = ctx.next_label("gettype_mixed_callable");
     emit_branch_on_gettype_mixed_tag(ctx, 6, &object_case);
-    emit_branch_on_gettype_mixed_tag(ctx, 10, &object_case);
+    emit_branch_on_gettype_mixed_tag(ctx, 10, &callable_case);
     emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
     abi::emit_jump(ctx.emitter, &null_case);
 
@@ -150,7 +198,32 @@ pub(in crate::codegen::lower_inst) fn emit_mixed_gettype(ctx: &mut FunctionConte
     emit_mixed_gettype_case(ctx, &null_case, b"NULL", &done);
     emit_mixed_gettype_case(ctx, &array_case, b"array", &done);
     emit_mixed_gettype_case(ctx, &object_case, b"object", &done);
-    emit_mixed_gettype_case(ctx, &resource_case, b"resource", &done);
+    let closed_resource = ctx.next_label("gettype_mixed_closed_resource");
+    ctx.emitter.label(&resource_case);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("tbnz x1, #63, {closed_resource}")), // a negative payload preserves the id of a closed resource
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rdi, rdi");                           // inspect the signed native resource payload
+            ctx.emitter.instruction(&format!("js {closed_resource}"));          // a negative payload belongs to a closed resource
+        }
+    }
+    emit_type_name_result(ctx, b"resource");
+    abi::emit_jump(ctx.emitter, &done);
+    emit_mixed_gettype_case(ctx, &closed_resource, b"resource (closed)", &done);
+    // -- a callable descriptor: an implicit callable is the string or array it came from --
+    ctx.emitter.label(&callable_case);
+    let payload = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    // A missed read boxed into the Mixed leaves no descriptor behind the tag.
+    crate::codegen_support::callable_descriptor::emit_branch_if_missing_descriptor(
+        ctx.emitter, payload, &null_case,
+    );
+    crate::codegen_support::callable_descriptor::emit_branch_on_descriptor_origin(
+        ctx.emitter, payload, &string_case, &array_case,
+    );
+    abi::emit_jump(ctx.emitter, &object_case);
     ctx.emitter.label(&done);
     Ok(())
 }
@@ -195,7 +268,7 @@ pub(in crate::codegen::lower_inst) fn static_gettype_name(ty: &PhpType) -> Optio
         // checker types `ptr<T>`, so it names itself like a pointer.
         PhpType::Packed(_) => Some(b"pointer".as_slice()),
         PhpType::Resource(_) => Some(b"resource".as_slice()),
-        PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar | PhpType::Narrow(_) => None,
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::TaggedScalar | PhpType::Narrow(_) => None,
     }
 }
 
@@ -327,6 +400,7 @@ pub(crate) fn lower_defined(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 /// Returns true when a const-string `defined()` name exists as a global or class-like constant.
 fn literal_constant_is_defined(ctx: &FunctionContext<'_>, constant_name: &str) -> bool {
     ctx.has_global_name(constant_name)
+        || crate::intl::is_intl_constant(constant_name)
         || crate::types::class_like_constant_is_defined(
             &ctx.module.class_infos,
             &ctx.module.interface_infos,
@@ -349,19 +423,7 @@ fn literal_constant_is_defined(ctx: &FunctionContext<'_>, constant_name: &str) -
 /// extensions and injected surfaces such as `PDO` and `mysqli` remain absent in eval because it
 /// has no AOT link manifest (documented divergence: `extension_loaded('PDO')` and
 /// `extension_loaded('mysqli')` are `false` in eval).
-pub(crate) const CORE_LOADED_EXTENSIONS: &[&str] = &[
-    "Core",
-    "standard",
-    "SPL",
-    "json",
-    "pcre",
-    "date",
-    "ctype",
-    "mbstring",
-    "random",
-    "Reflection",
-    "Zend OPcache",
-];
+pub(crate) use crate::codegen_support::CORE_LOADED_EXTENSIONS;
 
 /// Compile-time-known set of loaded Zend extensions returned by `get_loaded_extensions(true)`.
 ///

@@ -2,7 +2,7 @@
 //! Exercises generic specializations through the real Magician bridge and runtime cells.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests eval_generics`.
+//! - `cargo test --test codegen_tests_eval eval_generics`.
 //!
 //! Key details:
 //! - Runtime-selected source prevents literal eval from taking AOT's shortcut.
@@ -13,6 +13,21 @@ use crate::support::*;
 /// Builds dynamic eval source without allowing compile-time evaluation of the string.
 fn dynamic_eval(body: &str) -> String {
     format!("<?php\n$code = $argc > 1 ? $argv[1] : <<<'CODE'\n{body}\nCODE;\neval($code);\n")
+}
+
+/// Resolves written runtime type arguments while eval executes on a native Fiber stack.
+#[test]
+fn test_eval_generics_written_types_on_fiber() {
+    let source = r#"<?php
+$code = $argc > 1 ? $argv[1] : <<<'CODE'
+class FiberBox<T> { public function __construct(public T $value) {} }
+$box = new FiberBox<array<array<int>>>([[7]]);
+echo (int) ($box instanceof FiberBox<array<array<int>>>), ':', $box->value[0][0];
+CODE;
+$fiber = new Fiber(static function () use ($code): void { eval($code); });
+$fiber->start();
+"#;
+    assert_eq!(compile_and_run(source), "1:7");
 }
 
 /// PHP comparisons after instanceof coexist with fully written nested generic class targets.
@@ -704,12 +719,18 @@ fn test_eval_generics_review_native_reference_writeback() {
     let eval = dynamic_eval(r#"
 array<int> $a = [1]; $b =& $a;
 try { native_replace($b); } catch (TypeError $e) { echo 'native|'; }
-echo $a[0], '|', $b[0];
+echo $a[0], '|', $b[0], '|';
+native_shared($a, $b); echo $a[0], '|', $b[0], '|';
+$callback = native_shared(...); $callback(second: $b, first: $a); echo $a[0], '|', $b[0], '|';
+$plain = 1;
+$reader = function () use (&$plain): mixed { return $plain; };
+native_reentrant($plain, $reader); echo $plain, '|';
+$plain = 7; call_user_func('native_reentrant', $plain, $reader); echo $plain;
 "#);
-    let source = eval.replacen("<?php", "<?php\nfunction native_replace(array &$value): void { $value = ['bad']; }", 1);
+    let source = eval.replacen("<?php", "<?php\nfunction native_replace(array &$value): void { $value = ['bad']; }\nfunction native_shared(array &$first, array &$second): void { $first = [2]; echo $second[0], '|'; $second = [3]; echo $first[0], '|'; }\nfunction native_reentrant(mixed &$value, callable $read): void { $value = 2; echo $read(), '|'; $value = 3; echo $read(), '|'; }", 1);
     let output = compile_and_run_with_heap_debug(&source);
     assert!(output.success, "stdout: {}\nstderr: {}", output.stdout, output.stderr);
-    assert_eq!(output.stdout, "native|1|1");
+    assert_eq!(output.stdout, "native|1|1|2|3|3|3|2|3|3|3|2|3|3|7|7|7");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 

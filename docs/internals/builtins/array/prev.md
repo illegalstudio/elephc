@@ -1,8 +1,6 @@
 ---
 title: "prev() - internals"
 description: "Compiler internals for prev(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 64
 ---
 
 ## `prev()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/prev.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/prev.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:714](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L714) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -39,7 +37,7 @@ sidebar:
 ## Signature summary
 
 ```php
-function prev(array $array): mixed
+function prev(array &$array): mixed
 ```
 
 ## What the type checker enforces

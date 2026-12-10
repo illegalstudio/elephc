@@ -120,7 +120,7 @@ echo $c->make("ada")->greet();
 /// (PHP "Call to a member function ... on a non-object") instead of miscompiling.
 #[test]
 fn test_mixed_receiver_non_object_fatals() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 class S { public function d(): int { return 1; } }
 function make(int $x): mixed { if ($x < 0) { return false; } return new S(); }

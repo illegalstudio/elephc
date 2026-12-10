@@ -10,6 +10,26 @@
 
 use super::*;
 
+/// A nullable local stays nullable when either conditional exit can still carry null.
+#[test]
+fn test_nullable_object_lazy_local_join_rejects_nullable_exits() {
+    for branch in [
+        "if ($service === null) {}",
+        "if ($service === null) { if ($flag) { $service = new Service(); } }",
+        "if ($service === null) { $service = new Service(); } else { $service = null; }",
+        "if ($service === null) { $service = new Service(); } else { $service = new Service(); $service = null; }",
+        "if ($service === null) { $service = new Service(); } else { $service = new Service(); $service = $replacement; }",
+        "if ($service === null) { $service = new Service(); } else { $service = new Service(); if ($flag) { $service = null; } }",
+        "if ($service === null) { $service = $replacement; }",
+        "if ($service === null) { $service = new Service(); $service = null; }",
+        "if ($service === null) { $service = new Service(); } $service = null;",
+    ] {
+        let source = format!("<?php final class Service {{}} function get(?Service $service, ?Service $replacement, bool $flag): Service {{ {branch} return $service; }}");
+        let error = check_source(&source).expect_err(branch);
+        assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
+    }
+}
+
 /// Keeps guarded union writes within the original contract and isolates contracts between function frames.
 #[test]
 fn test_guarded_union_assignment_preserves_declared_boundaries() {
@@ -278,11 +298,10 @@ fn test_the_guard_stops_governing_after_the_region_stores() {
 fn a_store_in_a_nested_guard_ends_the_enclosing_guards_authority() {
     let source =
         "<?php $a = 1; if (is_string($a)) { if (is_float($a)) { $a = 1.5; } $a = 2; } echo $a;";
-    // The same answer in both modes, and the same one HEAD gave before this feature: the outer
-    // region is not transparent, but its replay from `$a`'s own `int` sees no conflict either,
-    // so `mixed_storage_scan` does not mark the name and the checker reports.
-    expect_error(source, "cannot reassign $a from string to int");
-    expect_error_strict(source, "cannot reassign $a from string to int");
+    // The nested branch can leave either its float store or the enclosing string view.
+    // Neither alternative permits the later integer store, in either locals mode.
+    expect_error(source, "cannot reassign $a from string|float to int");
+    expect_error_strict(source, "cannot reassign $a from string|float to int");
 }
 
 /// Shared classes for the readonly-narrowing fixtures: `Box::$plugin` is readonly, and only
@@ -325,4 +344,302 @@ final class Copy extends Holder { public function __clone() {} }",
     ] {
         expect_error(&format!("{READONLY_PLUGIN_CLASSES}{classes}"), "Undefined method: Plugin::count");
     }
+}
+
+/// A store narrows a union binding only to what it stored: a wrong member is still rejected.
+#[test]
+fn test_union_store_narrowing_rejects_the_wrong_member() {
+    for (body, got) in [
+        ("$tz = 'UTC'; return $tz;", "got string"),
+        ("if (\\is_string($tz)) { $tz = 'UTC'; } return $tz;", "got DateTimeZone|string"),
+        ("if ($flag) { $tz = new \\DateTimeZone('UTC'); } return $tz;", "got DateTimeZone|string"),
+        ("$tz = new \\DateTimeZone('UTC'); if ($flag) { $tz = 'UTC'; } return $tz;", "got DateTimeZone|string"),
+    ] {
+        let source = format!("<?php function z(\\DateTimeZone|string $tz, bool $flag): \\DateTimeZone {{ {body} }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains(&format!("return type expects DateTimeZone, {got}")), "{body}: {error}");
+    }
+}
+
+/// A store outside the union still fails, and a by-reference parameter keeps its declared union.
+#[test]
+fn test_union_store_narrowing_keeps_storage_and_reference_contracts() {
+    expect_error(
+        "<?php function z(\\DateTimeZone|string $tz): \\DateTimeZone { $tz = 5; return $tz; }",
+        "return type expects DateTimeZone, got int",
+    );
+    expect_error(
+        "<?php function z(\\DateTimeZone|string &$tz): \\DateTimeZone { $tz = new \\DateTimeZone('UTC'); return $tz; }",
+        "return type expects DateTimeZone, got DateTimeZone|string",
+    );
+}
+
+/// A nested chain narrows the outer join only when every arm that falls through stores a string.
+#[test]
+fn test_nested_store_narrowing_rejects_a_path_that_keeps_null() {
+    for body in [
+        "if (null === $path) { $m = 'x'; } else { }",
+        "if (null === $path) { $m = 'x'; }",
+        "if (null === $path) { $m = 'x'; } elseif ($path === '') { $m = 'y'; }",
+        "if (null === $path) { $m = 'x'; } else { $m = null; }",
+    ] {
+        let source = format!("<?php function takes(string $m): string {{ return $m; }}
+function f(?string $m, ?string $path): string {{ if (null === $m) {{ {body} }} return takes($m); }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("parameter $m expects string, got string|null"), "{body}: {error}");
+    }
+}
+
+/// The last arm's narrowed store must not stand for the whole `if`/`else` join.
+#[test]
+fn test_if_else_join_does_not_keep_the_last_arm_store() {
+    for (body, returns) in [
+        ("if ($flag) { $tz = new \\DateTimeZone('UTC'); } else { $tz = 'x'; } return $tz;", "string"),
+        ("if ($flag) { $tz = 'x'; } else { $tz = new \\DateTimeZone('UTC'); } return $tz;", "\\DateTimeZone"),
+        ("if ($flag) { $tz = 'x'; } elseif ($tz === 'y') { $tz = 'z'; } else { $tz = new \\DateTimeZone('UTC'); } return $tz;",
+            "\\DateTimeZone"),
+    ] {
+        let source = format!("<?php function z(\\DateTimeZone|string $tz, bool $flag): {returns} {{ {body} }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("return type expects") && error.contains("DateTimeZone")
+            && error.contains("got ") && error.contains('|'), "{body}: {error}");
+    }
+}
+
+/// A store narrows only on a non-null proof: a missing array element reads null, which php
+/// rejects at the `string` return, so the read keeps the binding's declared union.
+#[test]
+fn test_union_store_narrowing_needs_a_non_null_proof() {
+    for body in ["$x = $a[99];", "$x = \\is_int($x) ? $a[99] : $x;"] {
+        let source = format!("<?php function f(int|string $x): string {{ $a = ['ok']; {body} return $x; }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("return type expects string, got int|string"), "{body}: {error}");
+    }
+}
+
+/// An `elseif` chain without `else` narrows only when every exit that reaches the code after
+/// it, the fall-through included, holds the narrower type (issue #2320).
+#[test]
+fn test_elseif_chain_join_rejects_an_exit_that_keeps_a_wider_member() {
+    for (params, body) in [
+        // The fall-through still holds `string`: no guard excluded it.
+        ("int|string|array $v", "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_float($v)) { $v = [$v]; }"),
+        // A clause that skips its store on one path leaves `string` there.
+        ("int|string|array $v, bool $flag",
+            "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { if ($flag) { $v = [$v]; } }"),
+        // A clause that stores another wide member.
+        ("int|string|array $v", "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = 5; }"),
+        // Guards on another variable say nothing about this one's fall-through.
+        ("int|string|array $v, int|string $w",
+            "if (\\is_int($w)) { $v = [1]; } elseif (\\is_string($w)) { $v = [2]; }"),
+        // A condition that is not a type guard leaves the complement of the first guard only.
+        ("int|string|array $v, bool $flag",
+            "if (\\is_int($v)) { $v = [$v]; } elseif ($flag) { $v = [1]; }"),
+        // A condition that rebinds the local replaces the value the earlier guard tested.
+        ("int|string|array $v, int|string $w",
+            "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v = $w)) { echo 1; }"),
+        // A write through a reference after the store.
+        ("int|string|array $v",
+            "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; $r = &$v; $r = 5; }"),
+        // A wider store after the chain.
+        ("int|string|array $v",
+            "if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; } $v = 'x';"),
+    ] {
+        let source = format!("<?php function f({params}): array {{ {body} return $v; }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("return type expects array, got "), "{body}: {error}");
+    }
+    // A by-reference parameter keeps its declared union: the caller can write it.
+    expect_error(
+        "<?php function f(int|string|array &$v): array { if (\\is_int($v)) { $v = [$v]; } elseif (\\is_string($v)) { $v = [$v]; } return $v; }",
+        "return type expects array, got ",
+    );
+}
+
+/// Only the exact `Traversable` test leaves the array half of an `iterable` union member: a
+/// failed `instanceof` of a narrower class still admits every other `Traversable` object.
+#[test]
+fn test_elseif_chain_join_keeps_the_traversable_half_of_iterable() {
+    for body in [
+        "if ($v instanceof \\ArrayIterator) { $v = iterator_to_array($v, false); } elseif (\\is_string($v)) { $v = [$v]; }",
+        "if (\\is_string($v)) { $v = [$v]; } elseif ($v instanceof \\ArrayIterator) { $v = iterator_to_array($v, false); }",
+    ] {
+        let source = format!("<?php function f(string|iterable $v): array {{ {body} return $v; }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("return type expects array, got "), "{body}: {error}");
+    }
+}
+
+/// A lazily initialized nullable local stays nullable through an `elseif` chain when any exit
+/// that reaches the code after it can still carry null.
+#[test]
+fn test_nullable_lazy_local_elseif_join_rejects_nullable_exits() {
+    for branch in [
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $service = null; }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $service = $replacement; }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { if ($other) { $service = null; } }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $service->poke(); } elseif ($other) { $service = null; }",
+        "if ($service === null) { $service = new Service(); } elseif (($service = $replacement) === null) { echo 1; }",
+        "if ($service === null) { $service = new Service(); } elseif (($service = $replacement) !== null && $flag) { echo 1; }",
+        "if ($service === null) { if ($other) { $service = new Service(); } } elseif ($flag) { echo 1; }",
+        "if ($service === null) { } elseif ($flag) { $service->poke(); }",
+        // The null guard sits on a later clause: the first clause's exit keeps null.
+        "if ($flag) { echo 1; } elseif ($service === null) { $service = new Service(); }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $r = &$service; $r = null; }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { wipe($service); }",
+        "if ($service === null) { $service = new Service(); } elseif (wipe($service) === null) { echo 1; }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { unset($service); }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $f = function () use (&$service) { $service = null; }; $f(); }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $service->poke(); } $service = null;",
+    ] {
+        let source = format!("<?php class Service {{ public function poke(): void {{}} }}
+function wipe(?Service &$x): void {{ $x = null; }}
+function get(?Service $service, ?Service $replacement, bool $flag, bool $other): Service {{ {branch} return $service; }}");
+        let error = check_source(&source).expect_err(branch);
+        assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
+    }
+}
+
+/// A later `&&` / `||` operand that only READS the guarded local keeps the earlier guard, even
+/// though it calls a builtin, a user function, a method or a constructor. Each fixture used to
+/// lose the guard at the call and report the unnarrowed type.
+#[test]
+fn test_compound_guard_survives_an_operand_that_only_reads_the_local() {
+    for source in [
+        // `||` with a negated builtin check and an early return.
+        "<?php declare(strict_types=1); function take(string $p): string { return $p; } function g(?string $x): string { if ($x === null || !is_dir($x)) { return 'no'; } return take($x); }",
+        // The `string|false` shape of realpath() with a throwing branch.
+        "<?php declare(strict_types=1); function resolve(string $p): string { $r = realpath($p); if ($r === false || !is_dir($r)) { throw new RuntimeException('bad'); } return $r; }",
+        // `&&` with a builtin: the body assigns the narrowed value to another binding.
+        "<?php declare(strict_types=1); function pick(?string $directory): string { if ($directory === null) { $configured = getenv('ELEPHC_GUARD_REPRO'); if ($configured !== false && str_starts_with($configured, '/')) { $directory = $configured; } else { $directory = '/fallback'; } } return $directory; }",
+        // `&&` with a user function taking the local by value.
+        "<?php declare(strict_types=1); function len(string $s): int { return strlen($s); } function h(string|false $v): string { if ($v !== false && len($v) > 2) { return $v; } return 'short'; }",
+        // `&&` with a method call taking the local by value.
+        "<?php declare(strict_types=1); final class Rule { public function accepts(string $s): bool { return $s !== ''; } } function h(?string $v, Rule $rule): string { if ($v !== null && $rule->accepts($v)) { return $v; } return 'none'; }",
+        // A static method and a constructor taking the local by value.
+        "<?php declare(strict_types=1); final class Rule { public function __construct(public string $s) {} public static function accepts(string $s): bool { return $s !== ''; } } function h(?string $v): string { if ($v !== null && Rule::accepts($v) && (new Rule($v))->s !== '') { return $v; } return 'none'; }",
+        // A by-reference call that writes ANOTHER local leaves this local's guard alone.
+        "<?php declare(strict_types=1); function other(?string &$o): bool { $o = null; return true; } function h(?string $v, ?string $w): string { if ($v === null || !other($w)) { return 'none'; } return $v; }",
+    ] {
+        expect_no_error(source);
+    }
+}
+
+/// A later operand that CAN rebind the guarded place still discards the earlier guard: a
+/// by-reference argument (function, named argument, method, static method, constructor), an
+/// assignment inside the operand, a reference alias, a by-reference closure capture, and any
+/// call when the guarded place is a property.
+#[test]
+fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
+    for source in [
+        "<?php declare(strict_types=1); function clobber(?string &$x): bool { $x = null; return true; } function g(?string $x): string { if ($x === null || !clobber($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function clobber(int $n, ?string &$x): bool { $x = null; return true; } function g(?string $x): string { if ($x === null || !clobber(x: $x, n: 1)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public function wipe(?string &$x): bool { $x = null; return true; } } function g(?string $x, W $w): string { if ($x === null || !$w->wipe($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public static function wipe(?string &$x): bool { $x = null; return true; } } function g(?string $x): string { if ($x === null || !W::wipe($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class W { public bool $ok = true; public function __construct(?string &$x) { $x = null; } } function g(?string $x): string { if ($x === null || !(new W($x))->ok) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function maybe(): ?string { return null; } function g(?string $x): string { if ($x === null || !is_string($x = maybe())) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function maybe(): ?string { return null; } function ok(?string $s): bool { return true; } function g(?string $x): string { if ($x === null || !ok($x = maybe())) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { $alias = &$x; if ($x === null || !is_dir($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); final class Box { public ?string $v = null; } function poke(Box $b): bool { $b->v = null; return true; } function g(Box $b): string { if ($b->v === null || !poke($b)) { return ''; } return $b->v; }",
+    ] {
+        expect_error(source, "return type expects string, got string|null");
+    }
+}
+
+/// `unset` is a language construct whose signature has no by-reference parameter, yet it ends
+/// the binding of every place it names. elephc accepts it in expression position, so a later
+/// `||` operand can unset the guarded local: the guard is dropped for that local, including an
+/// element unset and a differently cased or qualified name, and kept for the other locals.
+#[test]
+fn test_compound_guard_is_dropped_when_the_operand_unsets_the_local() {
+    for source in [
+        "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || unset($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x): string { if ($x === null || \\UNSET($x)) { return ''; } return $x; }",
+        "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $y; }",
+    ] {
+        expect_error(source, "return type expects string, got string|null");
+    }
+    expect_error(
+        "<?php declare(strict_types=1); function g(?array $x): array { if ($x === null || unset($x['k'])) { return []; } return $x; }",
+        "return type expects array, got array<mixed>|array<mixed, mixed>|null",
+    );
+    expect_no_error(
+        "<?php declare(strict_types=1); function g(?string $x, ?string $y): string { if ($x === null || $y === null || unset($y)) { return ''; } return $x; }",
+    );
+}
+
+/// A callee named by a value can be `eval`: the compiler resolves a callable string, and `eval`
+/// rebinds any local of the calling scope. A call through a variable, through an expression, or
+/// through `call_user_func` / `call_user_func_array` with a callback that is not a harmless
+/// literal name drops every earlier guard. A literal name of an ordinary function keeps it.
+#[test]
+fn test_compound_guard_is_dropped_when_the_callee_is_named_by_a_value() {
+    for (setup, operand) in [
+        ("$f = 'eval';", "$f('$x = null; return false;')"),
+        ("", "('eval')('$x = null; return false;')"),
+        ("$c = ['eval'];", "$c[0]('$x = null; return false;')"),
+        ("", "call_user_func('eval', '$x = null; return false;')"),
+        ("", "call_user_func('\\EVAL', '$x = null; return false;')"),
+        ("$f = 'eval';", "call_user_func($f, '$x = null; return false;')"),
+        ("", "call_user_func_array('eval', ['$x = null; return false;'])"),
+        ("", "call_user_func(callback: 'eval', code: '$x = null; return false;')"),
+    ] {
+        let source = format!(
+            "<?php declare(strict_types=1); function g(?string $x): string {{ {setup} if ($x === null || {operand}) {{ return ''; }} return $x; }}"
+        );
+        expect_error(&source, "return type expects string, got string|null");
+    }
+    for operand in ["call_user_func('ok', $x)", "call_user_func_array('ok', [$x])"] {
+        let source = format!(
+            "<?php declare(strict_types=1); function ok(?string $s): bool {{ return $s === 'a'; }} function g(?string $x): string {{ if ($x === null || {operand}) {{ return ''; }} return $x; }}"
+        );
+        expect_no_error(&source);
+    }
+}
+
+/// A reference element of an array literal aliases the local it is taken from, and the array
+/// carries that alias into any function it is passed to, by value or by reference. The guard
+/// on such a local is dropped across a calling operand: `poke($bucket)` can store `null`
+/// through the element. Covered: a positional, keyed and nested element, a literal with a
+/// spread, `array()` syntax, a by-reference parameter, and `$bucket[0] = &$x`. An array that
+/// only copies the value keeps the guard.
+#[test]
+fn test_compound_guard_is_dropped_for_a_local_aliased_by_a_reference_element() {
+    for (poke, alias) in [
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = [&$x];"),
+        ("function poke(array $b): bool { $b['k'] = null; return true; }", "$bucket = ['k' => &$x];"),
+        ("function poke(array $b): bool { $b[0][0] = null; return true; }", "$bucket = [[&$x]];"),
+        ("function poke(array $b): bool { $b[1] = null; return true; }", "$bucket = [1, &$x, ...[2]];"),
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = array(&$x);"),
+        ("function poke(array &$b): bool { $b[0] = null; return true; }", "$bucket = [&$x];"),
+        ("function poke(array $b): bool { $b[0] = null; return true; }", "$bucket = []; $bucket[0] = &$x;"),
+    ] {
+        let source = format!(
+            "<?php declare(strict_types=1); {poke} function g(?string $x): string {{ {alias} if ($x === null || !poke($bucket)) {{ return ''; }} return $x; }}"
+        );
+        expect_error(&source, "return type expects string, got string|null");
+    }
+    expect_no_error(
+        "<?php declare(strict_types=1); function poke(array $b): bool { return count($b) > 0; } function g(?string $x): string { $bucket = [$x]; if ($x === null || !poke($bucket)) { return ''; } return $x; }",
+    );
+}
+
+/// A regex output rebound in one `if` arm keeps its capture type in the sibling arm. The shared
+/// environment used to carry the rebound `mixed` into the `else`, where the capture then passed
+/// for a `string` argument.
+#[test]
+fn test_regex_output_rebound_in_one_arm_keeps_its_capture_in_the_sibling_arm() {
+    for (body, capture) in [
+        (r#"preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { return need($m); }"#, "array<array<string>>"),
+        (r#"preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = $m[1][0]; } else { return need($m); }"#, "array<array<string>>"),
+        (r#"preg_match_all("/(a+)/", "aba", $m, PREG_PATTERN_ORDER); if ($c) { $m = $v; } else { return need($m); }"#, "array<mixed>"),
+        (r#"preg_match("/(a+)/", "aba", $m); if ($c) { $m = $v; } elseif ($v === 1) { return need($m); }"#, "array<string>"),
+    ] {
+        let source = format!("<?php declare(strict_types=1); function need(string $s): int {{ return strlen($s); }} function f(bool $c, mixed $v): int {{ {body} return 0; }} echo f(false, 1);");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains(&format!("parameter $s expects string, got {capture}")), "{body}: {error}");
+    }
+    // The sibling arm can still rebind the capture it kept.
+    expect_no_error(r#"<?php function f(bool $c): int { preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { $m = $m[0]; return count($m); } return 0; } echo f(false);"#);
 }

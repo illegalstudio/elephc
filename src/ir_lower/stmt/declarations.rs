@@ -110,8 +110,15 @@ pub(super) fn normalize_materialized_element_type(item_type: PhpType) -> PhpType
 }
 
 /// Normalizes indexed-array write payloads to storage shapes Phase 04 can lower.
+///
+/// A payload whose storage is the inline tagged scalar (`int|null`) becomes a boxed `mixed`
+/// cell: a hash has no tagged entry and the tagged indexed array is an append-only
+/// specialization, so a string-key write of `$n ?? null` or a `?int` parameter widens the
+/// container to `mixed` values (see `box_tagged_scalar_element`).
 pub(super) fn normalize_array_write_element_type(item_type: PhpType) -> PhpType {
-    let item_type = normalize_materialized_element_type(item_type);
+    let item_type = crate::ir_lower::expr::box_tagged_scalar_element(
+        normalize_materialized_element_type(item_type),
+    );
     if item_type.is_refcounted() && !matches!(item_type, PhpType::Str) {
         PhpType::Mixed
     } else {
@@ -120,10 +127,17 @@ pub(super) fn normalize_array_write_element_type(item_type: PhpType) -> PhpType 
 }
 
 /// Declares global aliases in the local slot table.
-pub(super) fn lower_global(ctx: &mut LoweringContext<'_, '_>, vars: &[String]) {
+pub(super) fn lower_global(
+    ctx: &mut LoweringContext<'_, '_>,
+    vars: &[String],
+    span: crate::span::Span,
+) {
     for var in vars {
         let php_type = ctx.global_alias_type(var);
         ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
+        // `global $x` creates the symbol-table entry (with a null payload) even when no
+        // assignment follows, so `$GLOBALS` lists it and a direct read does not warn.
+        ctx.mark_global_written(var, Some(span));
     }
 }
 

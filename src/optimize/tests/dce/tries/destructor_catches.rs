@@ -194,7 +194,7 @@ echo run();"
         has_catch(&program),
         "normalization hoisted a throwing rebind out of its try: {program:?}",
     );
-    let program = optimizer.eliminate_dead_code(program, HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
     assert!(
         has_catch(&program),
         "DCE pruned the same-frame destructor catch: {program:?}",
@@ -221,7 +221,7 @@ echo run();
     let optimizer = PostTypecheckOptimizer::new(&program);
     let program = optimizer.prune(program, HashSet::new());
     let program = optimizer.normalize(program, HashSet::new());
-    let program = optimizer.eliminate_dead_code(program, HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
 
     assert!(
         !has_catch(&program),
@@ -577,6 +577,28 @@ echo run();"
     );
 }
 
+/// Verifies a refused declared `int` return keeps the catch its `??` operand's destructor reaches.
+///
+/// `$value ?? new Detonator()` yields the new object when `$value` is null. The `int` boundary
+/// refuses it, releases it while the `TypeError` unwinds, and its `__destruct` throws into the
+/// same frame's `catch`, so the int refusal summary must keep `??` on the temporary summary.
+#[test]
+fn test_refused_int_return_of_a_null_coalesce_keeps_the_destructor_catch() {
+    let program = dce_source(&format!(
+        "<?php{THROWING_DESTRUCTOR_DECLARATIONS}
+function pick(mixed $value): int {{
+    try {{ return $value ?? new Detonator(); }}
+    catch (CleanupFailure $error) {{ return 0; }}
+}}
+echo pick(null);"
+    ));
+
+    assert!(
+        has_catch(&program),
+        "a `??` operand released by a refused int return must keep its destructor catch: {program:?}"
+    );
+}
+
 /// Verifies an UNTYPED parameter still imports the conservative scope-cleanup summary.
 ///
 /// The companion control to the fixture above, and the reason it is untyped rather than
@@ -764,4 +786,71 @@ catch (AlphaFailure $error) {{ echo 'alpha'; }}"
         has_catch(&matching),
         "a bound receiver must keep its own handler: {matching:?}"
     );
+}
+
+
+/// Reference assignments keep validation catches in each optimizer phase without tainting locals.
+#[test]
+fn test_reference_assignment_validation_preserves_scoped_catches_through_all_phases() {
+    with_fresh_reference_volatile(|| {
+    let source = r#"<?php
+function refValidationWriter(mixed &$target): void {
+    try { $target = true; } catch (TypeError $error) { echo 'reference'; }
+}
+function plainValidationWriter(mixed $target): void {
+    try { $target = true; } catch (TypeError $error) { echo 'plain'; }
+}
+class RefValidationWriters {
+    public static function shared(mixed &$target): void {
+        try { $target = true; } catch (TypeError $error) { echo 'static'; }
+    }
+    public function instance(mixed &$target): void {
+        try { $target = true; } catch (TypeError $error) { echo 'instance'; }
+    }
+}
+"#;
+    let tokens = crate::lexer::tokenize(source).unwrap();
+    let mut program = crate::parser::parse(&tokens).unwrap();
+    let optimizer = PostTypecheckOptimizer::new(&program);
+    for phase in ["prune", "normalize", "dce"] {
+        program = match phase {
+            "prune" => optimizer.prune(program, HashSet::new()),
+            "normalize" => optimizer.normalize(program, HashSet::new()),
+            _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new()),
+        };
+        for stmt in &program {
+            match &stmt.kind {
+                StmtKind::FunctionDecl { name, body, .. } if name == "refValidationWriter" =>
+                    assert!(has_catch(body), "{phase}: reference constraints remain fallible"),
+                StmtKind::ClassDecl { methods, .. } => {
+                    for method in methods {
+                        assert!(has_catch(&method.body), "{phase}: method {}", method.name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let plain = program.iter().find_map(|stmt| match &stmt.kind {
+        StmtKind::FunctionDecl { name, body, .. } if name == "plainValidationWriter" => Some(body),
+        _ => None,
+    }).unwrap();
+    assert!(!has_catch(plain), "reference parameter state cannot leak into another function");
+    });
+}
+
+/// A call to a reference writer can expose a property constraint in its caller's catch.
+#[test]
+fn test_reference_assignment_validation_reaches_callers_through_exception_summaries() {
+    let program = dce_source(r#"<?php
+function refValidationCallee(mixed &$target): void { $target = true; }
+function refValidationCaller(mixed &$target): void {
+    try { refValidationCallee($target); } catch (TypeError $error) { echo 'caught'; }
+}
+"#);
+    let body = program.iter().find_map(|stmt| match &stmt.kind {
+        StmtKind::FunctionDecl { name, body, .. } if name == "refValidationCaller" => Some(body),
+        _ => None,
+    }).unwrap();
+    assert!(has_catch(body), "the callee can write a typed property's live reference");
 }

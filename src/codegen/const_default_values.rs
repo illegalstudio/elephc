@@ -5,15 +5,16 @@
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::eval` default registration.
 //! - `crate::codegen::runtime_callable_invoker::defaults` descriptor invoker metadata.
-//! - Reflection property-default metadata folding.
+//! - Reflection property-default metadata folding and ReflectionClass constant metadata.
+//! - Static property initialization and runtime class-name retention for static defaults.
 //!
 //! Key details:
 //! - Resolution is PURE. Global constants come from `Module::global_constants`, which already
 //!   holds the builtin catalog, and class-like constants follow PHP class, interface and trait
 //!   ancestry. Executable-path defaults retain a runtime marker rather than a host path.
-//! - The resolved tree is target-neutral and carries no ABI encoding beyond the compact scalar
-//!   `kind`/`payload` pair the eval bridge already registers, so both consumers read one shape:
-//!   the eval registration path encodes it, and the descriptor invoker materializes it.
+//! - The resolved tree is target-neutral. Enum results retain evaluated singleton reads when
+//!   a projection or branch fold discards its source; property consumers preserve their order.
+//!   Compact callable metadata excludes those reads because its ABI has no enum value tag.
 //! - Constant recursion is bounded by `MAX_CONST_DEFAULT_DEPTH`, so a self-referential constant
 //!   declines instead of recursing forever.
 //! - Numeric values reuse the PHP-equivalent AST arithmetic folder, including integer division and power.
@@ -56,11 +57,21 @@ pub(in crate::codegen) enum ConstDefaultValue {
         payload: i64,
     },
     String(String),
+    EnumCase { enum_name: String, case_name: String },
+    Evaluated { value: Box<ConstDefaultValue>, enum_cases: Vec<(String, String)> },
     Array(Vec<ConstDefaultArrayElement>),
     Object {
         class_name: String,
         args: Vec<ConstDefaultObjectArg>,
     },
+}
+
+/// A selected enum singleton and the ordered case reads required to evaluate its default.
+#[derive(Clone)]
+pub(in crate::codegen) struct EnumCaseDefault {
+    pub(in crate::codegen) enum_name: String,
+    pub(in crate::codegen) case_name: String,
+    pub(in crate::codegen) evaluated: Vec<(String, String)>,
 }
 
 /// One element of an array-valued resolved default.
@@ -109,6 +120,84 @@ pub(in crate::codegen) fn resolve_const_default(
     resolve_const_default_at(expr, context, 0)
 }
 
+/// Resolves an enum singleton default through bounded aliases in their declaration scope.
+pub(in crate::codegen) fn resolve_enum_case_default(
+    expr: &Expr, context: &ConstDefaultContext<'_>,
+) -> Option<EnumCaseDefault> {
+    let value = resolve_const_default(expr, context)?;
+    let mut evaluated = Vec::new();
+    collect_enum_reads(&value, &mut evaluated);
+    match without_enum_effects(value) {
+        ConstDefaultValue::EnumCase { enum_name, case_name } => {
+            let selected = (enum_name.clone(), case_name.clone());
+            if evaluated.last() != Some(&selected) { evaluated.push(selected); }
+            Some(EnumCaseDefault { enum_name, case_name, evaluated })
+        }
+        _ => None,
+    }
+}
+
+/// Resolves a scalar default whose evaluation reads enum singletons it then discards.
+///
+/// `E::A ? 1 : 2` folds to `1`, but PHP still materializes `E::A` first. Reflection keeps the
+/// ordered reads beside the scalar literal; defaults without such reads return `None`.
+pub(in crate::codegen) fn resolve_enum_read_scalar_default(
+    expr: &Expr, context: &ConstDefaultContext<'_>,
+) -> Option<(ExprKind, Vec<(String, String)>)> {
+    let value = resolve_const_default(expr, context)?;
+    let mut evaluated = Vec::new();
+    collect_enum_reads(&value, &mut evaluated);
+    if evaluated.is_empty() { return None; }
+    resolved_scalar_literal(without_enum_effects(value)).map(|literal| (literal, evaluated))
+}
+
+/// Records first singleton accesses in PHP order; later cached reads have no creation effects.
+fn collect_enum_reads(value: &ConstDefaultValue, reads: &mut Vec<(String, String)>) {
+    match value {
+        ConstDefaultValue::EnumCase { enum_name, case_name } => {
+            let case = (enum_name.clone(), case_name.clone());
+            if !reads.contains(&case) { reads.push(case); }
+        }
+        ConstDefaultValue::Evaluated { value, enum_cases } => {
+            for case in enum_cases {
+                if !reads.contains(case) { reads.push(case.clone()); }
+            }
+            collect_enum_reads(value, reads);
+        }
+        ConstDefaultValue::Array(elements) => {
+            for element in elements { collect_enum_reads(&element.default, reads); }
+        }
+        ConstDefaultValue::Object { args, .. } => {
+            for arg in args { collect_enum_reads(&arg.default, reads); }
+        }
+        _ => {}
+    }
+}
+
+/// Retains evaluated enum reads when a fold discards their original expression tree.
+fn with_enum_reads(value: ConstDefaultValue, enum_cases: Vec<(String, String)>) -> ConstDefaultValue {
+    if enum_cases.is_empty() { value }
+    else { ConstDefaultValue::Evaluated { value: Box::new(value), enum_cases } }
+}
+
+/// Extracts a folded value after its enum reads have been retained by the caller.
+fn without_enum_effects(value: ConstDefaultValue) -> ConstDefaultValue {
+    match value {
+        ConstDefaultValue::Evaluated { value, .. } => without_enum_effects(*value),
+        value => value,
+    }
+}
+
+/// Keeps singleton lookups outside compact callable metadata that has no enum value tag.
+pub(in crate::codegen) fn const_default_contains_enum(value: &ConstDefaultValue) -> bool {
+    match value {
+        ConstDefaultValue::EnumCase { .. } | ConstDefaultValue::Evaluated { .. } => true,
+        ConstDefaultValue::Array(elements) => elements.iter().any(|element| const_default_contains_enum(&element.default)),
+        ConstDefaultValue::Object { args, .. } => args.iter().any(|arg| const_default_contains_enum(&arg.default)),
+        _ => false,
+    }
+}
+
 /// Converts a resolved scalar to its PHP literal without changing its numeric type.
 pub(in crate::codegen) fn resolved_scalar_literal(value: ConstDefaultValue) -> Option<ExprKind> {
     match value {
@@ -127,6 +216,11 @@ pub(in crate::codegen) fn resolved_scalar_literal(value: ConstDefaultValue) -> O
 /// Restores resolved scalar and array trees for literal property storage without eager branches.
 pub(in crate::codegen) fn resolved_literal_default(value: ConstDefaultValue) -> Option<ExprKind> {
     let elements = match value {
+        ConstDefaultValue::Evaluated { .. } => return None,
+        ConstDefaultValue::EnumCase { enum_name, case_name } =>
+            return Some(ExprKind::ScopedConstantAccess {
+                receiver: StaticReceiver::Named(enum_name.into()), name: case_name,
+            }),
         ConstDefaultValue::Scalar { kind: CONST_DEFAULT_EMPTY_ARRAY, .. } =>
             return Some(ExprKind::ArrayLiteral(Vec::new())),
         ConstDefaultValue::Array(elements) => elements,
@@ -148,6 +242,164 @@ pub(in crate::codegen) fn resolved_literal_default(value: ConstDefaultValue) -> 
         }).collect::<Option<Vec<_>>>()?;
         Some(ExprKind::ArrayLiteralAssoc(items))
     }
+}
+
+/// Folds `Enum::Case->value` / `Enum::Case->name` leaves in a default into their literals.
+///
+/// Static property initializers and reflection metadata consume literal defaults directly, so
+/// the projections must be materialized before those paths run. Other expressions keep their
+/// structure for the regular resolver and lowering. Only `ScopedConstantAccess` receivers are
+/// folded; a dynamic property read is left untouched and declines literal materialization.
+/// Returns the enum case reads performed by the folded path, in evaluation order, so callers
+/// can materialize the same singletons php-src lazily creates.
+pub(in crate::codegen) fn fold_enum_case_property_accesses(
+    expr: &mut Expr,
+    context: &ConstDefaultContext<'_>,
+) -> Vec<(String, String)> {
+    let mut reads = Vec::new();
+    fold_enum_case_property_accesses_at(expr, context, 0, &mut reads);
+    reads
+}
+
+/// Recurses through default constant-expression operands, bounded like the constant resolver.
+fn fold_enum_case_property_accesses_at(
+    expr: &mut Expr,
+    context: &ConstDefaultContext<'_>,
+    depth: usize,
+    reads: &mut Vec<(String, String)>,
+) {
+    if depth > MAX_CONST_DEFAULT_DEPTH {
+        return;
+    }
+    match &mut expr.kind {
+        ExprKind::PropertyAccess { object, property }
+        | ExprKind::NullsafePropertyAccess { object, property } => {
+            fold_enum_case_property_accesses_at(object, context, depth + 1, reads);
+            if let Some((literal, read)) = enum_case_property_literal(context, &object.kind, property) {
+                if !reads.contains(&read) {
+                    reads.push(read);
+                }
+                expr.kind = literal;
+            }
+        }
+        ExprKind::ArrayLiteral(values) => {
+            for value in values {
+                fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ArrayLiteralAssoc(entries) => {
+            for (key, value) in entries {
+                fold_enum_case_property_accesses_at(key, context, depth + 1, reads);
+                fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ArrayLiteralMixed(entries) => {
+            for entry in entries {
+                for value in entry.exprs_mut() {
+                    fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+                }
+            }
+        }
+        ExprKind::BinaryOp { left, op, right } => {
+            fold_enum_case_property_accesses_at(left, context, depth + 1, reads);
+            // `&&`, `||`, and `??` skip their right operand when the left one decides.
+            let skip_right = matches!(*op, BinOp::And | BinOp::Or | BinOp::NullCoalesce)
+                && resolve_const_default(left, context).is_some_and(|resolved| match *op {
+                    BinOp::And => const_default_truthy(&resolved) == Some(false),
+                    BinOp::Or => const_default_truthy(&resolved) == Some(true),
+                    BinOp::NullCoalesce => !const_default_is_null(&resolved),
+                    _ => false,
+                });
+            if !skip_right {
+                fold_enum_case_property_accesses_at(right, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ArrayAccess { array, index } => {
+            fold_enum_case_property_accesses_at(array, context, depth + 1, reads);
+            fold_enum_case_property_accesses_at(index, context, depth + 1, reads);
+        }
+        ExprKind::NullCoalesce { value, default } => {
+            fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            let skip_default = resolve_const_default(value, context)
+                .is_some_and(|resolved| !const_default_is_null(&resolved));
+            if !skip_default {
+                fold_enum_case_property_accesses_at(default, context, depth + 1, reads);
+            }
+        }
+        ExprKind::ShortTernary { value, default } => {
+            fold_enum_case_property_accesses_at(value, context, depth + 1, reads);
+            let skip_default = resolve_const_default(value, context)
+                .and_then(|resolved| const_default_truthy(&resolved))
+                .unwrap_or(false);
+            if !skip_default {
+                fold_enum_case_property_accesses_at(default, context, depth + 1, reads);
+            }
+        }
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            fold_enum_case_property_accesses_at(condition, context, depth + 1, reads);
+            match resolve_const_default(condition, context)
+                .and_then(|resolved| const_default_truthy(&resolved))
+            {
+                Some(true) => {
+                    fold_enum_case_property_accesses_at(then_expr, context, depth + 1, reads);
+                }
+                Some(false) => {
+                    fold_enum_case_property_accesses_at(else_expr, context, depth + 1, reads);
+                }
+                // A non-constant condition cannot select a branch at compile time; fold both
+                // so the literal materializers still see every projection.
+                None => {
+                    fold_enum_case_property_accesses_at(then_expr, context, depth + 1, reads);
+                    fold_enum_case_property_accesses_at(else_expr, context, depth + 1, reads);
+                }
+            }
+        }
+        ExprKind::Match { subject, arms, default } => {
+            fold_enum_case_property_accesses_at(subject, context, depth + 1, reads);
+            for (conditions, result) in arms {
+                for condition in conditions {
+                    fold_enum_case_property_accesses_at(condition, context, depth + 1, reads);
+                }
+                fold_enum_case_property_accesses_at(result, context, depth + 1, reads);
+            }
+            if let Some(default) = default {
+                fold_enum_case_property_accesses_at(default, context, depth + 1, reads);
+            }
+        }
+        ExprKind::Negate(inner) | ExprKind::Not(inner) | ExprKind::BitNot(inner)
+        | ExprKind::Spread(inner) | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::NamedArg { value: inner, .. } => {
+            fold_enum_case_property_accesses_at(inner, context, depth + 1, reads);
+        }
+        _ => {}
+    }
+}
+
+/// Returns the literal a `Enum::Case->value`/`->name` projection denotes and the case it reads.
+fn enum_case_property_literal(
+    context: &ConstDefaultContext<'_>,
+    object: &ExprKind,
+    property: &str,
+) -> Option<(ExprKind, (String, String))> {
+    let ExprKind::ScopedConstantAccess { receiver, name: case_name } = object else {
+        return None;
+    };
+    let class_name = resolve_static_receiver_name(context, receiver)?;
+    let (enum_name, info) = context
+        .module
+        .enum_infos
+        .iter()
+        .find(|(candidate, _)| php_symbol_key(candidate) == php_symbol_key(&class_name))?;
+    let case = info.cases.iter().find(|case| case.name == *case_name)?;
+    let literal = match property {
+        "name" => ExprKind::StringLiteral(case.name.clone()),
+        "value" => match case.value.as_ref()? {
+            crate::types::EnumCaseValue::Int(value) => ExprKind::IntLiteral(*value),
+            crate::types::EnumCaseValue::Str(value) => ExprKind::StringLiteral(value.clone()),
+        },
+        _ => return None,
+    };
+    Some((literal, (enum_name.clone(), case.name.clone())))
 }
 
 /// Resolves one PHP default expression while preserving the constant recursion limit.
@@ -180,12 +432,17 @@ fn resolve_constant_expression_const_default(
         ExprKind::ScopedConstantAccess { receiver, name } => {
             resolve_scoped_constant_default(context, receiver, name, depth + 1)
         }
+        ExprKind::ArrayAccess { array, index } => {
+            arrays::resolve_array_offset_default(array, index, context, depth + 1)
+        }
         ExprKind::BinaryOp { left, op, right } => {
             resolve_binary_expression_default(left, op, right, context, depth + 1)
         }
         ExprKind::Not(inner) => {
-            const_default_truthy(&resolve_const_default_at(inner, context, depth + 1)?)
-                .map(|value| const_default_bool(!value))
+            let value = resolve_const_default_at(inner, context, depth + 1)?;
+            let mut reads = Vec::new();
+            collect_enum_reads(&value, &mut reads);
+            Some(with_enum_reads(const_default_bool(!const_default_truthy(&value)?), reads))
         }
         ExprKind::BitNot(inner) => {
             const_default_int(inner, context, depth + 1).map(|value| const_default_int_value(!value))
@@ -193,7 +450,9 @@ fn resolve_constant_expression_const_default(
         ExprKind::NullCoalesce { value, default } => {
             let value = resolve_const_default_at(value, context, depth + 1)?;
             if const_default_is_null(&value) {
-                resolve_const_default_at(default, context, depth + 1)
+                let mut reads = Vec::new();
+                collect_enum_reads(&value, &mut reads);
+                Some(with_enum_reads(resolve_const_default_at(default, context, depth + 1)?, reads))
             } else {
                 Some(value)
             }
@@ -203,18 +462,20 @@ fn resolve_constant_expression_const_default(
             then_expr,
             else_expr,
         } => {
-            if const_default_truthy(&resolve_const_default_at(condition, context, depth + 1)?)? {
-                resolve_const_default_at(then_expr, context, depth + 1)
-            } else {
-                resolve_const_default_at(else_expr, context, depth + 1)
-            }
+            let condition = resolve_const_default_at(condition, context, depth + 1)?;
+            let mut reads = Vec::new();
+            collect_enum_reads(&condition, &mut reads);
+            let branch = if const_default_truthy(&condition)? { then_expr } else { else_expr };
+            Some(with_enum_reads(resolve_const_default_at(branch, context, depth + 1)?, reads))
         }
         ExprKind::ShortTernary { value, default } => {
             let value = resolve_const_default_at(value, context, depth + 1)?;
             if const_default_truthy(&value)? {
                 Some(value)
             } else {
-                resolve_const_default_at(default, context, depth + 1)
+                let mut reads = Vec::new();
+                collect_enum_reads(&value, &mut reads);
+                Some(with_enum_reads(resolve_const_default_at(default, context, depth + 1)?, reads))
             }
         }
         _ => None,
@@ -260,22 +521,30 @@ fn resolve_binary_expression_default(
             Some(const_default_int_value(value))
         }
         BinOp::And | BinOp::Or | BinOp::Xor => {
-            let left =
-                const_default_truthy(&resolve_const_default_at(left, context, depth + 1)?)?;
-            let right =
-                const_default_truthy(&resolve_const_default_at(right, context, depth + 1)?)?;
+            let left_value = resolve_const_default_at(left, context, depth + 1)?;
+            let left = const_default_truthy(&left_value)?;
+            let mut reads = Vec::new();
+            collect_enum_reads(&left_value, &mut reads);
+            if matches!(op, BinOp::And) && !left || matches!(op, BinOp::Or) && left {
+                return Some(with_enum_reads(const_default_bool(left), reads));
+            }
+            let right_value = resolve_const_default_at(right, context, depth + 1)?;
+            let right = const_default_truthy(&right_value)?;
+            collect_enum_reads(&right_value, &mut reads);
             let value = match op {
                 BinOp::And => left && right,
                 BinOp::Or => left || right,
                 BinOp::Xor => left ^ right,
                 _ => unreachable!("logical default operator was prefiltered"),
             };
-            Some(const_default_bool(value))
+            Some(with_enum_reads(const_default_bool(value), reads))
         }
         BinOp::NullCoalesce => {
             let left = resolve_const_default_at(left, context, depth + 1)?;
             if const_default_is_null(&left) {
-                resolve_const_default_at(right, context, depth + 1)
+                let mut reads = Vec::new();
+                collect_enum_reads(&left, &mut reads);
+                Some(with_enum_reads(resolve_const_default_at(right, context, depth + 1)?, reads))
             } else {
                 Some(left)
             }
@@ -341,6 +610,9 @@ pub(in crate::codegen) fn const_default_null() -> ConstDefaultValue {
 
 /// Returns true when one resolved constant value is PHP `null`.
 pub(in crate::codegen) fn const_default_is_null(default: &ConstDefaultValue) -> bool {
+    if let ConstDefaultValue::Evaluated { value, .. } = default {
+        return const_default_is_null(value);
+    }
     matches!(
         default,
         ConstDefaultValue::Scalar {
@@ -374,6 +646,8 @@ pub(in crate::codegen) fn const_default_truthy(default: &ConstDefaultValue) -> O
             ..
         } => Some(false),
         ConstDefaultValue::String(value) => Some(!value.is_empty() && value != "0"),
+        ConstDefaultValue::EnumCase { .. } => Some(true),
+        ConstDefaultValue::Evaluated { value, .. } => const_default_truthy(value),
         ConstDefaultValue::Array(_) | ConstDefaultValue::Object { .. } => None,
         ConstDefaultValue::Scalar { .. } => None,
     }
@@ -520,6 +794,14 @@ fn resolve_scoped_constant_default(
     depth: usize,
 ) -> Option<ConstDefaultValue> {
     let class_name = resolve_static_receiver_name(context, receiver)?;
+    if let Some((enum_name, _)) = context.module.enum_infos.iter().find(|(candidate, info)|
+        php_symbol_key(candidate) == php_symbol_key(&class_name)
+            && info.cases.iter().any(|case| case.name == constant_name))
+    {
+        return Some(ConstDefaultValue::EnumCase {
+            enum_name: enum_name.clone(), case_name: constant_name.to_string(),
+        });
+    }
     if let Some((declaring_name, value)) =
         const_default_class_constant_expr(context.module, &class_name, constant_name)
     {
@@ -556,7 +838,7 @@ pub(in crate::codegen) fn resolve_static_receiver_name(
         // A generic receiver is rewritten to its instantiated name before the checker runs, so
         // reaching one here means a template body that is walked and then stripped — it has no
         // constant to resolve.
-        StaticReceiver::Generic(_) => None,
+        StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
         StaticReceiver::Parent => {
             let current = context.current_class?;
             resolve_const_default_class(context.module, current)
@@ -605,7 +887,9 @@ fn const_default_interface_constant_expr<'a>(
             continue;
         }
         if let Some(value) = interface_info.constants.get(constant_name) {
-            return Some((resolved_name, value));
+            let owner = interface_info.constant_declaring_interfaces.get(constant_name)
+                .map(String::as_str).unwrap_or(resolved_name);
+            return Some((owner, value));
         }
         queue.extend(interface_info.parents.iter().cloned());
     }

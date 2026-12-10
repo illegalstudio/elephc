@@ -53,10 +53,10 @@ Options:
   --junit FILE            Write a JUnit XML report to FILE
   -h, --help              Show this help
 
-Compile options such as --strict-php, --with-<crate>, --heap-size, --php-version,
---define and --ini are forwarded to the compiler. Output modes (--emit-ir, --emit-asm,
---emit, --check), --target and --web are not accepted: the runner always builds and
-runs a host executable.
+Compile options such as --strict-php, --with CAP[,CAP...], --with-<crate>, --heap-size,
+--php-version, --define and --ini are forwarded to the compiler. Output modes
+(--emit-ir, --emit-asm, --emit, --check, -o, --output), --target and --web are not
+accepted: the runner always builds and runs a host executable.
 
 Exit code: the suite's (0 when every test passed), 1 on a compile or usage error.
 ";
@@ -67,6 +67,8 @@ const REFUSED_FLAGS: &[(&str, &str)] = &[
     ("--emit-asm", "the runner always builds and runs a host executable"),
     ("--emit", "the runner always builds and runs a host executable"),
     ("--check", "the runner always builds and runs a host executable"),
+    ("-o", "the runner owns the suite output path"),
+    ("--output", "the runner owns the suite output path"),
     ("--target", "the runner runs the suite on this host"),
     ("--web", "a test suite is not a server"),
     ("--with-web", "a test suite is not a server"),
@@ -111,6 +113,9 @@ pub(crate) fn parse_args(args: &[String]) -> Result<TestCommand, String> {
             junit = Some(value.to_string());
         } else if let Some((flag, reason)) = refused(arg) {
             return Err(format!("{flag} is not accepted by `elephc test`: {reason}"));
+        } else if let Some(value) = arg.strip_prefix("--with=") {
+            refuse_web_capability(value)?;
+            compile_args.push(arg.clone());
         } else if arg.starts_with('-') && arg.len() > 1 {
             compile_args.push(arg.clone());
             // Value-taking compile flags keep their value attached: forward the next
@@ -120,6 +125,9 @@ pub(crate) fn parse_args(args: &[String]) -> Result<TestCommand, String> {
                 let value = args
                     .get(i)
                     .ok_or_else(|| format!("missing value after {arg}"))?;
+                if arg == "--with" {
+                    refuse_web_capability(value)?;
+                }
                 compile_args.push(value.clone());
             }
         } else if path.is_none() {
@@ -156,6 +164,17 @@ fn refused(arg: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// Rejects a `--with` list that asks for the web server, which a suite cannot run.
+fn refuse_web_capability(value: &str) -> Result<(), String> {
+    if value.split(',').any(|name| name.trim() == "web") {
+        return Err(
+            "`--with web` is not accepted by `elephc test`: a test suite is not a server"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// Compile flags that take their value as the NEXT argument (not `--flag=value`).
 fn takes_value(arg: &str) -> bool {
     matches!(
@@ -164,11 +183,17 @@ fn takes_value(arg: &str) -> bool {
             | "--define"
             | "-D"
             | "--ini"
+            | "--with"
             | "--link"
             | "-l"
             | "--link-path"
             | "-L"
             | "--framework"
+            | "--heap-size"
+            | "--export-constant"
+            | "--apm-collector"
+            | "--apm-transaction"
+            | "--web-lifecycle"
             | "--null-repr"
             | "--regalloc"
             | "--ir-opt"
@@ -252,7 +277,7 @@ mod tests {
     /// Output-mode, target and web flags are refused in both their spellings.
     #[test]
     fn refuses_output_mode_target_and_web_flags() {
-        for flag in ["--emit-ir", "--emit-asm", "--emit=cdylib", "--emit", "--check", "--target=linux-x86_64", "--target", "--web", "--with-web", "--web-isolation=pool"] {
+        for flag in ["--emit-ir", "--emit-asm", "--emit=cdylib", "--emit", "--check", "-o", "--output=out", "--target=linux-x86_64", "--target", "--web", "--with-web", "--web-isolation=pool"] {
             let error = parse_args(&args(&[flag])).unwrap_err();
             assert!(error.contains("is not accepted by `elephc test`"), "{flag}: {error}");
         }
@@ -280,5 +305,66 @@ mod tests {
     fn help_is_recognized_anywhere() {
         assert!(parse_args(&args(&["tests", "--help"])).expect("parses").help);
         assert!(parse_args(&args(&["-h"])).expect("parses").help);
+    }
+
+    /// `-D` is forwarded with its symbol, like the compiler's `--define`.
+    #[test]
+    fn short_define_forwards_its_value() {
+        let command = parse_args(&args(&["-D", "DEBUG"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["-D", "DEBUG"]));
+        let attached = parse_args(&args(&["-DDEBUG"])).expect("parses");
+        assert_eq!(attached.compile_args, args(&["-DDEBUG"]));
+        let error = parse_args(&args(&["-D"])).unwrap_err();
+        assert!(error.contains("missing value after -D"), "{error}");
+    }
+
+    /// The unified `--with` list is forwarded with its value, except the web server.
+    #[test]
+    fn with_capability_lists_are_forwarded_and_web_is_refused() {
+        let command = parse_args(&args(&["--with", "pdo,zip"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["--with", "pdo,zip"]));
+
+        let command = parse_args(&args(&["--with=pdo,zip"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["--with=pdo,zip"]));
+
+        let error = parse_args(&args(&["--with", "pdo,web"])).unwrap_err();
+        assert!(error.contains("a test suite is not a server"), "{error}");
+
+        let error = parse_args(&args(&["--with=web"])).unwrap_err();
+        assert!(error.contains("a test suite is not a server"), "{error}");
+    }
+
+    /// Value-taking compile flags are forwarded with their value in the split spelling.
+    #[test]
+    fn split_value_flags_forward_their_values() {
+        let command = parse_args(&args(&["--heap-size", "1048576"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["--heap-size", "1048576"]));
+        let command = parse_args(&args(&["--heap-size=1048576"])).expect("parses");
+        assert_eq!(command.compile_args, args(&["--heap-size=1048576"]));
+
+        let command = parse_args(&args(&[
+            "--export-constant",
+            "FOO",
+            "--apm-collector",
+            "127.0.0.1:9000",
+            "--apm-transaction",
+            "run",
+            "--web-lifecycle",
+            "application",
+        ]))
+        .expect("parses");
+        assert_eq!(
+            command.compile_args,
+            args(&[
+                "--export-constant",
+                "FOO",
+                "--apm-collector",
+                "127.0.0.1:9000",
+                "--apm-transaction",
+                "run",
+                "--web-lifecycle",
+                "application",
+            ])
+        );
     }
 }

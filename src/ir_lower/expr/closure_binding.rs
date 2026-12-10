@@ -63,10 +63,10 @@ pub(super) fn lower_closure_bind_method(
     );
     let result = if method == "call" {
         let call_args = &args[args.len().min(1)..];
-        let bound = root_descriptor_callback(ctx, bound, PhpType::Mixed, expr.span);
+        let mut bound = root_descriptor_callback(ctx, bound, PhpType::Mixed, expr.span);
         let arg_container =
-            lower_untyped_descriptor_invoker_arg_container(ctx, call_args, expr.span);
-        emit_callable_descriptor_invoke(ctx, bound, arg_container, expr.span)
+            lower_untyped_descriptor_invoker_arg_container_for_callable(ctx, &mut bound, call_args, expr.span);
+        emit_callable_descriptor_invoke(ctx, bound, arg_container, false, expr.span)
     } else {
         bound
     };
@@ -111,10 +111,7 @@ pub(super) fn plan_scoped_closure_bind(
         return None;
     };
     let requested_scope = static_callable_class_name(ctx, scope_expr)?;
-    let scope = lookup_folded_name(
-        ctx.classes.keys(),
-        requested_scope.trim_start_matches('\\'),
-    )?;
+    let scope = lookup_class_name(ctx, requested_scope.trim_start_matches('\\'))?;
     if ctx.classes.get(&scope)?.is_internal { return None; }
     let mut function = ctx.closure_function(&name)?.clone();
     let capture_params = function
@@ -304,7 +301,7 @@ fn classify_closure_bind_scope(
     }
     if let Some(requested) = static_callable_class_name(ctx, scope) {
         if requested.eq_ignore_ascii_case("static") { return (None, None); }
-        if let Some(name) = lookup_folded_name(ctx.classes.keys(), requested.trim_start_matches('\\')) {
+        if let Some(name) = lookup_class_name(ctx, requested.trim_start_matches('\\')) {
             if let Some(id) = ctx.classes.get(&name).filter(|class| !class.is_internal)
                 .and_then(|class| u32::try_from(class.class_id).ok()) {
                 return (Some(Immediate::ClosureBindScope(Some(id))), None);

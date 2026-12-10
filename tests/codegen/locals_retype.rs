@@ -1925,7 +1925,7 @@ fn test_eval_aot_fragment_ignores_a_colliding_outer_decision() {
         .expect("failed to run elephc CLI with --emit-ir");
     assert!(
         output.status.success(),
-        "elephc --emit-ir failed: stderr={}",
+        "elephc build --emit-ir failed: stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -2238,21 +2238,20 @@ fn test_marked_local_assigned_across_switch_arms() {
 /// The mixed-storage WARNING the `switch` shape produces, and its `--strict-locals` rejection.
 #[test]
 fn test_marked_local_across_switch_arms_warns_and_is_strict_rejected() {
-    let source = "<?php switch ($argc) { case 1: $a = 0; break; default: $a = \"ciao\"; } echo $a;";
-    let warnings = check_files_diagnostics(&[("main.php", source)], "main.php", false)
-        .expect("the switch fixture must type-check");
-    assert_eq!(
-        warnings,
-        vec![
+    for initial in ["", "$a = null;"] {
+        let source = format!("<?php {initial} switch ($argc) {{ case 1: $a = 0; break; default: $a = \"ciao\"; }} echo $a;");
+        let warnings = check_files_diagnostics(&[("main.php", &source)], "main.php", false)
+            .expect("the switch fixture must type-check");
+        assert_eq!(warnings, vec![
             "$a is assigned incompatible types (int and string); it is compiled as boxed mixed storage (compile with --strict-locals to make this an error)".to_string(),
-        ],
-    );
-    let error = check_files_diagnostics(&[("main.php", source)], "main.php", true)
-        .expect_err("--strict-locals must reject the marked switch local");
-    assert!(
-        error.contains("cannot reassign $a"),
-        "expected the strict rejection, got: {error}"
-    );
+        ]);
+        let error = check_files_diagnostics(&[("main.php", &source)], "main.php", true)
+            .expect_err("--strict-locals must reject the marked switch local");
+        assert!(error.contains("cannot reassign $a"), "expected the strict rejection, got: {error}");
+    }
+    let guarded = "<?php function guarded(mixed $value, int $key): void { switch ($key) { case 1: if (!is_int($value)) { return; } break; default: if (!is_string($value)) { return; } } } guarded($argc, $argc);";
+    assert!(check_files_diagnostics(&[("main.php", guarded)], "main.php", true)
+        .expect("guard-only views must not become strict assignment conflicts").is_empty());
 }
 
 /// A marked store inside the `default` arm of a single-case `switch` on a runtime subject, which
@@ -2741,4 +2740,30 @@ fn test_promoted_param_retype_leaves_the_property_alone() {
         "<?php class B { public function __construct(public int $n) { $n = \"s\" . $n; } } echo (new B($argc))->n;",
     );
     assert_eq!(out, "1");
+}
+
+/// Normalized method lookup preserves null reference storage for instance, inherited and static calls.
+#[test]
+fn test_mixed_storage_method_candidate_lookup_case_insensitive() {
+    let out = compile_and_run(r#"<?php
+class StorageInstanceTarget {
+    public function MuTaTe(&$value) { $value = 'instance'; }
+}
+class StorageInheritedTarget extends StorageInstanceTarget {}
+class StorageStaticTarget {
+    public static function MuTaTe(&$value) { $value = 'static'; }
+}
+function scan_instance_storage($receiver) {
+    $value = null;
+    $receiver->mUtAtE($value);
+    return $value;
+}
+function scan_static_storage() {
+    $value = null;
+    StorageStaticTarget::mUtAtE($value);
+    return $value;
+}
+echo scan_instance_storage(new StorageInheritedTarget()), '|', scan_static_storage();
+"#);
+    assert_eq!(out, "instance|static");
 }

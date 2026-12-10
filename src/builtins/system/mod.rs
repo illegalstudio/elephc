@@ -26,9 +26,16 @@
 //! - Add `pub mod <name>;` here for every new system builtin home.
 
 pub mod __elephc_builtin_deprecated;
+pub mod __elephc_set_display_errors;
+pub mod __elephc_builtin_deprecated_at;
+pub mod __elephc_builtin_notice;
 pub mod __elephc_builtin_warning;
+pub mod __elephc_call_strict_types;
+pub mod __elephc_str_zero;
+pub mod __elephc_builtin_warning_at;
 pub mod __elephc_class_has_constructor;
 pub mod __elephc_class_is_abstract;
+pub mod __elephc_eval_reflection_class_build;
 pub mod __elephc_gmmktime_raw;
 pub mod __elephc_initialize_pdo_statement;
 pub mod __elephc_invoke_pdo_statement_constructor;
@@ -45,8 +52,17 @@ pub mod __elephc_opcache_rt_in_file_cache;
 pub mod __elephc_opcache_rt_reset;
 pub mod __elephc_opcache_rt_stat;
 pub mod __elephc_opcache_rt_swap;
+pub mod __elephc_reflection_class_build;
+pub mod __elephc_nl_langinfo;
+pub mod __elephc_setlocale_query;
+pub mod __elephc_setlocale_set;
+pub mod __elephc_set_memory_limit;
 pub mod __elephc_pdo_called_class_status;
 pub mod __elephc_pdo_statement_class_status;
+pub mod __elephc_preg_compile;
+pub mod __elephc_preg_free;
+pub mod __elephc_preg_match_compiled;
+pub mod __elephc_simplexml_warning;
 pub mod __elephc_strtotime_raw;
 pub mod __elephc_tokenizer_error_location;
 pub mod attr_support;
@@ -144,9 +160,32 @@ pub mod pcntl_wifstopped;
 pub mod pcntl_wstopsig;
 pub mod pcntl_wtermsig;
 pub mod php_uname;
+pub mod phpinfo;
+
+/// The prelude helpers a compiled builtin's EIR lowering calls directly.
+///
+/// `phpinfo()`'s curl section reaches the curl prelude, and `constant()`'s runtime-name
+/// path calls the version prelude's dynamic lookup. Neither helper has an AST reference,
+/// so the reachability scan must root them from the builtin that owns the edge.
+pub(crate) fn prelude_helpers_for(builtin: &str) -> &'static [&'static str] {
+    match builtin {
+        "phpinfo" => &["__elephc_curl_phpinfo_section"],
+        "constant" => &["__elephc_dynamic_constant"],
+        _ => &[],
+    }
+}
 pub mod phpversion;
+pub mod posix_errno;
+pub mod posix_get_last_error;
+pub mod posix_geteuid;
+pub mod posix_getpgrp;
+pub mod posix_isatty;
+pub mod posix_kill;
 pub mod posix_setpgid;
 pub mod posix_setsid;
+pub mod posix_strerror;
+pub mod preg_last_error;
+pub mod preg_last_error_msg;
 pub mod preg_match;
 pub mod preg_match_all;
 pub mod preg_replace;

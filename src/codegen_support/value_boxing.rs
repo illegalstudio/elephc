@@ -19,6 +19,12 @@ use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{abi, platform::Arch};
 use crate::types::PhpType;
 
+/// Runtime value tag marking a hash-entry payload that is a managed reference cell.
+///
+/// This is not a [`PhpType`] tag: PHP reference entries store the cell pointer in the low
+/// payload word and must be dereferenced by every value reader. It lives beside the other
+/// runtime value tags so hash writers and reference-cell helpers name the same number.
+pub(crate) const REFERENCE_CELL_VALUE_TAG: u8 = 11;
 
 /// Names the register `__rt_mixed_unbox` returns its payload LOW word in, per target.
 ///
@@ -45,7 +51,7 @@ pub(crate) fn runtime_value_tag(ty: &PhpType) -> u8 {
         PhpType::Array(_) => 4,
         PhpType::AssocArray { .. } => 5,
         PhpType::Object(_) => 6,
-        PhpType::Mixed => 7,
+        PhpType::Mixed | PhpType::DeclaredCallable => 7,
         PhpType::Union(_) => 7,
         PhpType::Iterable => 7,
         PhpType::Void => 8,
@@ -118,7 +124,7 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
         return;
     }
     match &ty.codegen_repr() {
-        PhpType::Mixed | PhpType::Union(_) => {}
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {}
         PhpType::Iterable => emit_box_dynamic_container_as_mixed(emitter, 4),
         PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed => {
             emit_box_dynamic_container_as_mixed(emitter, 3);
@@ -284,6 +290,48 @@ pub(crate) fn emit_release_pushed_refcounted_temp_after_array_push(
             emitter.instruction("add rsp, 32");                                 // discard the array-result slot and the pushed temporary slot
         }
     }
+}
+
+/// Boxes a compiled PHP return according to its private owner marker.
+///
+/// Newly allocated cells publish an owned result. Already boxed returns keep
+/// their original marker, and native C intrinsics must not use this helper.
+pub(crate) fn emit_box_current_php_return_as_mixed(
+    emitter: &mut Emitter,
+    ty: &PhpType,
+    owned_label: &str,
+    done_label: &str,
+) {
+    let representation = ty.codegen_repr();
+    if matches!(representation, PhpType::Mixed | PhpType::Union(_)) { return; }
+    if representation.is_refcounted() || matches!(representation, PhpType::Str | PhpType::Callable) {
+        abi::emit_branch_if_php_return_owned(emitter, owned_label);
+        emit_box_current_value_as_mixed(emitter, ty);
+        abi::emit_jump(emitter, done_label);
+        emitter.label(owned_label);
+        if representation == PhpType::Str {
+            // Fresh string helpers may use concat scratch. Persist first, then
+            // validating release retires only an actual heap allocation. Claim
+            // transient concat storage so persistence duplicates rather than
+            // adopting the exact block that the original owner will release.
+            abi::emit_call_label(emitter, "__rt_str_claim");
+            let (pointer, _) = abi::string_result_regs(emitter);
+            abi::emit_push_reg(emitter, pointer);
+            emit_box_current_value_as_mixed(emitter, ty);
+            let result = abi::int_result_reg(emitter);
+            abi::emit_push_reg(emitter, result);
+            abi::emit_load_temporary_stack_slot(emitter, result, 16);
+            abi::emit_call_label(emitter, "__rt_heap_free_safe");
+            abi::emit_pop_reg(emitter, result);
+            abi::emit_release_temporary_stack(emitter, 16);
+        } else {
+            emit_box_current_owned_value_as_mixed(emitter, ty);
+        }
+        emitter.label(done_label);
+    } else {
+        emit_box_current_value_as_mixed(emitter, ty);
+    }
+    abi::emit_php_return_status(emitter, true);
 }
 
 /// Boxes an owned current result into Mixed and releases the original owner afterward.

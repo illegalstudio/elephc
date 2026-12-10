@@ -5,7 +5,7 @@ sidebar:
   order: 0
 ---
 
-elephc compiles PHP to native code for five supported targets without PHP, the Zend Engine, or an external VM. macOS ARM64, Linux ARM64, and Linux x86_64 are standalone-executable targets and the host triples for compiler release archives; from macOS, the compiler also cross-compiles libraries for iOS ARM64 devices and the iOS ARM64 Simulator. Ordinary source is AOT-compiled; experimental `eval()` may embed an optional interpreter bridge when a fragment requires runtime parsing. This documentation covers everything from PHP syntax support to compiler-specific extensions and internal architecture.
+elephc compiles PHP to native code for five supported targets without PHP, the Zend Engine, or an external VM. macOS ARM64, Linux ARM64, and Linux x86_64 are standalone-executable targets and the host triples for compiler release archives. From macOS, the compiler also cross-compiles libraries for iOS ARM64 devices and the iOS ARM64 Simulator. Magician, the embedded PHP interpreter, handles runtime evaluation and powers the [interactive REPL](compiling/repl.md).
 
 ## Getting Started
 
@@ -44,7 +44,7 @@ Standard PHP features supported by elephc. Implemented PHP syntax is intended to
 - [Operators](php/operators.md) — arithmetic, comparison, `instanceof`, logical, bitwise, string, assignment, ternary, null coalescing, error control
 - [Control Structures](php/control-structures.md) — if/else, while, for, foreach, switch, match, multi-level break/continue, try/catch/finally
 - [Functions](php/functions.md) — declarations, closures, arrow functions, named arguments, variadic, spread, pass-by-reference, first-class callables, static variables
-- [Eval](php/eval.md) — experimental literal-AOT and runtime PHP fragment evaluation, scope synchronization, dynamic declarations, safety, supported builtins, and limitations
+- [Eval and Magician](php/eval.md) covers native compilation of eligible fragments, runtime evaluation, caller scope, dynamic declarations, and the supported PHP subset.
 - [Strings](php/strings.md) — escape sequences, interpolation, heredoc/nowdoc, 70+ built-in string functions
 - [Regex](php/regex.md) — PCRE2-backed `preg_*` functions, SPL regex iterators, and the managed `pcre2` package
 - [Arrays](php/arrays.md) — indexed, associative, copy-on-write, 50+ built-in array functions
@@ -52,28 +52,40 @@ Standard PHP features supported by elephc. Implemented PHP syntax is intended to
 - [BCMath](php/bcmath.md) — exact arbitrary-precision decimal arithmetic, scale, rounding, and errors
 - [Random](php/random.md) — PHP's random engines, `Random\Randomizer`, interval boundaries, serialization, and procedural API
 - [GMP](php/gmp.md) — arbitrary-precision integers, the final GMP class, operators, casts, serialization and all 51 functions over a pinned libgmp 6.3.0
+- [Sodium](php/sodium.md) — the complete `ext/sodium` surface over a pinned libsodium 1.0.22: 110 functions, 102 constants, `SodiumException`, and the eight by-reference state functions
+- [Password](php/password.md) — the core `password_*` API: bcrypt without libsodium, sodium-gated Argon2i/Argon2id, `password_get_info()`, `password_needs_rehash()` and `password_algos()`
+- [URI](php/uri.md) — PHP 8.5's ext/uri: `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, validation errors, and serialization
 - [iconv](php/iconv.md) — character-set conversion, `//TRANSLIT`/`//IGNORE`, character-oriented string functions, RFC 2047 MIME headers, and the encoding trio
 - [PCNTL](php/pcntl.md) — forking, child waits, signals, process replacement, process groups, sessions, daemonization, and target-specific controls
+- [System V IPC](php/sysv.md) covers message queues, semaphores, shared memory and `ftok()` on Linux and macOS.
 - [File information](php/fileinfo.md) - MIME types, encodings, custom magic databases and the complete PHP fileinfo surface
+- [Filter](php/filter.md) — validation, sanitization, array filtering, request input, callbacks and the complete FILTER_* constant family
+- [FTP](php/ftp.md) - FTP and explicit FTPS clients: all 36 `ftp_*` functions, `FTP\Connection`, blocking and non-blocking transfers, passive mode and IPv6
+- [Readline](php/readline.md) - interactive line editing: all 13 `readline*` functions, history files, completion, the callback interface and `readline_info()`
+- [Zip](php/zip.md) - `ZipArchive` archives, compression, AES encryption, glob/pattern adds, extraction, and the deprecated procedural API on the managed libzip 1.11.4 package
 - [Tokenizer](php/tokenizer.md): PHP source inspection, lossless tokens, `PhpToken` and `TOKEN_PARSE`.
-- [XML](php/xml.md) — the `ext/xml` SAX parser (`XMLParser`, handlers, `xml_parse_into_struct()`, error codes) and `ext/xmlwriter` (`XMLWriter`, memory and URI output, DTDs, namespaces) on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`)
+- [XML](php/xml.md): the `ext/xml` SAX parser (`XMLParser`, handlers, `xml_parse_into_struct()`, error codes), `ext/xmlwriter` (`XMLWriter`, memory and URI output, DTDs, namespaces), and SimpleXML (live child/attribute views, XPath, namespaces, and DOM imports) on a statically pinned libxml2 2.15.3 from the native catalog (`elephc native add libxml2`)
+- [Tidy](php/tidy.md) — `ext/tidy`: HTML repair, configuration, diagnostics, the `tidy`/`tidyNode` objects and all 161 `TIDY_*` constants on a statically pinned libtidy 5.8.0 from the native catalog (`elephc native add libtidy`)
 - [Classes](php/classes.md) — inheritance, interfaces, abstract/final classes, typed/final/static properties, static property redeclarations, constructor promotion, methods, traits, enums, magic methods
 - [SPL](php/spl.md) — SPL interfaces, exceptions, autoload/introspection helpers, and runtime-backed containers
 - [Namespaces](php/namespaces.md) — namespace, use, include/require/include_once/require_once, Composer/SPL autoloading, class introspection, constants, superglobals
 - [Core classes and constants](php/core-symbols.md) - weak references and maps, attributes, enum interfaces, exceptions, and predefined constants
 - [System & I/O](php/system-and-io.md) — system functions, date/time, JSON, filesystem, exec, debugging
+- [FFI](php/ffi.md) — C declarations, `FFI\CData`/`FFI\CType`, dynamic calls, memory helpers, preloading, and the supported callback surface
 - [Streams](php/streams.md) — stream resources, wrappers, contexts, filters, sockets, TLS, process pipes
 - [Sessions](php/sessions.md) — `session_start()`, `$_SESSION`, session ID and cookie management, file-based storage under `--web`
 - [OPcache](php/opcache.md): the Zend OPcache API over compiled scripts and the runtime cache for dynamic include/require, optional file caching, live statistics, and the `opcache.*` directive matrix
 - [Magic Constants](php/magic-constants.md) — `__DIR__`, `__FILE__`, `__LINE__`, `__FUNCTION__`, `__CLASS__`, `__METHOD__`, `__NAMESPACE__`, `__TRAIT__`
 - [Fibers](php/fibers.md) — cooperative coroutines (PHP 8.1+ Fiber): start, suspend, resume, FiberError
 - [Generators](php/generators.md) — `yield`, `yield from`, `Generator::send` / `throw` / `getReturn`, stackful coroutine codegen
+- [PostgreSQL](php/pgsql.md) - procedural queries, parameter binding, results and the managed libpq client
 - [PDO (Databases)](php/pdo.md) — PDO connections, prepared statements, fetch modes, transactions, and PDOException for SQLite, PostgreSQL, and MySQL/MariaDB drivers
-- [mysqli (MySQL / MariaDB)](php/mysqli.md) — the mysqli subset over the same pure-Rust MySQL client: buffered results, prepared statements, multi_query, and mysqli_report error handling
+- [mysqli (MySQL / MariaDB)](php/mysqli.md): connections, TLS, streamed and buffered results, reference-bound prepared statements, asynchronous queries, statistics, and the documented differences from mysqlnd
 - [Date and Time](php/datetime.md) — `DateTime`, `DateTimeImmutable`, `DateTimeZone`, `DateInterval`: construct, format, setters, `add`/`sub`, `diff`
+- [Intl (ICU)](php/intl.md) — the managed ICU-backed `ext/intl` surface: locale, normalizer, grapheme, date/number/message formatting, collation, timezone, calendar, and the Intl class family
 - [Calendar](php/calendar.md) — `ext/calendar`: Julian Day conversions for the Gregorian, Julian, French Republican and Jewish calendars, Easter, day/month names, `cal_*` dispatch
 - [Images](php/image.md) — GD image creation, I/O, color, drawing, text, transforms/filters, Exif/IPTC metadata, the Imagick (`Imagick`/`ImagickDraw`/`ImagickPixel`/`ImagickPixelIterator`/`ImagickKernel`) and Gmagick (`Gmagick`/`GmagickDraw`/`GmagickPixel`) object APIs, and Cairo 2D vector drawing (`CairoImageSurface`/`CairoContext`/`CairoMatrix`/patterns/gradients), plus `getimagesize`/`image_type_to_*`, backed by a pure-Rust codec/raster bridge (no system GD/ImageMagick/GraphicsMagick/cairo/libpng/libjpeg/libexif)
-- [cURL](php/curl.md) — `ext/curl`'s complete function, class, and constant surface (easy, multi, share, `CURLFile`/`CURLStringFile` uploads, six libcurl callbacks) on a statically pinned libcurl 8.21.0 with OpenSSL 3.5.8 as its TLS backend and native Apple SecTrust verification on iOS, plus the protocol matrix, the option-rejection table, and every documented difference from PHP
+- [cURL](php/curl.md) covers easy, multi, and share handles, `CURLFile` and `CURLStringFile` uploads, seven easy-handle callbacks, and compiled HTTP/2 push callbacks. It lists the protocols and options supported by the pinned libcurl 8.21.0 build with OpenSSL 3.5.8 and native Apple SecTrust verification on iOS.
 - [DOM HTML (Termwind subset)](php/dom-html.md) — `DOMDocument::loadHTML()` and the node walk Termwind's `HtmlRenderer` needs; not full PHP DOM (see PR #654)
 
 ## Beyond PHP
@@ -91,10 +103,12 @@ Compiler-specific extensions that go beyond standard PHP. These features have no
 - [PHP extensions](beyond-php/phpext.md): real PHP 8.5 modules, copied values and NTS/ZTS request isolation
 - [Web Server (--web)](beyond-php/web.md) — compile a PHP file into a standalone HTTP server with worker, pool, or per-request process isolation
 - [Persistent Web Applications](beyond-php/web-application.md): bootstrap a typed application once per worker and prepare fresh HTTP requests
+- [Edge Deployment](beyond-php/web-edge.md) — run a `--web` origin behind Caddy, nginx, HAProxy, Traefik, Apache, Ferron, or a cloud load balancer: TLS, static assets, trusted proxies, systemd, and containers
 - [Testing](beyond-php/testing.md) — the native test runtime: `Elephc\Testing\TestCase`, the PHPUnit-compatible assertion subset, the `Runner` report and exit code, and the `PHPUnit\Framework\TestCase` alias
 - [Hosting PHP Extensions](beyond-php/php-extensions.md) — `elephc extension add` builds a real PECL/PIE or in-house C extension from source and links it, functions and classes included, on Elephc's own Rust implementation of the extension API
 - [zval Bridge](beyond-php/zval-bridge.md) — zval_pack/unpack/type/free convert elephc values to/from PHP zval structs
-- [Profiling](beyond-php/profiling.md) - PHP-level profiling with one command in every environment: a launched program reports exact wall time, allocations, retained objects, database and outgoing-network wait, SQL queries, network operations and calls; a running service is sampled by default and exact only for a requested completed request. Includes per-`--web`-route tags, `.elephc` performance budgets, automatic curl trace propagation, W3C distributed traces, and a self-contained interactive call-graph page
+- [Transaction monitoring](beyond-php/apm.md) - `--apm` counts every `--web` request per route from startup, and every run of a script launched through `monitor`; `elephc monitor --apm` shows throughput, latency percentiles and error rates as a table, live terminal trends and histograms, a daily on-disk history, and a Transactions view on the monitor page next to the profile, with Prometheus `/metrics`
+- [Profiling](beyond-php/profiling.md) - PHP-level profiling with one command in every environment: a launched program reports exact wall time, allocations, retained objects, database and outgoing-network wait, SQL queries, network operations and calls; a running service is sampled by default and exact only for a requested completed request. Includes per-`--web`-route tags, `elephc.toml` performance budgets, automatic curl trace propagation, W3C distributed traces, and a self-contained interactive call-graph page
 
 ## Compiler Internals
 
@@ -109,10 +123,16 @@ How elephc works under the hood — from lexing to code generation and runtime s
 - [The Code Generator](internals/the-codegen.md) — checked AST to EIR, then target assembly
 - [The EIR Design](internals/the-ir.md) — PHP-shaped intermediate representation used by codegen and `--emit-ir`
 - [The Runtime](internals/the-runtime.md) — hand-written assembly routines
-- [Eval Runtime Architecture](internals/eval-runtime.md) — literal AOT planning, scope synchronization, Magician fallback, and bridge ABI
+- [Eval Runtime Architecture](internals/eval-runtime.md) covers Magician's execution engine, literal AOT planning, scope synchronization, and the native bridge ABI.
 - [Memory Model](internals/memory-model.md) — stack frames, heap, reference counting
 - [Architecture](internals/architecture.md) — module map, calling conventions
 - [ARM64 Assembly](internals/arm64-assembly.md) — introduction to ARM64
 - [ARM64 Instructions](internals/arm64-instructions.md) — instruction reference
+- [Profiling internals](internals/profiling.md) — how the sampler and the exact instrumentation measure a program, and why
+- [Transaction monitoring internals](internals/apm.md) — how transaction monitoring counts, stores and serves what it measures, and why
 
 For compile-time instrumentation and debug artifacts, the CLI also supports `--timings` to print per-phase compiler timings, including the optimizer phases, and `--source-map` to emit a sidecar `.map` file next to generated assembly.
+
+## Implementation specifications
+
+- [PHP Session Support](specs/session-support.md): lifecycle, storage, locking and version-dependent behavior of the implemented web session subsystem.

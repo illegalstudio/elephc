@@ -20,6 +20,9 @@ impl fmt::Display for TypeSpec {
             Self::Str => "string",
             Self::Bool => "bool",
             Self::Object => "object",
+            Self::Class(name) => name,
+            Self::Untyped => "",
+            Self::True => "true",
             Self::False => "false",
             Self::Null => "null",
             Self::Mixed => "mixed",
@@ -47,18 +50,18 @@ impl TypeSpec {
             Self::Union(members) => {
                 if members.len() < 2 { return Err("a union needs at least two alternatives"); }
                 for (index, member) in members.iter().enumerate() {
-                    if matches!(member, Self::Mixed | Self::Void | Self::Union(_) | Self::Nullable(_)) {
+                    if matches!(member, Self::Untyped | Self::Mixed | Self::Void | Self::Union(_) | Self::Nullable(_)) {
                         return Err("union alternatives must be atomic value types");
                     }
                     if members[..index].contains(member) { return Err("duplicate union alternative"); }
-                    if *member == Self::False && members.contains(&Self::Bool) {
-                        return Err("false is redundant alongside bool");
+                    if matches!(member, Self::False | Self::True) && members.contains(&Self::Bool) {
+                        return Err("a boolean singleton is redundant alongside bool");
                     }
                 }
                 Ok(())
             }
             Self::Nullable(inner) => {
-                if matches!(inner, Self::Mixed | Self::Void | Self::Null | Self::Union(_) | Self::Nullable(_)) {
+                if matches!(inner, Self::Untyped | Self::Mixed | Self::Void | Self::Null | Self::Union(_) | Self::Nullable(_)) {
                     return Err("nullable shorthand needs one non-null value type");
                 }
                 Ok(())

@@ -47,6 +47,14 @@ pub(crate) fn lower_hypot(
     lower_binary_libm(ctx, inst, "hypot")
 }
 
+/// Lowers `fpow()` to libm `pow`, whose IEEE 754 results PHP returns unchanged.
+pub(crate) fn lower_fpow(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    lower_binary_libm(ctx, inst, "pow")
+}
+
 /// Lowers `log()` in one-argument and base-changing two-argument forms.
 pub(crate) fn lower_log(
     ctx: &mut FunctionContext<'_>,

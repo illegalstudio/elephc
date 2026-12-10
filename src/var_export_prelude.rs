@@ -25,8 +25,8 @@
 //!   `sprintf("%.{p}e", ...)` until `(float)` of the result equals the input, then
 //!   rebuilds the digit string per PHP's exponent thresholds — independent of the
 //!   default `(string)`/`echo` precision used elsewhere.
-//! - Objects are out of scope (PHP renders `\Class::__set_state(...)`); a non
-//!   scalar/array value renders as the empty string.
+//! - Objects use `\Class::__set_state(...)`; native XML objects export their
+//!   property projection instead of the prelude's private storage.
 //! - The `$return` flag is FLAG-AWARE at the call site, mirroring `print_r`: `name_resolver`
 //!   retargets a literal-flag call at [`RENDER_HELPER`] (`: string`) or [`ECHO_HELPER`]
 //!   (prints, returns `null`), and only a runtime flag keeps the two-mode `var_export` body
@@ -34,7 +34,7 @@
 
 use crate::parser::ast::{BinOp, CastType, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{
-    e_array, e_binop, e_bool, e_call, e_cast, e_float, e_index, e_int, e_neg, e_null,
+    e_array, e_binop, e_bool, e_call, e_cast, e_float, e_index, e_int, e_method_call, e_neg, e_null,
     e_post_inc, e_str, e_ternary, e_var, function, internal_declarations, s_array_push, s_assign, s_break,
     s_continue, s_echo, s_expr, s_for, s_foreach, s_if, s_return, t_mixed,
 };
@@ -303,6 +303,7 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                 vec![
                     s_assign("class", e_call("get_class", vec![e_var("value")])),
                     s_assign("pad", e_call("str_repeat", vec![e_str(" "), e_var("indent")])),
+                    datetime_export(),
                     s_if(
                         e_call("__elephc_object_is_enum", vec![e_var("value")]),
                         vec![
@@ -334,6 +335,7 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                         s_assign("close", e_str("))")),
                     ]),
                     ),
+                    native_xml_export(),
                     s_assign("count", e_call("__elephc_object_prop_count", vec![e_var("value")])),
                     s_for(Some(s_assign("i", e_int(0))), Some(e_binop(e_var("i"), BinOp::Lt, e_var("count"))), Some(s_expr(e_post_inc("i"))), vec![
                         s_assign("name", e_call("__elephc_object_prop_name", vec![e_var("value"), e_var("i")])),
@@ -356,6 +358,140 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
             s_return(e_str("")),
         ])
         .build()
+}
+
+/// Exports a `DateTime` / `DateTimeImmutable` object through the same virtual
+/// `date`/`timezone_type`/`timezone` projection `var_dump()` and `print_r()` use.
+///
+/// PHP's internal date handler, not a user `__debugInfo()`, supplies those fields to
+/// `var_export`; the synthetic method carries that projection because the backing slots are
+/// compiler storage. A subclass keeps its own public properties first, matching PHP.
+fn datetime_export() -> Stmt {
+    s_if(
+        e_call("is_a", vec![e_var("value"), e_str("DateTimeInterface")]),
+        vec![
+            s_assign(
+                "dt_props",
+                e_method_call(e_var("value"), "__debugInfo", vec![]),
+            ),
+            s_assign(
+                "out",
+                e_binop(
+                    e_binop(e_str("\\"), BinOp::Concat, e_var("class")),
+                    BinOp::Concat,
+                    e_str("::__set_state(array(\n"),
+                ),
+            ),
+            s_foreach(
+                e_var("dt_props"),
+                Some("dt_key"),
+                "dt_value",
+                vec![
+                    s_assign("dt_key_text", e_cast(CastType::String, e_var("dt_key"))),
+                    s_assign(
+                        "out",
+                        e_binop(
+                            e_binop(
+                                e_binop(
+                                    e_binop(
+                                        e_binop(e_var("out"), BinOp::Concat, e_var("pad")),
+                                        BinOp::Concat,
+                                        e_str("   '"),
+                                    ),
+                                    BinOp::Concat,
+                                    e_call(
+                                        "__elephc_var_export_escape",
+                                        vec![e_var("dt_key_text")],
+                                    ),
+                                ),
+                                BinOp::Concat,
+                                e_str("' => "),
+                            ),
+                            BinOp::Concat,
+                            e_str(""),
+                        ),
+                    ),
+                    s_if(
+                        e_binop(
+                            e_call("is_array", vec![e_var("dt_value")]),
+                            BinOp::Or,
+                            e_call("is_object", vec![e_var("dt_value")]),
+                        ),
+                        vec![s_assign(
+                            "out",
+                            e_binop(
+                                e_binop(
+                                    e_binop(e_var("out"), BinOp::Concat, e_str("\n")),
+                                    BinOp::Concat,
+                                    e_var("pad"),
+                                ),
+                                BinOp::Concat,
+                                e_str("  "),
+                            ),
+                        )],
+                        Vec::new(),
+                        None,
+                    ),
+                    s_assign(
+                        "out",
+                        e_binop(
+                            e_binop(
+                                e_var("out"),
+                                BinOp::Concat,
+                                e_call(
+                                    "__elephc_var_export_str",
+                                    vec![
+                                        e_var("dt_value"),
+                                        e_binop(e_var("indent"), BinOp::Add, e_int(2)),
+                                    ],
+                                ),
+                            ),
+                            BinOp::Concat,
+                            e_str(",\n"),
+                        ),
+                    ),
+                ],
+            ),
+            s_return(e_binop(
+                e_binop(e_var("out"), BinOp::Concat, e_var("pad")),
+                BinOp::Concat,
+                e_str("))"),
+            )),
+        ],
+        Vec::new(),
+        None,
+    )
+}
+
+/// Exports native XML properties without making ordinary var_export programs link XML.
+fn native_xml_export() -> Stmt {
+    s_if(
+        e_call("is_a", vec![e_var("value"), e_str("SimpleXMLElement")]),
+        vec![
+            s_assign("xml_properties", e_call("get_object_vars", vec![e_var("value")])),
+            s_foreach(e_var("xml_properties"), Some("xml_key"), "xml_value", vec![
+                s_assign("xml_key_text", e_cast(CastType::String, e_var("xml_key"))),
+                s_assign("xml_export_key", e_ternary(
+                    e_call("is_int", vec![e_var("xml_key")]),
+                    e_var("xml_key_text"),
+                    e_binop(e_binop(e_str("'"), BinOp::Concat,
+                        e_call("__elephc_var_export_escape", vec![e_var("xml_key_text")])), BinOp::Concat, e_str("'")),
+                )),
+                s_assign("out", e_binop(e_binop(e_binop(e_binop(e_var("out"), BinOp::Concat,
+                    e_var("pad")), BinOp::Concat, e_str("   ")), BinOp::Concat,
+                    e_var("xml_export_key")), BinOp::Concat, e_str(" => "))),
+                s_if(e_binop(e_call("is_array", vec![e_var("xml_value")]), BinOp::Or,
+                    e_call("is_object", vec![e_var("xml_value")])),
+                    vec![s_assign("out", e_binop(e_binop(e_binop(e_var("out"), BinOp::Concat,
+                        e_str("\n")), BinOp::Concat, e_var("pad")), BinOp::Concat, e_str("  ")))],
+                    vec![], None),
+                s_assign("out", e_binop(e_binop(e_var("out"), BinOp::Concat,
+                    e_call("__elephc_var_export_str", vec![e_var("xml_value"),
+                        e_binop(e_var("indent"), BinOp::Add, e_int(2))])), BinOp::Concat, e_str(",\n"))),
+            ]),
+            s_return(e_binop(e_binop(e_var("out"), BinOp::Concat, e_var("pad")), BinOp::Concat, e_var("close"))),
+        ], vec![], None,
+    )
 }
 
 /// `__elephc_var_export_echo` — transcribed from the PHP form.

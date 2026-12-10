@@ -7,7 +7,7 @@
 //! closures, exceptions, `eval`, and string-producing loops.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests optimizer::concat_reset`
+//! - `cargo test --test codegen_tests_core optimizer::concat_reset`
 //!
 //! Key details:
 //! - Compares `--ir-opt=on` and `--ir-opt=off` on both textual EIR (`--emit-ir`)
@@ -55,7 +55,11 @@ impl Fixture {
             "run failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        String::from_utf8(output.stdout).expect("UTF-8 output")
+        let canonical = fs::canonicalize(&self.0).unwrap_or_else(|_| self.0.clone());
+        String::from_utf8(output.stdout)
+            .expect("UTF-8 output")
+            .replace(&*canonical.to_string_lossy(), "%s")
+            .replace(&*self.0.to_string_lossy(), "%s")
     }
 
     /// Returns the textual EIR for the named function under the given optimizer mode.
@@ -319,7 +323,15 @@ echo warn_after_near_full_scratch($argc, $pad), "\n";
         count_ir_concat_resets(&opt_ir) >= 3,
         "expected concat_reset before FToI(FloatKeyDiagnostic), before ArrayGet, and at merge to survive:\n{opt_ir}"
     );
-    fixture.assert_equiv(&[], "65536:20:-1:done:1\n");
+    // display_errors=1 (php CLI's default) puts the two runtime diagnostics on stdout
+    // before the echoed result, exactly as php prints them.
+    fixture.assert_equiv(
+        &[],
+        "\nDeprecated: Implicit conversion from float 1.5 to int loses precision in \
+         %s/main.php on line 10\n\
+         \nWarning: Undefined array key 100 in %s/main.php on line 11\n\
+         65536:20:-1:done:1\n",
+    );
 }
 
 /// Releasing an array constructed via `Op::HashSpread` (`[...$src]`) whose elements
@@ -367,5 +379,10 @@ echo run_hash_spread_dtor($argc, $pad), "\n";
         count_ir_concat_resets(&opt_ir) >= 4,
         "expected concat_reset after unset($copy) to survive in optimized IR:\n{opt_ir}"
     );
-    fixture.assert_equiv(&[], "Z:101:-1\n");
+    // The destructor's `Z` has no trailing newline, so php's separator newline follows it
+    // before the display copy of the array warning.
+    fixture.assert_equiv(
+        &[],
+        "Z\nWarning: Undefined array key 101 in %s/main.php on line 26\n:101:-1\n",
+    );
 }

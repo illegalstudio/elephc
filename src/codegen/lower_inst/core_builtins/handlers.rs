@@ -29,6 +29,22 @@ const E_USER_DEPRECATED: i64 = 16_384;
 const INVALID_TRIGGER_LEVEL_MESSAGE: &str =
     "trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, E_USER_NOTICE, or E_USER_DEPRECATED";
 
+/// Wipes a uniquely owned string payload through the shared runtime helper.
+///
+/// The operand is loaded into the target's string result pair (`x1`/`x2` or `rax`/`rdx`),
+/// which is exactly the pair `__rt_str_zero` classifies and overwrites.
+pub(super) fn lower_str_zero(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let value = expect_operand(inst, 0)?;
+    let actual = ctx.load_value_to_result(value)?.codegen_repr();
+    if actual != PhpType::Str {
+        return Err(crate::codegen::CodegenIrError::invalid_module(format!(
+            "typed runtime __rt_str_zero expected Str, got {actual:?}",
+        )));
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_str_zero");
+    Ok(())
+}
+
 /// Gets or replaces the process-local PHP error reporting mask.
 pub(super) fn lower_error_reporting(
     ctx: &mut FunctionContext<'_>,
@@ -54,11 +70,8 @@ pub(super) fn lower_error_reporting(
             }
         }
         load_integer_operand(ctx, value)?;
-        abi::emit_store_reg_to_symbol(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            "_php_error_reporting",
-            0,
+        crate::codegen_support::runtime::replace_reporting_mask(
+            ctx.emitter, abi::int_result_reg(ctx.emitter), &query,
         );
         ctx.emitter.label(&query);
     }
@@ -271,6 +284,91 @@ impl TriggerSite {
     }
 }
 
+/// Returns the module-private once-flag symbol for one declaration site.
+///
+/// The symbol encodes the source, line and column directly instead of hashing them: two
+/// declarations can never share a flag, so a hash collision cannot silently drop a notice.
+/// It stays module-private storage and is never a PHP-visible global.
+fn deprecated_once_symbol(span: Option<crate::span::Span>) -> String {
+    let Some(span) = span else {
+        return "_php_deprecated_once_none".to_string();
+    };
+    format!(
+        "_php_deprecated_once_{}_{}_{}",
+        span.source_id(),
+        span.line,
+        span.col
+    )
+}
+
+/// Reports whether a once-per-site notice has not fired, marking it as fired.
+///
+/// The flag is private module storage, not a PHP global: an interpreted `eval` context cannot
+/// observe or overwrite it, and there is no boxed cell to leak. The instruction's span names
+/// the declaration, so every access site shares one flag.
+pub(super) fn lower_deprecated_once_begin(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let result = inst.result.ok_or_else(|| {
+        crate::codegen::CodegenIrError::invalid_module(
+            "deprecated_once_begin missing result value",
+        )
+    })?;
+    let label = deprecated_once_symbol(inst.span);
+    ctx.data.add_private_identity(&label);
+    let loaded = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, loaded, &label, 0);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, 1);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &label, 0);
+    let first = ctx.next_label("deprecated_once_first");
+    let done = ctx.next_label("deprecated_once_done");
+    emit_branch_if_zero(ctx, loaded, &first);
+    emit_bool_result(ctx, false);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&first);
+    emit_bool_result(ctx, true);
+    ctx.emitter.label(&done);
+    ctx.store_result_value(result)
+}
+
+/// Stores one call site's `strict_types` state in the runtime slot preludes read.
+pub(super) fn lower_publish_call_strictness(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let strict = expect_operand(inst, 0)?;
+    load_integer_operand(ctx, strict)?;
+    ctx.data
+        .add_comm(CALL_STRICT_TYPES_SYMBOL.to_string(), 8);
+    abi::emit_store_result_to_symbol(
+        ctx.emitter,
+        CALL_STRICT_TYPES_SYMBOL,
+        &PhpType::Bool,
+        false,
+    );
+    Ok(())
+}
+
+/// Reads the `strict_types` state published by the nearest constructor call site.
+pub(super) fn lower_call_strict_types(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let result = inst
+        .result
+        .ok_or_else(|| crate::codegen::CodegenIrError::invalid_module("call_strict_types missing result value"))?;
+    let ty = ctx.value_php_type(result)?;
+    ctx.data
+        .add_comm(CALL_STRICT_TYPES_SYMBOL.to_string(), 8);
+    abi::emit_load_symbol_to_result(ctx.emitter, CALL_STRICT_TYPES_SYMBOL, &ty);
+    ctx.store_result_value(result)
+}
+
+/// Runtime slot carrying the nearest call site's `strict_types` state (1 = strict).
+const CALL_STRICT_TYPES_SYMBOL: &str = "_php_call_strict_types";
+
 /// Rejects every error level outside PHP's four user-generated categories.
 fn emit_validate_trigger_error_level(
     ctx: &mut FunctionContext<'_>,
@@ -474,20 +572,28 @@ fn emit_default_user_error(
     internal_category: Option<&[u8]>,
 ) -> Result<()> {
     let skip_output = ctx.next_label("trigger_error_skip_output");
+    let html = crate::codegen_support::html_errors_enabled();
     load_integer_operand(ctx, level)?;
     let level_reg = abi::nested_call_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, level_reg, abi::int_result_reg(ctx.emitter));
     let mask_reg = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, mask_reg, "_php_error_reporting", 0);
     emit_branch_if_no_mask_overlap(ctx, mask_reg, level_reg, &skip_output);
-    if let Some(category) = internal_category { emit_user_error_fragment(ctx, category); }
-    else { emit_user_error_category(ctx, level_reg); }
+    // php-src prefixes every plain diagnostic with one newline, even when the previous
+    // output already ended its line. The HTML category wrapper starts with its own
+    // `<br />` line break, so a second newline would open a blank line.
+    if !html {
+        emit_user_error_fragment(ctx, b"\n");
+    }
+    if let Some(category) = internal_category {
+        emit_user_error_category_bytes(ctx, category, html);
+    } else { emit_user_error_category(ctx, level_reg, html); }
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.load_string_value_to_regs(message, "x1", "x2")?,
         Arch::X86_64 => ctx.load_string_value_to_regs(message, "rdi", "rsi")?,
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-    emit_user_error_fragment(ctx, b" in ");
+    emit_user_error_fragment(ctx, if html { b" in <b>" as &[u8] } else { b" in " });
     match site {
         TriggerSite::Operands { file, .. } => match ctx.emitter.target.arch {
             Arch::AArch64 => ctx.load_string_value_to_regs(file, "x1", "x2")?,
@@ -511,7 +617,7 @@ fn emit_default_user_error(
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-    emit_user_error_fragment(ctx, b" on line ");
+    emit_user_error_fragment(ctx, if html { b"</b> on line <b>" as &[u8] } else { b" on line " });
     match site {
         TriggerSite::Operands { line, .. } => load_integer_operand(ctx, line)?,
         TriggerSite::Caller => {
@@ -532,7 +638,7 @@ fn emit_default_user_error(
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-    emit_user_error_fragment(ctx, b"\n");
+    emit_user_error_fragment(ctx, if html { b"</b><br />\n" as &[u8] } else { b"\n" });
     ctx.emitter.label(&skip_output);
     load_integer_operand(ctx, level)?;
     let level_reg = abi::int_result_reg(ctx.emitter);
@@ -541,8 +647,24 @@ fn emit_default_user_error(
     Ok(())
 }
 
+/// Writes one diagnostic category, using PHP's HTML markup when `html_errors` is on.
+fn emit_user_error_category_bytes(ctx: &mut FunctionContext<'_>, category: &[u8], html: bool) {
+    let bytes = if html {
+        match category {
+            b"\nFatal error: " | b"Fatal error: " => b"<br />\n<b>Fatal error</b>:  " as &[u8],
+            b"\nWarning: " | b"Warning: " => b"<br />\n<b>Warning</b>:  " as &[u8],
+            b"\nDeprecated: " | b"Deprecated: " => b"<br />\n<b>Deprecated</b>:  " as &[u8],
+            b"\nNotice: " | b"Notice: " => b"<br />\n<b>Notice</b>:  " as &[u8],
+            _ => category,
+        }
+    } else {
+        category
+    };
+    emit_user_error_fragment(ctx, bytes);
+}
+
 /// Writes the PHP diagnostic category selected by one validated user-error level.
-fn emit_user_error_category(ctx: &mut FunctionContext<'_>, level_reg: &str) {
+fn emit_user_error_category(ctx: &mut FunctionContext<'_>, level_reg: &str, html: bool) {
     let warning = ctx.next_label("trigger_error_category_warning");
     let deprecated = ctx.next_label("trigger_error_category_deprecated");
     let notice = ctx.next_label("trigger_error_category_notice");
@@ -559,7 +681,7 @@ fn emit_user_error_category(ctx: &mut FunctionContext<'_>, level_reg: &str) {
             ctx.emitter.instruction(&format!("jne {warning}"));                 // inspect the remaining nonfatal categories
         }
     }
-    emit_user_error_fragment(ctx, b"Fatal error: ");
+    emit_user_error_category_bytes(ctx, b"Fatal error: ", html);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&warning);
     match ctx.emitter.target.arch {
@@ -574,7 +696,7 @@ fn emit_user_error_category(ctx: &mut FunctionContext<'_>, level_reg: &str) {
             ctx.emitter.instruction(&format!("jne {deprecated}"));              // inspect deprecation and notice categories next
         }
     }
-    emit_user_error_fragment(ctx, b"Warning: ");
+    emit_user_error_category_bytes(ctx, b"Warning: ", html);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&deprecated);
     match ctx.emitter.target.arch {
@@ -589,10 +711,10 @@ fn emit_user_error_category(ctx: &mut FunctionContext<'_>, level_reg: &str) {
             ctx.emitter.instruction(&format!("jne {notice}"));                  // the only remaining validated level is E_USER_NOTICE
         }
     }
-    emit_user_error_fragment(ctx, b"Deprecated: ");
+    emit_user_error_category_bytes(ctx, b"Deprecated: ", html);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&notice);
-    emit_user_error_fragment(ctx, b"Notice: ");
+    emit_user_error_category_bytes(ctx, b"Notice: ", html);
     ctx.emitter.label(&done);
 }
 
@@ -680,5 +802,32 @@ fn branch_instruction(ctx: &FunctionContext<'_>, label: &str) -> String {
     match ctx.emitter.target.arch {
         Arch::AArch64 => format!("b {label}"),
         Arch::X86_64 => format!("jmp {label}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deprecated_once_symbol;
+    use crate::span::Span;
+
+    /// Distinct declaration sites always produce distinct once-flag symbols.
+    #[test]
+    fn deprecated_once_symbols_are_structurally_unique() {
+        let first = Span::new_in_source(4, 9, 1);
+        let second = Span::new_in_source(4, 9, 2);
+        let third = Span::new_in_source(5, 9, 1);
+        let fourth = Span::new_in_source(4, 10, 1);
+        let symbols = [
+            deprecated_once_symbol(Some(first)),
+            deprecated_once_symbol(Some(second)),
+            deprecated_once_symbol(Some(third)),
+            deprecated_once_symbol(Some(fourth)),
+        ];
+        let unique: std::collections::HashSet<&String> = symbols.iter().collect();
+        assert_eq!(unique.len(), symbols.len());
+        assert_eq!(
+            deprecated_once_symbol(Some(first)),
+            deprecated_once_symbol(Some(first))
+        );
     }
 }

@@ -17,11 +17,12 @@
 //! - Save paths follow php-src's `[depth;[mode;]]path` grammar; every operation
 //!   shares the same ID-derived path calculation and no-follow/owner checks.
 //! - BUG-3: `write` now writes in place on the held fd/inode as its *primary*
-//!   path (`ftruncate`+`pwrite`+`fsync`), since the `flock` is held on that
-//!   inode — a temp+rename would swap in a new inode the lock no longer
-//!   covers, breaking concurrent-writer serialization. Temp+rename remains the
-//!   fallback for the no-fd-held branch (e.g. `session_regenerate_id`'s fresh
-//!   id, which has no concurrent reader to serialize against).
+//!   path (`ftruncate`+`pwrite`), since the `flock` is held on that inode — a
+//!   temp+rename would swap in a new inode the lock no longer covers, breaking
+//!   concurrent-writer serialization. Temp+rename remains the fallback for the
+//!   no-fd-held branch (e.g. `session_regenerate_id`'s fresh id, which has no
+//!   concurrent reader to serialize against). Neither path calls `fsync`:
+//!   php-src's files handler writes with `pwrite` without a durability barrier.
 //! - §2.5 `touch` (lazy_write) MUST release the held lock exactly like
 //!   `write` does — leaving it held would self-deadlock the next `read`
 //!   (BUG-1's mechanism).
@@ -255,13 +256,14 @@ pub unsafe extern "C" fn elephc_web_session_read(
 ///
 /// BUG-3: when this request already holds the session fd (from an earlier
 /// `elephc_web_session_read`), that is the **primary** path — write in place
-/// on the held fd (`ftruncate`+`pwrite`+`fsync`), since the `flock` is on that
+/// on the held fd (`ftruncate`+`pwrite`), since the `flock` is on that
 /// specific inode. Writing to a temp file and `rename`-ing over the original
 /// would swap in a *new* inode the held lock no longer covers, breaking
 /// serialization against any other process still waiting on the old inode's
 /// lock. When no fd is held (e.g. `session_regenerate_id`'s fresh id, which
 /// has no concurrent reader to serialize against), fall back to the atomic
-/// temp+rename path.
+/// temp+rename path. Neither path calls `fsync`: php-src's files handler
+/// writes the session payload without a durability barrier.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_write_bytes(
     id_ptr: *const c_char,
@@ -307,7 +309,6 @@ pub unsafe extern "C" fn elephc_web_session_write_bytes(
                 ok = false;
             }
         }
-        ok = ok && libc::fsync(fd) == 0;
         release_lock();
         return i64::from(ok);
     }
@@ -328,9 +329,6 @@ pub unsafe extern "C" fn elephc_web_session_write_bytes(
                 .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
                 .open(&tmp_path)?;
             tmp.write_all(data)?;
-            // Ensure the data hits disk before the rename.
-            let tmp_fd = tmp.as_raw_fd();
-            let _ = libc::fsync(tmp_fd);
         }
         fs::rename(&tmp_path, &path)?;
         Ok(())
@@ -876,8 +874,8 @@ mod tests {
     }
 
     /// BUG-3: when a read already holds the session fd/lock, a subsequent
-    /// write goes through the in-place path (ftruncate+pwrite+fsync on the
-    /// held fd), not temp+rename — and still releases the lock afterward.
+    /// write goes through the in-place path (ftruncate+pwrite on the held fd),
+    /// not temp+rename — and still releases the lock afterward.
     #[test]
     fn session_write_in_place_round_trip() {
         let _g = lock();
@@ -911,6 +909,52 @@ mod tests {
             // Content is truncated + rewritten (not appended) by the new data.
             let raw = std::ffi::CStr::from_ptr(elephc_web_session_read(id_ptr, sp_ptr, 1));
             assert_eq!(raw.to_str().unwrap(), new_data.to_str().unwrap());
+
+            elephc_web_session_destroy(id_ptr, sp_ptr);
+        }
+    }
+
+    /// PHP 8.5.13 CVE-2026-126714: the in-place files handler truncates the
+    /// file to zero before writing, so a shorter replacement cannot leave an
+    /// old suffix that a later reader would interpret as more session data.
+    #[test]
+    fn session_write_in_place_removes_old_suffix() {
+        let _g = lock();
+        unsafe {
+            elephc_web_session_reset();
+            let sp = std::ffi::CString::new(std::env::temp_dir().to_string_lossy().into_owned())
+                .unwrap();
+            let sp_ptr = sp.as_ptr();
+            let id = format!("testinplacesuffix{}", std::process::id());
+            let id_c = std::ffi::CString::new(id).unwrap();
+            let id_ptr = id_c.as_ptr();
+
+            // Seed a long record, then read to acquire the held fd/lock.
+            let seed = std::ffi::CString::new(
+                b"stale|s:44:\"this suffix must not survive a short write\"".to_vec(),
+            )
+            .unwrap();
+            assert_eq!(elephc_web_session_write(id_ptr, sp_ptr, seed.as_ptr()), 1);
+            elephc_web_session_read(id_ptr, sp_ptr, 0);
+            assert!(
+                *core::ptr::addr_of!(SESSION_FD) >= 0,
+                "expected held fd after read"
+            );
+
+            // A shorter replacement must truncate the old tail.
+            let new_data = std::ffi::CString::new(b"x|i:1;".to_vec()).unwrap();
+            assert_eq!(elephc_web_session_write(id_ptr, sp_ptr, new_data.as_ptr()), 1);
+
+            let path = super::configured_session_file_path(
+                sp.to_str().unwrap(),
+                id_c.to_str().unwrap(),
+            )
+            .expect("session path");
+            let on_disk = fs::read(&path).expect("session file exists");
+            assert_eq!(on_disk, b"x|i:1;", "old session suffix must be truncated");
+
+            let raw = std::ffi::CStr::from_ptr(elephc_web_session_read(id_ptr, sp_ptr, 1));
+            assert_eq!(raw.to_str().unwrap(), "x|i:1;");
 
             elephc_web_session_destroy(id_ptr, sp_ptr);
         }

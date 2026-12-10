@@ -12,8 +12,8 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::UNSER_PROPERTY_ASSIGN_PREFIX;
 use crate::codegen_support::sentinels::{
-    SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
-    TAGGED_SCALAR_TAG_NULL,
+    SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
+    TAGGED_SCALAR_TAG_NULL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
 };
 
 /// Emits AArch64 object-property storage and parsed-hash conversion helpers.
@@ -81,6 +81,18 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("ldr x6, [x14, #16]");                                  // property byte offset
     emitter.instruction("ldr x7, [x14, #24]");                                  // property value tag
     emitter.instruction("add x8, x0, x6");                                      // address of the property slot
+    emitter.instruction(&format!("tst x7, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // select inline storage or the object's native cell
+    emitter.instruction("b.eq __rt_obj_store_prop_inline_slot");                // inline properties already point at their payload
+    emitter.instruction("ldr x8, [x8]");                                        // preserve the object slot and hydrate its native cell
+    emitter.instruction("and x7, x7, #255");                                    // storage flags never participate in value dispatch
+    emitter.instruction("cmp x7, #7");                                          // only Mixed cells may contain a persistent PHP wrapper
+    emitter.instruction("b.ne __rt_obj_store_prop_inline_slot");                // raw typed cells already point at their payload
+    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
+        emitter, "x8", "x9", "x12", "__rt_obj_store_prop_inline_slot",
+    );
+    emitter.instruction("and x9, x7, #255");                                    // storage flags never participate in value dispatch
+    emitter.instruction("cmp x9, #6");                                          // is this a typed object property?
+    emitter.instruction("b.eq __rt_obj_store_prop_object");                     // publish the replacement before releasing the old owner
     emitter.instruction("stp x3, x7, [sp, #-32]!");                             // preserve box and tag across the previous-value release
     emitter.instruction("stp x8, x30, [sp, #16]");                              // preserve slot and return address across the release
     emitter.instruction("mov x0, x8");                                          // pass the property slot to the previous-value release
@@ -102,6 +114,25 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
     emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
     emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
+    emitter.label("__rt_obj_store_prop_object");
+    emitter.instruction("ldr x9, [x3, #8]");                                    // replacement object payload
+    emitter.instruction("ldr x10, [x8]");                                       // previous object payload
+    emitter.instruction("ldr x11, [x8, #8]");                                   // previous slot metadata word
+    emitter.instruction("str x9, [x8]");                                        // publish the replacement first
+    emitter.instruction("str xzr, [x8, #8]");                                   // mark the typed property initialized
+    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x12", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
+    emitter.instruction("cmp x11, x12");                                        // was the typed slot uninitialized?
+    emitter.instruction("b.eq __rt_obj_store_prop_object_done");                // no old owner to release
+    emitter.instruction("cmp x10, x12");                                        // is the payload the uninitialized marker?
+    emitter.instruction("b.eq __rt_obj_store_prop_object_done");                // nothing to release
+    emitter.instruction("cbz x10, __rt_obj_store_prop_object_done");            // a null payload owns no object
+    emitter.instruction("stp x30, x3, [sp, #-16]!");                            // preserve the return address and parsed box across a throwing destructor
+    emitter.instruction("mov x0, x10");                                         // pass the previous object to the release helper
+    emitter.instruction("bl __rt_decref_any");                                  // release the old owner after the slot points at the replacement
+    emitter.instruction("ldp x30, x3, [sp], #16");                              // recover the return address and parsed box
+    emitter.label("__rt_obj_store_prop_object_done");
+    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
+    emitter.instruction("b __rt_unser_finish_stored_prop");                     // retain/defer the replacement container
     emitter.label("__rt_obj_store_prop_tagged");
     // Only an int or null reaches this arm: the declared-type check above already raised the
     // TypeError for a string, float, bool or array, so a non-int tag here is the canonical null.
@@ -150,6 +181,8 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, x10");                                         // is this Mixed property still uninitialized?
     emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // a fresh slot takes the parsed box directly
     emitter.instruction("ldr x0, [x8]");                                        // existing Mixed value or in-band null sentinel
+    emitter.instruction("cmp x0, x10");                                         // a native cell carries the uninitialized marker in its low word
+    emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // a fresh native cell takes the parsed box directly
     emitter.instruction("cbz x0, __rt_obj_store_prop_mixed_new");               // a zero slot takes the parsed box directly
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "x10", crate::codegen_support::sentinels::NULL_SENTINEL);
     emitter.instruction("cmp x0, x10");                                         // is the slot holding the canonical null sentinel?
@@ -163,7 +196,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // property stored in the reused box
     emitter.label("__rt_obj_store_prop_mixed_new");
     emitter.instruction("str x3, [x8]");                                        // store the boxed Mixed cell pointer
+    emitter.instruction("ldr x9, [x14, #24]");                                  // recover the original row's storage flags
+    emitter.instruction(&format!("tst x9, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // a PHP wrapper's marker is outside its child slot
+    emitter.instruction("b.ne __rt_obj_store_prop_mixed_stored");               // reference writes must preserve adjacent storage metadata
     emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
+    emitter.label("__rt_obj_store_prop_mixed_stored");
     emitter.instruction("ret");                                                 // property stored
     // -- declared-type mismatch: compose and throw PHP's hydration TypeError --
     emitter.label("__rt_obj_store_prop_type_error");

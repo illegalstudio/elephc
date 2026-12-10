@@ -4,7 +4,7 @@
 //! that is "accepted" is also PROVED to have changed the transfer.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
 //!
 //! Key details:
 //! - ACCEPTANCE IS NOT THE ASSERTION. `curl_setopt()` returning `true` only says libcurl
@@ -236,14 +236,13 @@ fn wave_a_setopt_array_applies_and_stops_on_failure() {
         echo str_contains(curl_exec($ch), "user-agent: array-agent") ? "ua\n" : "no-ua\n";
 
         $bad = curl_init();
-        echo curl_setopt_array($bad, [CURLOPT_FNMATCH_FUNCTION => 1]) ? "accepted\n" : "stopped\n";
+        echo curl_setopt_array($bad, [CURLOPT_CAINFO_BLOB => "x"]) ? "accepted\n" : "stopped\n";
         "#
     ));
-    // CURLOPT_FNMATCH_FUNCTION is a real option this build cannot carry, so it warns and
+    // CURLOPT_CAINFO_BLOB is a real option this build cannot carry, so it warns and
     // answers `false` — `curl_setopt_array()` reports that as `false`, never a throw.
-    // (It used to be CURLOPT_WRITEFUNCTION here; that callback is now implemented, so the
-    // rejection example moved to a callback option that still is not: see
-    // `docs/php/curl.md`'s "the 11 rejected options" for the full current list.)
+    // (Callback options are now VALIDATED rather than rejected, so a bad callable there
+    // throws instead; a blob option is the stable rejection example.)
     assert_eq!(out, "applied\nua\nstopped\n");
 }
 
@@ -328,7 +327,44 @@ fn wave_b_slist_options_require_an_array() {
     );
     assert_eq!(
         out,
-        "curl_setopt(): Argument #3 ($value) must be of type array, string given\nquote\nresolve\n"
+        "curl_setopt(): The CURLOPT_HTTPHEADER option must have an array value\nquote\nresolve\n"
+    );
+}
+
+/// A non-integer `$option` raises php-src's run-time TypeError, and an integer that names no
+/// cURL option raises its ValueError. The `curl_setopt()` parameter contract is enforced at
+/// the call, not at compile time, so a non-numeric string reaches the guard and reports the
+/// same message php does.
+#[test]
+fn wave_b_option_type_and_validity_errors() {
+    if skip_without_curl_native("wave_b_option_type_and_validity_errors") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+        $ch = curl_init();
+        try {
+            curl_setopt($ch, '', false);
+        } catch (\TypeError $e) {
+            echo $e->getMessage(), "\n";
+        }
+        try {
+            curl_setopt($ch, -10, 0);
+        } catch (\ValueError $e) {
+            echo $e->getMessage(), "\n";
+        }
+        try {
+            curl_setopt($ch, 1000, 0);
+        } catch (\ValueError $e) {
+            echo $e->getMessage(), "\n";
+        }
+        "#,
+    );
+    assert_eq!(
+        out,
+        "curl_setopt(): Argument #2 ($option) must be of type int, string given\n\
+         curl_setopt(): Argument #2 ($option) is not a valid cURL option\n\
+         curl_setopt(): Argument #2 ($option) is not a valid cURL option\n"
     );
 }
 
@@ -658,9 +694,10 @@ fn getinfo_array_keys_are_in_php_s_order() {
          size_download,speed_download,speed_upload,download_content_length,\
          upload_content_length,starttransfer_time,redirect_time,redirect_url,primary_ip,\
          certinfo,primary_port,local_ip,local_port,http_version,protocol,ssl_verifyresult,\
-         scheme,appconnect_time_us,connect_time_us,namelookup_time_us,pretransfer_time_us,\
-         redirect_time_us,starttransfer_time_us,posttransfer_time_us,total_time_us,\
-         effective_method,capath,cainfo\n\
+         scheme,appconnect_time_us,queue_time_us,connect_time_us,namelookup_time_us,\
+         pretransfer_time_us,redirect_time_us,starttransfer_time_us,posttransfer_time_us,\
+         total_time_us,effective_method,capath,cainfo,used_proxy,httpauth_used,\
+         proxyauth_used,conn_id\n\
          total_time=ok namelookup_time=ok connect_time=ok pretransfer_time=ok \
          starttransfer_time=ok redirect_time=ok \n"
     );
@@ -671,7 +708,7 @@ fn getinfo_array_keys_are_in_php_s_order() {
 ///
 /// `http_connectcode`, `num_connects` and `appconnect_time` were reported as missing from
 /// `curl_getinfo()`'s array. They are missing from PHP's array as well: measured on PHP
-/// 8.4.20, the no-`$option` array is a fixed 41 keys and contains none of the three, across
+/// 8.4.20, the no-`$option` array is a fixed 46 keys and contains none of the three, across
 /// plain HTTP, HTTPS, a refused connection and a never-executed handle. What php DOES offer
 /// is `curl_getinfo($ch, CURLINFO_HTTP_CONNECTCODE)` and friends, so THAT is what this
 /// pins — together with the array's exact size, so a future "helpful" addition to the array
@@ -715,7 +752,7 @@ fn getinfo_option_form_answers_keys_absent_from_the_array() {
     ));
     assert_eq!(
         out,
-        "41\nnot-in-array not-in-array not-in-array \nint 0\nint connected\nfloat zero\n\
+        "46\nnot-in-array not-in-array not-in-array \nint 0\nint connected\nfloat zero\n\
          us-int\nposttransfer-int\n"
     );
 }
@@ -1130,4 +1167,109 @@ fn wave_c_null_string_info_is_false_and_null_not_empty() {
         out,
         "typed-false\nkey\narray-null\ntext/plain\ntext/plain\n"
     );
+}
+
+/// A numeric file-path option is converted before the open_basedir check, exactly like
+/// the string form; the check must not be skipped because the value is not a string.
+#[test]
+fn numeric_file_path_options_respect_open_basedir() {
+    if skip_without_curl_native("numeric_file_path_options_respect_open_basedir") {
+        return;
+    }
+    let output = compile_and_run_capture_with_ini(
+        r#"<?php
+$ch = curl_init();
+var_dump(curl_setopt($ch, CURLOPT_COOKIEFILE, 123));
+var_dump(curl_setopt($ch, CURLOPT_COOKIEFILE, "123"));
+"#,
+        // The relative path "123" resolves against the test's cwd, which is under /tmp
+        // on Linux CI. Use an allowed root that contains neither platform's temp tree so
+        // the numeric value is genuinely outside open_basedir here.
+        &[("open_basedir".to_string(), "/elephc-open-basedir-allowed".to_string())],
+    );
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    // The splitter keeps php's separator newlines in the program stream.
+    assert_eq!(stdout.matches("bool(false)").count(), 2, "{stdout:?}");
+    assert!(!stdout.contains("bool(true)"), "{stdout:?}");
+    assert!(
+        stderr.matches("open_basedir restriction in effect").count() == 2,
+        "both path forms must warn: {stderr:?}"
+    );
+}
+
+/// `CURLOPT_POSTFIELDS`'s array form checks every `CURLFile` path against open_basedir
+/// before handing it to the multipart builder.
+#[test]
+fn postfields_curlfile_respects_open_basedir() {
+    if skip_without_curl_native("postfields_curlfile_respects_open_basedir") {
+        return;
+    }
+    let output = compile_and_run_capture_with_ini(
+        r#"<?php
+$ch = curl_init();
+var_dump(curl_setopt($ch, CURLOPT_POSTFIELDS, ["f" => new CURLFile("/etc/passwd")]));
+"#,
+        &[("open_basedir".to_string(), "/tmp".to_string())],
+    );
+    let (stdout, stderr) = split_display_diagnostics(output.stdout, output.stderr);
+    assert_eq!(stdout.matches("bool(false)").count(), 1, "{stdout:?}");
+    assert!(!stdout.contains("bool(true)"), "{stdout:?}");
+    assert!(
+        stderr.contains("open_basedir restriction in effect"),
+        "upload path must be refused: {stderr:?}"
+    );
+}
+
+/// `curl_setopt_array()` reports every nested `curl_setopt()` rejection under its own
+/// frame. The slist and invalid-option diagnostics do not carry the `Argument #3 ($value)`
+/// phrase, so the rewrite must also replace the bare function prefix and the option error.
+#[test]
+fn curl_setopt_array_rewrites_nested_diagnostics() {
+    if skip_without_curl_native("curl_setopt_array_rewrites_nested_diagnostics") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+        $ch = curl_init();
+        try {
+            curl_setopt_array($ch, [CURLOPT_HTTPHEADER => "x"]);
+        } catch (Throwable $e) {
+            echo get_class($e), ": ", $e->getMessage(), "\n";
+        }
+        try {
+            curl_setopt_array($ch, [999999 => 1]);
+        } catch (Throwable $e) {
+            echo get_class($e), ": ", $e->getMessage(), "\n";
+        }
+        "#,
+    );
+    assert_eq!(
+        out,
+        "TypeError: curl_setopt_array(): The CURLOPT_HTTPHEADER option must have an array value\n\
+         ValueError: curl_setopt_array(): Argument #2 ($options) must contain only valid cURL options\n"
+    );
+}
+
+/// `curl_copy_handle()` carries the bridge's captured outgoing request header, matching
+/// php-src's `ch->header.str` duplication.
+#[test]
+fn curl_copy_handle_carries_info_header_out() {
+    if skip_without_curl_native("curl_copy_handle_carries_info_header_out") {
+        return;
+    }
+    let server = LocalHttpServer::spawn_hello();
+    let url = server.url("/hello");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLINFO_HEADER_OUT, true);
+        curl_exec($ch);
+        $original = curl_getinfo($ch, CURLINFO_HEADER_OUT);
+        $copy = curl_copy_handle($ch);
+        $copied = curl_getinfo($copy, CURLINFO_HEADER_OUT);
+        echo is_string($original) && $original === $copied ? "same" : "diff";
+        "#,
+    ));
+    assert_eq!(out, "same");
 }

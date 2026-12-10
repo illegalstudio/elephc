@@ -23,16 +23,17 @@
 //!   the static's init marker / typed-property sentinel so an uninitialized slot
 //!   (all-zero `.comm`) or a sentinel-as-pointer is never released.
 //! - Function statics are zeroed (value + marker) so their initializers re-run.
-//!   Static properties are NOT zeroed: the handler body re-runs their
-//!   initializers after the reset, which rewrites both value and sentinel.
+//!   Raw static properties retain their old words until their initializers re-run.
+//!   Optional managed Mixed bindings detach their cell and restore the uninitialized marker.
 
 use crate::codegen::abi;
 use crate::codegen::data_section::{DataSection, StaticLocalRecord};
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::Arch;
+use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
-use crate::names::ir_global_symbol;
+use crate::names::{ir_global_symbol, ir_global_written_symbol};
 use super::runtime_metadata::static_properties_hosting_last;
 use crate::superglobals;
 use crate::types::PhpType;
@@ -67,7 +68,7 @@ impl LabelGen {
 ///
 /// Always emitted in `--web` builds, even without statics, to reset shared request state.
 /// Runs before the handler body's static-property/enum initializers, so it must
-/// only RELEASE the previous refcounted property value, not rewrite it.
+/// release previous owners; managed bindings also detach their cell before PHP cleanup.
 pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     if emitter.target.arch == Arch::AArch64 {
         emitter.raw(".align 2");
@@ -77,10 +78,11 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emitter.label_global("__rt_web_reset");
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
 
-    // A request cannot legitimately finish inside a boxed array callback. Clear the
-    // stack-backed borrow chain before any reset cleanup can run user destructors, so a
-    // failed request never leaves them scanning an address in its retired native stack.
+    // A request cannot legitimately finish inside a boxed-array callback or reference validation.
+    // Clear both stack-backed registries before reset cleanup can run user destructors, so a
+    // failed request never leaves readers scanning its retired native stack.
     abi::emit_store_zero_to_symbol(emitter, "_rt_unmanaged_ref_borrow_top", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_rt_reference_validation_pins_top", 0);
     // A normal or throwing `__set` call unlinks its stack-backed recursion node locally. The web
     // reset is the final backstop for non-Throwable request escapes, before the retired request
     // stack can be reused and before any reset destructor performs another property write.
@@ -101,12 +103,21 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     }
     let (static_properties, hosting_tables) = static_properties_hosting_last(module);
     for (symbol, php_type) in static_properties {
-        emit_static_property_release(emitter, &symbol, &php_type, &mut labels);
+        emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
+            module.required_runtime_features.native_reference_validation);
     }
     for name in &module.data.global_names {
-        if !superglobals::is_superglobal(name) && !module.extern_globals.contains_key(name) {
-            emit_ordinary_global_reset(emitter, &ir_global_symbol(name), &mut labels);
+        if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
+            continue;
         }
+        // Only names that own native global storage have a symbol to reset. An eval-aware
+        // constant fetch registers its name for the eval runtime but never writes the native
+        // `_eir_global_*` slot, so referencing it here would fail to link in `--web` builds.
+        let symbol = ir_global_symbol(name);
+        if !data.has_comm(&symbol) {
+            continue;
+        }
+        emit_ordinary_global_reset(emitter, data, name, &symbol, &mut labels);
     }
     // Request superglobals ($_SERVER/$_GET/$_POST) live in `_eir_global_*` symbol
     // storage and are reassigned by the web prelude every request. Reset them here
@@ -122,7 +133,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         abi::emit_call_label(emitter, &symbol);
     }
     for (symbol, php_type) in hosting_tables {
-        emit_static_property_release(emitter, &symbol, &php_type, &mut labels);
+        emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
+            module.required_runtime_features.native_reference_validation);
     }
     // Last owner teardown, as in the main epilogue: a destructor above, or an engine object a
     // hosting table released, may still reach C code that calls a saved callback.
@@ -149,6 +161,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emit_concat_offset_reset(emitter);
     emit_core_handler_reset(emitter);
     abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
+    abi::emit_call_label(emitter, "__rt_stream_registry_cleanup");
+    // The string `strtok()` holds lives in the arena reset below: forget it first.
+    abi::emit_call_label(emitter, "__rt_strtok_release");
     abi::emit_call_label(emitter, "__rt_diag_reset");
     emit_gc_state_reset(emitter);
 
@@ -172,6 +187,11 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     emit_transient_pointer_reset(emitter);
     emit_extension_request_state_reset(emitter);
     emit_cstr_buffer_reset(emitter);
+    if module.required_runtime_features.native_reference_validation {
+        let entry = emitter.target.extern_symbol("__elephc_reference_sources_reset_v1");
+        abi::emit_call_label(emitter, &entry);
+        abi::emit_branch_if_int_result_nonzero(emitter, "__rt_reference_sources_failure");
+    }
     emit_heap_arena_reset(emitter);
     if module.web_application {
         abi::emit_store_imm_to_symbol(emitter, "_gc_candidates_enabled", 0, 1);
@@ -207,20 +227,18 @@ fn emit_output_buffer_reset(emitter: &mut Emitter) {
     }
 }
 
-/// Restores the `print_r($value, true)` capture state to its process-start defaults.
+/// Restores print_r capture state to its process-start defaults.
 ///
-/// Return-mode rendering sets `_print_r_mode` and accumulates bytes into the static
-/// `_print_r_buf` through `_print_r_off`. A render interrupted before `__rt_pr_finish` would
+/// Rendering sets `_print_r_mode` and accumulates bytes in the raw heap buffer
+/// `_print_r_ptr`. A render interrupted before `__rt_pr_finish` would
 /// otherwise leave the mode set, so the next request's ordinary output would be captured into
 /// that stale buffer instead of reaching its response.
 fn emit_print_r_capture_reset(emitter: &mut Emitter) {
-    emitter.comment("reset any print_r return-mode capture abandoned by the previous request");
+    emitter.comment("reset any print_r capture abandoned by the previous request");
     abi::emit_store_zero_to_symbol(emitter, "_print_r_mode", 0);
     abi::emit_store_zero_to_symbol(emitter, "_print_r_off", 0);
-    let scratch = abi::symbol_scratch_reg(emitter);
-    abi::emit_symbol_address(emitter, scratch, "_print_r_buf");
-    abi::emit_store_reg_to_symbol(emitter, scratch, "_print_r_base", 0);
-    abi::emit_store_imm_to_symbol(emitter, "_print_r_cap", 0, 65536);
+    abi::emit_store_zero_to_symbol(emitter, "_print_r_ptr", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_print_r_cap", 0);
 }
 
 /// Clears transient request-owned pointers and counters that are not owned by static locals,
@@ -257,6 +275,8 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
         "_json_error_scan_count",
         "_json_error_scan_bytes",
         "_json_last_error",
+        "_preg_last_error",
+        "_preg_exec_error",
         "_ser_value_counter",
         "_ser_legacy_active",
         "_unser_legacy_active",
@@ -286,21 +306,20 @@ fn emit_extension_request_state_reset(emitter: &mut Emitter) {
         ("_user_wrappers", 2_048),
         ("_user_wrapper_handles", 2_048),
         ("_user_filter_registry", 4_096),
-        ("_user_filter_instances", 4_096),
-        ("_dir_handles", 2_048),
-        ("_glob_handles", 2_048),
-        ("_popen_files", 2_048),
-        ("_iconv_handles", 2_048),
-        ("_bzstream_handles", 2_048),
-        ("_zstream_handles", 2_048),
-        ("_stream_read_filters", 256),
-        ("_stream_write_filters", 256),
-        ("_eof_flags", 256),
-        ("_stream_chunk_size", 2_048),
-        ("_stream_connect_host", 4_096),
     ] {
         emit_zero_symbol_bytes(emitter, symbol, byte_len);
     }
+    // Growable per-fd tables: zero every allocated entry, keeping the block for reuse.
+    for table in FdTable::ALL {
+        if !table.exists_on(emitter.target) {
+            continue;
+        }
+        let arg = abi::int_arg_reg_name(emitter.target, 0);
+        abi::emit_symbol_address(emitter, arg, table.symbol());
+        abi::emit_call_label(emitter, "__rt_fd_table_clear");
+    }
+    // The clear above also dropped the standard streams' php:// marks; restore them.
+    crate::codegen_support::fd_tables::emit_mark_standard_streams(emitter);
 }
 
 /// Zero-fills one request-state symbol through libc `memset`.
@@ -369,6 +388,8 @@ fn emit_core_handler_reset(emitter: &mut Emitter) {
         crate::codegen::compile_php_version().error_reporting_mask(),
     );
     abi::emit_store_reg_to_symbol(emitter, abi::int_result_reg(emitter), "_php_error_reporting", 0);
+    let reporting_change = emitter.target.extern_symbol(crate::codegen_support::runtime::REPORTING_TEXT_INVALIDATED);
+    abi::emit_store_zero_to_symbol(emitter, &reporting_change, 0);
 }
 
 /// Restores request-local cycle-collector controls and counters to process-start defaults.
@@ -389,6 +410,8 @@ fn emit_gc_state_reset(emitter: &mut Emitter) {
         "_gc_release_suppressed",
         "_gc_runs",
         "_gc_collected",
+        "_gc_safe_point_credit",
+        "_gc_safe_point_live_limit",
         "_gc_destructor_depth",
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
@@ -408,6 +431,20 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_heap_off", 0);
     abi::emit_store_zero_to_symbol(emitter, "_heap_free_list", 0);
     abi::emit_call_label(emitter, "__rt_heap_bins_clear");
+    // A request that called `ini_set('memory_limit', …)` moved `_heap_limit`; the next
+    // request must start from the compile-time ceiling again, exactly like PHP's INI reset.
+    abi::emit_load_symbol_to_reg(
+        emitter,
+        abi::int_result_reg(emitter),
+        "_heap_limit_startup",
+        0,
+    );
+    abi::emit_store_reg_to_symbol(
+        emitter,
+        abi::int_result_reg(emitter),
+        "_heap_limit",
+        0,
+    );
     // Bulk reclamation also retires every block that remained after typed cleanup.
     // Keep cumulative allocation totals, but do not carry their live footprint into a new arena.
     let value = abi::int_result_reg(emitter);
@@ -422,6 +459,27 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
 mod handler_reset_tests {
     use super::*;
     use crate::codegen::platform::{AppleVariant, Platform, Target};
+
+    /// Weak type sources expire only after PHP shutdown callbacks and before arena addresses recycle.
+    #[test]
+    fn web_native_reference_sources_reset_after_callbacks_before_arena() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut module = Module::new(target);
+            module.required_runtime_features.native_reference_validation = true;
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &module, &DataSection::new());
+            let assembly = emitter.output();
+            let callbacks = assembly.find("__rt_resource_inventory_reset").unwrap();
+            let reset = assembly.find("__elephc_reference_sources_reset_v1").unwrap();
+            let heap = assembly.find("__rt_heap_bins_clear").unwrap();
+            assert!(callbacks < reset && reset < heap, "{name}");
+            module.required_runtime_features.native_reference_validation = false;
+            let mut emitter = Emitter::new(target);
+            emit_web_reset(&mut emitter, &module, &DataSection::new());
+            assert!(!emitter.output().contains("__elephc_reference_sources_reset_v1"), "{name}");
+        }
+    }
 
     /// Full arena reclamation accounts for outstanding blocks only after retiring the old heap.
     #[test]
@@ -438,6 +496,9 @@ mod handler_reset_tests {
             let live = asm.find("_gc_live").unwrap();
             let peak = asm.find("_gc_peak").expect("the live-byte watermark is reset per request");
             assert!(heap_reset < allocs && allocs < frees && frees < live && live < peak, "{name}");
+            let startup_limit = asm.find("_heap_limit_startup").expect("the startup ceiling is restored");
+            let reset_limit = asm.rfind("_heap_limit").expect("the runtime ceiling is reset");
+            assert!(startup_limit < reset_limit, "{name}: the startup ceiling must feed the reset");
             assert!(bases < extent_reset, "{name}: live bases must retire before the extent resets");
             assert!(!asm.contains("__rt_heap_alloc"), "{name}");
         }
@@ -463,8 +524,10 @@ mod handler_reset_tests {
             link_libs: vec![],
         });
         module.data.global_names.push("probe".into());
+        let mut data = DataSection::new();
+        data.add_comm(ir_global_symbol("probe"), 8);
         let mut emitter = Emitter::new(target);
-        emit_web_reset(&mut emitter, &module, &DataSection::new());
+        emit_web_reset(&mut emitter, &module, &data);
         let asm = emitter.output();
         let release = asm.find(crate::codegen::frame::EXTERN_CALLBACK_RELEASE_LABEL).unwrap();
         let global = asm.rfind(&ir_global_symbol("probe")).unwrap();
@@ -487,25 +550,28 @@ mod handler_reset_tests {
             emit_web_reset(&mut emitter, &Module::new(target), &DataSection::new());
             let asm = emitter.output();
             let borrowed_refs = asm.find("_rt_unmanaged_ref_borrow_top").unwrap();
+            let validation_pins = asm.find("_rt_reference_validation_pins_top").unwrap();
             let magic_set_guards = asm.find("_magic_set_guard_head").unwrap();
             let saved_magic_set_guards = asm.find("_fiber_main_saved_magic_set_guard").unwrap();
             let output_level = asm.find("_ob_level").unwrap();
             let print_r_mode = asm.find("_print_r_mode").unwrap();
-            let print_r_base = asm.find("_print_r_base").unwrap();
+            let print_r_ptr = asm.find("_print_r_ptr").unwrap();
             let print_r_cap = asm.find("_print_r_cap").unwrap();
             let stream_context = asm.find("_stream_context_options").unwrap();
             let final_output_level = asm.rfind("_ob_level").unwrap();
             let final_print_r_mode = asm.rfind("_print_r_mode").unwrap();
-            let final_print_r_base = asm.rfind("_print_r_base").unwrap();
+            let final_print_r_ptr = asm.rfind("_print_r_ptr").unwrap();
             let final_print_r_cap = asm.rfind("_print_r_cap").unwrap();
             let final_stream_context = asm.rfind("_stream_context_options").unwrap();
             let inventory = asm.find("__rt_resource_inventory_reset").unwrap();
+            let registrations = asm.find("__rt_stream_registry_cleanup").unwrap();
             let wrapper_table = asm.find("_user_wrappers").unwrap();
             let heap = asm.find("_heap_off").unwrap();
             for symbol in ["__rt_core_error_handler_pop", "__rt_core_exception_handler_pop", "_php_error_reporting"] {
                 assert!(asm.find(symbol).unwrap() < inventory, "{target:?}: {symbol}");
             }
             assert!(borrowed_refs < inventory, "{target:?}: stale borrow state must clear first");
+            assert!(validation_pins < inventory, "{target:?}: stale validation records must clear first");
             assert!(
                 magic_set_guards < inventory,
                 "{target:?}: stale magic-set guard state must clear first"
@@ -517,7 +583,7 @@ mod handler_reset_tests {
             for (label, position) in [
                 ("_ob_level", output_level),
                 ("_print_r_mode", print_r_mode),
-                ("_print_r_base", print_r_base),
+                ("_print_r_ptr", print_r_ptr),
                 ("_print_r_cap", print_r_cap),
                 ("_stream_context_options", stream_context),
             ] {
@@ -527,13 +593,13 @@ mod handler_reset_tests {
                 );
             }
             assert!(
-                inventory < wrapper_table && wrapper_table < heap,
+                inventory < registrations && registrations < wrapper_table && wrapper_table < heap,
                 "{target:?}: fd-keyed tables must clear after inventory cleanup and before the heap reset"
             );
             for (label, position) in [
                 ("_ob_level", final_output_level),
                 ("_print_r_mode", final_print_r_mode),
-                ("_print_r_base", final_print_r_base),
+                ("_print_r_ptr", final_print_r_ptr),
                 ("_print_r_cap", final_print_r_cap),
                 ("_stream_context_options", final_stream_context),
             ] {
@@ -543,12 +609,56 @@ mod handler_reset_tests {
                 );
             }
             assert!(
-                asm.matches("memset").count() >= 15,
-                "{target:?}: request-scoped tables must be cleared with memset"
+                asm.matches("memset").count() >= 3,
+                "{target:?}: fixed request-scoped tables must be cleared with memset"
+            );
+            let fd_tables = crate::codegen_support::fd_tables::FdTable::ALL
+                .iter()
+                .filter(|table| table.exists_on(target))
+                .count();
+            assert_eq!(
+                asm.matches("__rt_fd_table_clear").count(),
+                fd_tables,
+                "{target:?}: the request reset must clear every growable per-fd table on this target"
+            );
+            let first_fd_clear = asm.find("__rt_fd_table_clear").unwrap();
+            assert!(
+                inventory < first_fd_clear && first_fd_clear < heap,
+                "{target:?}: per-fd tables must clear after inventory cleanup and before the heap reset"
             );
             assert!(inventory < heap, "{target:?}: handlers need the live request heap");
         }
     }
+
+    /// Request and application shutdown retire managed static cells before resetting their heap.
+    #[test]
+    fn web_static_reference_bindings_retire_on_every_target() {
+        let source = "<?php class WebStaticCellOwner { public static mixed $value = 41; } echo WebStaticCellOwner::$value;";
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = crate::codegen::platform::Target::parse(name).unwrap();
+            for application in [false, true] {
+                let mut module = crate::ir_lower::tests::lower_source_at_for_target(
+                    source, std::path::Path::new("main.php"), std::path::Path::new("."), target,
+                );
+                module.required_runtime_features.native_reference_validation = true;
+                module.web_application = application;
+                let mut emitter = Emitter::new(target);
+                emit_web_reset(&mut emitter, &module, &DataSection::new());
+                let assembly = emitter.output();
+                let reset_release = assembly.find("__rt_reference_static_mixed_release").unwrap();
+                let registry_reset = assembly.find("__elephc_reference_sources_reset_v1").unwrap();
+                assert!(reset_release < registry_reset, "{name}: detach bindings before registry and arena reset");
+                if application {
+                    let shutdown = target.extern_symbol("elephc_web_application_shutdown_cleanup");
+                    let body = assembly.split_once(&format!("{shutdown}:")).unwrap().1;
+                    assert!(body.contains("__rt_reference_static_mixed_release"),
+                        "{name}: final application cleanup owns the managed static cell");
+                    assert!(body.contains("__rt_cleanup_call"), "{name}: contain each child destructor");
+                }
+            }
+        }
+    }
+
 }
 
 /// Resets one function static local: skips uninitialized slots, releases any
@@ -577,14 +687,21 @@ fn emit_static_local_reset(emitter: &mut Emitter, record: &StaticLocalRecord, la
 /// zeroing it: the handler body's re-run initializer overwrites both the value
 /// and the typed-property sentinel after this reset, so only the old owner needs
 /// releasing to avoid a per-request leak. Skips the uninitialized sentinel so a
-/// sentinel is never released as if it were a heap pointer.
+/// sentinel is never released as if it were a heap pointer. Optional managed Mixed
+/// bindings instead detach their cell and restore the marker before its child cleanup.
 fn emit_static_property_release(
     emitter: &mut Emitter,
     symbol: &str,
     php_type: &PhpType,
     labels: &mut LabelGen,
+    native_validation: bool,
 ) {
     let ty = php_type.codegen_repr();
+    if native_validation && ty == PhpType::Mixed {
+        abi::emit_symbol_address(emitter, abi::int_arg_reg_name(emitter.target, 0), symbol);
+        abi::emit_call_label(emitter, "__rt_reference_static_mixed_release");
+        return;
+    }
     let skip_label = labels.next("skip_prop");
     emitter.comment(&format!("release previous static property value {}", symbol));
     // Typed static properties carry an uninitialized sentinel in the high word
@@ -613,9 +730,21 @@ fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut Labe
 }
 
 /// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
-fn emit_ordinary_global_reset(emitter: &mut Emitter, symbol: &str, labels: &mut LabelGen) {
+fn emit_ordinary_global_reset(
+    emitter: &mut Emitter,
+    data: &DataSection,
+    name: &str,
+    symbol: &str,
+    labels: &mut LabelGen,
+) {
     let ty = PhpType::Mixed;
     let skip_label = labels.next("skip_global");
+    // The written marker is request state too: a name defined by one request must not appear
+    // in the next request's `$GLOBALS` projection after its payload was released.
+    let marker = ir_global_written_symbol(name);
+    if data.has_comm(&marker) {
+        abi::emit_store_zero_to_symbol(emitter, &marker, 0);
+    }
     emitter.comment(&format!("reset ordinary global {}", symbol));
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);

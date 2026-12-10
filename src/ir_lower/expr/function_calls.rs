@@ -11,6 +11,37 @@ use super::*;
 
 /// Lowers a direct function, builtin, or extern call.
 pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
+    let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
+    let args = rewritten.as_deref().unwrap_or(args);
+    let value = lower_function_call_unviewed(ctx, name, args, expr);
+    // A call returning a promotable `array<int>` may hand back hash storage; where the checker
+    // typed the result as a whole value, it takes the kind-aware `array<mixed>` view. The result
+    // is a fresh owner, so the conversion consumes it directly.
+    let key = (ctx.loop_storage_scope.clone(), expr.span);
+    let viewed = ctx.promotable_arrays.call_views.contains(&key)
+        && !ctx.promotable_arrays.raw_sites.contains(&key);
+    if viewed
+        && matches!(ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
+    {
+        return ctx.emit_value(
+            Op::ArrayToMixed,
+            vec![value.value],
+            None,
+            PhpType::Array(Box::new(PhpType::Mixed)),
+            Op::ArrayToMixed.default_effects(),
+            Some(expr.span),
+        );
+    }
+    value
+}
+
+/// Lowers a function call without the promotable-result view `lower_function_call` applies.
+fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    if let Some(value) = constants::lower_silenced_constant_deprecation_call(ctx, name, expr) {
+        return value;
+    }
     constants::register_static_define_call(ctx, name, args);
     if let Some(value) = constants::lower_static_defined_call(ctx, name, args, expr) {
         return value;
@@ -30,6 +61,15 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
         .get(&(ctx.loop_storage_scope.clone(), expr.span))
         .cloned();
     let canonical = instantiated.as_deref().unwrap_or_else(|| name.as_str());
+    // Filter functions keep mixed parameters so weak-mode coercion can stay at runtime. A file
+    // that declared strict_types gets the wrapper that validates the PHP signature before the
+    // weak implementation runs. The wrapper itself is internal source, so its own call back into
+    // the public function is not rewritten again.
+    let canonical = if crate::source::current_strict_types() {
+        crate::filter_prelude::strict::wrapper_name(canonical).unwrap_or(canonical)
+    } else {
+        canonical
+    };
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }
@@ -80,6 +120,24 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     if let Some(value) = lower_static_array_walk(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = lower_reduce_sum(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_count_explode(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_map_sum_add_declared_int(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_map_sum_add(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_filter_count_mod(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = lower_array_element_type_check(ctx, canonical, args, expr) {
+        return value;
+    }
     if php_symbol_key(canonical.trim_start_matches('\\')) == "unset" {
         if let Some(value) = lower_unset_locals(ctx, args, expr) {
             return value;
@@ -113,11 +171,13 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     if is_user_function {
         if let Some(signature) = sig.as_ref() {
             if let Some(rewrite) =
-                ref_place_args::rewrite_typed_property_ref_args(ctx, signature, args)
+                ref_place_args::rewrite_direct_function_property_ref_args(ctx, signature, args)
             {
                 let previous = ctx.call_description.replace(canonical.to_string());
+                let previous_call_site = ctx.call_site_span.replace(expr.span);
                 let result = lower_function_call(ctx, name, &rewrite.args, expr);
                 ctx.call_description = previous;
+                ctx.call_site_span = previous_call_site;
                 ref_place_args::finish_ref_place_rewrite(ctx, rewrite, expr.span);
                 return result;
             }
@@ -160,9 +220,38 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     // A by-value object parameter can reject a `Class|false`/`Class|null` argument at
     // binding time. Name the callee here so that guard's TypeError uses PHP's
     // `take(): Argument #1 ...` spelling instead of the generic `call()` fallback.
-    let previous_description = is_user_function
-        .then(|| ctx.call_description.replace(canonical.to_string()));
+    // An extern's arguments clear any enclosing user call's name: its declared parameters
+    // bind through the C ABI and are never checked by the PHP scalar parameter guard.
+    let previous_call_site = ctx.call_site_span.replace(expr.span);
+    let previous_description = if is_user_function {
+        Some(ctx.call_description.replace(canonical.to_string()))
+    } else if is_extern {
+        Some(ctx.call_description.take())
+    } else {
+        None
+    };
+    let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
+    if !is_extern && !is_user_function
+        && matches!(
+            php_symbol_key(canonical.trim_start_matches('\\')).as_str(),
+            "array_walk" | "array_walk_recursive"
+        )
+    {
+        if let Some(arg) = args.first() {
+            let arg = match &arg.kind {
+                ExprKind::NamedArg { value, .. } => value.as_ref(),
+                _ => arg,
+            };
+            if let ExprKind::Variable(name) = &arg.kind {
+                super::call_arg_coercion::box_heap_element_array_local(ctx, name, arg.span);
+            }
+        }
+    }
+    if is_user_function {
+        ctx.call_argument_evaluation_scopes.last_mut().expect("call argument scope")
+            .live_property_reference_arguments = !args.iter().any(is_spread_arg);
+    }
     let mut operands = if is_user_function {
         // A source-declared `array` has packed-or-hash Mixed storage. Its unpack must walk
         // runtime keys and bind each boxed cell before entering the direct function ABI, just
@@ -180,6 +269,9 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     if !is_extern && !is_user_function {
         box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
         retype_array_push_values_for_pointer_storage(ctx, canonical, &mut operands, expr.span);
+        boxed_iterable_source::unbox_boxed_iterator_source(
+            ctx, canonical, &mut operands, expr.span,
+        );
     }
     // A packed record address or a `null` passed where the signature (extern, builtin or user)
     // declares a pointer parameter becomes that pointer word; for `?ptr<T>` a null is the word
@@ -201,6 +293,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     if let Some(previous) = previous_description {
         ctx.call_description = previous;
     }
+    ctx.call_site_span = previous_call_site;
     let php_type = if is_extern || is_user_function {
         call_return_type(ctx, canonical, &operands)
     } else if let Some(php_type) =
@@ -221,6 +314,11 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
             Op::ExternCall.default_effects(),
             Some(expr.span),
         );
+        super::enum_argument_guards::drain_reference_property_guards(
+            ctx,
+            reference_property_guard_mark,
+            expr.span,
+        );
         // Extern string results are copied into independent PHP storage by the C ABI
         // adapter. Scalar and pointer results own no PHP argument storage either.
         release_owned_call_arg_temporaries(
@@ -236,7 +334,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     if is_user_function {
         let return_alias = user_return_alias
             .expect("a user function call resolved its return-alias summary before its arguments");
-        let evaluation_intermediates = finish_user_call_argument_evaluation(ctx, &mut operands);
+        let evaluation_intermediates = finish_user_call_argument_evaluation(ctx, &mut operands, &php_type);
         let roots = root_user_call_operands(
             ctx, &mut operands, sig.as_ref(), &return_alias, &php_type, expr.span,
         );
@@ -257,6 +355,11 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
             ctx, call, sig.as_ref(), reference_staging.as_ref(), expr.span,
         );
         stage_call_result(ctx, result_staging.as_ref(), call, expr.span);
+        super::enum_argument_guards::drain_reference_property_guards(
+            ctx,
+            reference_property_guard_mark,
+            expr.span,
+        );
         release_owned_call_arg_temporaries_with_roots(
             ctx, &operands, Some(call.value), &return_alias, sig.as_ref(), &roots, expr.span,
         );
@@ -279,13 +382,32 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
             Op::EvalFunctionCall.default_effects(),
             Some(expr.span),
         );
+        super::enum_argument_guards::drain_reference_property_guards(
+            ctx,
+            reference_property_guard_mark,
+            expr.span,
+        );
         retire_call_argument_intermediates(ctx, &evaluation_intermediates);
         return call;
     }
     let eval_literal = eval_literal_fragment(canonical, args);
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
-    let call = emit_builtin_call_value(ctx, canonical, operands, php_type, expr.span, eval_literal);
+    // Zend's direct positional implode fast path treats the operand as the array;
+    // named, unpacked and callable invocations use the ordinary separator overload.
+    let positional_implode = canonical_builtin_function_name(canonical).as_deref() == Some("implode")
+        && args.len() == 1 && plain_positional_call_args(args);
+    let call = emit_builtin_call_value_with_target(
+        ctx, canonical, operands, php_type, expr.span, eval_literal,
+        positional_implode.then_some(crate::ir::RuntimeCallTarget::PositionalImplode),
+    );
+    super::enum_argument_guards::drain_reference_property_guards(
+        ctx,
+        reference_property_guard_mark,
+        expr.span,
+    );
     retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+    let call = super::int_keyed_hash_adapters::reconcile_result(ctx, canonical, call, expr.span);
+    super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
     unbox_raw_word_builtin_result(ctx, call, expr.span)
 }
 
@@ -390,6 +512,26 @@ pub(super) fn box_nullable_pointer_builtin_operands(
     }
 }
 
+/// Raises PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin.
+///
+/// The contract's versioned deprecation is the source: it is raised when the selected PHP
+/// profile is at or past that version, after the arguments were evaluated and before the
+/// call runs, which is where php-src's `zend_deprecated_function()` sits. Prelude-provided
+/// functions raise theirs from their own body and never reach this path.
+fn emit_registry_builtin_deprecation(
+    ctx: &mut LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    span: Span,
+) {
+    let Some(message) = crate::builtins::registry::active_deprecation_message(
+        def,
+        crate::codegen_support::compile_php_version(),
+    ) else {
+        return;
+    };
+    super::emit_constant_deprecation(ctx, &message, span);
+}
+
 /// Emits a builtin call and releases owned temporary arguments after the call consumes them.
 pub(super) fn emit_builtin_call_value(
     ctx: &mut LoweringContext<'_, '_>,
@@ -399,8 +541,22 @@ pub(super) fn emit_builtin_call_value(
     span: Span,
     eval_literal: Option<&str>,
 ) -> LoweredValue {
+    emit_builtin_call_value_with_target(ctx, name, operands, php_type, span, eval_literal, None)
+}
+
+/// Retains source-form overload selection while sharing builtin argument ownership handling.
+fn emit_builtin_call_value_with_target(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    operands: Vec<crate::ir::ValueId>,
+    php_type: PhpType,
+    span: Span,
+    eval_literal: Option<&str>,
+    target: Option<crate::ir::RuntimeCallTarget>,
+) -> LoweredValue {
     if eval_literal.is_none() {
         if let Some(def) = crate::builtins::registry::lookup(name) {
+            emit_registry_builtin_deprecation(ctx, def, span);
             let mut operands = operands;
             super::array_builtin_args::validate_typed_array_push_operands(ctx, def, &operands, span);
             let roots = root_non_aliasing_callback_operands(ctx, def, &mut operands, &php_type, span);
@@ -409,27 +565,35 @@ pub(super) fn emit_builtin_call_value(
             // in the unwind chain for the duration of the call so a caught guard releases them
             // exactly once instead of stranding them.
             let pins = pin_throwing_builtin_operands(ctx, def, &operands, &roots, &php_type, span);
-            let lowered = crate::builtins::semantics::lower_registry_call(
-                ctx,
-                def,
-                &operands,
-                &php_type,
-                span,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "checked builtin {} failed backend-neutral EIR lowering at {}:{}: {}",
-                    def.name,
-                    span.line,
-                    span.col,
-                    error,
+            let lowered = if let Some(target) = target {
+                let value = ctx.emit_value(
+                    Op::RuntimeCall, operands.clone(), Some(Immediate::RuntimeCall(target)),
+                    php_type.clone(), crate::ir::RuntimeFnId::Implode.effects(), Some(span),
+                );
+                crate::builtins::semantics::LoweredBuiltinValue { value: value.value }
+            } else {
+                crate::builtins::semantics::lower_registry_call(
+                    ctx,
+                    def,
+                    &operands,
+                    &php_type,
+                    span,
                 )
-            });
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "checked builtin {} failed backend-neutral EIR lowering at {}:{}: {}",
+                        def.name,
+                        span.line,
+                        span.col,
+                        error,
+                    )
+                })
+            };
             let raw_call = LoweredValue {
                 value: lowered.value,
                 ir_type: ctx.builder.value_type(lowered.value),
             };
-            // `substr()` can return an interior view into its source string. When source-order
+            // Substring and trim calls can return interior views into their source string. When source-order
             // evaluation transferred a pinned temporary into the final call operand, letting
             // that pin flow through the result would either leak its base allocation forever
             // or free an interior pointer. Persist the view before retiring the base owner so
@@ -437,9 +601,13 @@ pub(super) fn emit_builtin_call_value(
             let stabilizes_evaluation_pin = matches!(
                 def.spec.semantics.lowering,
                 crate::builtins::semantics::BuiltinLowering::Runtime(
-                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr)
+                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr
+                        | crate::ir::RuntimeFnId::Trim | crate::ir::RuntimeFnId::Ltrim
+                        | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop)
                         | crate::ir::RuntimeCallTarget::ProfiledFunction {
-                            target: crate::ir::RuntimeFnId::Substr,
+                            target: crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
+                                | crate::ir::RuntimeFnId::Ltrim | crate::ir::RuntimeFnId::Rtrim
+                                | crate::ir::RuntimeFnId::Chop,
                             ..
                         },
                 ),
@@ -450,6 +618,7 @@ pub(super) fn emit_builtin_call_value(
                 && operands.first().is_some_and(|operand| {
                     value_is_call_argument_evaluation_pin(ctx, *operand)
                         || ctx.borrowed_string_call_operands.contains(operand)
+                        || ctx.value_is_owning_mixed_string_cast(*operand)
                 });
             let call = if stabilizes_evaluation_pin {
                 ctx.emit_owned_value(
@@ -463,18 +632,21 @@ pub(super) fn emit_builtin_call_value(
             } else {
                 raw_call
             };
+            // A lowering hook that ends in a min/max selection returns a detached copy of the
+            // winner, whatever the builtin's static contract says about its other forms.
+            let detached_copy = ctx.builder.value_defining_op(call.value) == Some(Op::MixedMinMax);
             // Consumers make lifetime decisions during lowering, before final
             // ownership refinement. In particular, Fresh strings already own
             // heap storage and must not be persisted again as concat scratch.
-            if matches!(
+            if (detached_copy || matches!(
                 def.spec.semantics.result_ownership,
                 crate::builtins::semantics::BuiltinResultOwnership::Fresh,
-            ) && Ownership::php_type_needs_lifetime_tracking(
+            )) && Ownership::php_type_needs_lifetime_tracking(
                 &ctx.builder.value_php_type(call.value),
             ) {
                 ctx.builder.set_value_ownership(call.value, Ownership::Owned);
             }
-            let return_alias = if stabilizes_evaluation_pin {
+            let return_alias = if stabilizes_evaluation_pin || detached_copy {
                 ReturnArgAlias::None
             } else {
                 match def.spec.semantics.result_ownership {
@@ -533,10 +705,19 @@ pub(super) fn emit_builtin_call_value(
         )
     } else {
         let data = ctx.intern_function_name(name);
-        let immediate = if php_symbol_key(name.trim_start_matches('\\')) == "eval" {
+        let construct_key = php_symbol_key(name.trim_start_matches('\\'));
+        let immediate = if construct_key == "eval" {
             Immediate::ProfiledData {
                 data,
                 strict_php: crate::strict_php::is_enabled(),
+            }
+        } else if matches!(construct_key.as_str(), "exit" | "die") {
+            // A statically known float/null/bool status is rejected before codegen in strict
+            // mode, but a boxed `mixed` status still needs the per-tag strict check at run
+            // time, so the call site's profile travels with the call.
+            Immediate::ProfiledData {
+                data,
+                strict_php: crate::source::current_strict_types(),
             }
         } else {
             Immediate::Data(data)
@@ -547,6 +728,17 @@ pub(super) fn emit_builtin_call_value(
             effects_lookup::language_construct_effects(name),
         )
     };
+    // PHP 8.5's exit/die are functions with a `string|int $status` signature. Weak call sites
+    // coerce bool/float/null, but strict call sites raise a catchable TypeError. The argument
+    // has already been lowered for its side effects, so replace the exit with that throw.
+    let exit_name = php_symbol_key(name.trim_start_matches('\\'));
+    if matches!(exit_name.as_str(), "exit" | "die") && crate::source::current_strict_types() {
+        if let Some(status) = operands.first().copied() {
+            if let Some(value) = lower_strict_exit_type_error(ctx, &exit_name, status, span) {
+                return value;
+            }
+        }
+    }
     let eval_needs_barrier = match eval_literal {
         Some(fragment) => eval_literal_needs_barrier(ctx, fragment),
         None => true,
@@ -577,6 +769,8 @@ pub(super) fn emit_builtin_call_value(
     // Scope widening can make the already-lowered source load an owned string cast.
     // Eval guards that owner through exceptional exits, then releases it normally here.
     if let Some(slot) = eval_source_owner {
+        // The argument guard sits above the root and must not survive this call.
+        ctx.unguard_call_argument(operands[0], span);
         retire_owned_call_operand(ctx, slot, span);
     } else {
         release_owned_call_arg_temporaries(
@@ -590,14 +784,112 @@ pub(super) fn emit_builtin_call_value(
     if is_eval {
         ctx.mark_eval_executed();
         if eval_needs_barrier {
+            crate::ir_lower::eval_reference_layouts::refuse_unboxed_array_aliases(ctx, span, None);
             ctx.apply_eval_barrier();
         } else if let Some(write_names) = eval_literal
             .and_then(|fragment| eval_literal_scope_barrier_writes(ctx, fragment))
         {
+            crate::ir_lower::eval_reference_layouts::refuse_unboxed_array_aliases(ctx, span, Some(&write_names));
             ctx.apply_eval_scope_barrier(&write_names);
         }
     }
     call
+}
+
+/// Lowers a strict `exit()`/`die()` status that violates PHP's `string|int` signature.
+///
+/// Returns the terminating throw when the lowered status is provably a `float`, `null`, or
+/// boolean, and `None` when the call keeps its ordinary exit lowering. PHP reports boolean
+/// statuses by their literal name, so a non-constant boolean dispatches on its runtime value
+/// instead of naming the `bool` type.
+fn lower_strict_exit_type_error(
+    ctx: &mut LoweringContext<'_, '_>,
+    exit_name: &str,
+    status: ValueId,
+    span: Span,
+) -> Option<LoweredValue> {
+    match ctx.builder.value_php_type(status).codegen_repr() {
+        PhpType::Float => Some(throw_strict_exit_type_error(ctx, exit_name, "float", span)),
+        PhpType::Void => Some(throw_strict_exit_type_error(ctx, exit_name, "null", span)),
+        PhpType::False => Some(throw_strict_exit_type_error(ctx, exit_name, "false", span)),
+        PhpType::Bool => {
+            if let Some(instruction) = ctx.builder.value_defining_instruction(status) {
+                if instruction.op == Op::ConstBool {
+                    if let Some(Immediate::Bool(value)) = instruction.immediate {
+                        let actual = if value { "true" } else { "false" };
+                        return Some(throw_strict_exit_type_error(ctx, exit_name, actual, span));
+                    }
+                }
+            }
+            // A dynamic boolean still reports its literal name. Snapshot the already-evaluated
+            // status in a hidden local so the ternary re-reads it without repeating side effects.
+            let status_ir_type = ctx.builder.value_type(status);
+            let temp = ctx.declare_synthetic_php_local(PhpType::Bool);
+            ctx.store_local(
+                &temp,
+                LoweredValue {
+                    value: status,
+                    ir_type: status_ir_type,
+                },
+                PhpType::Bool,
+                Some(span),
+            );
+            let condition = Expr::new(ExprKind::Variable(temp), span);
+            let actual = Expr::new(
+                ExprKind::Ternary {
+                    condition: Box::new(condition),
+                    then_expr: Box::new(Expr::new(ExprKind::StringLiteral("true".into()), span)),
+                    else_expr: Box::new(Expr::new(ExprKind::StringLiteral("false".into()), span)),
+                },
+                span,
+            );
+            Some(throw_strict_exit_type_error_expr(ctx, exit_name, actual, span))
+        }
+        _ => None,
+    }
+}
+
+/// Emits one catchable `TypeError` naming the rejected `exit()`/`die()` status value.
+fn throw_strict_exit_type_error(
+    ctx: &mut LoweringContext<'_, '_>,
+    exit_name: &str,
+    actual: &str,
+    span: Span,
+) -> LoweredValue {
+    throw_strict_exit_type_error_expr(
+        ctx,
+        exit_name,
+        Expr::new(ExprKind::StringLiteral(actual.to_string()), span),
+        span,
+    )
+}
+
+/// Emits one catchable `TypeError` whose status name may be selected at runtime.
+fn throw_strict_exit_type_error_expr(
+    ctx: &mut LoweringContext<'_, '_>,
+    exit_name: &str,
+    actual: Expr,
+    span: Span,
+) -> LoweredValue {
+    let message = crate::synthetic_class::e_concat_all(vec![
+        Expr::new(
+            ExprKind::StringLiteral(format!(
+                "{exit_name}(): Argument #1 ($status) must be of type string|int, "
+            )),
+            span,
+        ),
+        actual,
+        Expr::new(ExprKind::StringLiteral(" given".into()), span),
+    ]);
+    let exception = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::unqualified("TypeError"),
+            args: vec![message],
+        },
+        span,
+    );
+    let throw = Expr::new(ExprKind::Throw(Box::new(exception)), span);
+    lower_expr(ctx, &throw)
 }
 
 /// Returns whether a typed builtin backend consumes one by-reference operand owner.
@@ -714,6 +1006,16 @@ pub(super) fn resolve_registry_builtin_result_type(
     span: Span,
     checked: Option<PhpType>,
 ) -> Option<PhpType> {
+    // A value-list runtime that read an int-keyed hash's values builds a packed list. The call
+    // is emitted with that type and converted to the checked hash after it returns.
+    if let Some(emitted) = super::int_keyed_hash_adapters::emitted_result_type(
+        ctx,
+        name,
+        operands,
+        checked.as_ref(),
+    ) {
+        return Some(emitted);
+    }
     let def = crate::builtins::registry::lookup(name)?;
     debug_assert!(
         declared_type_is_a_safe_fallback(&def.return_type, checked.as_ref())

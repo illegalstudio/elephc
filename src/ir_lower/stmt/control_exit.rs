@@ -106,7 +106,7 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
     } else {
         emit_null_value(ctx, Some(span))
     };
-    let value = coerce_to_return_type(ctx, value, Some(span));
+    let value = coerce_to_return_type(ctx, value, Some(span), value_expr.map(|expr| expr.span));
     let value = acquire_borrowed_return_value(ctx, value, span);
     let value = acquire_returned_this(ctx, value_expr, value, span);
     let value = persist_scratch_return_string(ctx, value, span);
@@ -150,6 +150,14 @@ fn lower_reference_return(
     value_expr: Option<&Expr>,
     span: Span,
 ) {
+    // Sibling regions cannot execute this return's promotion. A handler can observe it after
+    // a throwing finally, so keep that separate recovery case out of this raw-only restoration.
+    let sibling_type = match value_expr.map(|expr| &expr.kind) {
+        Some(ExprKind::Variable(name)) if ctx.finally_stack.is_empty()
+            && !ctx.is_ref_bound_local(name) && needs_concrete_reference_staging(ctx) =>
+                Some((name.clone(), ctx.local_type(name))),
+        _ => None,
+    };
     match value_expr.map(|expr| &expr.kind) {
         Some(ExprKind::Variable(name)) => {
             if ctx.is_borrowed_element_ref_local(name) {
@@ -164,6 +172,12 @@ fn lower_reference_return(
                 return;
             }
             if !ctx.is_ref_bound_local(name) {
+                if protected_reference_coercion_is_unsupported(ctx, name) {
+                    refuse_reference_return(ctx, span,
+                        "Unsupported by-reference return: coercing this local to a different \
+                         payload representation inside try/finally requires handler recovery");
+                    return;
+                }
                 if !ctx.local_is_promotable_to_ref_cell(name) {
                     refuse_reference_return(
                         ctx,
@@ -197,11 +211,59 @@ fn lower_reference_return(
                 );
                 return;
             }
+            crate::ir_lower::object_boundaries::guard_return(ctx, value, Some(span));
+            super::return_coercions::guard_declared_callable_return_value(ctx, value, span);
             acquire_and_return_reference_cell(ctx, value, span);
         }
         Some(ExprKind::PropertyAccess { object, property }) => {
             let statically_incompatible = !property_reference_return_payload_matches(ctx, object, property);
+            let property_expr = Expr::new(ExprKind::PropertyAccess {
+                object: object.clone(),
+                property: property.clone(),
+            }, span);
             let object = lower_expr(ctx, object);
+            // php-src reads a CData field in write context as a storage-sharing view. A
+            // by-reference return therefore hands the caller a view whose `FFI::addr()`
+            // addresses the C field itself, which is what `addr_in_lval.phpt` writes through.
+            let object_ty = ctx.builder.value_php_type(object.value).codegen_repr();
+            if matches!(
+                &object_ty,
+                PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+            ) {
+                lower_ffi_cdata_reference_return(ctx, object, property, span);
+                return;
+            }
+            // An untyped constructor parameter or property stays `Mixed`, but the runtime
+            // receiver may still be CData. Probe before the generic ref-cell lookup so the
+            // field view path is chosen for CData and ordinary objects keep their slot.
+            if matches!(object_ty, PhpType::Mixed) && ctx.classes.contains_key("FFI\\CData") {
+                let class = ctx.intern_class_name("FFI\\CData");
+                let condition = ctx.emit_value(
+                    Op::InstanceOf,
+                    vec![object.value],
+                    Some(Immediate::Data(class)),
+                    PhpType::Bool,
+                    Op::InstanceOf.default_effects(),
+                    Some(span),
+                );
+                let native = ctx.builder.create_named_block("ffi.cdata_ref_return", Vec::new());
+                let regular = ctx.builder.create_named_block("ffi.ref_return.regular", Vec::new());
+                ctx.builder.terminate(Terminator::CondBr {
+                    cond: condition.value,
+                    then_target: native,
+                    then_args: Vec::new(),
+                    else_target: regular,
+                    else_args: Vec::new(),
+                });
+                ctx.builder.position_at_end(native);
+                lower_ffi_cdata_reference_return(ctx, object, property, span);
+                ctx.builder.position_at_end(regular);
+                let value = crate::ir_lower::expr::lower_property_get_from_value(
+                    ctx, object, property, Op::PropGet, &property_expr,
+                );
+                publish_reference_return_value(ctx, value, span);
+                return;
+            }
             if statically_incompatible {
                 refuse_reference_return(
                     ctx,
@@ -221,6 +283,23 @@ fn lower_reference_return(
             // never released here.
             let (object, receiver_owner) =
                 crate::ir_lower::expr::root_owned_call_operand(ctx, object, span);
+            if ctx.return_type_is_declared && ctx.return_php_type.declares_callable() {
+                // A `callable` result is checked on the value the cell holds, read through a
+                // temporary copy of the receiver so the object expression runs only once.
+                let receiver_ty = ctx.builder.value_php_type(object.value);
+                let receiver = ctx.declare_hidden_temp(receiver_ty.clone());
+                let copy = crate::ir_lower::ownership::acquire_if_refcounted(ctx, object, Some(span));
+                ctx.store_local(&receiver, copy, receiver_ty, Some(span));
+                let read = lower_expr(ctx, &Expr::new(
+                    ExprKind::PropertyAccess {
+                        object: Box::new(Expr::new(ExprKind::Variable(receiver), span)),
+                        property: property.clone(),
+                    },
+                    span,
+                ));
+                super::return_coercions::guard_declared_callable_return_value(ctx, read, span);
+                crate::ir_lower::ownership::release_if_owned(ctx, read, Some(span));
+            }
             let cell_ptr = ctx.emit_value(
                 Op::LoadPropRefCellChecked,
                 vec![object.value],
@@ -257,6 +336,10 @@ fn lower_reference_return(
              must return a reference",
         ),
     }
+    if let Some((name, ty)) = sibling_type {
+        ctx.set_local_logical_type(&name, ty);
+        ctx.unmark_ref_bound_local(&name);
+    }
 }
 
 /// Records an unsupported by-reference return and terminates the block without a value.
@@ -281,6 +364,31 @@ fn promote_local_to_reference_return_payload(
     name: &str,
     span: Span,
 ) {
+    if needs_concrete_reference_staging(ctx) {
+        // The frame slot can widen even after this return has been lowered. A synthetic
+        // slot written only here keeps the declared payload shape independent of that
+        // final frame layout. Attach the source name so finally writes reach the same cell.
+        let value = ctx.load_local(name, Some(span));
+        let value = if matches!(ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Array(_) | PhpType::AssocArray { .. })
+            && matches!(ctx.return_php_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+        {
+            // Container conversions consume their input. The source slot still owns its
+            // payload until alias publication, so lend the conversion a separate owner.
+            let retained = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+            retained
+        } else { value };
+        let value = coerce_to_return_type(ctx, value, Some(span), None);
+        let result_type = ctx.return_php_type.clone();
+        let staged = ctx.declare_synthetic_php_local(result_type.clone());
+        ctx.store_local(&staged, value, result_type, Some(span));
+        ctx.mark_local_initialized(&staged);
+        ctx.promote_local_ref_cell(&staged, Some(span));
+        ctx.alias_local_ref_cell(name, &staged, Some(span));
+        ctx.release_ref_cell_owner(&staged, Some(span));
+        return;
+    }
     if ctx.return_php_type.codegen_repr() == PhpType::Mixed
         && ctx.local_type(name).codegen_repr() != PhpType::Mixed
     {
@@ -288,6 +396,85 @@ fn promote_local_to_reference_return_payload(
         return;
     }
     ctx.promote_local_ref_cell(name, Some(span));
+}
+
+/// Returns a reference cell holding a CData field's storage-sharing view.
+///
+/// php-src's `zend_ffi_cdata_read_property()` skips the pointer-copy path when the read is
+/// in write context, so a by-reference return of `$struct->field` is a view over the field
+/// address. `__elephc_field_view()` builds that same bridge view; publishing it through a
+/// managed cell keeps the by-reference ABI while letting `FFI::addr()` address the C field.
+fn lower_ffi_cdata_reference_return(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    span: Span,
+) {
+    let boxed = ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span));
+    let name_data = ctx.intern_string(property);
+    let name = ctx.emit_value(
+        Op::ConstStr,
+        Vec::new(),
+        Some(Immediate::Data(name_data)),
+        PhpType::Str,
+        Op::ConstStr.default_effects(),
+        Some(span),
+    );
+    let method = ctx.intern_string("FFI::__elephc_field_view");
+    let view = ctx.emit_value(
+        Op::StaticMethodCall,
+        vec![boxed.value, name.value],
+        Some(Immediate::Data(method)),
+        PhpType::Mixed,
+        Op::StaticMethodCall.default_effects(),
+        Some(span),
+    );
+    publish_reference_return_value(ctx, view, span);
+}
+
+/// Publishes a value as a managed reference cell and returns it to the caller.
+///
+/// Used by the CData field-view path and by the mixed-receiver fallback, where no property
+/// reference cell exists and the value is staged in a synthetic cell instead.
+fn publish_reference_return_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) {
+    let staged = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    ctx.store_local(&staged, value, PhpType::Mixed, Some(span));
+    ctx.mark_local_initialized(&staged);
+    ctx.promote_local_ref_cell(&staged, Some(span));
+    let loaded = ctx.load_local(&staged, Some(span));
+    acquire_and_return_reference_cell(ctx, loaded, span);
+}
+
+/// Keeps concrete returned payloads separate from a source slot's eventual frame-wide widening.
+fn needs_concrete_reference_staging(ctx: &LoweringContext<'_, '_>) -> bool {
+    !matches!(ctx.return_php_type.codegen_repr(), PhpType::Mixed | PhpType::Void | PhpType::Never)
+}
+
+/// Keeps new scalar/container coercions out of protected paths until their handlers can recover.
+fn protected_reference_coercion_is_unsupported(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    let load_type = ctx.local_load_php_type(name).unwrap_or_else(|| ctx.local_type(name));
+    if ctx.finally_stack.is_empty() || !needs_concrete_reference_staging(ctx)
+        || load_type.reference_payload_compatible(&ctx.return_php_type)
+    { return false; }
+    let object_staging = matches!(ctx.return_php_type.codegen_repr(), PhpType::Object(_))
+        && match load_type {
+            PhpType::Mixed | PhpType::Object(_) => true,
+            PhpType::Union(members) => members.iter().any(|ty| matches!(ty, PhpType::Object(_)))
+                && members.iter().all(|ty| {
+                    matches!(ty, PhpType::Object(_) | PhpType::Void | PhpType::Never)
+                }),
+            _ => false,
+        };
+    // Object staging performs its throwing null/class guard before promotion. Loads and stores
+    // lowered for a same-frame catch or copied finalizer use the slot's runtime representation
+    // flag, so the guard-failure path reads the still-raw nullable slot while the successful path
+    // follows the promoted cell. Scalar and string coercions remain refused above because their
+    // conversions can run user code and need a stronger recovery contract.
+    !object_staging
 }
 
 /// Returns whether a local's cell payload agrees with the declared by-reference result shape.
@@ -366,7 +553,7 @@ fn receiver_class_is_statically_decided(ctx: &LoweringContext<'_, '_>, object: &
 /// (PHP snapshots the same way, with `MAKE_REF` before the finally).
 ///
 /// The `ReturnRefCell` slot it also writes is only the optional managed LEASE: it holds the
-/// retained owner so cleanup can retire it, and a superseded lease left by an earlier return is
+/// retained owner so cleanup can retire it, and a lease left by an earlier execution of this site is
 /// retired after the replacement is published, because that retirement can run a throwing
 /// destructor. An accepted address that owns no managed cell, which is the active
 /// `array_walk()` element borrow the descriptor invoker copies out immediately, publishes a
@@ -376,22 +563,36 @@ fn acquire_reference_return_owner(
     cell_ptr: LoweredValue,
     span: Span,
 ) -> LoweredValue {
+    let owner_name = ctx.next_synthetic_place_local_name();
     let owner = ctx.declare_local_with_kind(
-        "__eir_reference_return_owner",
+        &owner_name,
         PhpType::Pointer(None),
         crate::ir::LocalKind::ReturnRefCell,
     );
-    ctx.emit_value(
+    let captured = ctx.emit_value(
         Op::AcquireRefCell,
         vec![cell_ptr.value],
         Some(Immediate::LocalSlot(owner)),
         PhpType::Pointer(None),
         Op::AcquireRefCell.default_effects(),
         Some(span),
-    )
+    );
+    if !ctx.finally_stack.is_empty() || !ctx.try_loop_depths.is_empty() {
+        // Same-frame catches leave the function activation alive. Publish the lease separately
+        // so an exception that cancels this return clears it before entering that catch. A stable
+        // record in the frame coexists with temporary receiver and foreach owner records.
+        ctx.emit_void(
+            Op::PushCallOperandOwner,
+            Vec::new(),
+            Some(Immediate::LocalSlot(owner)),
+            Op::PushCallOperandOwner.default_effects(),
+            Some(span),
+        );
+    }
+    captured
 }
 
-/// Acquires the reference-return lease and terminates with the address it captured.
+/// Acquires this return site's independent lease and terminates with the address it captured.
 fn acquire_and_return_reference_cell(
     ctx: &mut LoweringContext<'_, '_>,
     cell_ptr: LoweredValue,
@@ -509,10 +710,10 @@ pub(super) fn acquire_borrowed_return_value(
     if !Ownership::php_type_needs_lifetime_tracking(&php_type) {
         return value;
     }
-    if !ctx.by_ref_return && ctx.builder.value_defining_op(value.value) == Some(Op::LoadRefCell) {
+    if !ctx.by_ref_return && matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadRefCell | Op::LoadGlobal)) {
         // A by-value return cannot transfer the caller's mutable reference owner.
         // Detach Mixed cells so native reference writeback cannot invalidate the result.
-        if php_type.codegen_repr() == PhpType::Mixed {
+        if matches!(php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
             return ctx.emit_owned_value(
                 Op::MixedClone, vec![value.value], None, php_type,
                 Op::MixedClone.default_effects(), Some(span),
@@ -597,6 +798,8 @@ fn terminate_return_with_owner(
     let saved_try_loop_depths = ctx.try_loop_depths.clone();
     let saved_taken = ctx.taken_finally_exceptions.clone();
     let saved_cleaned = ctx.exit_cleaned_loops.clone();
+    let saved_types = ctx.local_types_snapshot();
+    let saved_initialized = ctx.initialized_slots_snapshot();
     release_taken_exceptions(ctx, None);
     if run_innermost_finally(ctx, false, None) {
         if !ctx.builder.insertion_block_is_terminated() {
@@ -608,6 +811,8 @@ fn terminate_return_with_owner(
         ctx.try_loop_depths = saved_try_loop_depths;
         ctx.taken_finally_exceptions = saved_taken;
         ctx.exit_cleaned_loops = saved_cleaned;
+        ctx.restore_local_types(saved_types);
+        ctx.restore_initialized_slots(saved_initialized);
         return;
     }
     emit_innermost_loop_cleanups(ctx, ctx.loop_stack.len());
@@ -623,11 +828,17 @@ fn terminate_return_with_owner(
 }
 
 /// Terminates with a branch after running active finally bodies from inner to outer.
+///
+/// A branch to a join point being lowered (a `switch` exit, or the exit or latch of a loop whose
+/// body jumps) is deferred instead (see `record_join_edge`), so the join can reconcile the facts
+/// of every `break`/`continue` that reaches it.
 pub(super) fn terminate_branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId, loop_cleanup_count: usize) {
     let saved_finally_stack = ctx.finally_stack.clone();
     let saved_try_loop_depths = ctx.try_loop_depths.clone();
     let saved_taken = ctx.taken_finally_exceptions.clone();
     let saved_cleaned = ctx.exit_cleaned_loops.clone();
+    let saved_types = ctx.local_types_snapshot();
+    let saved_initialized = ctx.initialized_slots_snapshot();
     // `break N` / `continue N` target the loop at this depth: `loop_cleanup_count` is N - 1.
     let target_loop_depth = ctx.loop_stack.len().saturating_sub(loop_cleanup_count + 1);
     release_taken_exceptions(ctx, Some(target_loop_depth));
@@ -639,11 +850,16 @@ pub(super) fn terminate_branch(ctx: &mut LoweringContext<'_, '_>, target: BlockI
         ctx.try_loop_depths = saved_try_loop_depths;
         ctx.taken_finally_exceptions = saved_taken;
         ctx.exit_cleaned_loops = saved_cleaned;
+        ctx.restore_local_types(saved_types);
+        ctx.restore_initialized_slots(saved_initialized);
         return;
     }
     emit_innermost_loop_cleanups(ctx, loop_cleanup_count);
     ctx.taken_finally_exceptions = saved_taken;
     ctx.exit_cleaned_loops = saved_cleaned;
+    if record_join_edge(ctx, target) {
+        return;
+    }
     ctx.builder.terminate(Terminator::Br {
         target,
         args: Vec::new(),
@@ -654,12 +870,16 @@ pub(super) fn terminate_branch(ctx: &mut LoweringContext<'_, '_>, target: BlockI
 pub(super) fn terminate_throw(ctx: &mut LoweringContext<'_, '_>, value: crate::ir::ValueId) {
     let saved_finally_stack = ctx.finally_stack.clone();
     let saved_try_loop_depths = ctx.try_loop_depths.clone();
+    let saved_types = ctx.local_types_snapshot();
+    let saved_initialized = ctx.initialized_slots_snapshot();
     if run_innermost_finally(ctx, true, None) {
         if !ctx.builder.insertion_block_is_terminated() {
             terminate_throw(ctx, value);
         }
         ctx.finally_stack = saved_finally_stack;
         ctx.try_loop_depths = saved_try_loop_depths;
+        ctx.restore_local_types(saved_types);
+        ctx.restore_initialized_slots(saved_initialized);
         return;
     }
     // NOT every active loop: a `try` inside one catches without leaving it. See
@@ -680,6 +900,25 @@ pub(crate) fn lower_throw_access_error(
     span: Span,
 ) {
     lower_throw_access_exception(ctx, "Error", message, span);
+}
+
+/// Throws a catchable access Error whose message uses already captured runtime strings.
+pub(crate) fn lower_throw_access_error_message(
+    ctx: &mut LoweringContext<'_, '_>, message: &Expr, span: Span,
+) {
+    if ctx.builder.insertion_block_is_terminated() { return; }
+    let error = Expr::new(ExprKind::NewObject {
+        class_name: crate::names::Name::unqualified("Error"), args: vec![message.clone()],
+    }, span);
+    let value = crate::ir_lower::expr::lower_expr(ctx, &error);
+    terminate_throw(ctx, value.value);
+}
+
+/// Throws an already-lowered exception object, running the finally bodies an uncaught throw
+/// applies to. Callers that rooted message operands retire them before calling this.
+pub(crate) fn throw_lowered_exception(ctx: &mut LoweringContext<'_, '_>, value: crate::ir::ValueId) {
+    if ctx.builder.insertion_block_is_terminated() { return; }
+    terminate_throw(ctx, value);
 }
 
 /// Lowers a statically-decided access violation as a named catchable exception.
@@ -729,9 +968,21 @@ pub(crate) fn lower_throw_access_error_expr_as(
     span: Span,
     php_type: PhpType,
 ) -> LoweredValue {
+    lower_throw_access_exception_expr_as(ctx, "Error", message, span, php_type)
+}
+
+/// Lowers a statically-decided violation as a catchable exception of `class_name` in expression
+/// position and returns a placeholder null value.
+pub(crate) fn lower_throw_access_exception_expr_as(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: &str,
+    message: &str,
+    span: Span,
+    php_type: PhpType,
+) -> LoweredValue {
     let error_expr = Expr::new(
         ExprKind::NewObject {
-            class_name: crate::names::Name::unqualified("Error"),
+            class_name: crate::names::Name::unqualified(class_name),
             args: vec![Expr::new(ExprKind::StringLiteral(message.to_string()), span)],
         },
         span,

@@ -17,11 +17,31 @@ pub(super) fn reflection_folded_property_default(
 ) -> Option<ReflectionParameterDefaultValue> {
     let context = ConstDefaultContext { module: ctx.module, current_class: declaring_class };
     let mut default = default.clone();
+    let folded_reads = const_default_values::fold_enum_case_property_accesses(&mut default, &context);
+    if let Some(value) = const_default_values::resolve_enum_case_default(&default, &context) {
+        return Some(ReflectionParameterDefaultValue::EnumCase(value));
+    }
+    if let Some((literal, enum_cases)) =
+        const_default_values::resolve_enum_read_scalar_default(&default, &context)
+    {
+        let mut cases = folded_reads;
+        cases.extend(enum_cases);
+        let value = reflection_literal_parameter_default_value(&Expr::new(literal, default.span))?;
+        return Some(ReflectionParameterDefaultValue::Evaluated { value: Box::new(value), enum_cases: cases });
+    }
     fold(&mut default, &context);
     crate::types::deferred_defaults::prune_literal_branches(&mut default);
-    crate::types::deferred_defaults::unconditional_error_message(&default)
+    let value = crate::types::deferred_defaults::unconditional_error_message(&default)
         .map(|message| ReflectionParameterDefaultValue::DeferredError(message.to_string()))
-        .or_else(|| reflection_literal_parameter_default_value(&default))
+        .or_else(|| reflection_literal_parameter_default_value(&default))?;
+    if folded_reads.is_empty() {
+        Some(value)
+    } else {
+        Some(ReflectionParameterDefaultValue::Evaluated {
+            value: Box::new(value),
+            enum_cases: folded_reads,
+        })
+    }
 }
 
 /// Recurses over constant-expression operands without evaluating a deferred Error.
@@ -41,6 +61,7 @@ fn fold(expr: &mut Expr, context: &ConstDefaultContext<'_>) {
         ExprKind::Ternary { condition, then_expr, else_expr } => {
             fold(condition, context); fold(then_expr, context); fold(else_expr, context);
             if let Some(truthy) = const_default_values::resolve_const_default(condition, context)
+                .filter(|value| !const_default_values::const_default_contains_enum(value))
                 .and_then(|value| const_default_values::const_default_truthy(&value))
             {
                 *expr = if truthy { *then_expr.clone() } else { *else_expr.clone() };
@@ -48,7 +69,8 @@ fn fold(expr: &mut Expr, context: &ConstDefaultContext<'_>) {
         }
         ExprKind::NullCoalesce { value, default } => {
             fold(value, context); fold(default, context);
-            if let Some(resolved) = const_default_values::resolve_const_default(value, context) {
+            if let Some(resolved) = const_default_values::resolve_const_default(value, context)
+                .filter(|value| !const_default_values::const_default_contains_enum(value)) {
                 *expr = if const_default_values::const_default_is_null(&resolved) {
                     *default.clone()
                 } else { *value.clone() };
@@ -57,6 +79,7 @@ fn fold(expr: &mut Expr, context: &ConstDefaultContext<'_>) {
         ExprKind::ShortTernary { value, default } => {
             fold(value, context); fold(default, context);
             if let Some(truthy) = const_default_values::resolve_const_default(value, context)
+                .filter(|value| !const_default_values::const_default_contains_enum(value))
                 .and_then(|value| const_default_values::const_default_truthy(&value))
             {
                 *expr = if truthy { *value.clone() } else { *default.clone() };

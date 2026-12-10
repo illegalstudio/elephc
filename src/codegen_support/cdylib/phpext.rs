@@ -28,14 +28,16 @@ pub(crate) fn emit_phpext_exports(
     );
     let error = data.add_string(b"elephc PHP extension runtime failure");
     emit_error_helpers(emitter, target);
-    lifecycle::emit(emitter, target, heap_debug, startup, (&error.0, error.1));
+    lifecycle::emit(emitter, target, heap_debug, startup, (&error.0, error.1), None);
     emit_object_retain(emitter);
     for export in exports { emit_export(emitter, export, heap_debug); }
 }
 
 /// Retains a validated instance while a malloc-only host callback copies its identity.
 fn emit_object_retain(emitter: &mut Emitter) {
-    emitter.label_global(&emitter.target.extern_symbol("elephc_php_native_object_retain"));
+    // `__rt_incref` is runtime code; keep the host's rbx and r12-r15 on SysV x86_64.
+    let symbol = emitter.target.extern_symbol("elephc_php_native_object_retain");
+    emitter.label_global_c_entry(&symbol, 0);
     abi::emit_frame_prologue(emitter, 16);
     abi::emit_reg_move(emitter, abi::int_result_reg(emitter), abi::int_arg_reg_name(emitter.target, 0));
     abi::emit_call_label(emitter, "__rt_incref");
@@ -102,6 +104,7 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     emitter.bl_c("elephc_php_stack_floor");                                      // use the current PHP thread or Fiber boundary instead of process stack limits
     abi::emit_store_reg_to_symbol(emitter, result, "_stack_limit", 0);
     abi::emit_store_reg_to_symbol(emitter, result, "_stack_limit_main", 0);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     if heap_debug { abi::emit_enable_heap_debug_flag(emitter); }
     emit_clear_error_inline(emitter);
     emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_OK as i64);

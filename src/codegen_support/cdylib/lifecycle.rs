@@ -7,12 +7,13 @@
 //! Key details:
 //! - Initialization preserves native linkage and returns optional startup failures through the C ABI.
 //! - Repeated initialization does not reset the mbstring request settings used by exported PHP calls.
+//! - Entries that call into the runtime preserve the host's SysV callee-saved registers on x86_64.
 
 use super::*;
 
 /// Emits ABI version, lifecycle, last-status, last-error, and owned-buffer release exports.
 pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
-    startup: Option<&str>, runtime_error: (&str, usize)) {
+    startup: Option<&str>, runtime_error: (&str, usize), apm: Option<LibraryApm>) {
     emitter.blank();
     emitter.comment("cdylib ABI version");
     emitter.label_global(&target.extern_symbol("elephc_abi_version"));
@@ -25,7 +26,9 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
     for lifecycle in ["elephc_init", "elephc_shutdown"] {
         emitter.blank();
         emitter.comment(&format!("cdylib lifecycle: {lifecycle}"));
-        emitter.label_global(&target.extern_symbol(lifecycle));
+        // Initialization reaches the stack-limit and startup runtime helpers, and shutdown the
+        // APM probe; the shim keeps the host's rbx and r12-r15 across both on SysV x86_64.
+        emitter.label_global_c_entry(&target.extern_symbol(lifecycle), 0);
         if lifecycle == "elephc_init" {
             abi::emit_frame_prologue(emitter, 16);
         }
@@ -35,6 +38,17 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
         emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_OK as i64);
         if lifecycle == "elephc_init" {
             crate::codegen::stack_guard::emit_stack_limit_init_call(emitter);
+            crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
+            // `--with-apm`: the counters, and the I/O slots that charge a
+            // call's queries to it. Once, however often the host calls this.
+            if let Some(apm) = apm {
+                if apm.rules {
+                    crate::codegen_support::apm_init::emit_apm_rules_slot(emitter);
+                }
+                crate::codegen_support::apm_init::emit_apm_init_call(emitter, apm.collector, true);
+                crate::codegen_support::apm_init::emit_event_active_slot(emitter);
+                crate::codegen_support::apm_init::emit_probe_io_slots(emitter);
+            }
             if heap_debug {
                 abi::emit_enable_heap_debug_flag(emitter);
             }
@@ -62,6 +76,16 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
                 emitter.instruction(&failure);                                  // return recoverable runtime failure to the host initializer
                 emitter.label("L_cdylib_init_return");
             }
+            abi::emit_frame_restore(emitter, 16);
+        }
+        // `--with-apm`: a library has no exit of its own, so its shutdown
+        // sends what it counted since its last periodic send, and stops the
+        // thread that sends.
+        if lifecycle == "elephc_shutdown" && apm.is_some_and(|apm| apm.collector) {
+            abi::emit_frame_prologue(emitter, 16);
+            // The last counts, then the sending thread stopped and joined:
+            // the host may unload the library once this returns (review).
+            abi::emit_call_label(emitter, &target.extern_symbol("elephc_probe_apm_shutdown"));
             abi::emit_frame_restore(emitter, 16);
         }
         emitter.instruction("ret");                                             // return to the current C-ABI caller
@@ -103,7 +127,8 @@ pub(super) fn emit(emitter: &mut Emitter, target: Target, heap_debug: bool,
 
     emitter.blank();
     emitter.comment("cdylib release of caller-owned export storage");
-    emitter.label_global(&target.extern_symbol("elephc_free"));
+    // `__rt_heap_free_safe` is runtime code free to use r12-r15 as scratch.
+    emitter.label_global_c_entry(&target.extern_symbol("elephc_free"), 0);
     match target.arch {
         Arch::AArch64 => emitter.instruction("b __rt_heap_free_safe"),          // release non-borrowed runtime storage when present
         Arch::X86_64 => {

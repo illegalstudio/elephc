@@ -1,8 +1,6 @@
 ---
 title: "pcntl_strerror() - internals"
 description: "Compiler internals for pcntl_strerror(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 737
 ---
 
 ## `pcntl_strerror()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/pcntl_strerror.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/pcntl_strerror.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:714](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L714) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -26,7 +24,7 @@ sidebar:
 - **Validation**: `shared`
 - **Result type source**: `declared`
 - **Result ownership**: `fresh`
-- **Effects**: `static (1 declared effects)`
+- **Effects**: `shared`
 - **Requirements**: `static (1 requirements)`
 - **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `linux-aarch64`, `linux-x86_64`

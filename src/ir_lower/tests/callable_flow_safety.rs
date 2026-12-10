@@ -6,9 +6,52 @@
 //! - `cargo test` through the AST-to-EIR unit test module.
 //!
 //! Key details:
+//! - Fixtures declare `Closure` parameters, which keep the descriptor ABI these tests pin; a
+//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - A checker-approved `Callable` parameter operand must already be a descriptor in EIR.
 //! - Descriptor invocations may walk Traversable spreads without direct-call specialization.
 //! - Container cleanup reaches user code only when its stored values can own objects or closures.
+
+/// Eval-only magic argument arrays contain runtime callbacks rather than the empty inference seed.
+#[test]
+fn eval_only_magic_callbacks_use_materialized_elements_on_every_target() {
+    use crate::{ir::Op, types::PhpType};
+    let source = r#"<?php
+class EvalOnlyMagicArguments {
+    public function __call(string $name, array $arguments): mixed { return $arguments[0](); }
+    public static function __callStatic(string $name, array $arguments): mixed { return $arguments[0](); }
+}
+class EvalOnlyUntypedMagicArguments {
+    public function __call($name, $arguments): mixed { return $arguments[0](); }
+    public static function __callStatic($name, $arguments): mixed { return $arguments[0](); }
+}
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
+            std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+        for (class, expected) in [("EvalOnlyMagicArguments", PhpType::Array(Box::new(PhpType::Mixed))),
+            ("EvalOnlyUntypedMagicArguments", PhpType::Mixed)] {
+            for method in ["__call", "__callStatic"] {
+                let function = module.class_methods.iter().find(|function|
+                    function.name == format!("{class}::{method}")).unwrap();
+                let arguments = function.params.iter().find(|parameter| parameter.name == "arguments").unwrap();
+                let expected = if method == "__call" { PhpType::Mixed } else { expected.clone() };
+                assert_eq!(arguments.php_type, expected, "{target}: {class}::{method}");
+                if expected != PhpType::Mixed {
+                    assert!(function.instructions.iter().any(|instruction|
+                        instruction.op == Op::ArrayGet && instruction.result_php_type == PhpType::Mixed),
+                        "{target}: {method} must load the supplied callback");
+                }
+                let invoke = function.instructions.iter().find(|instruction|
+                    instruction.op == Op::CallableDescriptorInvoke).unwrap();
+                assert_eq!(function.value(invoke.operands[0]).unwrap().php_type, PhpType::Mixed,
+                    "{target}: {class}::{method} must invoke the runtime value");
+            }
+        }
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+    }
+}
 
 /// Typed scalar containers cannot run PHP cleanup hooks, while nested object and callable
 /// containers can release user-observable owners.
@@ -52,7 +95,7 @@ fn matching_branch_callable_arrays_lower_to_descriptors_on_every_target() {
 
     let source = r#"<?php
 class JoinedCallableTarget { public static function hit(): int { return 7; } }
-function consumeJoinedCallable(callable $callback): int { return $callback(); }
+function consumeJoinedCallable(Closure $callback): int { return $callback(); }
 function invokeJoinedCallable(int $choice): int {
     if ($choice > 0) {
         $callback = [JoinedCallableTarget::class, 'hit'];
@@ -95,8 +138,8 @@ echo invokeJoinedCallable($argc);
             function
                 .instructions
                 .iter()
-                .any(|instruction| instruction.op == Op::FirstClassCallableNew),
-            "{target}: the static callable-array target must materialize a descriptor",
+                .any(|instruction| instruction.op == Op::CallableArrayNew),
+            "{target}: the static callable-array target must materialize an array-origin descriptor",
         );
     }
 }
@@ -109,7 +152,7 @@ fn preexisting_instance_callable_survives_an_untouched_join_on_every_target() {
 
     let source = r#"<?php
 class PrejoinedCallableTarget { public function hit(): int { return 7; } }
-function consumePrejoinedCallable(callable $callback): int { return $callback(); }
+function consumePrejoinedCallable(Closure $callback): int { return $callback(); }
 function invokePrejoinedCallable(int $choice): int {
     $callback = [new PrejoinedCallableTarget(), 'hit'];
     if ($choice > 0) { $marker = 1; } else { $marker = 2; }
@@ -156,7 +199,7 @@ fn callable_descriptor_spreads_lower_callable_operands_on_every_target() {
 
     let source = r#"<?php
 class SpreadDescriptorTarget { public static function hit(): int { return 9; } }
-function consumeSpreadDescriptor(callable $callback): int { return $callback(); }
+function consumeSpreadDescriptor(Closure $callback): int { return $callback(); }
 function invokeSpreadDescriptor(array $callbacks): int {
     return consumeSpreadDescriptor(...$callbacks);
 }
@@ -219,7 +262,7 @@ fn tracked_instance_callable_array_crosses_resolved_function_boundary_on_every_t
 
     let source = r#"<?php
 class ResolvedArrayTarget { public function hit(): int { return 11; } }
-function consumeResolvedArray(callable $callback): int { return $callback(); }
+function consumeResolvedArray(Closure $callback): int { return $callback(); }
 function invokeResolvedArray(): int {
     $callback = [new ResolvedArrayTarget(), 'hit'];
     return consumeResolvedArray($callback);
@@ -262,8 +305,8 @@ echo invokeResolvedArray(), invokeResolvedLiteral();
                 function
                     .instructions
                     .iter()
-                    .any(|instruction| instruction.op == Op::FirstClassCallableNew),
-                "{target}/{name}: the instance target must become a descriptor",
+                    .any(|instruction| instruction.op == Op::CallableArrayNew),
+                "{target}/{name}: the instance target must become an array-origin descriptor",
             );
         }
     }
@@ -334,7 +377,7 @@ function joinDescriptorMarkers(DescriptorMarker $left, DescriptorMarker $right):
     return 'joined';
 }
 function invokeNamedDescriptor(
-    callable $callback,
+    Closure $callback,
     Traversable $values,
     DescriptorMarker $right,
 ): string {

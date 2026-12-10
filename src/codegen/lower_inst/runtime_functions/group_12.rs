@@ -34,11 +34,17 @@ pub(super) fn lower(
         RuntimeFnId::ChunkSplit => Some({
             crate::codegen::lower_inst::builtins::strings::lower_chunk_split(ctx, inst)
         }),
+        RuntimeFnId::ChunkSplitLen => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_chunk_split_len(ctx, inst)
+        }),
         RuntimeFnId::StrWordCount => Some({
             crate::codegen::lower_inst::builtins::strings::lower_str_word_count(ctx, inst)
         }),
         RuntimeFnId::CountChars => Some({
             crate::codegen::lower_inst::builtins::strings::lower_count_chars(ctx, inst)
+        }),
+        RuntimeFnId::CountCharsDistinct => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_count_chars_distinct(ctx, inst)
         }),
         RuntimeFnId::Strtr => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strtr(ctx, inst)
@@ -66,9 +72,18 @@ pub(super) fn lower(
         RuntimeFnId::Unserialize => Some({
             crate::codegen::lower_inst::builtins::serialize::lower_unserialize(ctx, inst)
         }),
+        RuntimeFnId::ElephcUnserializeStoreProperty => Some({
+            crate::codegen::lower_inst::builtins::object_props::lower_unserialize_store_property(
+                ctx, inst,
+            )
+        }),
         RuntimeFnId::Usleep => Some({
             crate::codegen::lower_inst::builtins::system::lower_usleep(ctx, inst)
         }),
+        RuntimeFnId::ElephcPgRuntimeFetch => Some(crate::codegen::lower_inst::builtins::eval::lower_pgsql_runtime_fetch(ctx, inst)),
+        RuntimeFnId::ElephcPgHydrateProperty => Some(crate::codegen::lower_inst::builtins::object_props::lower_pgsql_hydrate_property(ctx, inst)),
+        RuntimeFnId::ElephcPgWeakConnection => Some(crate::codegen::lower_inst::builtins::io::pgsql_weak::lower(ctx, inst)),
+        RuntimeFnId::ElephcPgLegacyHandle => Some(crate::codegen::lower_inst::builtins::io::pgsql_legacy::lower(ctx, inst)),
         RuntimeFnId::GetResourceId => Some({
             crate::codegen::lower_inst::builtins::types::lower_get_resource_id(ctx, inst)
         }),

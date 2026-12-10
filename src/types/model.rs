@@ -40,6 +40,14 @@ pub enum PhpType {
     /// widths in their field metadata instead (`PackedFieldInfo::width`).
     Narrow(ScalarWidth),
     Callable,
+    /// A value declared `callable` (a parameter, return or local fed from one).
+    ///
+    /// PHP's `callable` is a constraint, not a value kind: the bound value stays the string,
+    /// array, invokable object or Closure the caller passed. Storage is therefore a boxed
+    /// `Mixed` cell (`codegen_repr()`), while the checker still treats the value as callable
+    /// and EIR lowering materializes a `Callable` descriptor only where the value is invoked
+    /// or handed to a descriptor-typed slot.
+    DeclaredCallable,
     Object(String),
     Packed(String),
     Pointer(Option<String>), // None = opaque ptr, Some("Class") = typed ptr<Class>
@@ -62,6 +70,7 @@ impl std::fmt::Debug for PhpType {
             Self::False => f.write_str("False"), Self::Void => f.write_str("Void"),
             Self::Never => f.write_str("Never"), Self::Iterable => f.write_str("Iterable"),
             Self::Mixed => f.write_str("Mixed"), Self::Callable => f.write_str("Callable"),
+            Self::DeclaredCallable => f.write_str("DeclaredCallable"),
             Self::TaggedScalar => f.write_str("TaggedScalar"),
             Self::Array(inner) => f.debug_tuple("Array").field(inner).finish(),
             Self::AssocArray { key, value } => f.debug_struct("AssocArray").field("key", key).field("value", value).finish(),
@@ -100,6 +109,61 @@ impl PhpType {
     /// Returns whether an array slot can safely hold a managed live reference for `array_push`.
     pub(crate) fn supports_live_array_push_place(&self) -> bool {
         self.is_php_array() || self.codegen_repr() == Self::Mixed
+    }
+
+    /// Returns whether a value of this type can be invoked as a PHP callable: a Closure
+    /// descriptor (`Callable`) or a value declared `callable` (`DeclaredCallable`).
+    pub(crate) fn is_callable_like(&self) -> bool {
+        matches!(self, Self::Callable | Self::DeclaredCallable)
+    }
+
+    /// Returns whether this declared parameter type is `callable` or a union with `callable`:
+    /// a binding of it keeps the PHP value, so PHP's binding check runs on entry.
+    ///
+    /// A union that also names a coercible scalar (`int|callable`) is checked against its
+    /// members too, but a value one of them accepts is not converted (see
+    /// `callable_union_needs_descriptor` for its stricter compile-time rules).
+    pub(crate) fn declares_callable(&self) -> bool {
+        match self {
+            Self::DeclaredCallable => true,
+            Self::Union(members) => members.contains(&Self::DeclaredCallable),
+            _ => false,
+        }
+    }
+
+    /// Returns whether a union containing `callable` also names a coercible scalar member.
+    pub(crate) fn callable_union_needs_descriptor(members: &[PhpType]) -> bool {
+        members.contains(&Self::DeclaredCallable)
+            && members.iter().any(|member| {
+                matches!(member, Self::Int | Self::Float | Self::Str | Self::Bool | Self::Mixed)
+            })
+    }
+
+    /// Returns the container element type for a `callable` written inside `array<...>`.
+    ///
+    /// A typed array (an elephc extension) stores callable descriptors, so its element keeps
+    /// the descriptor type; only a parameter or return declared `callable` keeps PHP values.
+    pub(crate) fn as_container_element(self) -> PhpType {
+        if self == Self::DeclaredCallable { Self::Callable } else { self }
+    }
+
+    /// Replaces every `DeclaredCallable` (also inside unions and containers) by `Mixed`.
+    ///
+    /// The distinction only matters to the checker and EIR lowering, which materialize a
+    /// descriptor where a declared callable is invoked. Codegen sees the boxed storage.
+    pub(crate) fn erase_declared_callable(&self) -> PhpType {
+        match self {
+            Self::DeclaredCallable => Self::Mixed,
+            Self::Array(inner) => Self::Array(Box::new(inner.erase_declared_callable())),
+            Self::AssocArray { key, value } => Self::AssocArray {
+                key: Box::new(key.erase_declared_callable()),
+                value: Box::new(value.erase_declared_callable()),
+            },
+            Self::Union(members) => {
+                Self::Union(members.iter().map(Self::erase_declared_callable).collect())
+            }
+            other => other.clone(),
+        }
     }
 
     /// Returns the type a packed field or buffer element of this storage type reads as.
@@ -143,7 +207,11 @@ impl PhpType {
     /// skipped for them.
     pub fn null_property_default_required(&self) -> bool {
         match self {
-            PhpType::Void | PhpType::Mixed | PhpType::TaggedScalar | PhpType::Object(_) => true,
+            PhpType::Void
+            | PhpType::Mixed
+            | PhpType::DeclaredCallable
+            | PhpType::TaggedScalar
+            | PhpType::Object(_) => true,
             PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Void)),
             PhpType::Int
             | PhpType::Float
@@ -179,6 +247,7 @@ impl PhpType {
             PhpType::Buffer(_) => 8,         // pointer to buffer header
             PhpType::Narrow(_) => 8,         // never a value; its element reads as a word
             PhpType::Callable => 8,          // callable descriptor address
+            PhpType::DeclaredCallable => 8,  // boxed Mixed cell holding the PHP callable value
             PhpType::Object(_) => 8,         // pointer to heap
             PhpType::Packed(_) => 8,         // metadata-only nominal type, usually accessed by pointer
             PhpType::Pointer(_) => 8,        // 64-bit address
@@ -204,6 +273,7 @@ impl PhpType {
             PhpType::Buffer(_) => 1,
             PhpType::Narrow(_) => 1,
             PhpType::Callable => 1,
+            PhpType::DeclaredCallable => 1,
             PhpType::Object(_) => 1,
             PhpType::Packed(_) => 1,
             PhpType::Pointer(_) => 1,
@@ -234,6 +304,7 @@ impl PhpType {
             self,
             PhpType::Iterable
                 | PhpType::Mixed
+                | PhpType::DeclaredCallable
                 | PhpType::Array(_)
                 | PhpType::AssocArray { .. }
                 | PhpType::Object(_)
@@ -256,7 +327,7 @@ impl PhpType {
             PhpType::Union(members) if nullable_pointer_union_member(members).is_some() => {
                 nullable_pointer_union_member(members).expect("checked above")
             }
-            PhpType::Union(_) => PhpType::Mixed,
+            PhpType::Union(_) | PhpType::DeclaredCallable => PhpType::Mixed,
             PhpType::False => PhpType::Bool,
             PhpType::Resource(_) => PhpType::Int,
             PhpType::Never => PhpType::Void, // never should not be materialized; fallback to void sentinel
@@ -468,6 +539,64 @@ pub(crate) fn is_nullable_pointer_type(php_type: &PhpType) -> bool {
     matches!(php_type, PhpType::Union(members) if nullable_pointer_union_member(members).is_some())
 }
 
+/// Returns whether a type is held as one unboxed scalar with no null of its own: `int`,
+/// `float`, `string`, `bool` or `false`, or a union of only those (`int|string`).
+///
+/// Such storage cannot carry PHP null beside its value: under the tagged null representation
+/// an `int` slot never holds null at all, and the in-band marker a `float`, `string` or `bool`
+/// slot can carry is a real `0.0`, `""` or `true` to every consumer that does not probe for it.
+/// A merge that may answer null beside one of these therefore keeps the null member in its
+/// type, which selects the null-capable storage (the inline tagged scalar for `int|null`, a boxed
+/// cell otherwise). Containers, objects and pointers are not scalars here: their pointer word
+/// carries PHP null, so they keep their own type beside a null arm.
+pub(crate) fn is_unboxed_scalar_type(php_type: &PhpType) -> bool {
+    match php_type {
+        PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False => true,
+        PhpType::Union(members) => {
+            !members.is_empty() && members.iter().all(is_unboxed_scalar_type)
+        }
+        _ => false,
+    }
+}
+
+/// Boxes an array element or hash value whose storage is the inline tagged scalar as `mixed`.
+///
+/// An untyped property slot (`public $items = []`, `public static $bag = []`) adopts the type
+/// of the first write, and the backend builds the slot's `[]` default, its reads and its writes
+/// from that type. The tagged scalar (`int|null`) has no entry in those paths: the 16-byte
+/// tagged indexed array is an append-only specialization that `foreach`, `json_encode` and
+/// `array_shift` refuse, and a hash has no tagged value at all. A slot that would hold such an
+/// element therefore stores boxed `mixed` cells, as a local array or a literal does, so
+/// `$c->items[0] = $n ?? null`, `$c->items["k"] = $n` and `C::$bag[] = $n ?: null` read the int
+/// or the null back (#1944). Nested arrays are walked, so `$h->rows[] = $row` over an
+/// `array<int|null>` row stores `array<array<mixed>>` and `$h->rows[0]` iterates. Under the
+/// sentinel null representation `int|null` is already `mixed`, and every other type is
+/// returned unchanged.
+pub(crate) fn box_tagged_scalar_array_elements(php_type: PhpType) -> PhpType {
+    match php_type {
+        PhpType::Array(element) => {
+            PhpType::Array(Box::new(box_tagged_scalar_element_type(*element)))
+        }
+        PhpType::AssocArray { key, value } => PhpType::AssocArray {
+            key,
+            value: Box::new(box_tagged_scalar_element_type(*value)),
+        },
+        other => other,
+    }
+}
+
+/// Boxes one array element type for `box_tagged_scalar_array_elements`.
+///
+/// A tagged scalar becomes `mixed`; a nested array or hash is walked in turn; anything else
+/// keeps its type, so `array<int>` and `array<Foo>` slots are untouched.
+fn box_tagged_scalar_element_type(element: PhpType) -> PhpType {
+    if element.codegen_repr() == PhpType::TaggedScalar {
+        PhpType::Mixed
+    } else {
+        box_tagged_scalar_array_elements(element)
+    }
+}
+
 /// Returns whether `ty` is an indexed array whose elements are stored as raw pointer words
 /// (`array<ptr<T>>` or `array<ptr<T>|null>`), as opposed to boxed Mixed cells.
 pub(crate) fn is_pointer_element_indexed_array(ty: &PhpType) -> bool {
@@ -545,7 +674,7 @@ impl fmt::Display for PhpType {
             PhpType::AssocArray { key, value } => write!(f, "array<{}, {}>", key, value),
             PhpType::Buffer(inner) => write!(f, "buffer<{}>", inner),
             PhpType::Narrow(width) => write!(f, "{}", width.name()),
-            PhpType::Callable => write!(f, "callable"),
+            PhpType::Callable | PhpType::DeclaredCallable => write!(f, "callable"),
             // An EMPTY class name is the `object` type hint: any object, no particular class.
             // Rendering it as the empty string produced "expects , got int".
             PhpType::Object(name) if name.is_empty() => write!(f, "object"),

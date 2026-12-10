@@ -916,6 +916,20 @@ fn expr_alias(expr: &Expr, state: &AliasState<'_>) -> ReturnArgAlias {
             }
         }
         ExprKind::StaticMethodCall { receiver: crate::parser::ast::StaticReceiver::Named(class), method, args } => {
+            if class.as_str().trim_start_matches('\\').eq_ignore_ascii_case("Closure")
+                && (method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY
+                    || method.eq_ignore_ascii_case("fromCallable"))
+            {
+                // Normalization retains its own result owner even when the descriptor is shared.
+                return ReturnArgAlias::None;
+            }
+            if class.as_str().trim_start_matches('\\').eq_ignore_ascii_case("Fiber")
+                && method.eq_ignore_ascii_case("getCurrent") && args.is_empty()
+            {
+                // The native helper returns a fresh Mixed wrapper around the current Fiber.
+                // Its owner is independent even when a parameter refers to that same Fiber.
+                return ReturnArgAlias::None;
+            }
             let key = (class.as_str().trim_start_matches('\\').to_string(), php_symbol_key(method));
             match state.callees.0.and_then(|callees| callees.methods.get(&key)) {
                 Some(summary) => call_alias(summary, args, state),
@@ -1088,6 +1102,8 @@ fn expr_keeps_str_slot(inner: &Expr, state: &AliasState<'_>) -> bool {
 /// Conservatively invalidates locals that an expression can rewrite by reference.
 fn apply_expr_effects(expr: &Expr, state: &mut AliasState<'_>) {
     match &expr.kind {
+        ExprKind::Runtime(_) => invalidate_all_aliases(state),
+        ExprKind::Reference(inner) => apply_expr_effects(inner, state),
         // A plain property write (`$o->p = v;`, `$o->{$n} = v;`) has exactly the effects of the
         // statement form `StmtKind::PropertyAssign`: it stores a reference into the object and
         // cannot rebind a local, so it keeps the same precision instead of the blanket
@@ -1381,6 +1397,18 @@ mod tests {
         );
         let summaries = collect_return_alias_summaries(&program);
         assert_eq!(summaries.method("S", "scan"), Some(&ReturnArgAlias::None));
+    }
+
+    /// The current Fiber's fresh boxed result cannot reuse a default argument's storage.
+    #[test]
+    fn current_fiber_result_is_independent_of_callable_parameters() {
+        let program = parse("<?php class CurrentFiberFactory { \
+            function instance(mixed $argument): mixed { return \\Fiber::getCurrent(); } \
+            static function stat(mixed $argument): mixed { return fIbEr::GETCURRENT(); } }");
+        let summaries = collect_return_alias_summaries(&program);
+        for method in ["instance", "stat"] {
+            assert_eq!(summaries.method("CurrentFiberFactory", method), Some(&ReturnArgAlias::None));
+        }
     }
 
     /// Verifies `implode()` returns storage independent of a method's string parameters.

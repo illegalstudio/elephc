@@ -43,11 +43,57 @@ pub(crate) fn lower_string_position(
     runtime_label: &str,
     direction: StringPositionDirection,
 ) -> Result<()> {
+    lower_string_position_mode(ctx, inst, name, runtime_label, direction, true, true)
+}
+
+/// Lowers the raw `(int)strpos()`-family result selected by the cast sink.
+pub(crate) fn lower_string_position_int(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    runtime_label: &str,
+    direction: StringPositionDirection,
+) -> Result<()> {
+    lower_string_position_mode(ctx, inst, name, runtime_label, direction, false, true)
+}
+
+/// Lowers a borrow-only raw `strpos()`-family call without storing the integer result.
+pub(super) fn lower_string_position_int_no_store(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    runtime_label: &str,
+    direction: StringPositionDirection,
+) -> Result<()> {
+    lower_string_position_mode(ctx, inst, name, runtime_label, direction, false, false)
+}
+
+/// Lowers a borrow-only `strpos()`-family call without storing the boxed result.
+pub(super) fn lower_string_position_no_store(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    runtime_label: &str,
+    direction: StringPositionDirection,
+) -> Result<()> {
+    lower_string_position_mode(ctx, inst, name, runtime_label, direction, true, false)
+}
+
+/// Shared search lowering; `boxed` selects the PHP int|false cell or the raw integer.
+fn lower_string_position_mode(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    runtime_label: &str,
+    direction: StringPositionDirection,
+    boxed: bool,
+    store: bool,
+) -> Result<()> {
     if inst.operands.len() == 2 {
         load_binary_string_args(ctx, inst, name)?;
         abi::emit_call_label(ctx.emitter, runtime_label);
-        box_search_result(ctx, name);
-        return store_if_result(ctx, inst);
+        finish_search_result(ctx, name, boxed);
+        return if store { store_if_result(ctx, inst) } else { Ok(()) };
     }
     if inst.operands.len() != 3 {
         return Err(CodegenIrError::invalid_module(format!(
@@ -62,8 +108,8 @@ pub(crate) fn lower_string_position(
     abi::emit_call_label(ctx.emitter, runtime_label);
     abi::emit_pop_reg(ctx.emitter, string_position_base_reg(ctx));
     emit_string_position_rebase(ctx, name);
-    box_search_result(ctx, name);
-    store_if_result(ctx, inst)
+    finish_search_result(ctx, name, boxed);
+    if store { store_if_result(ctx, inst) } else { Ok(()) }
 }
 
 /// Returns the scratch register that carries a `strpos()`-family search's base offset.
@@ -218,6 +264,33 @@ fn emit_string_position_offset_guard(
     }
 }
 
+/// Finishes a search as either the PHP int|false cell or the raw integer observation.
+fn finish_search_result(ctx: &mut FunctionContext<'_>, name: &str, boxed: bool) {
+    if boxed {
+        box_search_result(ctx, name);
+    } else {
+        emit_string_position_raw_int(ctx, name);
+    }
+}
+
+/// Maps a not-found sentinel to PHP's `(int)false` zero and leaves found offsets untouched.
+fn emit_string_position_raw_int(ctx: &mut FunctionContext<'_>, name: &str) {
+    let done_label = ctx.next_label(&format!("{}_raw_int_done", name));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #0");                              // distinguish a found offset from the not-found sentinel
+            ctx.emitter.instruction(&format!("b.ge {}", done_label));           // found offsets are already the PHP integer result
+            ctx.emitter.instruction("mov x0, xzr");                             // PHP casts the false not-found result to zero
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 0");                              // distinguish a found offset from the not-found sentinel
+            ctx.emitter.instruction(&format!("jge {}", done_label));            // found offsets are already the PHP integer result
+            ctx.emitter.instruction("xor eax, eax");                            // PHP casts the false not-found result to zero
+        }
+    }
+    ctx.emitter.label(&done_label);
+}
+
 /// Turns a window-relative `strpos()`-family match back into a haystack-absolute offset.
 ///
 /// The runtime helper only ever saw the searched window, so a found position has to gain the
@@ -303,7 +376,7 @@ pub(crate) fn lower_substr_count(ctx: &mut FunctionContext<'_>, inst: &Instructi
 /// PHP's default is `null`, meaning "to the end of the subject", and an explicitly written
 /// `null` behaves identically. A `TaggedScalar` needs a runtime tag check, while a statically
 /// null operand can immediately take the absent path.
-fn optional_null_length_kind(
+pub(super) fn optional_null_length_kind(
     ctx: &FunctionContext<'_>,
     inst: &Instruction,
     operand_index: usize,
@@ -632,6 +705,185 @@ pub(crate) fn lower_str_repeat(ctx: &mut FunctionContext<'_>, inst: &Instruction
 
 /// Lowers `strstr(haystack, needle)` by searching and returning the matching suffix.
 pub(crate) fn lower_strstr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_strpos", true, false)
+}
+
+/// Lowers `strrchr(haystack, needle, before_needle)` through the `strstr()` reconstruction.
+///
+/// `__rt_strrchr_pos` shares the `__rt_strpos` ABI and returns the last offset of the
+/// needle's first byte, so the suffix/prefix selection and the `string|false` boxing are
+/// exactly the ones `strstr()` uses.
+pub(crate) fn lower_strrchr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_strstr_mode(ctx, inst, "__rt_strrchr_pos", true, false)
+}
+
+/// Loads the `?int $length` operand at `index`, or `i64::MAX` when it is omitted or null.
+///
+/// `length_kind` must come from `optional_null_length_kind` for the same operand, taken before
+/// any argument was pushed.
+fn load_length_or_max(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    index: usize,
+    name: &str,
+    length_kind: OptionalLengthKind,
+) -> Result<()> {
+    if length_kind == OptionalLengthKind::Absent {
+        let int_result = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_int_immediate(ctx.emitter, int_result, i64::MAX);
+        return Ok(());
+    }
+    let length = expect_operand(inst, index)?;
+    load_optional_length_null_as_max(ctx, length, name, length_kind)
+}
+
+/// PHP's `ValueError` for a negative `substr_compare()` length.
+const SUBSTR_COMPARE_NEGATIVE_LENGTH_MESSAGE: &str =
+    "substr_compare(): Argument #4 ($length) must be greater than or equal to 0";
+/// PHP's `ValueError` for a `substr_compare()` offset past the haystack end.
+const SUBSTR_COMPARE_OFFSET_MESSAGE: &str =
+    "substr_compare(): Argument #3 ($offset) must be contained in argument #1 ($haystack)";
+
+/// Lowers `substr_compare(haystack, needle, offset, length = null, case_insensitive = false)`.
+///
+/// `__rt_substr_compare` validates the window and returns a status next to the comparison;
+/// the two failing statuses become PHP's catchable `ValueError`s here, where a throw can be
+/// raised from a PHP frame.
+pub(crate) fn lower_substr_compare(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let name = "substr_compare";
+    if inst.operands.len() < 3 || inst.operands.len() > 5 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 3 to 5 args, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    let length_kind = optional_null_length_kind(ctx, inst, 3)?;
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rax", "rdx"),
+    };
+    let int_result = abi::int_result_reg(ctx.emitter);
+    // The flag goes first: the truthiness helpers clobber the scratch registers the string
+    // and integer arguments are materialized in.
+    materialize_truthy_flag(ctx, inst, 4, name)?;
+    abi::emit_push_reg(ctx.emitter, int_result);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 1)?, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_as_int(ctx, expect_operand(inst, 2)?, name)?;
+    abi::emit_push_reg(ctx.emitter, int_result);
+    load_length_or_max(ctx, inst, 3, name, length_kind)?;
+    let bad_offset = ctx.next_label("substr_compare_bad_offset");
+    let done = ctx.next_label("substr_compare_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x6, x0");                              // pass the raw comparison length
+            abi::emit_pop_reg(ctx.emitter, "x5");
+            abi::emit_pop_reg_pair(ctx.emitter, "x3", "x4");
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+            abi::emit_pop_reg(ctx.emitter, "x7");
+            abi::emit_call_label(ctx.emitter, "__rt_substr_compare");
+            ctx.emitter.instruction(&format!("cbz x1, {}", done));              // status 0: the comparison result is valid
+            ctx.emitter.instruction("cmp x1, #1");                              // status 1 reports a negative length
+            ctx.emitter.instruction(&format!("b.ne {}", bad_offset));           // status 2 reports an out-of-range offset
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r9, rax");                             // pass the raw comparison length
+            abi::emit_pop_reg(ctx.emitter, "r8");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdx", "rcx");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+            abi::emit_pop_reg(ctx.emitter, "r10");
+            abi::emit_call_label(ctx.emitter, "__rt_substr_compare");
+            ctx.emitter.instruction("test rdx, rdx");                           // status 0: the comparison result is valid
+            ctx.emitter.instruction(&format!("jz {}", done));                   // skip both ValueErrors on success
+            ctx.emitter.instruction("cmp rdx, 1");                              // status 1 reports a negative length
+            ctx.emitter.instruction(&format!("jne {}", bad_offset));            // status 2 reports an out-of-range offset
+        }
+    }
+    super::super::exceptions::emit_value_error(ctx, SUBSTR_COMPARE_NEGATIVE_LENGTH_MESSAGE);
+    ctx.emitter.label(&bad_offset);
+    super::super::exceptions::emit_value_error(ctx, SUBSTR_COMPARE_OFFSET_MESSAGE);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `strspn()` (`complement` false) and `strcspn()` (`complement` true).
+///
+/// The subject, the character list, the raw `$offset` and the raw `$length` go to
+/// `__rt_strspn`, which owns the window arithmetic. An omitted or null `$length` is passed
+/// as `i64::MAX`, which that arithmetic clamps to the subject end.
+pub(crate) fn lower_strspn(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    complement: bool,
+) -> Result<()> {
+    let name = if complement { "strcspn" } else { "strspn" };
+    if inst.operands.len() < 2 || inst.operands.len() > 4 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 2 to 4 args, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    let length_kind = optional_null_length_kind(ctx, inst, 3)?;
+    let subject = expect_operand(inst, 0)?;
+    let characters = expect_operand(inst, 1)?;
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rax", "rdx"),
+    };
+    let int_result = abi::int_result_reg(ctx.emitter);
+    load_value_as_string_to_regs(ctx, subject, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_value_as_string_to_regs(ctx, characters, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    if inst.operands.len() >= 3 {
+        let offset = expect_operand(inst, 2)?;
+        load_as_int(ctx, offset, name)?;
+    } else {
+        abi::emit_load_int_immediate(ctx.emitter, int_result, 0);
+    }
+    abi::emit_push_reg(ctx.emitter, int_result);
+    load_length_or_max(ctx, inst, 3, name, length_kind)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x6, x0");                              // pass the raw segment length limit
+            abi::emit_pop_reg(ctx.emitter, "x5");
+            abi::emit_pop_reg_pair(ctx.emitter, "x3", "x4");
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+            abi::emit_load_int_immediate(ctx.emitter, "x7", i64::from(complement));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r9, rax");                             // pass the raw segment length limit
+            abi::emit_pop_reg(ctx.emitter, "r8");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdx", "rcx");
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+            abi::emit_load_int_immediate(ctx.emitter, "r10", i64::from(complement));
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_strspn");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers a borrow-only `strstr()`-family search without storing the boxed result.
+pub(super) fn lower_strstr_no_store(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    runtime_label: &str,
+) -> Result<()> {
+    lower_strstr_mode(ctx, inst, runtime_label, false, true)
+}
+
+/// Shared `strstr()`-family search and substring reconstruction.
+fn lower_strstr_mode(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    runtime_label: &str,
+    store: bool,
+    owned_string_box: bool,
+) -> Result<()> {
     if inst.operands.len() < 2 || inst.operands.len() > 3 {
         return Err(CodegenIrError::invalid_module(format!(
             "strstr expected 2 or 3 args, got {}",
@@ -661,10 +913,50 @@ pub(crate) fn lower_strstr(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     materialize_truthy_flag(ctx, inst, 2, "strstr")?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_strstr_aarch64(ctx, inst, &labels)?,
-        Arch::X86_64 => lower_strstr_x86_64(ctx, inst, &labels)?,
+        Arch::AArch64 => lower_strstr_aarch64(ctx, inst, runtime_label, owned_string_box, &labels)?,
+        Arch::X86_64 => lower_strstr_x86_64(ctx, inst, runtime_label, owned_string_box, &labels)?,
     }
     ctx.emitter.label(&labels.end);
+    if store { store_if_result(ctx, inst) } else { Ok(()) }
+}
+
+/// Lowers `strlen(strstr(...))` through the allocation-free length helper.
+///
+/// The helper keeps the same argument coercion as `strstr()` and returns the prefix or
+/// suffix byte count, or zero when the needle is absent (`strlen(false)`).
+pub(crate) fn lower_strstr_len(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if inst.operands.len() < 2 || inst.operands.len() > 3 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "strstr expected 2 or 3 args, got {}",
+            inst.operands.len()
+        )));
+    }
+    materialize_truthy_flag(ctx, inst, 2, "strstr")?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            load_string_arg_to_regs(ctx, inst, 0, "strstr", "x1", "x2")?;
+            ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                 // preserve the haystack while materializing the needle
+            load_string_arg_to_regs(ctx, inst, 1, "strstr", "x1", "x2")?;
+            ctx.emitter.instruction("mov x3, x1");                              // pass the needle pointer as the secondary string argument
+            ctx.emitter.instruction("mov x4, x2");                              // pass the needle length as the secondary string argument
+            ctx.emitter.instruction("ldp x1, x2, [sp], #16");                   // restore the haystack into primary string argument registers
+            abi::emit_pop_reg(ctx.emitter, "x5");                               // restore the before-needle flag after argument materialization
+        }
+        Arch::X86_64 => {
+            load_string_arg_to_regs(ctx, inst, 0, "strstr", "rax", "rdx")?;
+            abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
+            load_string_arg_to_regs(ctx, inst, 1, "strstr", "rax", "rdx")?;
+            ctx.emitter.instruction("mov r8, rax");                             // preserve the needle pointer while restoring the haystack
+            ctx.emitter.instruction("mov r9, rdx");                             // preserve the needle length while restoring the haystack
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+            abi::emit_pop_reg(ctx.emitter, "r10");                              // restore the before-needle flag after argument materialization
+            ctx.emitter.instruction("mov rdx, r8");                             // pass the needle pointer as the third SysV string argument
+            ctx.emitter.instruction("mov rcx, r9");                             // pass the needle length as the fourth SysV string argument
+            ctx.emitter.instruction("mov r8, r10");                             // pass the before-needle flag as the fifth helper argument
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_strstr_len");
     store_if_result(ctx, inst)
 }
 
@@ -823,6 +1115,8 @@ pub(super) fn lower_str_repeat_x86_64(ctx: &mut FunctionContext<'_>, inst: &Inst
 pub(super) fn lower_strstr_aarch64(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    runtime_label: &str,
+    owned_string_box: bool,
     labels: &StrstrLabels,
 ) -> Result<()> {
     load_string_arg_to_regs(ctx, inst, 0, "strstr", "x1", "x2")?;
@@ -832,7 +1126,7 @@ pub(super) fn lower_strstr_aarch64(
     ctx.emitter.instruction("mov x4, x2");                                      // pass the needle length as the secondary string argument
     ctx.emitter.instruction("ldp x1, x2, [sp], #16");                           // restore the haystack into primary string argument registers
     ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                         // preserve the haystack while strpos() returns the match offset
-    abi::emit_call_label(ctx.emitter, "__rt_strpos");
+    abi::emit_call_label(ctx.emitter, runtime_label);
     ctx.emitter.instruction("ldp x1, x2, [sp], #16");                           // restore the haystack for substring reconstruction
     ctx.emitter.instruction("ldr x9, [sp], #16");                               // reload the parked $before_needle flag now that every call is done
     ctx.emitter.instruction("cmp x0, #0");                                      // check whether strpos() returned a valid match offset
@@ -845,7 +1139,12 @@ pub(super) fn lower_strstr_aarch64(
     ctx.emitter.label(&labels.prefix);
     ctx.emitter.instruction("mov x2, x0");                                      // keep the haystack pointer and cut the length at the match offset
     ctx.emitter.label(&labels.box_match);
-    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    if owned_string_box {
+        abi::emit_call_label(ctx.emitter, "__rt_str_dup_owned");
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_from_owned_string");
+    } else {
+        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    }
     ctx.emitter.instruction(&format!("b {}", labels.end));                      // skip the miss arm once the substring is boxed
     ctx.emitter.label(&labels.miss);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -857,6 +1156,8 @@ pub(super) fn lower_strstr_aarch64(
 pub(super) fn lower_strstr_x86_64(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    runtime_label: &str,
+    owned_string_box: bool,
     labels: &StrstrLabels,
 ) -> Result<()> {
     load_string_arg_to_regs(ctx, inst, 0, "strstr", "rax", "rdx")?;
@@ -870,7 +1171,7 @@ pub(super) fn lower_strstr_x86_64(
     ctx.emitter.instruction("mov rsi, rdx");                                    // pass the haystack length as the second SysV string argument
     ctx.emitter.instruction("mov rdx, r8");                                     // pass the needle pointer as the third SysV string argument
     ctx.emitter.instruction("mov rcx, r9");                                     // pass the needle length as the fourth SysV string argument
-    abi::emit_call_label(ctx.emitter, "__rt_strpos");
+    abi::emit_call_label(ctx.emitter, runtime_label);
     ctx.emitter.instruction("mov r8, rax");                                     // preserve the signed match offset while restoring the haystack
     abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
     abi::emit_pop_reg(ctx.emitter, "r9");                                       // reload the parked $before_needle flag now that every call is done
@@ -884,7 +1185,12 @@ pub(super) fn lower_strstr_x86_64(
     ctx.emitter.label(&labels.prefix);
     ctx.emitter.instruction("mov rdx, r8");                                     // keep the haystack pointer and cut the length at the match offset
     ctx.emitter.label(&labels.box_match);
-    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    if owned_string_box {
+        abi::emit_call_label(ctx.emitter, "__rt_str_dup_owned");
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_from_owned_string");
+    } else {
+        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    }
     ctx.emitter.instruction(&format!("jmp {}", labels.end));                    // skip the miss arm once the substring is boxed
     ctx.emitter.label(&labels.miss);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);

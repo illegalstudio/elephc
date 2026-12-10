@@ -61,6 +61,7 @@ pub(super) struct ClassBuildState {
     pub(super) abstract_methods: HashSet<String>,
     pub(super) vtable_methods: Vec<String>,
     pub(super) vtable_slots: HashMap<String, usize>,
+    pub(super) narrowed_vtable_slots: HashMap<String, crate::types::NarrowedVtableSlot>,
     pub(super) static_method_visibilities: HashMap<String, Visibility>,
     pub(super) final_static_methods: HashSet<String>,
     pub(super) static_method_declaring_classes: HashMap<String, String>,
@@ -137,6 +138,8 @@ impl ClassBuildState {
             class_id,
             declaration_span: class.span,
             is_internal,
+            php_name: None,
+            owns_php_name: false,
             parent: class.extends.clone(),
             is_abstract: class.is_abstract,
             is_final: class.is_final,
@@ -157,6 +160,8 @@ impl ClassBuildState {
                 })
                 .collect::<Result<HashMap<_, _>, CompileError>>()?,
             constant_order: class.constants.iter().map(|c| c.name.clone()).collect(),
+            property_initialization_order: Vec::new(),
+            trait_collision_defaults: Vec::new(),
             constant_deprecations: class
                 .constants
                 .iter()
@@ -211,6 +216,7 @@ impl ClassBuildState {
             readonly_properties: self.readonly_properties,
             reference_properties: self.reference_properties,
             owned_reference_properties: HashSet::new(),
+            owned_reference_property_slots: HashSet::new(),
             promoted_properties: self.promoted_properties,
             property_reference_slots: self.property_reference_slots,
             abstract_properties: self.abstract_properties,
@@ -236,6 +242,7 @@ impl ClassBuildState {
             abstract_methods: self.abstract_methods,
             vtable_methods: self.vtable_methods,
             vtable_slots: self.vtable_slots,
+            narrowed_vtable_slots: self.narrowed_vtable_slots,
             static_method_visibilities: self.static_method_visibilities,
             final_static_methods: self.final_static_methods,
             static_method_declaring_classes: self.static_method_declaring_classes,
@@ -437,6 +444,7 @@ impl ClassBuildState {
         }
         self.vtable_methods = parent.vtable_methods.clone();
         self.vtable_slots = parent.vtable_slots.clone();
+        self.narrowed_vtable_slots = parent.narrowed_vtable_slots.clone();
     }
 
     /// Copies all non-private, non-final static method metadata from `parent`

@@ -5,8 +5,34 @@
 //! - The AST-to-EIR unit test module.
 //!
 //! Key details:
+//! - Fixtures declare `Closure` parameters, which keep the descriptor ABI these tests pin; a
+//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - Backend-created boxes are not EIR local owners and need their own cleanup records.
 //! - String loads from widened slots retire copies without consuming concrete local borrows.
+
+/// Bare object parameters accept Mixed instances without asking for an empty class name.
+#[test]
+fn mixed_to_bare_object_arguments_check_the_object_tag_on_every_target() {
+    let source = r#"<?php
+class BareObjectArgumentNode {}
+function acceptBareObjectArgument(object $node): string { return get_class($node); }
+function passBareObjectArgument(mixed $node): string { return acceptBareObjectArgument($node); }
+echo passBareObjectArgument(new BareObjectArgumentNode());
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
+            std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+        let function = module.functions.iter().find(|function| function.name == "passBareObjectArgument").unwrap();
+        assert!(function.instructions.iter().any(|inst| inst.op == crate::ir::Op::TypePredicate
+            && inst.immediate == Some(crate::ir::Immediate::TypePredicate(crate::ir::PhpTypePredicate::Object))),
+            "{target}: a bare object boundary must inspect the runtime object tag");
+        assert!(!function.instructions.iter().any(|inst| inst.op == crate::ir::Op::InstanceOf
+            && matches!(inst.immediate, Some(crate::ir::Immediate::Data(id))
+                if module.data.strings[id.as_raw() as usize].is_empty())),
+            "{target}: a bare object hint must not look up an empty class");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
 
 /// Follows ownership-only forwarding while preserving the underlying producer identity.
 fn ownership_forwarding_source(
@@ -110,7 +136,7 @@ fn merged_callable_parameters_have_owned_descriptor_storage(target: &str) {
     let source = r#"<?php
 function callableFirst(): int { return 1; }
 function callableSecond(): int { return 2; }
-function consumeMergedCallback(callable $callback, int $suffix): int { return $callback() + $suffix; }
+function consumeMergedCallback(Closure $callback, int $suffix): int { return $callback() + $suffix; }
 function invokeMergedCallback(int $choice, string $code): void {
     $callback = $choice > 0 ? callableFirst(...) : callableSecond(...);
     eval($code);
@@ -244,7 +270,10 @@ echo get_class($object), ":", get_parent_class($object);
         crate::codegen::platform::Target::parse(target).unwrap(),
     );
     let mut lookups = 0;
-    for function in &module.functions {
+    // Union parameter binding now lowers the prelude's exception-class constructors too;
+    // those bodies call get_class for their diagnostics. This ownership assertion is about
+    // the two eval results consumed by the user program.
+    for function in module.functions.iter().filter(|function| function.flags.is_main) {
         for call in &function.instructions {
             if !matches!(call.immediate, Some(Immediate::RuntimeCall(
                 RuntimeCallTarget::Function(RuntimeFnId::GetClass | RuntimeFnId::GetParentClass)
@@ -427,7 +456,7 @@ fn the_normalizer_dispatch_branches_survive_any_distance() {
     let source = r#"<?php
 class FarBranchInvokable { public function __invoke(): void { echo "called"; } }
 class FarBranchTarget { public function run(): void { echo "ran"; } }
-function farBranchConsume(callable $callback): void { $callback(); }
+function farBranchConsume(Closure $callback): void { $callback(); }
 function farBranchDispatch(mixed $target, mixed $callback): void { $target($callback); }
 farBranchDispatch(farBranchConsume(...), new FarBranchInvokable());
 farBranchDispatch(farBranchConsume(...), [new FarBranchTarget(), 'run']);
@@ -479,7 +508,7 @@ farBranchDispatch(farBranchConsume(...), [new FarBranchTarget(), 'run']);
 fn callable_argument_normalizer_is_emitted_once_on_all_targets() {
     let source = r#"<?php
 class CallableArgumentObject { public function __invoke(): void { echo "called"; } }
-function consumeCallableArgument(callable $callback): void { $callback(); }
+function consumeCallableArgument(Closure $callback): void { $callback(); }
 function dispatchCallableArgument(mixed $target, mixed $callback): void {
     $target($callback);
     $target(callback: $callback);
@@ -534,21 +563,21 @@ dispatchCallableArgument(consumeCallableArgument(...), new CallableArgumentObjec
     }
 }
 
-/// Temporary callable arguments are rooted around independent calls, unlike aliasing returns.
+/// Temporary callables stay unwind-rooted while alias returns transfer their existing owner.
 #[test]
 fn user_callable_argument_owners_are_unwind_visible_on_all_targets() {
     use crate::ir::Op;
     let source = r#"<?php
-function runOwnedCallback(callable $callback): void { $callback(); }
-function runStringCallback(callable $callback): string { return $callback(); }
-function preserveCallback(callable $callback): callable { return $callback; }
+function runOwnedCallback(Closure $callback): void { $callback(); }
+function runStringCallback(Closure $callback): string { return $callback(); }
+function preserveCallback(Closure $callback): Closure { return $callback; }
 function callbackOwnerCaller(int $seed): void {
     runOwnedCallback(function() use ($seed): void { echo $seed; });
 }
 function callbackStringCaller(int $seed): string {
     return runStringCallback(function() use ($seed): string { return (string) $seed; });
 }
-function callbackAliasCaller(int $seed): callable {
+function callbackAliasCaller(int $seed): Closure {
     return preserveCallback(function() use ($seed): void { echo $seed; });
 }
 callbackOwnerCaller($argc);
@@ -576,8 +605,25 @@ $callback();
             );
         }
         let alias = module.functions.iter().find(|f| f.name == "callbackAliasCaller").unwrap();
-        assert!(!alias.instructions.iter().any(|inst| inst.op == Op::PushCallOperandOwner),
-            "{target}: a single aliasing argument transfers directly to the returned value");
+        let call_index = alias.instructions.iter().position(|inst| inst.op == Op::Call).unwrap();
+        let argument = alias.instructions[call_index].operands[0];
+        let roots = alias.instructions[..call_index].iter().filter_map(|inst| {
+            if inst.op != Op::StoreLocal || inst.operands != [argument] { return None; }
+            let Some(crate::ir::Immediate::LocalSlot(slot)) = inst.immediate else { return None; };
+            alias.instructions[..call_index].iter().any(|inst|
+                inst.op == Op::PushCallOperandOwner
+                    && inst.immediate == Some(crate::ir::Immediate::LocalSlot(slot))).then_some(slot)
+        }).collect::<Vec<_>>();
+        assert_eq!(roots.len(), 1, "{target}: the aliasing argument needs one unwind pin");
+        let slot = Some(crate::ir::Immediate::LocalSlot(roots[0]));
+        let after = &alias.instructions[call_index + 1..];
+        let pop = after.iter().position(|inst| inst.op == Op::PopCallOperandOwner && inst.immediate == slot).unwrap();
+        let unset = after.iter().position(|inst| inst.op == Op::UnsetLocal && inst.immediate == slot).unwrap();
+        assert!(pop < unset, "{target}: detach the pin before retiring its bookkeeping slot");
+        assert!(!after.iter().any(|inst| inst.op == Op::ReleaseLocalSlot && inst.immediate == slot),
+            "{target}: the pin must not consume the owner transferred to the alias result");
+        assert!(!after.iter().any(|inst| inst.op == Op::Release && inst.operands == [argument]),
+            "{target}: the returned argument keeps its existing owner");
         let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         assert!(asm.contains("__rt_cleanup_call_operand_descriptor"), "{target}");
     }
@@ -588,14 +634,14 @@ $callback();
 fn owned_shadow_arguments_have_unwind_roots_with_unknown_results_on_all_targets() {
     use crate::ir::{Op, ValueDef};
     let source = r#"<?php
-function invokeShadowTarget(callable $target, array $arguments): mixed {
+function invokeShadowTarget(Closure $target, array $arguments): mixed {
     return call_user_func_array($target, $arguments);
 }
-function shadowArgumentCaller(callable $target): mixed {
+function shadowArgumentCaller(Closure $target): mixed {
     return invokeShadowTarget($target, [["value" => "kept"]]);
 }
-function retainLaterCallback(array $items, callable $callback): callable { return $callback; }
-function laterCallbackCaller(int $seed): callable {
+function retainLaterCallback(array $items, Closure $callback): Closure { return $callback; }
+function laterCallbackCaller(int $seed): Closure {
     return retainLaterCallback([$seed], function() use ($seed): void { echo $seed; });
 }
 function countShadowArgument(array $value): int { return count($value); }
@@ -752,7 +798,8 @@ echo coercionCaller($argc);
             crate::codegen::platform::Target::parse(target).unwrap(),
         );
         let caller = module.functions.iter().find(|function| function.name == "coercionCaller").unwrap();
-        let insertion = caller.instructions.iter().position(|inst| inst.op == Op::HashSet).unwrap();
+        let insertion = caller.instructions.iter()
+            .position(|inst| matches!(inst.op, Op::HashSet | Op::HashSetValue)).unwrap();
         let construction_end = caller.instructions.iter().enumerate().skip(insertion + 1)
             .find(|(_, inst)| inst.op == Op::PopCallOperandOwner).unwrap().0;
         let construction = &caller.instructions[..=construction_end];
@@ -787,13 +834,7 @@ echo coercionCaller($argc);
         // the call, and two backend roots protect the implicit Mixed boxes.
         assert_eq!(before.matches("publish temporary call operand owner").count(), 5, "{target}: {body}");
         assert_eq!(after.matches("detach temporary call operand owner").count(), 4, "{target}: {body}");
-        let implicit = after.split_once("op=pop_call_operand_owner").unwrap().0;
-        assert_eq!(implicit.matches("detach temporary call operand owner").count(), 2, "{target}: {body}");
-        let (inner, outer) = if target == "linux-x86_64" {
-            ("mov r10, QWORD PTR [rsp + 80]", "mov r10, QWORD PTR [rsp + 16]")
-        } else {
-            ("ldr x10, [sp, #80]", "ldr x10, [sp, #16]")
-        };
-        assert!(after.find(inner).unwrap() < after.find(outer).unwrap(), "{target}: {after}");
+        assert!(!after.contains("publish temporary call operand owner"),
+            "{target}: every temporary owner must already be published before the call");
     }
 }

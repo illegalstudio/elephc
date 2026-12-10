@@ -22,7 +22,7 @@ pub(super) fn initialize_owned_property_reference(
     starts_uninitialized: bool,
 ) -> bool {
     let owns_cell = slot.is_reference && ctx.module.class_infos.get(&slot.class_name)
-        .is_some_and(|class| class.owned_reference_properties.contains(&slot.property));
+        .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
     if owns_cell {
         // Fixed and known dynamic allocations already own this cell. Replacing it would
         // leak that owner and discard its typed-uninitialized marker. Runtime by-name
@@ -104,6 +104,7 @@ pub(super) fn resolve_physical_property_slot(
         width: None,
         is_reference: info.property_slot_is_reference(index, property),
         abstract_setter_type_error_prefix: None,
+        reference_declaration: None,
     })
 }
 
@@ -169,13 +170,49 @@ pub(super) enum PropertyRuntimeAction {
         /// php 8.5's verbatim wording, e.g. `Cannot access private property D::$n`.
         message: String,
     },
-    /// php answers `__get` on THIS runtime class, and the name is a compile-time constant, so the
-    /// dispatch makes the real call through `lower_magic_get_prop`.
+    /// php refuses to create a dynamic property, and the name is only known at run time.
     ///
-    /// Only a value read builds this. A silent probe would consult `__isset`, which has no codegen
-    /// call site yet and keeps `MagicDeferred`; a write and an `unset()` are peeled off earlier by
-    /// `crate::ir_lower`, which calls `__set` and `__unset` through the ordinary method lowering.
-    MagicGet,
+    /// The wording ends with `$`, so the dispatcher appends the runtime name it already holds
+    /// before raising the Error.
+    RefuseRuntimeName {
+        /// Verbatim wording through the trailing `$`, e.g. `Cannot create dynamic property R::$`.
+        prefix: String,
+    },
+    /// `isset()` on a class that keeps dynamic properties in a per-instance hash and declares
+    /// `__isset`.
+    ///
+    /// php answers an existing hash entry first and only consults `__isset` for a missing name.
+    /// Both facts live in this action: `hash_offset` is the class's entry table, and the accessor
+    /// is resolved when the miss arm runs. A class without a hash still builds this arm with
+    /// `hash_offset: None`, because its only possible answer is the accessor.
+    MagicIsset {
+        /// The per-instance hash that must be probed before the accessor, when the class has one.
+        hash_offset: Option<usize>,
+    },
+    /// A value read (`$o->p`, `$o->p ?? d`) on a class with `__get`: a stored hash entry wins;
+    /// only a miss calls the accessor.
+    MagicRead {
+        /// The per-instance hash that must be probed before `__get`, when the class has one.
+        hash_offset: Option<usize>,
+    },
+    /// `empty()` on a class that keeps dynamic properties in a per-instance hash and declares
+    /// `__isset`.
+    ///
+    /// A stored entry answers first. A miss asks `__isset`; only a true answer reads `__get`
+    /// (whose value `empty()` tests), and a missing `__get` behaves like PHP's null value.
+    MagicEmpty {
+        /// The per-instance hash that must be probed before the accessors, when the class has one.
+        hash_offset: Option<usize>,
+    },
+    /// A literal `??` probe on a class that declares `__get`.
+    ///
+    /// php's coalesce fetch answers a stored hash entry first. A miss asks `__isset` only when
+    /// the class declares it, and reads `__get` unless `__isset` said no: the same accessor order
+    /// the boxed receiver path follows.
+    MagicProbe {
+        /// The per-instance hash that must be probed before the accessors, when the class has one.
+        hash_offset: Option<usize>,
+    },
     /// php answers an accessor this dispatch does not call.
     ///
     /// For a DIRECT name that never happens here: `crate::ir_lower::stmt::instance_property_writes`
@@ -241,7 +278,7 @@ impl PropertyAccessKind {
     fn magic_method(self) -> Option<&'static str> {
         match self {
             Self::DirectRead(mode) | Self::RuntimeRead(mode) => {
-                Some(if mode.is_read() { "__get" } else { "__isset" })
+                Some(if mode.uses_magic_get() { "__get" } else { "__isset" })
             }
             Self::DirectWrite | Self::RuntimeWrite => Some("__set"),
             Self::DirectUnset | Self::RuntimeUnset => Some("__unset"),
@@ -356,20 +393,83 @@ pub(super) fn resolve_property_runtime_action(
         resolution,
         PropertyNameResolution::Visible | PropertyNameResolution::ScopePrivate { .. }
     ) {
+        // `$o->p ?? d` keeps php's accessor order: hash entry, then `__isset` when declared,
+        // then `__get`. A get-only class still reads the getter on a miss.
+        if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
+            && class_declares_method(ctx, class_name, "__get")
+        {
+            return Ok(PropertyRuntimeAction::MagicProbe {
+                hash_offset: dynamic_property_hash_offset_for_class(
+                    ctx,
+                    class_name,
+                    property,
+                )?,
+            });
+        }
+        // `$o->p` probes a stored dynamic entry before `__get`, just like `isset()`; only a miss
+        // reaches the accessor.
+        let get_read = matches!(
+            kind,
+            PropertyAccessKind::DirectRead(mode) if mode.uses_magic_get()
+        );
+        if get_read && class_declares_method(ctx, class_name, "__get") {
+            return Ok(PropertyRuntimeAction::MagicRead {
+                hash_offset: dynamic_property_hash_offset_for_class(
+                    ctx,
+                    class_name,
+                    property,
+                )?,
+            });
+        }
         if let Some(magic) = kind.magic_method() {
             if class_declares_method(ctx, class_name, magic) {
-                return Ok(
-                    if matches!(kind, PropertyAccessKind::DirectRead(mode) if mode.is_read()) {
-                        PropertyRuntimeAction::MagicGet
-                    } else {
-                        PropertyRuntimeAction::MagicDeferred
-                    },
-                );
+                return Ok(match kind {
+                    PropertyAccessKind::DirectRead(mode) if mode.uses_magic_get() => {
+                        PropertyRuntimeAction::MagicRead {
+                            hash_offset: dynamic_property_hash_offset_for_class(
+                                ctx,
+                                class_name,
+                                property,
+                            )?,
+                        }
+                    }
+                    // A literal `isset()` name can call `__isset` from the codegen dispatch: the
+                    // missing hash entry has to fall through to the accessor, while a present
+                    // entry answers from storage without ever running user code.
+                    PropertyAccessKind::DirectRead(PropertyFetchMode::Isset) => {
+                        PropertyRuntimeAction::MagicIsset {
+                            hash_offset: dynamic_property_hash_offset_for_class(
+                                ctx,
+                                class_name,
+                                property,
+                            )?,
+                        }
+                    }
+                    PropertyAccessKind::DirectRead(PropertyFetchMode::Empty) => {
+                        PropertyRuntimeAction::MagicEmpty {
+                            hash_offset: dynamic_property_hash_offset_for_class(
+                                ctx,
+                                class_name,
+                                property,
+                            )?,
+                        }
+                    }
+                    _ => PropertyRuntimeAction::MagicDeferred,
+                });
             }
         }
     }
     match resolution {
         PropertyNameResolution::Visible => {
+            if matches!(kind, PropertyAccessKind::DirectUnset | PropertyAccessKind::RuntimeUnset)
+                && ctx.module.class_infos.get(class_name.trim_start_matches('\\'))
+                    .and_then(|info| info.property_hooks.get(property)).is_some_and(|hooks| hooks.any())
+            {
+                return Ok(PropertyRuntimeAction::Refuse {
+                    message: format!("Cannot unset hooked property {}::${}",
+                        class_name.trim_start_matches('\\'), property),
+                });
+            }
             resolve_property_slot_for_class(ctx, class_name, property, inst)
                 .map(PropertyRuntimeAction::Slot)
         }
@@ -386,21 +486,31 @@ pub(super) fn resolve_property_runtime_action(
                     warns_on_miss: false,
                 });
             }
-            // A `readonly` class carries php's no-dynamic-properties flag, so CREATING the name
-            // is an `Error`, never a store. Answering here keeps the write arms' invariant intact:
-            // a write may never see `DynamicMissing`, and a readonly class deliberately reserves
-            // no hash. A read or an `unset()` needs no arm of its own, because nothing can ever
+            // A `readonly` class or an enum carries php's no-dynamic-properties flag, so CREATING
+            // the name is an `Error`, never a store. Answering here keeps the write arms'
+            // invariant intact: a write may never see `DynamicMissing`, and neither class
+            // reserves a hash. A read or an `unset()` needs no arm of its own, because nothing can ever
             // have been created, which is exactly what `DynamicMissing` already means.
-            if kind.creates_dynamic_property() && class_is_readonly(ctx, class_name) {
+            if kind.creates_dynamic_property() && class_forbids_dynamic_properties(ctx, class_name) {
+                let class_name = class_name.trim_start_matches('\\');
+                if matches!(kind, PropertyAccessKind::RuntimeWrite) {
+                    return Ok(PropertyRuntimeAction::RefuseRuntimeName {
+                        prefix: format!("Cannot create dynamic property {}::$", class_name),
+                    });
+                }
                 return Ok(PropertyRuntimeAction::Refuse {
                     message: format!(
                         "Cannot create dynamic property {}::${}",
-                        class_name.trim_start_matches('\\'),
-                        property
+                        class_name, property
                     ),
                 });
             }
-            let warns_on_miss = property_name_is_scope_dynamic(ctx, class_name, property);
+            let warns_on_miss = property_name_is_scope_dynamic(ctx, class_name, property)
+                || !ctx
+                    .module
+                    .class_infos
+                    .get(class_name.trim_start_matches('\\'))
+                    .is_some_and(|class_info| class_info.allow_dynamic_properties);
             Ok(
                 match dynamic_property_hash_offset_for_class(ctx, class_name, property)? {
                     Some(hash_offset) => PropertyRuntimeAction::DynamicHash {
@@ -417,7 +527,7 @@ pub(super) fn resolve_property_runtime_action(
             if matches!(
                 kind,
                 PropertyAccessKind::DirectRead(mode) | PropertyAccessKind::RuntimeRead(mode)
-                    if !mode.is_read()
+                    if !mode.uses_magic_get()
             ) {
                 return Ok(PropertyRuntimeAction::DynamicMissing {
                     warns_on_miss: false,
@@ -430,12 +540,29 @@ pub(super) fn resolve_property_runtime_action(
     }
 }
 
-/// Returns whether the class is declared `readonly`, which php makes no-dynamic-properties.
-fn class_is_readonly(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
-    ctx.module
-        .class_infos
-        .get(class_name.trim_start_matches('\\'))
-        .is_some_and(|class_info| class_info.is_readonly_class)
+/// Returns whether php refuses to create any dynamic property on this class.
+///
+/// A `readonly` class and an enum both carry the engine's no-dynamic-properties flag, so a write
+/// of an undeclared name raises `Cannot create dynamic property C::$p` and neither reserves a
+/// hash. Mixed-receiver ladders need an arm for such a class: without one the write fell into the
+/// miss path and was dropped.
+pub(super) fn class_forbids_dynamic_properties(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    let has_hydrated_keys = ctx.module.class_infos.get(class_name)
+        .is_some_and(|info| info.readonly_hydration_storage());
+    ctx.module.enum_infos.contains_key(class_name)
+        || (class_is_readonly_or_forbids_dynamic(ctx, class_name) && !has_hydrated_keys)
+}
+
+/// Returns whether the class has the no-dynamic-properties flag from a declaration or handler.
+fn class_is_readonly_or_forbids_dynamic(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    elephc_builtin_contract::internal_class_forbids_dynamic_properties(class_name)
+        || ctx
+            .module
+            .class_infos
+            .get(class_name)
+            .is_some_and(|class_info| class_info.is_readonly_class)
 }
 
 /// Returns whether the class, or an ancestor, declares one magic accessor.
@@ -728,7 +855,14 @@ pub(super) fn dynamic_property_runtime_plan_for_class(
     let normalized = class_name.trim_start_matches('\\');
     let answers_dynamically = property_name_is_scope_dynamic(ctx, normalized, property)
         || dynamic_property_hash_offset_for_class(ctx, normalized, property)?.is_some()
+        // A readonly class reserves no hash, but it is not the declared-slot path either: a write
+        // raises `Cannot create dynamic property …` and a read warns `Undefined property`.
+        || class_is_readonly_or_forbids_dynamic(ctx, normalized)
         || subtree_answers_from_its_own_hash(ctx, normalized, property)?
+        // `??` on a class with `__get` but no `__isset` still reads through the getter on a miss
+        // (php's BP_VAR_IS fetch), so it needs the runtime plan's `MagicRead` arm.
+        || (matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
+            && subtree_declares_magic_method(ctx, normalized, "__get"))
         || kind
             .magic_method()
             .is_some_and(|method| subtree_declares_magic_method(ctx, normalized, method));
@@ -813,11 +947,19 @@ pub(super) fn resolve_property_name_in_current_scope(
     class_name: &str,
     property: &str,
 ) -> PropertyNameResolution {
+    let internal_receiver = crate::ftp_prelude::owns_private_members(class_name)
+        && ctx.module.class_infos.get(class_name).is_some_and(|class| class.is_internal);
+    let internal_caller = (ctx.function.flags.is_internal
+        && crate::ftp_prelude::is_prelude_function(&ctx.function.name))
+        || ctx.lexical_class().is_some_and(|scope| {
+            crate::ftp_prelude::owns_private_members(scope)
+                && ctx.module.class_infos.get(scope).is_some_and(|class| class.is_internal)
+        });
     crate::types::resolve_property_name(
         &ctx.module.class_infos,
         class_name,
         property,
-        ctx.lexical_class(),
+        if internal_receiver && internal_caller { Some(class_name) } else { ctx.lexical_class() },
     )
 }
 
@@ -903,7 +1045,7 @@ pub(super) fn resolve_property_read_arm(
                 .map(|slot| Some(PropertyNameArm::Slot(slot)))
         }
         PropertyNameResolution::Dynamic => Ok(Some(PropertyNameArm::ScopeDynamic)),
-        PropertyNameResolution::Inaccessible(visibility) => Ok(mode.is_read().then(|| {
+        PropertyNameResolution::Inaccessible(visibility) => Ok(mode.uses_magic_get().then(|| {
             PropertyNameArm::Refuse {
                 message: property_access_error_message(&visibility, normalized, property),
             }
@@ -920,7 +1062,7 @@ fn class_declares_property_magic(
     class_name: &str,
     mode: PropertyFetchMode,
 ) -> bool {
-    let magic = if mode.is_read() { "__get" } else { "__isset" };
+    let magic = if mode.uses_magic_get() { "__get" } else { "__isset" };
     ctx.module
         .class_infos
         .get(class_name)
@@ -1039,6 +1181,7 @@ fn resolve_scope_private_property_slot(
         width: None,
         is_reference: class_info.property_slot_is_reference(index, slot_property),
         abstract_setter_type_error_prefix: None,
+        reference_declaration: None,
     })
 }
 
@@ -1158,6 +1301,7 @@ pub(super) fn resolve_property_slot_for_class(
         width: None,
         is_reference,
         abstract_setter_type_error_prefix: None,
+        reference_declaration: None,
     })
 }
 
@@ -1229,6 +1373,9 @@ pub(in crate::codegen::lower_inst) fn nullable_object_receiver_class(
                 match member {
                     PhpType::Void => nullable = true,
                     PhpType::Object(candidate) => {
+                        if candidate.is_empty() {
+                            return Ok(None);
+                        }
                         if class_name
                             .as_ref()
                             .is_some_and(|existing: &String| existing != &candidate)
@@ -1256,6 +1403,10 @@ pub(super) fn union_object_member_class(ctx: &FunctionContext<'_>, object: Value
         let PhpType::Object(candidate) = member else {
             continue;
         };
+        // A bare object arm carries a runtime class ID, with no fixed layout.
+        if candidate.is_empty() {
+            return Ok(None);
+        }
         if class_name
             .as_ref()
             .is_some_and(|existing: &String| existing != &candidate)
@@ -1402,5 +1553,6 @@ pub(super) fn resolve_packed_field_slot(
         width: field.width,
         is_reference: false,
         abstract_setter_type_error_prefix: None,
+        reference_declaration: None,
     })
 }

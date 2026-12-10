@@ -21,7 +21,7 @@ use super::super::super::Checker;
 use super::super::validation::{
     declaration_is_source, declared_return_type_compatible,
     is_pdo_exception_get_code_contract, late_static_return_compatible,
-    validate_signature_compatibility,
+    method_parameter_widening, validate_signature_compatibility, ParameterWidening,
 };
 use super::state::ClassBuildState;
 
@@ -188,6 +188,18 @@ fn interface_self_return_conforms(
     actual_return: &PhpType,
 ) -> bool {
     match (required_return, actual_return) {
+        (PhpType::Union(expected), PhpType::Union(actual)) => actual.iter().all(|actual| {
+            expected.iter().any(|expected| interface_self_return_conforms(checker, class, interface_name, expected, actual)
+                || declared_return_type_compatible(checker, expected, actual))
+        }),
+        (PhpType::Union(expected), actual) => expected.iter().any(|expected| {
+            interface_self_return_conforms(checker, class, interface_name, expected, actual)
+                || declared_return_type_compatible(checker, expected, actual)
+        }),
+        (expected, PhpType::Union(actual)) => actual.iter().all(|actual| {
+            interface_self_return_conforms(checker, class, interface_name, expected, actual)
+                || declared_return_type_compatible(checker, expected, actual)
+        }),
         (PhpType::Object(expected_name), PhpType::Object(actual_name)) => {
             actual_name == &class.name
                 && (expected_name == interface_name
@@ -366,7 +378,11 @@ fn validate_static_interface_method(
                     || declaration_is_source(checker, interface_name),
                     |owner| declaration_is_source(checker, owner),
                 ),
-        checker.enums.contains_key(&class.name),
+        if checker.enums.contains_key(&class.name) {
+            ParameterWidening::CallShape
+        } else {
+            ParameterWidening::Exact
+        },
     )?;
     if required_sig.declared_return && !actual_sig.declared_return {
         return Err(CompileError::new(
@@ -562,7 +578,7 @@ fn validate_interface_method(
                 .insert(method_name.to_string(), Visibility::Public);
             state
                 .method_declaring_classes
-                .insert(method_name.to_string(), class.name.clone());
+                .insert(method_name.to_string(), interface_name.to_string());
             state.method_impl_classes.remove(method_name);
             state.abstract_methods.insert(method_name.to_string());
             if !state.vtable_slots.contains_key(method_name) {
@@ -588,7 +604,33 @@ fn validate_interface_method(
         .find(|m| php_symbol_key(&m.name) == method_name);
     let required_owner = interface_info.method_declaring_interfaces
         .get(method_name).map(String::as_str).unwrap_or(interface_name);
-    let tentative_return = php_symbol_key(required_owner) == "serializable";
+    let has_return_type_will_change = actual_method.is_some_and(|method| {
+        method.attributes.iter().any(|group| {
+            group.attributes.iter().any(|attribute| {
+                attribute.name.as_str().trim_start_matches('\\')
+                    .eq_ignore_ascii_case("ReturnTypeWillChange")
+            })
+        })
+    });
+    // PHP allows `__toString` to omit its declared return, and `Countable::count()` carries a
+    // tentative `int` return: any implementor may replace it under
+    // `#[ReturnTypeWillChange]`, not only a SimpleXMLElement subclass. Limit the relaxation to
+    // the representations count() can coerce without an object conversion warning.
+    let count_scalar_return = matches!(
+        actual_sig.return_type.codegen_repr(),
+        PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str | PhpType::Mixed
+    );
+    // Legacy SPL implementations keep their tentative returns under the PHP compatibility attribute.
+    let tentative_iterator_return = matches!(
+        php_symbol_key(required_owner).as_str(), "iterator" | "arrayaccess"
+    ) && !declaration_is_source(checker, required_owner) && has_return_type_will_change;
+    let tentative_return = tentative_iterator_return || php_symbol_key(required_owner) == "serializable"
+        || (method_name == "__tostring" && !actual_sig.declared_return)
+        || (php_symbol_key(required_owner) == "countable"
+            && !declaration_is_source(checker, required_owner)
+            && method_name == "count"
+            && has_return_type_will_change
+            && count_scalar_return);
     validate_signature_compatibility(
         actual_method.map(|m| m.span).unwrap_or(class.span),
         &class.name,
@@ -608,7 +650,11 @@ fn validate_interface_method(
                     || declaration_is_source(checker, interface_name),
                     |owner| declaration_is_source(checker, owner),
                 ),
-        checker.enums.contains_key(&class.name),
+        if checker.enums.contains_key(&class.name) {
+            ParameterWidening::CallShape
+        } else {
+            method_parameter_widening(method_name, false)
+        },
     )?;
     if required_sig.declared_return && !actual_sig.declared_return && !tentative_return {
         return Err(CompileError::new(

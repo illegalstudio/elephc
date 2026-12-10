@@ -14,16 +14,73 @@ use std::path::{Path, PathBuf};
 use crate::codegen::platform::Target;
 use crate::ir::{print_module, Terminator};
 
+/// Schedules expensive target fixtures independently while keeping all five ABIs covered.
+macro_rules! supported_target_cases {
+    ($name:ident, $verify:ident) => {
+        mod $name {
+            /// Verifies the fixture on macOS ARM64.
+            #[test]
+            fn macos_aarch64() { super::$verify("macos-aarch64"); }
+            /// Verifies the fixture on iOS devices.
+            #[test]
+            fn ios_arm64() { super::$verify("ios-arm64"); }
+            /// Verifies the fixture on the iOS ARM64 simulator.
+            #[test]
+            fn ios_sim_arm64() { super::$verify("ios-sim-arm64"); }
+            /// Verifies the fixture on Linux ARM64.
+            #[test]
+            fn linux_aarch64() { super::$verify("linux-aarch64"); }
+            /// Verifies the fixture on Linux x86_64.
+            #[test]
+            fn linux_x86_64() { super::$verify("linux-x86_64"); }
+        }
+    };
+}
+
 mod aggregate_operand_owners;
+mod boxed_operators;
+mod loose_comparison_batch;
 mod argument_evaluation_owners;
+mod computed_property_update_owners;
+mod property_dimension_fetch_modes;
+mod alias_call_string_owners;
+mod method_receiver_owners;
+mod property_foreach_owners;
+mod property_unset_owners;
+mod native_property_read_leases;
+mod runtime_property_setters;
+mod indexed_property_protocols;
+mod callable_argument_labels;
+mod object_property_indices;
+mod promoted_constructor_references;
+mod native_reference_validators;
+mod native_reference_store_modes;
+mod native_reference_parameter_leases;
+mod source_variadic_calls;
+mod method_call_review;
+mod erased_xml_presence;
+mod ordinary_prefix_storage;
+mod scalar_parameter_owners;
+mod mixed_scalar_param_guards;
+mod global_return_owners;
+mod web_superglobal_assignments;
+mod conditional_assignment_owners;
 mod borrowed_string_reads;
+mod mbstring_fast_semantics;
 mod buffer_element_updates;
 mod ref_local_append;
+mod foreach_hash_scalars;
+mod element_value_views;
+mod settype_foreach;
 mod string_offset_lifetime;
 mod string_offset_writes;
 mod arrays;
+mod object_literal_storage;
 mod unset_collection;
+mod typed_element_refs;
+mod list_hash_param_binding;
 mod array_edge_guards;
+mod sparse_key_writes;
 mod assoc_push;
 mod append_writes;
 mod nullable_array_merges;
@@ -35,6 +92,7 @@ mod integer_destinations;
 mod callable_flow_safety;
 mod loop_closures;
 mod method_loop_counters;
+mod nullable_fallback_flow;
 mod reused_loop_counters;
 mod counter_fast_paths;
 mod callable_property_owners;
@@ -44,11 +102,14 @@ mod closure_scope_variants;
 mod corpus;
 mod debug_info;
 mod descriptor_ownership;
+mod descriptor_reference_layouts;
 mod descriptor_unpack_keys;
 mod destructor_catch_preservation;
 mod dom_html_review;
 mod dynamic_spreads;
 mod effects;
+mod container_store_effects;
+mod call_effect_followups;
 mod generator_identity;
 mod method_receiver_roots;
 mod enum_argument_boundaries;
@@ -56,6 +117,10 @@ mod enum_review;
 mod enum_result_owners;
 mod string_append;
 mod eval_ownership;
+mod eval_native_reference_layout;
+mod native_reference_outputs;
+mod native_reference_mutations;
+mod eval_typed_array_boundaries;
 mod eval_default_helpers;
 mod default_review_boundaries;
 mod exhaustive;
@@ -66,6 +131,7 @@ mod strip_tags_review;
 mod weak_map_places;
 mod backtrace_labels;
 mod preg_match_all_review;
+mod preg_capture_types;
 mod object_mixed_return_owners;
 mod numeric_string_comparisons;
 mod packed_record_addresses;
@@ -76,12 +142,15 @@ mod branch_conditions;
 mod boxed_array_write_owners;
 mod boxed_array_reduce;
 mod boxed_array_aggregates;
+mod keyed_array_kernels;
 mod boxed_array_multisort;
 mod builtin_datetime_methods;
 mod eval_demand;
 mod instanceof_operand_owners;
 mod guarded_interface_receivers;
 mod guarded_interface_mutations;
+mod if_join_divergent_locals;
+mod switch_initialization;
 mod iter_start_origin;
 mod iterator_cleanup;
 mod iterator_aggregate_owners;
@@ -94,19 +163,34 @@ mod reference_cells;
 mod reference_detach;
 mod reference_property_payload;
 mod reflection_mirror_ownership;
+mod reflection_static_lifetimes;
+mod reflection_branch_targets;
 mod reference_return_boundaries;
+mod reference_return_siblings;
+mod reference_override_results;
 mod callable_operand_owners;
+mod late_string_argument_owners;
+mod native_isset_key_owners;
+mod converted_merge_owners;
 mod capture_view_owners;
 mod static_properties;
 mod nested_append_review;
 mod property_default_scope;
 mod asymmetric_properties;
+mod int_property_incdec;
+mod magic_set_unwind;
 mod static_receiver_writes;
 mod synthetic_arrays;
 mod throwable_constructors;
 mod mixed_throw_errors;
 mod hosted_exception_discard;
 mod xml_parser_arguments;
+mod simplexml_targets;
+mod simplexml_reference_arguments;
+mod simplexml_target_corpora;
+mod instance_dimension_incdec;
+mod native_property_child_probes;
+mod shared_property_reads;
 
 /// Runs frontend, type checking, optimization, and EIR lowering for a source string.
 fn lower_source(source: &str) -> crate::ir::Module {
@@ -148,6 +232,21 @@ fn try_lower_source_at_for_target(
     parent: &Path,
     target: Target,
 ) -> Result<crate::ir::Module, crate::ir_lower::LoweringError> {
+    try_lower_source_at_for_target_with_reachability(source, main_file_path, parent, target, false)
+}
+
+/// Emits executable corpora after the same declaration reachability pass used in production.
+fn lower_reachable_source_at_for_target(
+    source: &str, main_file_path: &Path, parent: &Path, target: Target,
+) -> crate::ir::Module {
+    try_lower_source_at_for_target_with_reachability(source, main_file_path, parent, target, true)
+        .unwrap_or_else(|error| panic!("EIR corpus lowering failed for {}: {error:?}", main_file_path.display()))
+}
+
+/// Shares frontend setup while declaration-inspection tests retain their unpruned functions.
+fn try_lower_source_at_for_target_with_reachability(
+    source: &str, main_file_path: &Path, parent: &Path, target: Target, prune: bool,
+) -> Result<crate::ir::Module, crate::ir_lower::LoweringError> {
     let source_mode = crate::source::SourceMode::from_path(main_file_path);
     let tokens =
         crate::lexer::tokenize_with_mode(source, source_mode).expect("tokenize failed");
@@ -168,6 +267,7 @@ fn try_lower_source_at_for_target(
         crate::resolver::resolve_collecting_includes_with_defines(parsed, parent, &defines)
             .expect("resolver failed");
     let ast = crate::autoload::collect_aliases(ast).expect("alias collection failed");
+    let needs_pgsql = crate::pgsql_prelude::program_uses_surface(&ast);
     let mut prelude_inventory = crate::optimize::reachability::PreludeInventory::new();
     let ast = crate::pdo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     // Same injection order as `pipeline::compile`: mysqli after PDO, so the
@@ -179,7 +279,7 @@ fn try_lower_source_at_for_target(
         &mut prelude_inventory,
     );
     let ast = crate::tz_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = crate::list_id_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::list_id_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::var_export_prelude::inject_if_used(ast, &mut prelude_inventory);
     let (ast, _) = crate::opcache_prelude::inject_if_used(
         ast,
@@ -190,24 +290,68 @@ fn try_lower_source_at_for_target(
         &[],
         None,
         false,
+        false,
+        &crate::opcache_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
     let ast = crate::image_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = crate::core_prelude::inject_if_used(ast, &mut prelude_inventory);
+    // Mirrors `pipeline::compile`: the URI surface is declared before the core prelude.
+    let ast = crate::uri_prelude::inject_if_used_for_version(
+        ast,
+        false,
+        crate::php_version::PhpVersion::default(),
+        &mut prelude_inventory,
+    );
+    let ast = crate::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
     let ast = crate::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::gmp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::sodium_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::password_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // The curl prelude's OpenBaseDir guard reads ini_get; the ini surface ships with the
+    // injection the production pipeline adds for a program that references it.
+    let ast = crate::opcache_prelude::inject_ini_wrappers(
+        ast,
+        crate::php_version::PhpVersion::default(),
+        &[],
+        &mut prelude_inventory,
+    );
     let ast = crate::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::tidy_prelude::inject_if_used(
+        ast,
+        false,
+        "",
+        "",
+        false,
+        &mut prelude_inventory,
+    );
+    let ast = crate::zip_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
+    let ast = crate::sysv_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = crate::tokenizer_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // Same position as `pipeline::compile`: Intl declarations call `pack`, so they must be
+    // visible before prelude usage scans. The plain CLI profile has no manifest to force the
+    // surface, so usage detection selects it exactly as it does for a standalone script.
+    let ast = crate::intl::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::version_prelude::inject_if_used(
         ast,
         crate::php_version::PhpVersion::default(),
+        &crate::opcache_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
+    let ast = crate::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = if needs_pgsql {
+        let ast = crate::pgsql_prelude::inject_if_used(ast, true, &mut prelude_inventory);
+        crate::pgsql_prelude::ini::route(ast, &mut prelude_inventory)
+    } else {
+        ast
+    };
     let ast = crate::name_resolver::resolve(ast).expect("name resolution failed");
     let (ast, _) = crate::autoload::run_collecting_included_with_defines(
         ast,
@@ -218,6 +362,8 @@ fn try_lower_source_at_for_target(
     .expect("autoload failed");
     let ast = crate::dom_html_prelude::inject_after_autoload(ast, &mut prelude_inventory)
         .expect("autoload DOM prelude injection failed");
+    let ast = crate::object_cast_prelude::inject_if_used(ast, &mut prelude_inventory)
+        .expect("object-cast prelude injection failed");
     // Mirrors `pipeline::compile`, which desugars the `func_get_args()` family between
     // `autoload::run` and constant folding. Without it an example using those functions
     // reaches the checker as an undefined call, so the corpus would fail on valid PHP.
@@ -227,10 +373,14 @@ fn try_lower_source_at_for_target(
     // CLASS is instantiated by that driver rather than by the checker, so a plain
     // `check_with_target` here hands the checker a template and reports `Unknown type: T` on an
     // example that compiles perfectly well through the CLI.
-    let (ast, check_result) = crate::generics::monomorphize(ast, |program, bounds| {
+    let (ast, mut check_result) = crate::generics::monomorphize(ast, |program, bounds| {
         crate::types::check_with_target_and_bounds(program, target, bounds)
     })
     .expect("type check failed");
+    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
+    // every post-typecheck phase.
+    let scalar_guard_sites =
+        crate::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
     let ast = crate::optimize::propagate_constants(ast, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
     let ast = crate::optimize::prune_constant_control_flow(
         ast,
@@ -240,8 +390,21 @@ fn try_lower_source_at_for_target(
         ast,
         check_result.local_binding_decision_spans(),
     );
-    let ast =
-        crate::optimize::eliminate_dead_code(ast, check_result.local_binding_decision_spans());
+    let ast = crate::optimize::eliminate_dead_code(
+        ast,
+        check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
+    );
+    drop(scalar_guard_sites);
+    let ast = if prune {
+        let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)
+            .into_iter().collect();
+        crate::optimize::prune_unreachable_declarations(ast, &mut check_result,
+            crate::optimize::reachability::PruneOptions {
+                inventory: &prelude_inventory, forced_groups: &HashSet::new(),
+                exported_functions: &roots, eval_forced: false,
+            })
+    } else { ast };
     crate::ir_lower::lower_program(&ast, &check_result, target, false)
 }
 
@@ -265,7 +428,7 @@ while (time()) {
     );
     let text = print_module(&module);
     assert!(text.contains("function inc"), "missing lowered function: {text}");
-    assert!(text.contains("function main"), "missing lowered main: {text}");
+    assert!(text.contains("function {main}"), "missing lowered main: {text}");
     assert!(text.contains("array_new"), "missing array construction: {text}");
     assert!(text.contains("iter_start"), "missing foreach iterator: {text}");
 }
@@ -502,11 +665,12 @@ fn unary_string_builtin_coerces_mixed_operand_before_runtime_call() {
 /// EIR says `mixed` because that is the representation.
 ///
 /// It can also be MORE precise, and that direction is where the bugs were.
-/// `getenv` and `readline` both used to override their `string|false` down to a
-/// plain `Str`, which is not a layout fact but a lost answer: an unset variable
-/// became `""`, and end-of-input became `""`, each indistinguishable from a real
-/// empty string. Both now carry the union, and it is asserted here so the
-/// override cannot come back unnoticed.
+/// `getenv` used to override its `string|false` down to a plain `Str`, which is
+/// not a layout fact but a lost answer: an unset variable became `""`,
+/// indistinguishable from a real empty string. It now carries the union, and it
+/// is asserted here so the override cannot come back unnoticed. (`readline` had
+/// the same bug; it is now the readline prelude's PHP function, typed by its
+/// declaration.)
 ///
 /// No builtin narrows a falsy union to a scalar any more — a sweep of every
 /// `BuiltinResultType::Shared` override found none — so this test has no third
@@ -514,7 +678,7 @@ fn unary_string_builtin_coerces_mixed_operand_before_runtime_call() {
 #[test]
 fn builtin_runtime_calls_use_descriptor_result_representations() {
     let module = lower_source(
-        "<?php $encoded = json_encode(INF); $typed = readline(); $environment = getenv('HOME'); echo $encoded === false; echo $typed === false; echo $environment === false;",
+        "<?php $encoded = json_encode(INF); $environment = getenv('HOME'); echo $encoded === false; echo $environment === false;",
     );
     let text = print_module(&module);
     assert!(
@@ -523,12 +687,10 @@ fn builtin_runtime_calls_use_descriptor_result_representations() {
         }),
         "json_encode must retain its boxed string-or-false EIR result: {text}"
     );
-    for name in ["runtime.readline", "runtime.getenv"] {
-        assert!(
-            text.lines().any(|line| line.contains("php=string|false") && line.contains(name)),
-            "{name} must carry string|false: narrowing it hides an unset or an EOF: {text}"
-        );
-    }
+    assert!(
+        text.lines().any(|line| line.contains("php=string|false") && line.contains("runtime.getenv")),
+        "getenv must carry string|false: narrowing it hides an unset variable: {text}"
+    );
 }
 
 /// Verifies `count` uses its typed runtime operation for concrete and dynamic values.

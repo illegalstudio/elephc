@@ -1,5 +1,5 @@
 //! Purpose:
-//! File reads, PHAR bridge publication, hashing, and readline lowering.
+//! File reads, PHAR bridge publication, and hashing.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::builtins::io`.
@@ -27,7 +27,22 @@ pub(crate) fn lower_file_get_contents(
     inst: &Instruction,
 ) -> Result<()> {
     ensure_arg_count_between(inst, "file_get_contents", 1, 5)?;
-    require_absent_stream_context(ctx, inst, 2, "file_get_contents")?;
+    // The stream-context argument is consumed by the shared context state that
+    // `stream_context_create()` installs; the generic reader below opens user wrappers
+    // through `__rt_fopen`, which reads that state. Keeping the argument in the plan
+    // preserves PHP's call shape even though elephc currently models one active context.
+    // Only a *literal* `zip://` path proves the read goes through that user-space wrapper;
+    // a dynamic path may take any built-in reader, and those do not consume the options.
+    // Rejecting every other context keeps a call like `file_get_contents($url, false, $ctx)`
+    // from silently dropping an `http` method/header configuration that `main` also refused.
+    let path_prefix = match inst.operands.first().copied() {
+        Some(path) => static_string_prefix(ctx, path)?,
+        None => None,
+    };
+    let literal_user_wrapper = path_prefix.as_deref().is_some_and(path_is_user_wrapper);
+    if !literal_user_wrapper {
+        require_absent_stream_context(ctx, inst, 2, "file_get_contents")?;
+    }
     let range = FileReadRange::from_operands(ctx, inst, 3, 4)?;
     range.emit_negative_length_guard(ctx, FILE_GET_CONTENTS_NEGATIVE_LENGTH_MESSAGE)?;
     emit_file_get_contents_bytes(ctx, inst, range.is_active())?;
@@ -51,6 +66,18 @@ fn emit_file_get_contents_bytes(
     if let Some(path_literal) = path_literal.as_deref() {
         if path_literal.starts_with("phar://") {
             emit_literal_phar_file_get_contents_bytes(ctx, path_literal, persist_literal_bytes);
+            return Ok(());
+        }
+        if path_literal.starts_with("data://") {
+            // A literal `data://` URI is RFC 2397 content, not a filesystem path: decode the
+            // payload at compile time and answer with the embedded bytes, exactly like the
+            // literal fopen() path. An unparseable URI is PHP false.
+            match decode_data_uri_for_fopen(path_literal) {
+                Some(payload) => {
+                    emit_embedded_file_get_contents_bytes(ctx, &payload, persist_literal_bytes)
+                }
+                None => emit_failed_file_get_contents_bytes(ctx),
+            }
             return Ok(());
         }
         if path_literal == "php://input" {
@@ -89,12 +116,56 @@ fn emit_file_get_contents_bytes(
     Ok(())
 }
 
-/// Rejects a non-null `$context` argument instead of silently ignoring the stream context.
+/// Returns whether a literal path provably uses the injected `zip://` user-space wrapper.
 ///
-/// elephc has no stream-context plumbing on the read path, so honoring a real context is
-/// impossible. An omitted argument, a literal `null`, and the registry's `null` default all
-/// materialize a statically null operand and are accepted; anything else is a compile error
-/// naming the parameter rather than a read that quietly drops the caller's options.
+/// The wrapper reads the shared context slot, so it is the one literal scheme for which
+/// `file_get_contents()` accepts a non-null `$context`. Scheme matching is case-insensitive,
+/// as php-src lowercases wrapper protocols before lookup.
+fn path_is_user_wrapper(path: &str) -> bool {
+    path.to_ascii_lowercase().starts_with("zip://")
+}
+
+/// Returns the statically-known prefix of a concatenated path.
+///
+/// `file_get_contents('zip://' . $file . '#entry', false, $context)` is provably a
+/// `zip://` read even though the whole path is not constant: the left spine of the
+/// `StrConcat` graph starts at a literal. An unknown value stops the proof, so a
+/// dynamic `$url` still reaches the reader without a context.
+fn static_string_prefix(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<String>> {
+    if let Some(literal) = optional_const_string_operand(ctx, value)? {
+        return Ok(Some(literal));
+    }
+    let Some(value_ref) = ctx.function.value(value) else {
+        return Ok(None);
+    };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Ok(None);
+    };
+    let Some(inst_ref) = ctx.function.instruction(inst) else {
+        return Ok(None);
+    };
+    // The call operand is normally an `acquire` of the concatenated value; follow it
+    // (and any further copies) back to the value that actually owns the literal prefix.
+    if inst_ref.op == Op::Acquire {
+        let Some(source) = inst_ref.operands.first().copied() else {
+            return Ok(None);
+        };
+        return static_string_prefix(ctx, source);
+    }
+    if inst_ref.op != Op::StrConcat {
+        return Ok(None);
+    }
+    let Some(left) = inst_ref.operands.first().copied() else {
+        return Ok(None);
+    };
+    static_string_prefix(ctx, left)
+}
+
+/// Rejects a non-null `$context` argument for a built-in reader that cannot honor it.
+///
+/// An omitted argument, a literal `null`, and the registry's `null` default all materialize a
+/// statically null operand and are accepted. User-space wrapper reads are handled by the
+/// path check above and reach `__rt_file_get_contents_wrapper`.
 fn require_absent_stream_context(
     ctx: &FunctionContext<'_>,
     inst: &Instruction,
@@ -420,6 +491,15 @@ pub(super) fn publish_phar_set_metadata_function_pointer(ctx: &mut FunctionConte
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 
+/// Publishes the archive validity probe used by the OOP constructor.
+pub(super) fn publish_phar_archive_error_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[(
+        "elephc_phar_archive_error",
+        "_elephc_phar_archive_error_fn",
+    )];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
 /// Publishes the archive stub read bridge.
 pub(super) fn publish_phar_get_stub_function_pointer(ctx: &mut FunctionContext<'_>) {
     const ENTRIES: &[(&str, &str)] = &[("elephc_phar_get_stub", "_elephc_phar_get_stub_fn")];
@@ -480,6 +560,16 @@ pub(super) fn publish_phar_sign_openssl_function_pointer(ctx: &mut FunctionConte
     publish_phar_bridge_entries(ctx, ENTRIES);
 }
 
+/// Publishes the OpenSSL signing bridge variant that selects SHA-1, SHA-256, or
+/// SHA-512 from its algorithm argument.
+pub(super) fn publish_phar_sign_openssl_algo_function_pointer(ctx: &mut FunctionContext<'_>) {
+    const ENTRIES: &[(&str, &str)] = &[(
+        "elephc_phar_sign_openssl_algo",
+        "_elephc_phar_sign_openssl_algo_fn",
+    )];
+    publish_phar_bridge_entries(ctx, ENTRIES);
+}
+
 /// Publishes the hash-based signing bridge.
 pub(super) fn publish_phar_sign_hash_function_pointer(ctx: &mut FunctionContext<'_>) {
     const ENTRIES: &[(&str, &str)] = &[("elephc_phar_sign_hash", "_elephc_phar_sign_hash_fn")];
@@ -533,39 +623,6 @@ pub(crate) fn lower_readfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     load_string_to_result(ctx, path, "readfile")?;
     emit_readfile_wrapper_dispatch(ctx);
     box_readfile_result(ctx);
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `readline(prompt?)` by optionally writing a prompt and reading stdin.
-pub(crate) fn lower_readline(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count_between(inst, "readline", 0, 1)?;
-    if inst.operands.len() == 1 {
-        let prompt = expect_operand(inst, 0)?;
-        load_string_to_result(ctx, prompt, "readline prompt")?;
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("bl __rt_vd_write");                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rsi, rax");                        // pass the prompt pointer as write()'s buffer argument
-                ctx.emitter.instruction("mov rdi, 1");                          // pass stdout as the destination fd for the readline prompt
-                ctx.emitter.instruction("call write");                          // write the prompt before blocking on stdin
-            }
-        }
-    }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #0");                              // pass stdin fd 0 to the shared line-reader helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("xor edi, edi");                            // pass stdin fd 0 to the shared line-reader helper
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_fgets");
-    // `__rt_fgets` keeps the newline and answers zero bytes at EOF; `readline`
-    // strips the newline and answers `false`. Both halves are in one helper
-    // because the ORDER between them is the whole correctness argument.
-    super::super::io::box_readline_result(ctx, "readline");
     store_if_result(ctx, inst)
 }
 

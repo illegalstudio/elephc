@@ -1,8 +1,6 @@
 ---
 title: "die() - internals"
 description: "Compiler internals for die(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 824
 ---
 
 ## `die()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_surfaces.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_surfaces.rs)
-- **Lowering**: [`(not lowered)`:0]()
+- **Lowering**: [`(not lowered)`]()
 - **Function symbol**: `(none, type-checker only)()`
 
 
@@ -29,7 +27,7 @@ _Lowered by a dedicated compiler language-construct path._
 ## Signature summary
 
 ```php
-function die(int $status = 0): void
+function die(string|int $status = 0): void
 ```
 
 ## What the type checker enforces

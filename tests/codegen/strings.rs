@@ -32,10 +32,16 @@ mod mbstring_exception;
 mod search;
 #[path = "strings/transform.rs"]
 mod transform;
+#[path = "strings/implode_arguments.rs"]
+mod implode_arguments;
 #[path = "strings/implode_boxed.rs"]
 mod implode_boxed;
 #[path = "strings/encoding.rs"]
 mod encoding;
+#[path = "strings/ctype.rs"]
+mod ctype;
+#[path = "strings/setlocale.rs"]
+mod setlocale;
 #[path = "strings/inet.rs"]
 mod inet;
 #[path = "strings/iconv.rs"]
@@ -46,6 +52,10 @@ mod formatting;
 mod interpolation_and_hashes;
 #[path = "strings/misc.rs"]
 mod misc;
+#[path = "strings/standard_functions.rs"]
+mod standard_functions;
+#[path = "strings/standard_native_forms.rs"]
+mod standard_native_forms;
 #[path = "strings/transient_string_ownership.rs"]
 mod transient_string_ownership;
 #[path = "strings/openssl.rs"]
@@ -59,6 +69,8 @@ mod offset_writes;
 
 #[path = "strings/mbstring.rs"]
 mod mbstring;
+#[path = "strings/mbstring_fast_semantics.rs"]
+mod mbstring_fast_semantics;
 #[path = "strings/mbstring_coercion.rs"]
 mod mbstring_coercion;
 #[path = "strings/mbstring_scalar.rs"]
@@ -100,6 +112,8 @@ mod mbstring_http_input;
 mod mbstring_startup;
 #[path = "strings/mbstring_parse_str.rs"]
 mod mbstring_parse_str;
+#[path = "strings/parse_str.rs"]
+mod parse_str;
 #[path = "strings/mbstring_response.rs"]
 mod mbstring_response;
 mod mbstring_output_handler;

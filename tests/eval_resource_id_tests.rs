@@ -32,7 +32,7 @@
 //! the ID space shared, which is what PHP does.
 //!
 //! Called from:
-//! - `cargo test --test eval_resource_id_tests` through Rust's test harness.
+//! - `cargo test --test integration eval_resource_id_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - EVERY expected string here was captured from reference PHP 8.5.6 with
@@ -57,6 +57,9 @@
 
 #[path = "support/managed_pcre2.rs"]
 mod managed_pcre2_support;
+
+#[path = "support/bounded_output.rs"]
+mod bounded_output;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -118,7 +121,9 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     managed_pcre2_support::configure_host_managed_pcre2(&mut cmd, dir);
     cmd.current_dir(dir);
     cmd.arg(&php);
@@ -141,10 +146,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
 /// inherit the harness's cwd (the repository root), so a program opening `"first.txt"`
 /// would read a file next to `Cargo.toml`.
 fn run_binary_in(dir: &Path, bin: &Path) -> String {
-    let output = Command::new(bin)
-        .current_dir(dir)
-        .output()
-        .expect("failed to run compiled binary");
+    let output = bounded_output::output(Command::new(bin).current_dir(dir));
     assert!(
         output.status.success(),
         "compiled binary exited non-zero ({:?}):\n{}",
@@ -168,8 +170,11 @@ fn write_fixture_files(dir: &Path) {
 fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     write_fixture_files(&dir);
+    eprintln!("fixture {prefix}: compiling");
     let bin = compile(&dir, source, prefix);
+    eprintln!("fixture {prefix}: executing");
     assert_eq!(run_binary_in(&dir, &bin), expected);
+    eprintln!("fixture {prefix}: completed");
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -60,6 +60,7 @@ fn test_parse_trait_decl_and_use_adaptations() {
                     method,
                     alias,
                     visibility,
+                    ..
                 } => {
                     assert_eq!(trait_name.as_deref(), Some("A"));
                     assert_eq!(method, "foo");
@@ -90,6 +91,7 @@ fn test_parse_trait_use_as_protected() {
                     method,
                     alias,
                     visibility,
+                    ..
                 } => {
                     assert_eq!(trait_name.as_deref(), Some("A"));
                     assert_eq!(method, "foo");
@@ -100,6 +102,67 @@ fn test_parse_trait_use_as_protected() {
             }
         }
         _ => panic!("Expected ClassDecl"),
+    }
+}
+
+/// A semi-reserved keyword names the method in every adaptation position: the bare target,
+/// the `Trait::method` target and the alias, while a modifier right after `as` stays a visibility
+/// change and a modifier after a visibility is the alias (`as protected static`).
+#[test]
+fn test_parse_trait_adaptation_keyword_method_names() {
+    let stmts = parse_source(
+        "<?php trait A { public function match() {} public function list() {} } class Box { use A { match as protected matchContent; A::list as print; match as public; list as private static; } }",
+    );
+    let StmtKind::ClassDecl { trait_uses, .. } = &stmts[1].kind else {
+        panic!("Expected ClassDecl");
+    };
+    let adaptations = &trait_uses[0].adaptations;
+    assert_eq!(adaptations.len(), 4);
+    let expected = [
+        (None, "match", Some("matchContent"), Some(Visibility::Protected)),
+        (Some("A"), "list", Some("print"), None),
+        (None, "match", None, Some(Visibility::Public)),
+        (None, "list", Some("static"), Some(Visibility::Private)),
+    ];
+    for (adaptation, (want_trait, want_method, want_alias, want_visibility)) in adaptations.iter().zip(expected) {
+        let TraitAdaptation::Alias { trait_name, method, alias, visibility, .. } = adaptation else {
+            panic!("Expected trait alias adaptation, got {adaptation:?}");
+        };
+        assert_eq!(trait_name.as_deref(), want_trait);
+        assert_eq!(method, want_method);
+        assert_eq!(alias.as_deref(), want_alias);
+        assert_eq!(*visibility, want_visibility);
+    }
+}
+
+/// `as final` (PHP 8.3+) is the alias modifier, not an alias name: `foo as final;` marks the
+/// imported method final and `foo as final bar;` the alias. After any modifier the next word is
+/// the alias, so `foo as public final;` and `foo as final final;` alias the method as `final`
+/// (#2352).
+#[test]
+fn test_parse_trait_alias_final_modifier() {
+    let stmts = parse_source(
+        "<?php trait A { public function foo() {} } class Box { use A { foo as final; foo as final bar; foo as public final; foo as final final; } }",
+    );
+    let StmtKind::ClassDecl { trait_uses, .. } = &stmts[1].kind else {
+        panic!("Expected ClassDecl");
+    };
+    let adaptations = &trait_uses[0].adaptations;
+    assert_eq!(adaptations.len(), 4);
+    let expected = [
+        (None, None, true),
+        (Some("bar"), None, true),
+        (Some("final"), Some(Visibility::Public), false),
+        (Some("final"), None, true),
+    ];
+    for (adaptation, (want_alias, want_visibility, want_final)) in adaptations.iter().zip(expected) {
+        let TraitAdaptation::Alias { method, alias, visibility, is_final, .. } = adaptation else {
+            panic!("Expected trait alias adaptation, got {adaptation:?}");
+        };
+        assert_eq!(method, "foo");
+        assert_eq!(alias.as_deref(), want_alias, "{adaptation:?}");
+        assert_eq!(*visibility, want_visibility, "{adaptation:?}");
+        assert_eq!(*is_final, want_final, "{adaptation:?}");
     }
 }
 
@@ -156,6 +219,7 @@ fn test_parse_enum_trait_use_adaptation() {
                     method,
                     alias,
                     visibility,
+                    ..
                 } => {
                     assert_eq!(trait_name.as_deref(), Some("HasLabel"));
                     assert_eq!(method, "label");
@@ -177,3 +241,21 @@ fn test_parse_dunder_trait_magic_constant() {
 }
 
 // --- ::class magic constant ---
+
+
+/// Verifies a semi-reserved keyword is accepted as a trait method name and alias.
+#[test]
+fn test_parse_trait_adaptation_semi_reserved_namespace() {
+    let stmts = parse_source("<?php class C { use A { namespace as bar; } }");
+    let StmtKind::ClassDecl { trait_uses, .. } = &stmts[0].kind else {
+        panic!("Expected class declaration, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(trait_uses[0].adaptations.len(), 1);
+    match &trait_uses[0].adaptations[0] {
+        TraitAdaptation::Alias { method, alias, .. } => {
+            assert_eq!(method, "namespace");
+            assert_eq!(alias.as_deref(), Some("bar"));
+        }
+        other => panic!("Expected trait alias adaptation, got {other:?}"),
+    }
+}

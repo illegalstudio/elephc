@@ -10,8 +10,14 @@
 //! - Statement environments must merge conservatively across branches, loops, throws, returns, and unreachable paths.
 
 mod assignments;
+mod chain_join;
 mod control_flow;
+mod foreach_bindings;
+mod loop_entry;
+mod loop_catches;
+mod switch_storage;
 mod narrowing;
+pub(super) use narrowing::type_is_definitely_non_null;
 
 pub(super) use assignments::expr_is_string_offset_target;
 
@@ -19,7 +25,7 @@ use std::collections::HashSet;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{ExprKind, Stmt, StmtKind};
-use crate::types::TypeEnv;
+use crate::types::{PhpType, TypeEnv};
 
 use super::Checker;
 
@@ -40,11 +46,29 @@ impl Checker {
         // and the checker only ever sees the merged program, so the file's answer travels on the
         // statement. Save/restore rather than assign: a strict file's `include` of a coercive one
         // must not leave the includer's setting behind, and vice versa.
+        let retirement = match &stmt.kind {
+            StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. }
+            | StmtKind::RefAssign { target: name, .. } if !self.finally_flow_frames.is_empty() =>
+                Some(if self.local_flow_read_is_stable(name) {
+                    env.get(name).cloned().unwrap_or(PhpType::Void)
+                } else { PhpType::Mixed }),
+            _ => None,
+        };
+        let before_write = (!self.finally_flow_frames.is_empty() && matches!(stmt.kind,
+            StmtKind::ArrayAssign { .. } | StmtKind::NestedArrayAssign { .. }
+            | StmtKind::ArrayPush { .. } | StmtKind::PropertyAssign { .. }
+            | StmtKind::PropertyArrayPush { .. } | StmtKind::PropertyArrayAssign { .. }
+            | StmtKind::StaticPropertyAssign { .. } | StmtKind::StaticPropertyArrayPush { .. }
+            | StmtKind::StaticPropertyArrayAssign { .. })).then(|| self.snapshot_flow_exit(env));
         let outer_strict_types = self.strict_types;
         self.strict_types = stmt.strict_types;
         let result = crate::strict_php::with_source_mode(stmt.source_mode, || {
             self.check_stmt_in_current_source_mode(stmt, env)
         });
+        // Global bindings record retirement separately before each source-order alias change.
+        if result.is_ok() && !matches!(stmt.kind, StmtKind::Foreach { .. } | StmtKind::Global { .. }) {
+            self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);
+        }
         self.strict_types = outer_strict_types;
         result
     }
@@ -55,6 +79,20 @@ impl Checker {
         stmt: &Stmt,
         env: &mut TypeEnv,
     ) -> Result<(), CompileError> {
+        // Adopt the by-ref capture types the PREVIOUS statement's inline closures widened.
+        // A `use (&$cap)` capture is aliased, so a body write is observable outside; the
+        // same widening guard as the recorder keeps an unrelated outer binding untouched.
+        let writeback = self.byref_capture_writeback.drain().collect::<Vec<_>>();
+        for (capture, widened) in writeback {
+            let is_widening = match env.get(&capture) {
+                Some(crate::types::PhpType::Array(inner)) => **inner == crate::types::PhpType::Never,
+                Some(crate::types::PhpType::Void) | None => true,
+                _ => false,
+            };
+            if is_widening {
+                env.insert(capture, widened);
+            }
+        }
         match &stmt.kind {
             StmtKind::Synthetic(stmts) => {
                 if self.check_empty_indexed_nested_append(stmts, env)? {
@@ -71,12 +109,19 @@ impl Checker {
             StmtKind::IncludeOnceGuard { body, .. } => {
                 // The guard lowers to a real runtime branch (`Op::IncludeOnceGuard`), so its
                 // body is conditional exactly like an `if` body.
-                self.in_conditional_scope(env, |checker, env| {
-                    for stmt in body {
-                        checker.check_stmt(stmt, env)?;
-                    }
-                    Ok(())
-                })
+                let entry = self.definitely_bound_locals.clone();
+                let entry_storage = self.guarded_union_types.clone();
+                let result = self.in_conditional_scope(env, |checker, env| {
+                    // A file already included skips the body, so its proofs stay inside it.
+                    let entry_proofs = checker.begin_proof_scope();
+                    let checked = body.iter().try_for_each(|stmt| checker.check_stmt(stmt, env));
+                    let _ = checker.end_proof_scope(entry_proofs);
+                    checked
+                });
+                self.definitely_bound_locals.retain(|name| entry.contains(name));
+                self.retain_raw_entry_proofs(&entry_storage);
+                self.publish_binding_read_views(env);
+                result
             }
             StmtKind::IfDef { .. } => {
                 Err(CompileError::new(stmt.span, "Unresolved ifdef statement"))
@@ -127,13 +172,32 @@ impl Checker {
             // may leave a `finally` as the `return` could. Its depth still has to hold.
             StmtKind::Break(levels) if stmt.is_include_return_break() => {
                 if *levels <= self.break_continue_depth {
+                    self.record_loop_control_exit(*levels, false, env);
                     Ok(())
                 } else {
                     self.check_loop_exit(stmt.span, "break", *levels)
                 }
             }
-            StmtKind::Break(levels) => self.check_loop_exit(stmt.span, "break", *levels),
-            StmtKind::Continue(levels) => self.check_loop_exit(stmt.span, "continue", *levels),
+            StmtKind::Break(levels) => {
+                self.check_loop_exit(stmt.span, "break", *levels)?;
+                self.record_loop_control_exit(*levels, false, env);
+                Ok(())
+            }
+            StmtKind::Continue(levels) => {
+                self.check_loop_exit(stmt.span, "continue", *levels)?;
+                self.record_loop_control_exit(*levels, true, env);
+                Ok(())
+            }
+            // The checker reads control flow from the statement tree and has no way to type a
+            // jump. `crate::goto_lowering` rewrites every `goto` of a parsed file before this
+            // pass, so one that arrives here came through a path that skipped it.
+            StmtKind::Goto(_) => Err(CompileError::new(
+                stmt.span,
+                "Internal compiler error: 'goto' reached the type checker without being lowered",
+            )),
+            // A label that survives lowering belongs to a file without any `goto`: nothing can
+            // jump to it, so it is an inert statement.
+            StmtKind::GotoLabel(_) => Ok(()),
             StmtKind::ExprStmt(expr) => {
                 // The one position an `unset(...)` may end a local binding from. elephc's parser
                 // accepts `unset` as an expression (PHP's grammar does not), so the kill has to
@@ -153,7 +217,20 @@ impl Checker {
             StmtKind::FunctionDecl { .. } => Ok(()),
             StmtKind::Return(expr) => {
                 if let Some(e) = expr {
+                    self.prepare_promotable_return(e, env);
                     let returned = self.infer_type_with_assignment_effects(e, env)?;
+                    self.confirm_promotable_return(e, env);
+                    self.record_return_boundary_exception_flow(&returned, env);
+                    if self.current_return_declares_callable {
+                        self.record_declared_callable_literal_name(e, env);
+                    }
+                    // EIR lowering checks a runtime-typed value returned from a declared
+                    // `string`/`float`/`bool` return type only where recorded here, and the
+                    // optimizer's exception summaries read the same record (the recorded
+                    // site set holds these return spans next to the guarded arguments).
+                    if crate::optimize::active_scalar_return_needs_guard(&returned, self.strict_types) {
+                        self.record_scalar_guard_arg_site(e.span);
+                    }
                     // Record the type as observed HERE, in flow order, so the later
                     // flow-insensitive return-coverage pass does not apply a narrowing that
                     // only holds further down the body to this return. See
@@ -204,6 +281,7 @@ impl Checker {
                         }
                     }
                 }
+                self.record_finally_return(env);
                 Ok(())
             }
             StmtKind::ClassDecl { .. }

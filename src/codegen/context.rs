@@ -36,8 +36,9 @@ use super::value_placement::ValuePlacement;
 use super::{CodegenIrError, Result};
 
 mod machine_layout;
-mod operand_owners;
+pub(super) mod operand_owners;
 mod ref_cell_state;
+mod eval_reference_snapshots;
 
 pub(crate) use machine_layout::MachineLayoutState;
 
@@ -58,18 +59,41 @@ pub(crate) struct FunctionContext<'a> {
     pub(super) shared: &'a mut SharedCodegenState,
     pub(super) placement: ValuePlacement,
     pub(super) allocation: Allocation,
+    /// Latch-keyed duplicated loop tests computed from the finalized EIR CFG.
+    pub(super) rotated_loop_branches:
+        std::collections::HashMap<crate::ir::BlockId, super::rotated_loops::RotatedLoopBranch>,
     pub(super) callee_saved_offsets: Vec<(&'static str, usize)>,
     local_offsets: HashMap<LocalSlotId, usize>,
     pub(super) numeric_cell_offsets: HashMap<ValueId, usize>,
+    /// Frame cells a runtime-typed `min()`/`max()` selection fills when a number wins; any
+    /// other winner is an owned heap cell, so these values keep their generic consumers.
+    pub(super) guarded_cell_offsets: HashMap<ValueId, usize>,
+    /// Frame cells owned by proven numeric locals for their raw scalar seed stores.
+    pub(super) numeric_seed_offsets: HashMap<LocalSlotId, usize>,
     pub(super) numeric_local_slots: HashSet<LocalSlotId>,
+    /// Numeric locals whose every writer uses physically selected frame storage.
+    pub(super) numeric_frame_only_slots: HashSet<LocalSlotId>,
     pub(super) numeric_values: HashSet<ValueId>,
     ref_cell_state_offsets: HashMap<LocalSlotId, usize>,
     local_analysis: LocalSlotAnalysis,
     callable_reachability: CallableReachabilityAnalysis,
+    /// Runtime names a declared-`callable` conversion may resolve when provenance is open
+    /// (see `lower_elephc_normalize_callable`); `None` outside such a conversion.
+    pub(super) declared_callable_candidates: Option<Vec<String>>,
+    /// The effective runtime-name candidates a shared callable selector was requested with.
+    /// Its helper has no EIR provenance of its own, so the requesting site's set is replayed here.
+    pub(super) shared_selector_candidates: Option<Vec<String>>,
+    /// Set while emitting a shared callable selector body (or the argument normalizer), whose
+    /// boxed-callable conversions must expand inline instead of calling a shared selector.
+    pub(super) inline_callable_selectors: bool,
+    /// Typed EIR adopters identify calls whose result remains a transferred reference cell.
+    raw_reference_call_results: HashSet<ValueId>,
     current_inst: Option<InstId>,
     current_inst_promoted_ref_cells: HashSet<LocalSlotId>,
     try_handler_offsets: HashMap<i64, usize>,
     exception_guard_offsets: HashMap<ValueId, usize>,
+    return_owner_guard_offsets: HashMap<LocalSlotId, usize>,
+    pub(super) return_cleanup_skip_offset: Option<usize>,
     pub(super) frame_size: usize,
     pub(super) concat_base_offset: usize,
     pub(super) exception_activation_offset: Option<usize>,
@@ -89,6 +113,10 @@ pub(crate) struct FunctionContext<'a> {
     pcntl_async_signals: bool,
     pcntl_signal_handlers: bool,
     pub(super) epilogue_label: Option<String>,
+    /// Dynamic statuses (`None`) travel on the stack so their source offsets can share cleanup.
+    pub(super) return_epilogues: HashMap<
+        (Option<LocalSlotId>, Option<bool>), String,
+    >,
     block_labels: Vec<String>,
     /// Block order, compare fusion, and cold-path state for late machine layout.
     pub(super) machine_layout: MachineLayoutState,
@@ -125,8 +153,18 @@ impl<'a> FunctionContext<'a> {
             .map_or(-1, |class| class.class_id as i64)
     }
 
-    /// Packs source strictness into the existing framed invocation-scope word.
-    /// Weak calls keep legacy class ids and global -1; strict calls use -scope-3.
+    /// Returns the lexical class id encoded for the shared descriptor-invoker ABI.
+    ///
+    /// Every callback scope word carries the private warning bits below the weak/strict profile;
+    /// array/regex callback helpers pass this encoded form and the invoker shifts it back before
+    /// forwarding the class id to the callee.
+    pub(super) fn callable_callback_scope(&self) -> i64 {
+        self.lexical_class_id() << 2
+    }
+
+    /// Packs source strictness and the by-reference warning request into the invocation-scope
+    /// word. Weak calls keep legacy class ids and global -1; strict calls use -scope-3. Both
+    /// values are shifted above the two private profile bits.
     pub(super) fn callable_invocation_profile(&self) -> i64 {
         let strict = self.current_inst.and_then(|id| self.function.instruction(id))
             .filter(|inst| inst.op == Op::CallableDescriptorInvoke)
@@ -137,8 +175,23 @@ impl<'a> FunctionContext<'a> {
                 _ => None,
             })
             .is_some_and(|inst| inst.immediate == Some(Immediate::Bool(true)));
+        let warn_by_ref = self.current_inst
+            .and_then(|id| self.function.instruction(id))
+            .filter(|inst| inst.op == Op::CallableDescriptorInvoke)
+            .is_some_and(|inst| {
+                matches!(inst.immediate, Some(Immediate::I64(profile)) if profile & 2 != 0)
+            });
         let scope = self.lexical_class_id();
-        if strict { -scope - 3 } else { scope }
+        let profile = if strict { -scope - 3 } else { scope };
+        // The descriptor-invoker ABI carries one word, so the private warning request lives in
+        // the low two bits and the scope is shifted above them. A plain bit OR would collide with
+        // the negative weak/strict scope ids, whose sign extension sets every high bit.
+        let encoded = profile << 2;
+        if warn_by_ref {
+            encoded | super::runtime_callable_invoker::CALLABLE_PROFILE_WARN_BY_REF
+        } else {
+            encoded
+        }
     }
 
     /// Creates a lowering context with finalized frame and value-placement metadata.
@@ -155,8 +208,7 @@ impl<'a> FunctionContext<'a> {
         epilogue_label: Option<String>,
     ) -> Self {
         let callable_reachability = CallableReachabilityAnalysis::new(module, function);
-        let pcntl_async_signals = module_uses_pcntl_async_signals(module);
-        let pcntl_signal_handlers = module_uses_pcntl_signal_handlers(module);
+        let module_runtime = shared.module_runtime_facts(module);
         let function_fragment = label_fragment(&function.name);
         // Indexed by raw block id, matching `Function::block()`'s positional lookup.
         // The platform-local prefix keeps every intra-function label out of the object's
@@ -184,34 +236,47 @@ impl<'a> FunctionContext<'a> {
             shared,
             placement: layout.value_placement,
             allocation: layout.allocation,
+            rotated_loop_branches: super::rotated_loops::compute(function),
             callee_saved_offsets: layout.callee_saved_offsets,
             local_offsets: layout.local_offsets,
             numeric_cell_offsets: layout.numeric_cell_offsets,
+            guarded_cell_offsets: layout.guarded_cell_offsets,
+            numeric_seed_offsets: layout.numeric_seed_offsets,
             numeric_local_slots: layout.numeric_local_slots,
+            numeric_frame_only_slots: layout.numeric_frame_only_slots,
             numeric_values: layout.numeric_values,
             ref_cell_state_offsets: layout.ref_cell_state_offsets,
             local_analysis: layout.local_analysis,
             callable_reachability,
+            declared_callable_candidates: None,
+            shared_selector_candidates: None,
+            inline_callable_selectors: false,
+            raw_reference_call_results: function.instructions.iter()
+                .filter(|inst| inst.op == Op::AdoptRefCellPtr)
+                .filter_map(|inst| inst.operands.first().copied()).collect(),
             current_inst: None,
             current_inst_promoted_ref_cells: HashSet::new(),
             try_handler_offsets: layout.try_handler_offsets,
             exception_guard_offsets: layout.exception_guard_offsets,
+            return_owner_guard_offsets: layout.return_owner_guard_offsets,
+            return_cleanup_skip_offset: layout.return_cleanup_skip_offset,
             frame_size: layout.frame_size,
             concat_base_offset: layout.concat_base_offset,
             exception_activation_offset: layout.exception_activation_offset,
             exception_cleanup_activation: layout.exception_cleanup_activation,
             unwinding_cleanup: false,
             backtrace_activation: layout.backtrace_activation,
-            backtrace_enabled: super::frame::module_uses_backtrace(module),
+            backtrace_enabled: module_runtime.backtrace,
             epilogue_emitted: false,
             instr_id: None,
             is_main,
             web: false,
             gc_stats,
             heap_debug,
-            pcntl_async_signals,
-            pcntl_signal_handlers,
+            pcntl_async_signals: module_runtime.pcntl_async_signals,
+            pcntl_signal_handlers: module_runtime.pcntl_signal_handlers,
             epilogue_label,
+            return_epilogues: HashMap::new(),
             block_labels,
             machine_layout: MachineLayoutState::default(),
         }
@@ -221,6 +286,12 @@ impl<'a> FunctionContext<'a> {
     pub(super) fn exception_guard_offset(&self, token: ValueId) -> Result<usize> {
         self.exception_guard_offsets.get(&token).copied().ok_or_else(||
             CodegenIrError::invalid_module(format!("missing exception guard token {}", token.as_raw())))
+    }
+
+    /// Returns stable cleanup storage for a pending reference-return lease.
+    pub(super) fn return_owner_guard_offset(&self, slot: LocalSlotId) -> Result<usize> {
+        self.return_owner_guard_offsets.get(&slot).copied().ok_or_else(||
+            CodegenIrError::invalid_module(format!("missing return owner guard {}", slot.as_raw())))
     }
 
     /// Returns a module-unique local label carrying a readable but lossy prefix.
@@ -337,44 +408,32 @@ impl<'a> FunctionContext<'a> {
             .ok_or_else(|| CodegenIrError::missing_entry("block", block.as_raw()))
     }
 
-    /// Returns a module function by PHP name using PHP's case-insensitive lookup.
+    /// Returns a module function by PHP name using the shared declaration index.
     pub(super) fn function_by_name(&self, name: &str) -> Option<&'a Function> {
-        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-        self.module
-            .functions
-            .iter()
-            .chain(self.module.closures.iter())
-            .find(|function| {
-                crate::names::php_symbol_key(function.name.trim_start_matches('\\')) == key
-            })
+        self.shared.module_callable_index(self.module).function(self.module, name)
     }
 
     /// Returns true when an extern declaration exists for a PHP function name.
     pub(super) fn has_extern_function(&self, name: &str) -> bool {
-        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-        self.module.extern_decls.iter().any(|function| {
-            crate::names::php_symbol_key(function.name.trim_start_matches('\\')) == key
-        })
+        self.shared.module_callable_index(self.module).has_extern(name)
     }
 
     /// Returns the public include-variant group name matching a PHP function name.
     pub(super) fn function_variant_group_name(&self, name: &str) -> Option<String> {
-        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-        super::function_variants::collect_dispatch_groups(self.module)
-            .into_iter()
-            .find(|group| crate::names::php_symbol_key(group.name.trim_start_matches('\\')) == key)
-            .map(|group| group.name)
+        self.shared.module_callable_index(self.module).group_name(name)
     }
 
     /// Returns the concrete function whose signature should be used for a PHP call target.
     pub(super) fn callable_function_by_name(&self, name: &str) -> Option<&'a Function> {
-        self.function_by_name(name)
-            .or_else(|| super::function_variants::variant_callee_for_group(self.module, name))
+        self.shared.module_callable_index(self.module).callable(self.module, name)
     }
 
     /// Returns the finite runtime callable names proven for one EIR value.
     pub(super) fn runtime_callable_candidates(&self, value: ValueId) -> Option<Vec<String>> {
-        self.callable_reachability.candidates(value)
+        self.shared_selector_candidates
+            .clone()
+            .or_else(|| self.callable_reachability.candidates(value))
+            .or_else(|| self.declared_callable_candidates.clone())
     }
 
     /// Returns a function value or a structured backend error.
@@ -546,7 +605,7 @@ impl<'a> FunctionContext<'a> {
             return None;
         };
         let inst = self.function.instruction(inst)?;
-        if !matches!(inst.op, Op::LoadLocal | Op::LoadRefCell) {
+        if !matches!(inst.op, Op::LoadLocal | Op::LoadRefCell | Op::LoadRefCellValue) {
             return None;
         }
         let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
@@ -575,6 +634,25 @@ impl<'a> FunctionContext<'a> {
         self.is_by_ref_param_slot(slot) || super::frame::local_slot_has_epilogue_owner(self, slot)
     }
 
+    /// Returns whether every path reaching the current `load_local` of `slot` stored `null` last.
+    ///
+    /// Only then may a pointer slot read through a `null` view materialize PHP's null: see
+    /// `null_local_proof` for why the load's own flow fact is not enough.
+    pub(super) fn current_load_reads_stored_null(&self, slot: LocalSlotId) -> bool {
+        let Some(load) = self.current_inst else {
+            return false;
+        };
+        let slot_may_hold_ref_cell = self.local_analysis.ever_stores_ref_cell_pointer(slot)
+            || self.local_analysis.has_dynamic_ref_cell_state(slot)
+            || self.is_by_ref_param_slot(slot);
+        super::null_local_proof::null_store_reaches_load(
+            self.function,
+            load,
+            slot,
+            slot_may_hold_ref_cell,
+        )
+    }
+
     /// Selects the EIR instruction whose CFG-local representation facts codegen must use.
     pub(super) fn begin_instruction(&mut self, inst: InstId) {
         self.current_inst = Some(inst);
@@ -596,6 +674,17 @@ impl<'a> FunctionContext<'a> {
     /// Returns the frame flag that records whether this slot currently stores a cell pointer.
     pub(super) fn ref_cell_state_offset(&self, slot: LocalSlotId) -> Option<usize> {
         self.ref_cell_state_offsets.get(&slot).copied()
+    }
+
+    /// Returns the distinct frame offsets of checked numeric cells, sorted ascending.
+    ///
+    /// A pointer equal to one of these addresses is a transient int/float cell owned by the
+    /// current frame, so retiring it must not run the heap refcount helper.
+    pub(super) fn numeric_cell_offsets_sorted(&self) -> Vec<usize> {
+        let mut offsets: Vec<usize> = self.numeric_cell_offsets.values().copied().collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
     }
 
     /// Returns the required runtime representation flag offset for one dynamic local slot.
@@ -754,6 +843,11 @@ impl<'a> FunctionContext<'a> {
         self.local_slot_representation(slot) == LocalSlotRepresentation::RefCell
     }
 
+    /// Returns whether the current instruction sees only the slot's raw storage word.
+    pub(super) fn local_slot_is_raw(&self, slot: LocalSlotId) -> bool {
+        self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+    }
+
     /// Classifies the slot as raw, definitely ref-cell, or path-dependent at this instruction.
     fn local_slot_representation(&self, slot: LocalSlotId) -> LocalSlotRepresentation {
         if self.current_inst_promoted_ref_cells.contains(&slot)
@@ -883,6 +977,60 @@ impl<'a> FunctionContext<'a> {
         }
     }
 
+    /// Loads one eval-synchronized local as an owned Mixed snapshot.
+    ///
+    /// A widened slot can hold either a borrowed raw Mixed cell or a concrete payload behind an
+    /// attached reference-cell pointer. Retain only the borrowed path; boxing a concrete payload
+    /// already creates the owner that the eval scope consumes. Canonical references retain their
+    /// shared wrapper so eval observes the current PHP tag and preserves alias identity.
+    pub(super) fn load_eval_local_snapshot_to_mixed(
+        &mut self,
+        slot: LocalSlotId,
+    ) -> Result<()> {
+        let storage_ty = self.local_php_type(slot)?;
+        if !self.local_slot_ever_stores_ref_cell_pointer(slot) {
+            self.load_raw_local_to_result(slot)?;
+            self.own_loaded_eval_snapshot_as_mixed(&storage_ty);
+            return Ok(());
+        }
+        let payload_ty = self.ref_cell_payload_type(slot)?;
+        let Some(state_offset) = self.ref_cell_state_offset(slot) else {
+            self.own_eval_ref_cell_snapshot_to_mixed(slot, &payload_ty)?;
+            return Ok(());
+        };
+        let ref_cell = self.next_label("eval_snapshot_load_ref_cell");
+        let done = self.next_label("eval_snapshot_load_done");
+        let state_reg = abi::secondary_scratch_reg(self.emitter);
+        abi::load_at_offset(self.emitter, state_reg, state_offset);
+        match self.emitter.target.arch {
+            Arch::AArch64 => {
+                self.emitter
+                    .instruction(&format!("cbnz {state_reg}, {ref_cell}")); // attached aliases snapshot their physical cell payload
+            }
+            Arch::X86_64 => {
+                self.emitter
+                    .instruction(&format!("test {state_reg}, {state_reg}")); // inspect the authoritative eval-time representation flag
+                self.emitter.instruction(&format!("jne {ref_cell}"));           // attached aliases snapshot their physical cell payload
+            }
+        }
+        self.load_raw_local_to_result(slot)?;
+        self.own_loaded_eval_snapshot_as_mixed(&storage_ty);
+        self.emit_branch(&done);
+        self.emitter.label(&ref_cell);
+        self.own_eval_ref_cell_snapshot_to_mixed(slot, &payload_ty)?;
+        self.emitter.label(&done);
+        Ok(())
+    }
+
+    /// Converts the loaded snapshot to one Mixed owner without retaining a freshly boxed value.
+    fn own_loaded_eval_snapshot_as_mixed(&mut self, source_ty: &PhpType) {
+        if matches!(source_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            abi::emit_incref_if_refcounted(self.emitter, &PhpType::Mixed);
+        } else {
+            emit_box_current_value_as_mixed(self.emitter, source_ty);
+        }
+    }
+
     /// Loads a local slot using its raw frame representation without consulting ref-cell state.
     pub(super) fn load_raw_local_to_result(&mut self, slot: LocalSlotId) -> Result<PhpType> {
         let ty = self.local_php_type(slot)?;
@@ -895,7 +1043,22 @@ impl<'a> FunctionContext<'a> {
     fn load_ref_cell_local_to_result(&mut self, slot: LocalSlotId) -> Result<PhpType> {
         let storage_ty = self.local_php_type(slot)?;
         let payload_ty = self.ref_cell_payload_type(slot)?;
-        reject_multiword_ref_cell_local(&payload_ty, "load")?;
+        self.load_ref_cell_payload_to_result(slot, &payload_ty)?;
+        super::lower_inst::coerce_loaded_local_to_result_type(
+            self,
+            &payload_ty,
+            &storage_ty,
+        )?;
+        Ok(storage_ty)
+    }
+
+    /// Loads a reference cell's physical payload without coercing it to the logical slot type.
+    pub(super) fn load_ref_cell_payload_to_result(
+        &mut self,
+        slot: LocalSlotId,
+        payload_ty: &PhpType,
+    ) -> Result<()> {
+        reject_multiword_ref_cell_local(payload_ty, "load")?;
         let offset = self.local_offset(slot)?;
         let pointer_reg = abi::symbol_scratch_reg(self.emitter);
         abi::load_at_offset(self.emitter, pointer_reg, offset);
@@ -921,12 +1084,7 @@ impl<'a> FunctionContext<'a> {
                 abi::emit_load_from_address(self.emitter, abi::int_result_reg(self.emitter), pointer_reg, 0);
             }
         }
-        super::lower_inst::coerce_loaded_local_to_result_type(
-            self,
-            &payload_ty,
-            &storage_ty,
-        )?;
-        Ok(storage_ty)
+        Ok(())
     }
 
     /// Stores the current result register(s) into the SSA value's home.
@@ -1311,21 +1469,6 @@ impl<'a> FunctionContext<'a> {
         }
     }
 
-    /// Releases the value held by a string-producing by-reference output before overwriting it.
-    pub(super) fn release_local_before_string_writeback(
-        &mut self,
-        slot: LocalSlotId,
-    ) -> Result<()> {
-        let ty = self.local_php_type(slot)?.codegen_repr();
-        if !matches!(ty, PhpType::Str | PhpType::Mixed) {
-            return Err(CodegenIrError::unsupported(format!(
-                "string writeback into PHP type {:?}",
-                ty
-            )));
-        }
-        self.release_local_before_refcounted_writeback(slot)
-    }
-
     /// Releases a refcounted or boxed local value before a runtime-owned output replaces it.
     pub(super) fn release_local_before_refcounted_writeback(
         &mut self,
@@ -1486,26 +1629,30 @@ impl<'a> FunctionContext<'a> {
         )
     }
 
+    /// Returns whether lowering explicitly adopts this call's transferred cell before using it.
+    pub(super) fn call_result_transfers_reference(&self, result: ValueId) -> bool {
+        self.raw_reference_call_results.contains(&result)
+    }
+
     /// Returns the payload shape of a cell pointer stored in this local slot.
     ///
     /// A detach-capable by-reference parameter can widen its raw frame storage after a
     /// conditional `unset()`, while the caller's still-attached cell keeps the ABI shape from
     /// the function signature. Other promoted locals use their final frame storage shape for
     /// both representations.
-    fn ref_cell_payload_type(&self, slot: LocalSlotId) -> Result<PhpType> {
-        if let Some(param) = self
-            .function
-            .params
-            .get(slot.as_raw() as usize)
-            .filter(|param| param.by_ref)
-        {
-            return Ok(param.php_type.clone());
+    pub(super) fn ref_cell_payload_type(&self, slot: LocalSlotId) -> Result<PhpType> {
+        if let Some(ty) = self.current_inst.and_then(|inst|
+            self.local_analysis.ref_cell_payload_type_before_inst(inst, slot)) {
+            return Ok(ty.clone());
+        }
+        if let Some(ty) = self.local_analysis.stable_ref_cell_payload_type(slot) {
+            return Ok(ty.clone());
         }
         self.local_php_type(slot)
     }
 
     /// Stores the current result register(s) through a local ref-cell pointer slot.
-    fn store_current_result_to_ref_cell_local(
+    pub(super) fn store_current_result_to_ref_cell_local(
         &mut self,
         slot: LocalSlotId,
         target_ty: &PhpType,
@@ -1581,6 +1728,11 @@ impl<'a> FunctionContext<'a> {
                 abi::store_at_offset(self.emitter, abi::int_result_reg(self.emitter), offset);
             }
         }
+    }
+
+    /// Returns the instruction currently being lowered, if lowering has started one.
+    pub(super) fn current_inst(&self) -> Option<InstId> {
+        self.current_inst
     }
 
     /// Returns true when Mixed boxing can consume the value's owned source reference.
@@ -1700,6 +1852,11 @@ impl<'a> FunctionContext<'a> {
             .function
             .instruction(inst)
             .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+        if let Some(Immediate::RuntimeCall(RuntimeCallTarget::UnaryString(runtime))) = inst.immediate {
+            // Case transforms persist their result before returning. A consuming
+            // container must take that owner instead of copying and abandoning it.
+            return Ok(runtime.returns_owned_string());
+        }
         Ok(matches!(
             inst.op,
             Op::Acquire
@@ -1806,11 +1963,6 @@ impl<'a> FunctionContext<'a> {
             .copied()
             .ok_or_else(|| CodegenIrError::invalid_module(format!("missing try handler token {}", token)))
     }
-}
-
-/// Scans every emitted function-like body for `pcntl_async_signals()` state changes.
-fn module_uses_pcntl_async_signals(module: &Module) -> bool {
-    module_uses_pcntl_operation(module, crate::ir::PcntlRuntime::AsyncSignals)
 }
 
 /// Scans every emitted function-like body for `pcntl_signal()` registrations.

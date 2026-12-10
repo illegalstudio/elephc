@@ -20,7 +20,7 @@ use crate::types::PhpType;
 
 pub use crate::builtins::requirements::{
     file_get_contents_requirements, file_put_contents_requirements, fopen_requirements,
-    stream_filter_requirements, unlink_requirements, BuiltinRequirement,
+    fsockopen_requirements, stream_filter_requirements, unlink_requirements, BuiltinRequirement,
     BuiltinRequirementInput, BuiltinRequirements, RequirementsFn,
 };
 
@@ -169,8 +169,21 @@ pub enum BuiltinArgumentLowering {
     JsonSource,
     /// Preserve getenv's nullable name until runtime selects lookup or enumeration.
     Getenv,
+    /// Keep a nullable operand whose null changes the call's meaning boxed until the backend
+    /// tests it at run time (`strtok()`'s `$token`, `version_compare()`'s `$operator`).
+    ///
+    /// Shared planning would convert a `?string` argument to a string, turning a null that
+    /// is only known at run time into `""`. The operand's nullable type comes from the
+    /// runtime target's `refine_first_class_callable_sig`, so direct calls and generated
+    /// callable wrappers agree.
+    PreserveNullable,
     /// Keep source-sensitive omitted PCNTL defaults absent after named/spread planning.
     PcntlPreserveOmitted,
+    /// Keep omitted trailing defaults absent after named/spread planning, for a builtin whose
+    /// PHP behaviour depends on whether an optional argument was passed at all (the CSV
+    /// builtins raise the `$escape` deprecation only when `$escape` is omitted). A run-time
+    /// spread, whose omitted arguments are unknown, binds as `Standard` instead.
+    PreserveOmitted,
     /// Lower a statically known callback descriptor before its subject.
     PregReplaceCallback,
     /// Keep positional regex operands in raw source order.
@@ -179,6 +192,8 @@ pub enum BuiltinArgumentLowering {
     UserValueSort,
     /// Promote a packed by-reference array before reverse key sorting preserves its keys.
     ReverseKeySort,
+    /// Promote a packed list before a sort or walk that observes its implicit integer keys.
+    PreservePackedKeys,
     /// Promote the by-reference OpenSSL tag target before ordinary argument planning.
     OpensslEncrypt,
     /// Promote a typed `array_splice()` receiver whose `$replacement` changes the element type.
@@ -190,6 +205,8 @@ pub enum BuiltinArgumentLowering {
     /// the receiver and the replacement, which is why it is a registry-owned strategy rather
     /// than a per-argument rule.
     ArraySplice,
+    /// Keep write-only output operands boxed so reading their place creates no payload lease.
+    WriteOnlyMixedOutputs(&'static [usize]),
     /// Type an unannotated `xml_set_*_handler()` closure's parameters from the SAX event
     /// it receives, so the EIR closure signature matches what the checker hook validated.
     XmlHandlerSetter,
@@ -321,11 +338,24 @@ pub trait BuiltinLoweringContext {
     /// Returns the PHP type metadata attached to an existing SSA operand.
     fn value_php_type(&self, value: ValueId) -> PhpType;
 
+    /// Returns a compile-time integer operand, when the callee's lowering can use it.
+    fn constant_i64(&self, _value: ValueId) -> Option<i64> {
+        None
+    }
+
     /// Reports whether the compiled program declares the named internal class.
     ///
     /// Builtin hooks use this before selecting a prelude helper that only exists when
     /// the owning extension was detected.
     fn has_class(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Reports whether the compiled program declares the named userland function.
+    ///
+    /// Builtin hooks use this before selecting a prelude helper that only exists when the
+    /// owning extension was detected and its declarations survived reachability.
+    fn has_function(&self, _name: &str) -> bool {
         false
     }
 
@@ -366,14 +396,27 @@ pub trait BuiltinLoweringContext {
         span: Option<Span>,
     ) -> LoweredBuiltinValue;
 
-    /// Emits a direct call to a PHP function declared by the program (or an injected
-    /// prelude) under its canonical lowercase name. The operands must already have the
-    /// callee's parameter representations: this is the composition primitive for a
-    /// builtin whose semantics live in prelude-declared PHP, not a coercing call.
+    /// Emits a direct call to a PHP function declared by the program or an injected prelude.
+    /// The name is canonical lowercase and visible operands already use callee representations.
+    /// Lowering adds hidden backtrace metadata while preserving caller-owned operands.
+    /// This composes builtins whose semantics live in prelude-declared PHP.
     fn emit_user_call(
         &mut self,
         name: &str,
         operands: Vec<ValueId>,
+        php_type: PhpType,
+        span: Option<Span>,
+    ) -> LoweredBuiltinValue;
+
+    /// Emits [`Self::emit_user_call`] for a lowering that created and owns `owned` (a subset
+    /// of `operands`, such as `Mixed` boxes): they are parked in the unwind chain for the
+    /// call, so a caught helper exception releases each exactly once, and released after
+    /// the call returns. Operands not listed stay borrowed from the caller.
+    fn emit_user_call_owning(
+        &mut self,
+        name: &str,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
         php_type: PhpType,
         span: Option<Span>,
     ) -> LoweredBuiltinValue;
@@ -543,6 +586,21 @@ pub const fn runtime_fn_semantics(target: RuntimeFnId) -> BuiltinSemantics {
     }
 }
 
+/// Builds EIR-graph semantics that forward raw operands to one typed runtime target.
+///
+/// The target keeps its argument ABI, effects, result ownership, requirements and dynamic
+/// callable policy. Only the lowering route changes: no PHP builtin-call operand pins or
+/// copies are materialized around a helper that only reads its arguments.
+pub const fn eir_runtime_semantics(
+    target: RuntimeFnId,
+    lower: BuiltinLowerFn,
+) -> BuiltinSemantics {
+    let mut semantics = runtime_fn_semantics(target);
+    semantics.target_strategy = BuiltinTargetStrategy::EirGraph;
+    semantics.lowering = BuiltinLowering::Eir(lower);
+    semantics
+}
+
 /// Builds runtime-call semantics for a builtin that is explicitly unavailable on iOS.
 pub const fn host_only_runtime_fn_semantics(target: RuntimeFnId) -> BuiltinSemantics {
     let mut semantics = runtime_fn_semantics(target);
@@ -560,7 +618,12 @@ pub const fn pcntl_semantics(target: crate::ir::PcntlRuntime) -> BuiltinSemantic
     BuiltinSemantics {
         validation: BuiltinValidation::Shared(validate_pcntl_scalar_arguments),
         result_type: BuiltinResultType::Declared,
-        effects: BuiltinEffects::Static(target.effects()),
+        effects: match target {
+            crate::ir::PcntlRuntime::StrError | crate::ir::PcntlRuntime::PosixStrError => {
+                BuiltinEffects::Shared(pcntl_strerror_effects)
+            }
+            _ => BuiltinEffects::Static(target.effects()),
+        },
         result_ownership: target.result_ownership(),
         requirements: BuiltinRequirements::Static(&[BuiltinRequirement::Bridge("elephc_pcntl")]),
         target_strategy: BuiltinTargetStrategy::RuntimeCall,
@@ -572,6 +635,21 @@ pub const fn pcntl_semantics(target: crate::ir::PcntlRuntime) -> BuiltinSemantic
         ),
         lowering: BuiltinLowering::Runtime(RuntimeCallTarget::Pcntl(target)),
     }
+}
+
+/// Adds `MAY_THROW` to the strerror allocation when the operand can be a refused string.
+///
+/// The `int` parameter guard throws `TypeError` for non-numeric strings and for boxed arrays,
+/// objects, resources and closures before the bridge runs, so a store before the call must stay
+/// visible to a catch block. Only int-like operands keep the throw-free contract.
+fn pcntl_strerror_effects(input: &BuiltinSemanticInput<'_>) -> Effects {
+    let effects = crate::ir::PcntlRuntime::StrError.effects();
+    if input.arg_types.iter().any(|ty| {
+        matches!(ty.codegen_repr(), PhpType::Str | PhpType::Mixed | PhpType::Union(_))
+    }) {
+        return effects | Effects::MAY_THROW;
+    }
+    effects
 }
 
 /// Rejects values that the PCNTL scalar ABI cannot coerce through PHP integer semantics.
@@ -863,4 +941,23 @@ fn lower_test_probe(
         "test-only builtin {} cannot be lowered",
         call.name,
     )))
+}
+
+impl BuiltinSemantics {
+    /// Identifies reference operands whose successful runtime operation leaves an array.
+    pub const fn preserves_array_reference(self, index: usize) -> bool {
+        match self.lowering {
+            BuiltinLowering::Runtime(RuntimeCallTarget::Function(target)) => match target {
+                RuntimeFnId::ArrayMultisort => index < 2,
+                RuntimeFnId::ArrayPop | RuntimeFnId::ArrayPush | RuntimeFnId::ArrayShift
+                | RuntimeFnId::ArraySplice | RuntimeFnId::ArrayUnshift | RuntimeFnId::ArrayPtrSeek
+                | RuntimeFnId::Arsort | RuntimeFnId::Asort | RuntimeFnId::Krsort
+                | RuntimeFnId::Ksort | RuntimeFnId::Natcasesort | RuntimeFnId::Natsort
+                | RuntimeFnId::Rsort | RuntimeFnId::Shuffle | RuntimeFnId::Sort
+                | RuntimeFnId::Uasort | RuntimeFnId::Uksort | RuntimeFnId::Usort => index == 0,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 }

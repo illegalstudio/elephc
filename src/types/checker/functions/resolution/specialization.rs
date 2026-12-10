@@ -11,6 +11,7 @@
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{FunctionSig, PhpType, TypeEnv};
+use std::collections::HashSet;
 
 use super::super::super::{Checker, FnDecl};
 
@@ -115,7 +116,7 @@ impl Checker {
                 ));
             }
         }
-        self.functions.insert(name.to_string(), first_sig);
+        self.publish_function_signature(name.to_string(), first_sig);
         Ok(true)
     }
 
@@ -133,9 +134,29 @@ impl Checker {
         args: &[Expr],
         caller_env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let stored = self.functions.get(name).cloned();
+        let regular_count = stored
+            .as_ref()
+            .map(crate::types::call_args::regular_param_count)
+            .unwrap_or(0);
         let actual_arg_types = args
             .iter()
-            .map(|arg| self.infer_type(arg, caller_env))
+            .enumerate()
+            .map(|(index, arg)| {
+                match self.infer_type(arg, caller_env) {
+                    Ok(ty) => Ok(ty),
+                    Err(error)
+                        if index < regular_count
+                            && stored.as_ref().is_some_and(|sig| {
+                                sig.ref_params.get(index).copied().unwrap_or(false)
+                            })
+                            && error.message.starts_with("Undefined variable: $") =>
+                    {
+                        Ok(PhpType::Mixed)
+                    }
+                    Err(error) => Err(error),
+                }
+            })
             .collect::<Result<Vec<_>, CompileError>>()?;
         if let Some(stored_sig) = self.functions.get_mut(name) {
             let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
@@ -208,7 +229,23 @@ impl Checker {
         let mut seen_idx = 0usize;
 
         for arg in args {
-            let actual_ty = self.infer_type(arg, caller_env)?;
+            let supplied_reference = seen_idx < regular_param_count
+                && stored_sig.ref_params.get(seen_idx).copied().unwrap_or(false)
+                && !stored_sig
+                    .defaults
+                    .get(seen_idx)
+                    .and_then(Option::as_ref)
+                    .is_some();
+            let actual_ty = match self.infer_type(arg, caller_env) {
+                Ok(ty) => ty,
+                Err(error)
+                    if supplied_reference
+                        && error.message.starts_with("Undefined variable: $") =>
+                {
+                    PhpType::Mixed
+                }
+                Err(error) => return Err(error),
+            };
             if matches!(arg.kind, ExprKind::Spread(_)) {
                 continue;
             }
@@ -249,6 +286,19 @@ impl Checker {
                 seen_idx += 1;
                 continue;
             }
+            // A written by-reference array type (`array<T> &`, `array<K, V> &`) is a storage
+            // contract the caller's variable is converted to or refused against; it is never
+            // sharpened or joined with what a call site passes.
+            if seen_idx < regular_param_count
+                && Self::is_written_reference_array_param(
+                    &stored_sig.ref_params,
+                    &stored_sig.param_type_exprs,
+                    seen_idx,
+                )
+            {
+                seen_idx += 1;
+                continue;
+            }
             // A DECLARED `array` hint is generic: it resolves to `Array(Mixed)` and is then
             // specialized to the first call site's concrete element type. That narrowing has to be
             // joined over ALL call sites, or a later `Array(Mixed)` argument is passed to a body
@@ -268,9 +318,12 @@ impl Checker {
                 .is_some_and(|(_, ty)| {
                     matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
                 });
+            // A closure argument widens like any other. Skipping it kept a parameter first
+            // called with an object (or a string callable) at that type, so the body read the
+            // closure descriptor as an object or a function name.
             if seen_idx < regular_param_count
                 && (!declared || generic_array_param)
-                && !matches!(actual_ty, PhpType::Never | PhpType::Callable)
+                && !matches!(actual_ty, PhpType::Never)
                 && (!matches!(actual_ty, PhpType::Void)
                     || crate::codegen::sentinels::null_repr_is_tagged())
             {
@@ -327,6 +380,8 @@ impl Checker {
             stored_sig,
             regular_param_count,
             caller_env,
+            &self.reference_entry_locals,
+            &self.active_external_ref_bindings,
         )
         {
             if let Some(variadic_name) = stored_sig.variadic.as_deref() {
@@ -384,6 +439,8 @@ fn function_variadic_tail_needs_iterable(
     sig: &FunctionSig,
     regular_param_count: usize,
     env: &TypeEnv,
+    reference_entry_locals: &HashSet<String>,
+    external_ref_bindings: &HashSet<String>,
 ) -> bool {
     if sig.variadic.is_none() {
         return false;
@@ -391,7 +448,13 @@ fn function_variadic_tail_needs_iterable(
     if args.iter().any(|arg| {
         matches!(
             &arg.kind,
-            ExprKind::Spread(inner) if function_spread_source_keeps_runtime_keys(inner, env)
+            ExprKind::Spread(inner)
+                if function_spread_source_keeps_runtime_keys(
+                    inner,
+                    env,
+                    reference_entry_locals,
+                    external_ref_bindings,
+                )
         )
     }) {
         return true;
@@ -410,12 +473,32 @@ fn function_variadic_tail_needs_iterable(
 }
 
 /// Returns whether a spread source can carry string keys into a variadic function tail.
-fn function_spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv) -> bool {
+///
+/// A hash keyed only by integers unpacks positionally, like a list, when its values have one
+/// concrete type, so a sorted list still fills a typed variadic. It keeps the boxed `iterable`
+/// tail, as every hash did before, when its values are `mixed` (lowering can only convert
+/// values the checker proved to be the variadic's scalar) or when an entry of it is bound by
+/// reference somewhere in the body (lowering then holds its values boxed, which the checked
+/// value type does not show), or when it is a by-reference parameter or capture of the body
+/// (code outside it can store other values, and a closure's capture keeps the type it had when
+/// the closure was checked).
+fn function_spread_source_keeps_runtime_keys(
+    expr: &Expr,
+    env: &TypeEnv,
+    reference_entry_locals: &HashSet<String>,
+    external_ref_bindings: &HashSet<String>,
+) -> bool {
     match &expr.kind {
-        ExprKind::Variable(name) => matches!(
-            env.get(name),
-            Some(PhpType::AssocArray { .. } | PhpType::Iterable)
-        ),
+        ExprKind::Variable(name) => match env.get(name) {
+            Some(PhpType::AssocArray { key, value }) => {
+                **key != PhpType::Int
+                    || matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+                    || reference_entry_locals.contains(name)
+                    || external_ref_bindings.contains(name)
+            }
+            Some(PhpType::Iterable) => true,
+            _ => false,
+        },
         ExprKind::ArrayLiteralAssoc(_) => true,
         _ => matches!(
             crate::types::checker::infer_expr_type_syntactic(expr),

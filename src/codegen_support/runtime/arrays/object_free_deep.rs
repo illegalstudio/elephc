@@ -45,6 +45,16 @@ pub fn emit_object_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("cmp x0, x10");                                         // is the object at or beyond the heap end?
     emitter.instruction("b.hs __rt_object_free_deep_done");                     // skip invalid pointers
 
+    // A caught builtin throw publishes a synthetic `serialize(Object(...))` frame keyed on
+    // the throwable payload address. Retire it when that throwable is freed, before the
+    // allocator can recycle the address for an unrelated exception.
+    abi::emit_symbol_address(emitter, "x10", "_uncaught_internal_frame_owner");
+    emitter.instruction("ldr x10, [x10]");                                      // load the payload that published the frame
+    emitter.instruction("cmp x0, x10");                                         // is this the frame's owner being freed?
+    emitter.instruction("b.ne __rt_object_free_deep_no_internal_frame");        // another object leaves the pending frame alone
+    abi::emit_store_zero_to_symbol(emitter, "_uncaught_internal_frame_valid", 0);
+    emitter.label("__rt_object_free_deep_no_internal_frame");
+
     // -- set up stack frame --
     // Stack layout:
     //   [sp, #0]  = object pointer
@@ -263,6 +273,10 @@ pub fn emit_object_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("cmp x12, x13");                                        // have we visited every property slot?
     emitter.instruction("b.ge __rt_object_free_deep_struct");                   // finish once every property has been scanned
 
+    if features.native_reference_validation {
+        super::native_reference_source_retirement::emit(emitter);
+    }
+
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the object pointer
     emitter.instruction("mov x10, #16");                                        // each property slot occupies 16 bytes
     emitter.instruction("mul x10, x12, x10");                                   // compute the property slot byte offset
@@ -324,6 +338,10 @@ pub fn emit_object_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "x0");
 
     emitter.label("__rt_object_free_deep_no_dyn_props");
+    if features.eval_bridge {
+        emitter.instruction("ldr x0, [sp, #0]");                                // remove eval identity metadata immediately before storage can be reused
+        emitter.bl_c("__elephc_eval_dynamic_object_forget");
+    }
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer before freeing it
     emitter.instruction("bl __rt_heap_free");                                   // return the object storage to the heap allocator
     emitter.label("__rt_object_free_deep_resurrected");
@@ -362,6 +380,13 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFe
     emitter.instruction("jne __rt_object_free_deep_done");                      // other heap kinds must not be released through the object deep-free helper
 
     emitter.label("__rt_object_free_deep_kind_ok");
+    // Retire the synthetic builtin frame when its owning throwable is freed, before the
+    // allocator can hand the same address to an unrelated exception.
+    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_owner");
+    emitter.instruction("cmp rax, QWORD PTR [r10]");                            // is this the frame's owner being freed?
+    emitter.instruction("jne __rt_object_free_deep_no_internal_frame");         // another object leaves the pending frame alone
+    abi::emit_store_zero_to_symbol(emitter, "_uncaught_internal_frame_valid", 0);
+    emitter.label("__rt_object_free_deep_no_internal_frame");
     abi::emit_frame_prologue(emitter, 64);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the object pointer across nested helper calls while releasing properties
     super::deep_cleanup::begin(emitter);
@@ -541,6 +566,9 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFe
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the current object-property index at the top of every loop iteration
     emitter.instruction("cmp r10, QWORD PTR [rbp - 24]");                       // have we already scanned every property slot owned by this object?
     emitter.instruction("jae __rt_object_free_deep_struct");                    // finish once the property index reaches the saved property count
+    if features.native_reference_validation {
+        super::native_reference_source_retirement::emit(emitter);
+    }
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer after any nested helper call
     emitter.instruction("mov rcx, r10");                                        // copy the current property index before scaling it into a byte offset
     emitter.instruction("shl rcx, 4");                                          // convert the property index into a 16-byte property-slot offset
@@ -756,6 +784,35 @@ mod tests {
         assert!(asm.contains("cmp x15, #10\n"));
         assert!(asm.contains("__rt_object_free_deep_release_callable:\n"));
         assert!(asm.contains("__rt_callable_descriptor_release") && asm.contains("__rt_cleanup_invoke"));
+    }
+
+    /// Both targets clear a freed object's eval metadata (dynamic objects and registered
+    /// reflectors) before its storage can be reused, and only when the program links the eval
+    /// bridge, so a program without Magician references no `__elephc_eval_*` symbol.
+    #[test]
+    fn object_free_forgets_eval_identity_only_with_the_eval_bridge() {
+        for (platform, arch, call) in [
+            (Platform::MacOS, Arch::AArch64, "bl ___elephc_eval_dynamic_object_forget\n"),
+            (Platform::Linux, Arch::AArch64, "bl __elephc_eval_dynamic_object_forget\n"),
+            (Platform::Linux, Arch::X86_64, "call __elephc_eval_dynamic_object_forget\n"),
+        ] {
+            let mut with = Emitter::new(Target::new(platform, arch));
+            emit_object_free_deep(&mut with, RuntimeFeatures::all());
+            let with = with.output();
+            let forget = with.find(call).unwrap_or_else(|| panic!("{arch:?}: forget call missing"));
+            assert!(
+                with[forget..].contains("__rt_heap_free"),
+                "{arch:?}: the forget call must precede the heap free"
+            );
+            let mut without = Emitter::new(Target::new(platform, arch));
+            let mut features = RuntimeFeatures::all();
+            features.eval_bridge = false;
+            emit_object_free_deep(&mut without, features);
+            assert!(
+                !without.output().contains("__elephc_eval_dynamic_object_forget"),
+                "{arch:?}: no eval symbol without the bridge"
+            );
+        }
     }
 
     /// The stack-releasing arms appear only for a program that has the classes, and the guard has

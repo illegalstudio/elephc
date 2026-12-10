@@ -26,8 +26,8 @@
 //!   (`synthetic_class::unread_params`), so it cannot disagree with what `build()` would do.
 
 use crate::parser::ast::{
-    AttributeGroup, BinOp, CType, CastType, Expr, ExprKind, Program, StaticReceiver, Stmt,
-    StmtKind, TypeExpr, Visibility,
+    AttributeGroup, BinOp, CType, CastType, Expr, ExprKind, Program, StaticReceiver,
+    Stmt, StmtKind, TypeExpr, Visibility,
 };
 use crate::synthetic_class::unread_params;
 
@@ -294,6 +294,22 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
                     }
                 };
                 out.push_str(&format!("\n{}{}", pad(depth + 1), call));
+                if property.hooks.any() {
+                    assert!(
+                        !property.hooks.get_by_ref,
+                        "transcribe: by-reference get hooks are not modelled ({})",
+                        property.name
+                    );
+                    // The hook BODIES are ordinary `__propget_*` / `__propset_*`
+                    // methods emitted below; only the property's hook flags live here.
+                    out.push_str(&format!(
+                        "\n{}.hooked({}, {}, {})",
+                        pad(depth + 1),
+                        property.hooks.get,
+                        property.hooks.set,
+                        property.hooks.uses_backing_slot
+                    ));
+                }
             }
             for class_method in methods {
                 assert!(
@@ -372,15 +388,15 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
             return_type,
             library,
         } => {
-            let library = library
-                .as_ref()
-                .expect("an extern without a library is not modelled");
-            let mut out = format!(
-                "{}extern_fn({}, {})",
-                pad(depth),
-                lit(name),
-                lit(library)
-            );
+            let mut out = match library {
+                Some(library) => format!(
+                    "{}extern_fn({}, {})",
+                    pad(depth),
+                    lit(name),
+                    lit(library)
+                ),
+                None => format!("{}extern_fn_unbound({})", pad(depth), lit(name)),
+            };
             for param in params {
                 out.push_str(&format!(
                     "\n{}.param({}, {})",
@@ -644,6 +660,15 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             expr(index, depth),
             expr(value, depth)
         ),
+        StmtKind::Global { vars } => format!(
+            "s_global({})",
+            lit(&vars.join(","))
+        ),
+        StmtKind::NestedArrayAssign { target, value } => format!(
+            "s_nested_array_assign({}, {})",
+            expr(target, depth),
+            expr(value, depth)
+        ),
         StmtKind::PropertyAssign {
             object,
             property,
@@ -735,24 +760,39 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             receiver,
             property,
             value,
-        } => format!(
-            "s_static_prop_array_push({}, {}, {})",
-            lit(&static_receiver_name(receiver)),
-            lit(property),
-            expr(value, depth)
-        ),
+        } => match receiver {
+            StaticReceiver::Self_ => format!(
+                "s_self_static_prop_array_push({}, {})",
+                lit(property),
+                expr(value, depth)
+            ),
+            other => format!(
+                "s_static_prop_array_push({}, {}, {})",
+                lit(&static_receiver_name(other)),
+                lit(property),
+                expr(value, depth)
+            ),
+        },
         StmtKind::StaticPropertyArrayAssign {
             receiver,
             property,
             index,
             value,
-        } => format!(
-            "s_static_prop_array_assign({}, {}, {}, {})",
-            lit(&static_receiver_name(receiver)),
-            lit(property),
-            expr(index, depth),
-            expr(value, depth)
-        ),
+        } => match receiver {
+            StaticReceiver::Self_ => format!(
+                "s_self_static_prop_array_assign({}, {}, {})",
+                lit(property),
+                expr(index, depth),
+                expr(value, depth)
+            ),
+            other => format!(
+                "s_static_prop_array_assign({}, {}, {}, {})",
+                lit(&static_receiver_name(other)),
+                lit(property),
+                expr(index, depth),
+                expr(value, depth)
+            ),
+        },
         StmtKind::DoWhile { body, condition } => format!(
             "s_do_while({}, {})",
             stmt_vec(body, depth),
@@ -881,6 +921,46 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
                 stmt_vec(body, depth)
             )
         }
+        StmtKind::Synthetic(body) => format!("s_synthetic({})", stmt_vec(body, depth)),
+        StmtKind::EnumDecl {
+            name,
+            generics,
+            backing_type,
+            cases,
+            implements,
+            trait_uses,
+            methods,
+            constants,
+        } => {
+            assert!(generics.is_none(), "generic enums are not modelled");
+            assert!(backing_type.is_none(), "backed enums are not modelled");
+            assert!(implements.is_empty(), "enum interfaces are not modelled");
+            assert!(trait_uses.is_empty(), "enum traits are not modelled");
+            assert!(methods.is_empty(), "enum methods are not modelled");
+            assert!(constants.is_empty(), "enum constants are not modelled");
+            let cases = cases
+                .iter()
+                .map(|case| {
+                    assert!(case.value.is_none(), "backed enum cases are not modelled");
+                    assert!(case.attributes.is_empty(), "enum case attributes are not modelled");
+                    format!(
+                        "EnumCaseDecl {{ name: {}.to_string(), value: None, span: Span::dummy(), attributes: Vec::new() }}",
+                        lit(&case.name)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "Stmt::new(StmtKind::EnumDecl {{ name: {}.to_string(), generics: None, backing_type: None, cases: vec![{}], implements: Vec::new(), trait_uses: Vec::new(), methods: Vec::new(), constants: Vec::new() }}, Span::dummy())",
+                lit(name),
+                cases
+            )
+        }
+        StmtKind::NestedArrayAssign { target, value } => format!(
+            "Stmt::new(StmtKind::NestedArrayAssign {{ target: {}, value: {} }}, Span::dummy())",
+            expr(target, depth),
+            expr(value, depth)
+        ),
         other => panic!("transcribe: unmodelled statement {:?}", other),
     }
 }
@@ -906,8 +986,13 @@ fn expr(value: &Expr, depth: usize) -> String {
         ExprKind::Variable(name) => format!("e_var({})", lit(name)),
         ExprKind::ConstRef(name) => format!("e_const({})", lit(&name.as_canonical())),
         ExprKind::PostIncrement(name) => format!("e_post_inc({})", lit(name)),
+        ExprKind::PreIncrement(name) => format!("e_pre_inc({})", lit(name)),
+        ExprKind::PostDecrement(name) => format!("e_post_dec({})", lit(name)),
+        ExprKind::PreDecrement(name) => format!("e_pre_dec({})", lit(name)),
         ExprKind::Negate(inner) => format!("e_neg({})", expr(inner, depth)),
         ExprKind::Not(inner) => format!("e_not({})", expr(inner, depth)),
+        ExprKind::ErrorSuppress(inner) => format!("e_error_suppress({})", expr(inner, depth)),
+        ExprKind::Clone(inner) => format!("e_clone({})", expr(inner, depth)),
         ExprKind::Cast { target, expr: inner } => format!(
             "e_cast(CastType::{}, {})",
             cast_type(target),
@@ -983,15 +1068,46 @@ fn expr(value: &Expr, depth: usize) -> String {
             conditional_value_temp,
         } => {
             assert!(
-                result_target.is_none()
-                    && prelude.is_empty()
-                    && conditional_value_temp.is_none(),
-                "only plain assignments are modelled"
+                conditional_value_temp.is_none(),
+                "only plain assignments are modelled (assignment at {:?})",
+                target.span
+            );
+            if result_target.is_none() && prelude.is_empty() {
+                return format!(
+                    "e_assign({}, {})",
+                    expr(target, depth),
+                    expr(value, depth)
+                );
+            }
+            // The parser lowered a non-local target (`$o->{"k"} = v`) into a
+            // value temporary bound in `prelude`. `e_assign` re-runs that same
+            // lowering, so recover the ORIGINAL value from the temporary and emit
+            // the plain form — then prove the round trip rebuilds this exact node.
+            let original = match &value.kind {
+                ExprKind::Variable(temp) => prelude
+                    .iter()
+                    .find_map(|stmt| match &stmt.kind {
+                        StmtKind::Assign { name, value } if name == temp => Some(value.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| (**value).clone()),
+                _ => (**value).clone(),
+            };
+            let rebuilt = crate::parser::expr::plain_assignment_expression(
+                (**target).clone(),
+                original.clone(),
+                value_span_or(value),
+            );
+            assert_eq!(
+                strip_debug_spans(&format!("{:?}", rebuilt.kind)),
+                strip_debug_spans(&format!("{:?}", value_owner_kind(target, value, result_target, prelude))),
+                "transcribe: lowered assignment at {:?} does not round-trip through e_assign",
+                target.span
             );
             format!(
                 "e_assign({}, {})",
                 expr(target, depth),
-                expr(value, depth)
+                expr(&original, depth)
             )
         }
         ExprKind::FunctionCall { name, args } => format!(
@@ -1049,6 +1165,11 @@ fn expr(value: &Expr, depth: usize) -> String {
             lit(var),
             expr_vec(args, depth)
         ),
+        ExprKind::ExprCall { callee, args } => format!(
+            "e_expr_call({}, {})",
+            expr(callee, depth),
+            expr_vec(args, depth)
+        ),
         ExprKind::Closure {
             params,
             variadic,
@@ -1061,6 +1182,7 @@ fn expr(value: &Expr, depth: usize) -> String {
             by_ref_return,
             captures,
             capture_refs,
+            ..
         } => {
             assert!(variadic.is_none(), "a variadic closure is not modelled");
             assert!(!variadic_by_ref, "a by-ref variadic is not modelled");
@@ -1156,6 +1278,13 @@ fn ty_expr(ty: &TypeExpr) -> String {
         TypeExpr::Ptr(None) => "t_ptr()".to_string(),
         TypeExpr::Never => "TypeExpr::Never".to_string(),
         TypeExpr::Iterable => "TypeExpr::Iterable".to_string(),
+        TypeExpr::Array(inner) => format!("TypeExpr::Array(Box::new({}))", ty_expr(inner)),
+        TypeExpr::AssocArray { key, value } => format!(
+            "TypeExpr::AssocArray {{ key: Box::new({}), value: Box::new({}) }}",
+            ty_expr(key),
+            ty_expr(value)
+        ),
+        TypeExpr::Buffer(inner) => format!("TypeExpr::Buffer(Box::new({}))", ty_expr(inner)),
         TypeExpr::Nullable(inner) => format!("t_nullable({})", ty_expr(inner)),
         TypeExpr::Union(members) => {
             let rendered: Vec<String> = members.iter().map(ty_expr).collect();
@@ -1179,12 +1308,16 @@ fn ty_expr(ty: &TypeExpr) -> String {
 fn c_type(ty: &CType) -> String {
     match ty {
         CType::Int => "CType::Int".to_string(),
+        CType::IntWidth(width) => format!("CType::IntWidth(crate::parser::ast::CIntWidth::{width:?})"),
         CType::Float => "CType::Float".to_string(),
+        CType::F32 => "CType::F32".to_string(),
         CType::Str => "CType::Str".to_string(),
+        CType::NullableStr => "CType::NullableStr".to_string(),
         CType::Bool => "CType::Bool".to_string(),
         CType::Void => "CType::Void".to_string(),
         CType::Ptr => "CType::Ptr".to_string(),
-        other => panic!("transcribe: unmodelled C type {:?}", other),
+        CType::TypedPtr(name) => format!("CType::TypedPtr({})", lit(name)),
+        CType::Callable => "CType::Callable".to_string(),
     }
 }
 
@@ -1231,6 +1364,44 @@ fn bin_op(op: &BinOp) -> &'static str {
     }
 }
 
+/// The span a re-lowered assignment is stamped with: any span works, because the
+/// round-trip comparison strips spans and temp names are compared structurally.
+fn value_span_or(value: &Expr) -> crate::span::Span {
+    value.span
+}
+
+/// Rebuilds the parsed `Assignment` node kind so it can be compared with a re-lowering.
+fn value_owner_kind(
+    target: &Expr,
+    value: &Expr,
+    result_target: &Option<Box<Expr>>,
+    prelude: &[Stmt],
+) -> ExprKind {
+    ExprKind::Assignment {
+        target: Box::new(target.clone()),
+        value: Box::new(value.clone()),
+        result_target: result_target.clone(),
+        prelude: prelude.to_vec(),
+        conditional_value_temp: None,
+    }
+}
+
+/// Removes span payloads and generated temp-name positions so two lowerings of
+/// the same assignment compare on structure alone.
+fn strip_debug_spans(rendered: &str) -> String {
+    let mut cleaned = String::with_capacity(rendered.len());
+    let mut rest = rendered;
+    while let Some(at) = rest.find("Span {") {
+        cleaned.push_str(&rest[..at]);
+        cleaned.push_str("Span");
+        let after = &rest[at..];
+        let close = after.find('}').map(|end| end + 1).unwrap_or(after.len());
+        rest = &after[close..];
+    }
+    cleaned.push_str(rest);
+    crate::synthetic_class::oracle::assignment_names(&cleaned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1250,6 +1421,7 @@ mod tests {
                 crate::pdo_prelude::OptionalDrivers::from_build_environment(),
             ),
             "image" => crate::image_prelude::image_declarations(),
+            "zip" => crate::zip_prelude::zip_declarations(),
             other => panic!("unknown prelude {other}"),
         };
         let php = std::fs::read_to_string(&php_path).expect("must read the PHP fixture");
@@ -1266,6 +1438,14 @@ mod tests {
             };
             let left = strip_spans(&format!("{:?}", built_stmt));
             let right = strip_spans(&format!("{:?}", parsed_stmt));
+            // The zip prelude deliberately marks the user-visible ZipArchive class as
+            // real PHP source so var_dump() consults __debugInfo(); the parsed fixture is
+            // internal. Normalize that intentional difference for the structural oracle.
+            let left = if which == "zip" {
+                left.replace("source_mode: Php", "source_mode: Internal")
+            } else {
+                left
+            };
             if left != right {
                 if let Ok(dir) = std::env::var("ELEPHC_ORACLE_DUMP") {
                     std::fs::write(format!("{dir}/built.txt"), left.replace("}, ", "},\n"))
@@ -1275,6 +1455,35 @@ mod tests {
                 }
                 panic!("mismatch in {label}");
             }
+        }
+    }
+
+    /// Always-on structural equality check for the hand-built zip prelude.
+    ///
+    /// `converted_prelude_matches_its_php_on_request` only runs when the oracle
+    /// environment variables are set; this test binds the zip builder to its committed
+    /// provenance file in every normal `cargo test` run.
+    #[test]
+    fn zip_prelude_matches_its_php_source() {
+        let built = crate::zip_prelude::zip_declarations();
+        let php_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/php_src/zip/prelude.php");
+        let php = std::fs::read_to_string(php_path).expect("zip prelude fixture");
+        let tokens = crate::lexer::tokenize(&php).expect("zip prelude must tokenize");
+        let parsed = crate::parser::parse_internal(&tokens).expect("zip prelude must parse");
+
+        assert_eq!(built.len(), parsed.len(), "zip declaration count");
+        for (built_stmt, parsed_stmt) in built.iter().zip(parsed.iter()) {
+            let label = match &built_stmt.kind {
+                StmtKind::FunctionDecl { name, .. }
+                | StmtKind::ClassDecl { name, .. }
+                | StmtKind::ExternFunctionDecl { name, .. } => name.clone(),
+                _ => "<other>".to_string(),
+            };
+            let left = strip_spans(&format!("{:?}", built_stmt))
+                .replace("source_mode: Php", "source_mode: Internal");
+            let right = strip_spans(&format!("{:?}", parsed_stmt));
+            assert_eq!(left, right, "zip prelude mismatch in {label}");
         }
     }
 
@@ -1352,13 +1561,20 @@ mod tests {
 extern "elephc_demo" {
     function elephc_demo_open(string $dsn): int;
 }
+extern function elephc_demo_probe(string $dsn): int;
 class Demo implements Iterator {
     const MODE = 2;
     private int $handle;
     private $target;
+    private static array $items = [];
     public function __construct(int $handle) {
         $this->handle = $handle;
         $this->target = null;
+    }
+    public static function collect(): void {
+        self::$items[] = 1;
+        self::$items[0] = 2;
+        @file_get_contents("missing");
     }
     private function fail(string $message): void {
         if ($this->handle == 2) {
@@ -1380,6 +1596,19 @@ class Demo implements Iterator {
 function demo_make(int $h) {
     return new Demo($h);
 }
+function demo_invoke(string $value): int {
+    return ("strlen")($value);
+}
+function demo_adjust(): int {
+    $_j = 1;
+    $_j--;
+    ++$_j;
+    --$_j;
+    return $_j;
+}
+function demo_suppress(string $path): string {
+    return @file_get_contents($path);
+}
 function demo_match($value) {
     return match ($value) { 1, 2 => "one", default => match ($value) {} };
 }
@@ -1390,6 +1619,7 @@ function demo_match($value) {
 
         for needle in [
             "extern_fn(\"elephc_demo_open\", \"elephc_demo\")",
+            "extern_fn_unbound(\"elephc_demo_probe\")",
             ".implements(\"Iterator\")",
             ".constant(\"MODE\"",
             ".private_prop(\"handle\"",
@@ -1400,12 +1630,20 @@ function demo_match($value) {
             "e_null_coalesce",
             "s_for(",
             "s_foreach(",
+            "s_self_static_prop_array_push(",
+            "s_self_static_prop_array_assign(",
+            "e_error_suppress(",
             "e_ternary(",
             "e_match(e_var(\"value\"), vec![(vec![e_int(1), e_int(2)], e_str(\"one\"))], Some(e_match(e_var(\"value\"), vec![], None)))",
             "t_union(vec![TypeExpr::Str, TypeExpr::Bool])",
             "t_nullable(TypeExpr::Str)",
             ".param_untyped_default(\"flag\"",
             "e_new(\"Demo\"",
+            "e_expr_call(e_str(\"strlen\"), vec![e_var(\"value\")])",
+            "e_post_dec(\"_j\")",
+            "e_pre_inc(\"_j\")",
+            "e_pre_dec(\"_j\")",
+            "e_error_suppress(e_call(\"file_get_contents\", vec![e_var(\"path\")]))",
         ] {
             assert!(
                 rendered.contains(needle),

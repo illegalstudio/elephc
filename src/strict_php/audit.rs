@@ -248,7 +248,7 @@ fn audit_stmt(stmt: &Stmt, errors: &mut Vec<CompileError>) {
                 audit_stmts(body, errors);
             }
         }
-        StmtKind::Break(_) | StmtKind::Continue(_) => {}
+        StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Goto(_) | StmtKind::GotoLabel(_) => {}
         StmtKind::ExprStmt(expr) => audit_expr(expr, errors),
         StmtKind::NamespaceDecl { name: _ } => {}
         StmtKind::NamespaceBlock { name: _, body } => audit_stmts(body, errors),
@@ -519,6 +519,12 @@ fn audit_exprs(exprs: &[Expr], errors: &mut Vec<CompileError>) {
 fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
     let span = expr.span;
     match &expr.kind {
+        ExprKind::Runtime(runtime) => {
+            for value in runtime.exprs() {
+                audit_expr(value, errors);
+            }
+        },
+        ExprKind::Reference(inner) => audit_expr(inner, errors),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -646,6 +652,7 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             by_ref_return: _,
             captures: _,
             capture_refs: _,
+            ..
         } => {
             audit_params(params, span, errors);
             if let Some(variadic_type) = variadic_type {

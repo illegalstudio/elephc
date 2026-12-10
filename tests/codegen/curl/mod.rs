@@ -2,7 +2,7 @@
 //! Groups the end-to-end `ext/curl` codegen fixtures.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
 //!
 //! Key details:
 //! - Every fixture here links the `elephc_curl` bridge, which in turn needs the managed
@@ -19,10 +19,12 @@ mod easy_http;
 mod easy_options;
 mod easy_tls;
 mod eval;
+mod h2_push_fixture;
 mod http_fixture;
 mod monitoring;
 mod multi;
 mod multipart;
+mod php_src_behaviour;
 mod share;
 mod streams;
 mod tls_fixture;

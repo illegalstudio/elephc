@@ -3,7 +3,7 @@
 //! Resolves typed managed dependencies only when the selected path performs a final link.
 //!
 //! Called from:
-//! - `crate::main()` after `crate::cli::parse_args()`.
+//! - `crate::entry::run()` after `crate::cli::parse_args()`.
 //!
 //! Key details:
 //! - Pass ordering is observable: magic constants and conditionals run before resolver/name resolution and type checking.
@@ -11,10 +11,11 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
+use crate::codegen_support::ini_bool;
 use crate::cli::CliConfig;
 use crate::codegen::platform::Target;
 use crate::codegen::Emit;
@@ -35,7 +36,6 @@ pub(crate) use artifact_io::write_artifact;
 mod backend;
 mod eir_output;
 mod frontend;
-mod mbstring_configuration;
 mod output;
 
 use output::{dynamic_eval_capability_warning, output_paths, OutputPaths};
@@ -48,6 +48,17 @@ const PHPEXT_CORE_RUNTIME_ONLY: &str = "PHP extension output currently requires 
 /// generates assembly, and links into a native binary. Exits on any error.
 pub(crate) fn compile(config: CliConfig) {
     compile_inner(config, EntryKind::Source);
+}
+
+/// Returns the executable path a `run` build will produce for this configuration.
+pub(crate) fn executable_output_path(config: &CliConfig) -> PathBuf {
+    output_paths(
+        &config.filename,
+        config.target,
+        config.emit,
+        config.output.as_deref().map(Path::new),
+    )
+    .bin
 }
 
 /// Compiles the embedded REPL host with a logical project source and cache-local outputs.
@@ -128,10 +139,16 @@ fn compile_inner(config: CliConfig, entry: EntryKind<'_>) {
 }
 
 /// Runs compiler passes with the output kind's host-callback profile installed.
-fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
+fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
+    // A direct pipeline caller may hand us a config whose project `[ini]` table was merged
+    // without the CLI helper. Reapply the floor, quantity parse, and arena sizing here so the
+    // emitted `_heap_limit` always reflects the final merged list. Main's earlier application
+    // is idempotent: refused values are already gone and a valid limit never shrinks the arena.
+    crate::cli::apply_startup_memory_limit(&mut config, true);
     let CliConfig {
         filename,
         heap_size,
+        heap_size_explicit: _,
         gc_stats,
         counters,
         instrument,
@@ -141,6 +158,7 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         null_repr,
         emit_asm,
         emit,
+        output,
         export_constants,
         check_only,
         emit_timings,
@@ -163,11 +181,29 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         web_isolation,
         web_application,
         with_crates,
+        apm_collector,
+        apm_transactions,
+        apm_include,
+        apm_exclude,
         quiet,
         ini_overrides,
     } = config;
     let filename = filename.as_str();
     crate::progress::init(quiet);
+    // ext/uri ships with PHP 8.5. Force-linking its bridge on an older profile would make
+    // `extension_loaded('uri')` true while every URI class stays undeclared, so reject the
+    // combination instead of exposing a false extension promise.
+    if with_crates.contains("uri") && php_version < crate::php_version::PhpVersion::Php85 {
+        crate::progress::clear();
+        errors::report(
+            &errors::CompileError::new(
+                Span::new(0, 0),
+                "--with-uri requires --php-version 8.5 or later",
+            )
+            .with_file(filename.to_string()),
+        );
+        process::exit(1);
+    }
     // Reject incompatible options before check/EIR output can return without the backend.
     if emit == Emit::Phpext && (web || !extra_link_libs.is_empty()
         || !extra_link_paths.is_empty() || !extra_frameworks.is_empty()
@@ -183,12 +219,18 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     // `PHP_SAPI`, `phpversion()`), which is baked far below this function's parameter list — in
     // `codegen_support::prescan::collect_constants` and in the `phpversion()` const-fold.
     codegen::set_compile_profile(php_version, web);
+    codegen::set_compile_target(target);
     codegen::set_ini_overrides(ini_overrides.clone());
     crate::superglobals::set_compiling_for_web(web);
     crate::strict_php::set_enabled(strict_php);
     let parent = Path::new(filename).parent().unwrap_or(Path::new("."));
     let source_mode = SourceMode::from_path(Path::new(filename));
-    let output_paths = output_paths(entry.output().unwrap_or(filename), target, emit);
+    let output_paths = output_paths(
+        entry.output().unwrap_or(filename),
+        target,
+        emit,
+        output.as_deref().map(Path::new),
+    );
     // BEFORE ANY WORK RUNS. Every generated path is derived from the source filename, so a
     // tree someone else controls chooses them; refusing a symlink destination up front is
     // the only way to cover the ones an external assembler or linker writes, which this
@@ -201,6 +243,22 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         with_crates.contains("probe"),
     );
     if let Err(error) = artifact_io::reject_unsafe_destinations(&output_paths, &artifact_plan) {
+        eprintln!("error: {error}");
+        process::exit(1);
+    }
+    if !entry.is_virtual() {
+        if let Err(error) = artifact_io::reject_colliding_destinations(
+            &output_paths,
+            &artifact_plan,
+            Path::new(filename),
+        ) {
+            eprintln!("error: {error}");
+            process::exit(1);
+        }
+    }
+    if let Err(error) =
+        artifact_io::create_linked_destination_parents(&output_paths, &artifact_plan)
+    {
         eprintln!("error: {error}");
         process::exit(1);
     }
@@ -269,6 +327,11 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         }
     };
     timings.record_since("resolve", phase_started);
+    // Compile-time deprecations raised while each physical file was prepared, reported where
+    // php-src reports them: before the program runs, ahead of the checker's own diagnostics.
+    for warning in errors::take_deferred_warnings() {
+        errors::report_warning(&warning);
+    }
 
     // Report how the PHP profile is observable in THIS program, while `ast` is still the
     // user's own code: after include resolution, but before any compiler prelude is injected.
@@ -290,13 +353,14 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
 
     // The preludes below are decided on the entry program, but the autoload pass that loads the
     // Composer class files runs after name resolution, much later. Probe that closure now, so a
-    // vendor file that uses PDO or curl gets its prelude as if the entry file used it.
+    // vendor file that uses PDO, curl, Random, BcMath, GMP, or DateTimeZone::listIdentifiers
+    // gets its prelude as if the entry file used it.
     crate::progress::phase("autoload-prelude-probe");
     let phase_started = Instant::now();
     let autoloaded_preludes = if entry.is_repl_host() {
-        HashSet::new()
+        autoload::prelude_probe::AutoloadedPreludes::default()
     } else {
-        autoload::prelude_probe::autoloaded_prelude_groups(
+        autoload::prelude_probe::autoloaded_preludes(
             &ast,
             parent,
             &autoload_registry,
@@ -304,29 +368,81 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         )
     };
     timings.record_since("autoload-prelude-probe", phase_started);
-    let autoloaded = |group: &str| autoloaded_preludes.contains(group);
+    let autoloaded = |group: &str| autoloaded_preludes.groups.contains(group);
 
+    // Decide XML usage while the AST still contains only user and resolved-include code.
+    // Opaque eval pulls in the large core prelude below; running XML's namespace-aware DOM
+    // receiver analysis after that injection needlessly rescans thousands of declarations for
+    // every eval program, even though compiler preludes cannot introduce user XML usage.
+    let xml_used = with_crates.contains("xml")
+        || autoloaded("xml")
+        || crate::xml_prelude::program_uses_surface(&ast);
+    let tidy_default_config = ini_override(&ini_overrides, "tidy.default_config");
+    let tidy_open_basedir = ini_override(&ini_overrides, "open_basedir");
+    let tidy_clean_output = ini_bool(ini_override(&ini_overrides, "tidy.clean_output"));
+
+    let (uses_pgsql, reflects_pgsql) = crate::pgsql_prelude::usage_flags(&ast);
+    let needs_pgsql = with_crates.contains("pgsql") || autoloaded("pgsql") || uses_pgsql;
     let mut prelude_inventory = optimize::reachability::PreludeInventory::new();
+    let sysv_used = with_crates.contains("sysv") || autoloaded("sysv")
+        || crate::sysv_prelude::program_uses_surface(&ast);
+    if with_crates.contains("sysv") && target.is_ios() {
+        errors::report(&errors::CompileError::new(Span::new(0, 0),
+            "System V IPC (sysvmsg, sysvsem, sysvshm and ftok) is host-only and unavailable on iOS")
+            .with_file(filename.to_string()));
+        process::exit(1);
+    }
+    // Inject the filter surface FIRST, while the AST is still the user program. Later prelude
+    // declarations contain their own introspection (`PDO` calls `is_callable()`/`get_class()`),
+    // and scanning those would mistake an injected extension for user filter reachability and
+    // retain this bridge (plus every method it dynamically dispatches) in unrelated binaries.
+    // The filter initializer is a top-level statement, so prepending it before the other
+    // declaration-only preludes does not change startup order for the user program.
+    crate::progress::phase("filter-prelude");
+    let phase_started = Instant::now();
+    let filter_force = with_crates.contains("filter");
+    let ast = crate::filter_prelude::inject_if_used_with_ini_for_sapi_forced(
+        ast,
+        &ini_overrides,
+        web,
+        filter_force,
+        &mut prelude_inventory,
+    );
+    timings.record_since("filter-prelude", phase_started);
     // `curl` belongs here for the same reason `pdo` does, and NOT listing it is a silent
     // no-op rather than a smaller binary: `--with-curl` force-injects the whole surface for
     // a program that reaches curl only dynamically, and declaration-reachability would then
     // delete every one of those declarations again (measured: 40 functions in, 1 out,
     // `curl_init` and `CurlHandle` both gone). See
     // `curl_prelude::reachability_tests::forcing_the_curl_group_keeps_the_whole_surface`.
-    let forced_groups: HashSet<String> = [
+    let mut forced_groups: HashSet<String> = [
         (with_crates.contains("pdo"), "pdo"),
+        (with_crates.contains("pgsql") || reflects_pgsql, "pgsql"),
         (with_crates.contains("mysqli"), "mysqli"),
         (with_crates.contains("tz"), "tz"),
         (with_crates.contains("image"), "image"),
         (with_crates.contains("curl"), "curl"),
         (with_crates.contains("xml"), "xml"),
+        (with_crates.contains("tidy"), "tidy"),
+        (with_crates.contains("zip"), "zip"),
         (with_crates.contains("bcmath"), "bcmath"),
         (with_crates.contains("gmp"), "gmp"),
+        (with_crates.contains("sodium"), "sodium"),
+        (with_crates.contains("password"), "password"),
         (with_crates.contains("random"), "random"),
+        (with_crates.contains("uri"), "uri"),
+        (with_crates.contains("filter"), "filter"),
+        (with_crates.contains("ftp"), "ftp"),
+        (with_crates.contains("readline"), "readline"),
+        (with_crates.contains("ffi"), "ffi"),
+        (with_crates.contains("intl"), "intl"),
     ]
     .into_iter()
     .filter_map(|(forced, group)| forced.then_some(group.to_string()))
     .collect();
+    if crate::intl::program_uses_intl(&ast) {
+        forced_groups.insert("intl".to_string());
+    }
 
     // Snapshot the USER-declared function/class names for `opcache.preload`'s
     // `preload_statistics`, taken HERE — after include resolution but BEFORE any compiler prelude
@@ -406,7 +522,11 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     // is detected, and before name resolution, which desugars both call forms to it.
     crate::progress::phase("list-id-prelude");
     let phase_started = Instant::now();
-    let ast = list_id_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = list_id_prelude::inject_if_used(
+        ast,
+        autoloaded("list_id"),
+        &mut prelude_inventory,
+    );
     timings.record_since("list-id-prelude", phase_started);
 
     // Inject the var_export prelude (a pure elephc-PHP function) only when the program
@@ -489,6 +609,13 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         &opcache_manifest,
         &opcache_preload_symbols,
     );
+    // The tokenizer memory guard reads `memory_limit` through Core INI. When the user configured
+    // a limit but the program itself never mentions `ini_get`, force that surface so the guard
+    // sees the configured value instead of the compiled heap size.
+    let force_ini_get = ini_overrides
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("memory_limit"))
+        && crate::tokenizer_prelude::program_uses_surface(&ast);
     let (ast, opcache_bake_sites) = opcache_prelude::inject_if_used(
         ast,
         php_version,
@@ -498,6 +625,8 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         &ini_overrides,
         opcache_preload_statistics.as_ref(),
         strict_opcache,
+        force_ini_get,
+        &autoloaded_preludes.functions,
         &mut prelude_inventory,
     );
     timings.record_since("opcache-prelude", phase_started);
@@ -525,15 +654,66 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     crate::progress::phase("hash-prelude");
     let phase_started = Instant::now();
     let ast = crate::hash_prelude::inject_if_used(ast, autoloaded("hash"), &mut prelude_inventory);
-    let ast = crate::tokenizer_prelude::inject_if_used(
+    let ast = crate::tokenizer_prelude::inject_if_used_with_web(
         ast,
         with_crates.contains("tokenizer") || autoloaded("tokenizer"),
+        heap_size,
+        web,
         &mut prelude_inventory,
     );
-    let ast = crate::core_prelude::inject_if_used(ast, &mut prelude_inventory);
-    let ast = crate::bcmath_prelude::inject_if_used(ast, with_crates.contains("bcmath"), &mut prelude_inventory);
-    let ast = crate::gmp_prelude::inject_if_used(ast, with_crates.contains("gmp"), &mut prelude_inventory);
-    let ast = crate::random_prelude::inject_if_used(ast, with_crates.contains("random"), &mut prelude_inventory);
+    let uri_supported = php_version >= crate::php_version::PhpVersion::Php85;
+    let uri_used = uri_supported
+        && (with_crates.contains("uri")
+            || autoloaded("uri")
+            || crate::uri_prelude::program_uses_uri(&ast));
+    let ast = crate::uri_prelude::inject_if_used_for_version(
+        ast,
+        uri_used,
+        php_version,
+        &mut prelude_inventory,
+    );
+    if uri_used {
+        linked_php_surfaces.push("uri".to_string());
+    }
+    // Declare the URI surface before the core prelude so every later injected prelude sees a
+    // complete class set; the URI prelude itself depends only on checker-injected core classes.
+    let ast = crate::core_prelude::inject_if_used(
+        ast,
+        autoloaded("weak_map"),
+        autoloaded("weak_reference"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::parse_str_prelude::inject_if_used(ast, &ini_overrides, &mut prelude_inventory);
+    let ast = crate::bcmath_prelude::inject_if_used(
+        ast,
+        with_crates.contains("bcmath") || autoloaded("bcmath"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::gmp_prelude::inject_if_used(
+        ast,
+        with_crates.contains("gmp") || autoloaded("gmp"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::sodium_prelude::inject_if_used(
+        ast,
+        with_crates.contains("sodium") || autoloaded("sodium"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::password_prelude::inject_if_used(
+        ast,
+        with_crates.contains("password") || autoloaded("password"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::proc_prelude::inject_if_used(
+        ast,
+        with_crates.contains("proc") || autoloaded("proc"),
+        &mut prelude_inventory,
+    );
+    let ast = crate::random_prelude::inject_if_used(
+        ast,
+        with_crates.contains("random") || autoloaded("random"),
+        &mut prelude_inventory,
+    );
     timings.record_since("hash-prelude", phase_started);
 
     // Inject the testing runtime (`Elephc\Testing\TestCase`, `Runner`, the PHPUnit alias)
@@ -577,13 +757,54 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     // preludes; `--with-xml` forces the injection for opaque dynamic use.
     crate::progress::phase("xml-prelude");
     let phase_started = Instant::now();
-    let ast = crate::xml_prelude::inject_if_used(
+    let ast = if xml_used {
+        crate::xml_prelude::inject_if_used(ast, true, &mut prelude_inventory)
+    } else {
+        ast
+    };
+    timings.record_since("xml-prelude", phase_started);
+
+    // Inject the `ext/tidy` prelude (the `tidy`/`tidyNode` classes and `tidy_*`
+    // wrappers over the `elephc_tidy` extern block) only when the program references
+    // that surface, so tidy-free binaries never declare the classes and never link
+    // `-lelephc_tidy`. `--with-tidy` forces the injection for opaque dynamic use.
+    crate::progress::phase("tidy-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::tidy_prelude::inject_if_used(
         ast,
-        with_crates.contains("xml") || autoloaded("xml"),
+        with_crates.contains("tidy") || autoloaded("tidy") || tidy_clean_output,
+        tidy_default_config,
+        tidy_open_basedir,
+        tidy_clean_output,
         &mut prelude_inventory,
     );
-    timings.record_since("xml-prelude", phase_started);
+    timings.record_since("tidy-prelude", phase_started);
+
+    // Inject the `ext/zip` prelude (the `ZipArchive` class and the deprecated `zip_*`
+    // wrappers over the `elephc_zip` extern block) only when the program references that
+    // surface, so zip-free binaries never declare the class and never link the bridge.
+    crate::progress::phase("zip-prelude");
+    let zip_phase_started = Instant::now();
+    let ast = crate::zip_prelude::inject_if_used(
+        ast,
+        with_crates.contains("zip") || autoloaded("zip"),
+        web,
+        &mut prelude_inventory,
+    );
+    timings.record_since("zip-prelude", zip_phase_started);
     let phase_started = Instant::now();
+    let ast = if needs_pgsql { crate::pgsql_prelude::inject(ast, php_version, &ini_overrides, &mut prelude_inventory) } else { ast };
+    let ast = if sysv_used && !target.is_ios() {
+        // A literal extension_loaded probe can retain the PHP surface while reachability
+        // removes every extern call. Report the same modules as a linked bridge.
+        linked_php_surfaces.extend(linker::php_extensions_for_lib("elephc_sysv").iter().map(|name| name.to_string()));
+        let init_mem = ini_override(&ini_overrides, "sysvshm.init_mem");
+        crate::sysv_prelude::inject(
+            ast, ini_override(&ini_overrides, "open_basedir"),
+            if init_mem.is_empty() { 10000 } else { init_mem.parse().unwrap_or(0) },
+            &mut prelude_inventory,
+        )
+    } else { ast };
     let fileinfo_force = with_crates.contains("fileinfo") || autoloaded("fileinfo");
     let ast = if php_version == crate::php_version::PhpVersion::default() {
         crate::fileinfo_prelude::inject_if_used(ast, fileinfo_force, &mut prelude_inventory)
@@ -593,6 +814,78 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         )
     };
     timings.record_since("fileinfo-prelude", phase_started);
+
+    // Inject the `ext/ftp` prelude (the `FTP\Connection` class and the `ftp_*` wrappers
+    // over the `elephc_ftp` externs) only when the program references that surface, so
+    // ftp-free binaries never declare the class and never link `-lelephc_ftp`.
+    // `--with-ftp` forces the injection for opaque dynamic use.
+    crate::progress::phase("ftp-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::ftp_prelude::inject_if_used(
+        ast,
+        with_crates.contains("ftp") || autoloaded("ftp"),
+        &mut prelude_inventory,
+    );
+    timings.record_since("ftp-prelude", phase_started);
+
+    // Inject the `ext/readline` prelude (the `readline*` functions over the
+    // `elephc_readline` externs) only when the program references that surface, so
+    // binaries without it never link `-lelephc_readline`. `--with-readline` forces the
+    // injection for opaque dynamic use.
+    crate::progress::phase("readline-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::readline_prelude::inject_if_used(
+        ast,
+        with_crates.contains("readline") || autoloaded("readline"),
+        &mut prelude_inventory,
+    );
+    timings.record_since("readline-prelude", phase_started);
+    crate::progress::phase("pack-prelude");
+    let phase_started = Instant::now();
+    let pack_used = crate::pack_prelude::program_uses_pack(&ast);
+    let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
+    timings.record_since("pack-prelude", phase_started);
+    crate::progress::phase("locale-prelude");
+    let phase_started = Instant::now();
+    let locale_used = crate::locale_prelude::program_uses_locale(&ast);
+    let ast = crate::locale_prelude::inject_if_used(ast, locale_used, target.platform);
+    timings.record_since("locale-prelude", phase_started);
+
+    // Intl declarations call `pack`, so they must be injected before the pack prelude's
+    // usage scan. The managed ICU archive is linked only when a registry Intl builtin or a
+    // synthetic bridge declaration is actually reachable.
+    crate::progress::phase("intl-prelude");
+    let phase_started = Instant::now();
+    let intl_force = with_crates.contains("intl");
+    let ast = crate::intl::inject_if_used(ast, intl_force, &mut prelude_inventory);
+    timings.record_since("intl-prelude", phase_started);
+    // Inject PHP's `ext/ffi` surface (FFI, FFI\CData, FFI\CType and the exception
+    // classes) only when the program references it. Declaring the prelude's
+    // `extern "elephc_ffi"` block is what links the bridge, so FFI-free binaries
+    // never carry the C parser or libffi.
+    // ext/ffi's bridge reaches libffi through the platform dynamic loader and is not part of
+    // the iOS bridge set. Fail with an explicit diagnostic instead of an unresolved symbol at
+    // final link (the AGENTS target policy requires a diagnostic for an unsupported target).
+    // Use the same detection result as injection: source-only FFI must be rejected too.
+    let ffi_used = with_crates.contains("ffi")
+        || autoloaded("ffi")
+        || crate::ffi_prelude::detect::program_uses_ffi(&ast);
+    if target.is_ios() && ffi_used {
+        crate::progress::clear();
+        errors::report(&errors::CompileError::new(
+            Span::new(0, 0),
+            "PHP FFI is not supported on iOS targets",
+        ));
+        process::exit(1);
+    }
+    crate::progress::phase("ffi-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::ffi_prelude::inject_if_used(ast, ffi_used, &mut prelude_inventory);
+    // Introspection-driven injection (eval, get_declared_classes) also needs the bridge even
+    // when the surface is only reachable through an eval fragment and the extern declarations
+    // never reach the main checker's required-library set.
+    let ffi_prelude_injected = prelude_inventory.groups.contains_key("ffi");
+    timings.record_since("ffi-prelude", phase_started);
     // Inject the Termwind-facing DOM HTML subset only when the program names a
     // DOM class, so other binaries never carry the HTML walker. This is an
     // interim prelude (choice B vs draft PR #654's native libxml stack).
@@ -621,20 +914,24 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
 
     crate::progress::phase("web-prelude");
     let phase_started = Instant::now();
-    let ast = if web_application && autoloaded("web_environment") {
+    let autoloads_web_environment = autoloaded("web_environment");
+    let autoloads_web_request = autoloaded("web_request");
+    let ast = if web_application && (autoloads_web_environment || autoloads_web_request) {
         web_prelude::application::inject_with_autoload_usage(
             ast, php_version, &ini_overrides, &mut prelude_inventory,
-            preload_startup_path.as_deref(), true,
+            preload_startup_path.as_deref(),
+            autoloads_web_environment, autoloads_web_request,
         )
     } else if web_application {
         web_prelude::application::inject(
             ast, php_version, &ini_overrides, &mut prelude_inventory,
             preload_startup_path.as_deref(),
         )
-    } else if autoloaded("web_environment") {
+    } else if autoloads_web_environment || autoloads_web_request {
         web_prelude::inject_if_web_with_autoload_usage(
             ast, web, php_version, &ini_overrides, &mut prelude_inventory,
-            preload_startup_path.as_deref(), true,
+            preload_startup_path.as_deref(),
+            autoloads_web_environment, autoloads_web_request,
         )
     } else {
         web_prelude::inject_if_web(
@@ -653,9 +950,18 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     let ast = crate::version_prelude::inject_if_used(
         ast,
         php_version,
+        &autoloaded_preludes.functions,
         &mut prelude_inventory,
     );
+    let ast = if needs_pgsql { crate::pgsql_prelude::ini::route(ast, &mut prelude_inventory) } else { ast };
     timings.record_since("version-prelude", phase_started);
+
+    // Inject `preg_grep()`, a PHP function over `preg_match()`, when the program or a file of
+    // its autoload closure references it.
+    crate::progress::phase("pcre-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::pcre_prelude::inject_if_used(ast, autoloaded("pcre"), &mut prelude_inventory);
+    timings.record_since("pcre-prelude", phase_started);
 
     // Declare the real PHP extensions the project hosts (`[extension]` in
     // elephc.toml): each registered function becomes a PHP function calling it
@@ -791,6 +1097,25 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     };
     timings.record_since("object-cast-prelude", phase_started);
 
+    // A namespaced `--web` program gets its catch-all here, its namespaces flattened and
+    // its autoloaded classes in: the injection could not wrap it across namespace blocks.
+    let ast = if web && !web_application { web_prelude::wrap_resolved_catch_all(ast) } else { ast };
+
+    // Transaction boundaries outside HTTP (Messenger's messages, the methods
+    // `--apm-transaction` names), in a build that counts transactions. After
+    // `autoload::run`, because the boundaries are mostly vendor classes.
+    crate::progress::phase("apm-prelude");
+    let phase_started = Instant::now();
+    let ast = match crate::apm_prelude::inject(ast, &apm_transactions, with_crates.contains("probe")) {
+        Ok(injected) => injected,
+        Err(e) => {
+            crate::progress::clear();
+            errors::report(&e);
+            process::exit(1);
+        }
+    };
+    timings.record_since("apm-prelude", phase_started);
+
     // Desugar PHP's argument-introspection constructs (`func_num_args`, `func_get_args`,
     // `func_get_arg`) into plain PHP: every function scope that uses one gains the hidden
     // `mixed ...$__elephc_func_args` parameter, so the surplus positional arguments PHP
@@ -869,19 +1194,30 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         Ok(pair) => pair,
         Err(e) => {
             crate::progress::clear();
+            // A file autoloaded while checking compiled before the error, as in php.
+            for warning in errors::take_deferred_warnings() {
+                errors::report_warning(&warning);
+            }
             errors::report(&e);
             process::exit(1);
         }
     };
+    if ffi_prelude_injected
+        && !check_result.required_libraries.iter().any(|library| library == "elephc_ffi")
+    {
+        check_result.required_libraries.push("elephc_ffi".to_string());
+    }
     timings.record_since("typecheck", phase_started);
     if emit == Emit::Phpext && hosted_php_ext.is_some() {
         crate::progress::clear();
         eprintln!("{PHPEXT_CORE_RUNTIME_ONLY}");
         process::exit(1);
     }
-    for warning in &check_result.warnings {
+    // A file autoloaded while checking was prepared after the drain above.
+    for warning in errors::take_deferred_warnings().iter().chain(&check_result.warnings) {
         errors::report_warning(warning);
     }
+    crate::uri_prelude::apply_reflection_signatures(&mut check_result);
     // The instantiation report is printed here, before declaration pruning and codegen: every
     // template is already gone and every remaining `<...>` name is a concrete instantiation, so
     // this is the complete monomorphization set. It is diagnostic only and changes nothing.
@@ -981,6 +1317,10 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         &check_result.functions,
         &check_result.classes,
         &check_result.interfaces,
+        // A call that binds a `mixed`/union argument to a declared scalar parameter can throw
+        // `TypeError` at run time even when its callee is pure; the optimizer installs these
+        // around its analyses and every phase.
+        &check_result.scalar_guard_arg_sites,
     );
     // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
     // lowering a concrete type the checker never approved for that name, so the pass is told which
@@ -1008,8 +1348,13 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     let phase_started = Instant::now();
     // Tail-sinking clones the tail of an `if`/`switch`/`try` into every branch, and a clone keeps
     // the original's spans — the same span-keyed hazard, in the other pass that clones.
-    let ast = post_typecheck_optimizer
-        .eliminate_dead_code(ast, check_result.local_binding_decision_spans());
+    // A branch that boxes a local on one path only receives no tail: the tail was checked
+    // against the joined `mixed` type, which the path that skips the store does not hold.
+    let ast = post_typecheck_optimizer.eliminate_dead_code(
+        ast,
+        check_result.local_binding_decision_spans(),
+        check_result.branch_boxed_store_sites.clone(),
+    );
     timings.record_since("dce", phase_started);
 
     crate::progress::phase("decl-reach");
@@ -1017,6 +1362,9 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     let mut exported_function_names: HashSet<String> =
         exported_functions.keys().cloned().collect();
     exported_function_names.extend(exported_classes.iter().map(|class| format!("{}::", class.name)));
+    if crate::intl::program_uses_intl(&ast) {
+        exported_function_names.extend(crate::intl::root_function_names());
+    }
     // The hoisted `opcache.preload` body is a reachability ROOT. Nothing in PHP calls it —
     // the `--web` entry stub does, in assembly, before the request loop — so the declaration
     // pruner sees an unreferenced function and removes it, taking the preload's side effects
@@ -1039,6 +1387,10 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
     // instantiation as unreferenced and lowering finds nothing to call.
     exported_function_names.extend(crate::generics::instantiation_roots(
         &check_result.requested_instantiations,
+    ));
+    // A promotable clone is reachable the same way: only lowering's redirect names it.
+    exported_function_names.extend(crate::generics::promotable_clones::promotable_clone_roots(
+        &check_result.requested_promotable_clones,
     ));
     let exported_function_names = exported_function_names;
     let ast = optimize::prune_unreachable_declarations(
@@ -1151,6 +1503,22 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         );
     }
 
+    ir_module.apm_collector = apm_collector;
+    // What the probe reads at start: the project's `[apm]` patterns (`+` includes, `-`
+    // excludes) and the build's identity (`@`), which its snapshots carry so a collector
+    // marks deploys.
+    if with_crates.contains("probe") {
+        let mut rules = String::new();
+        for pattern in &apm_include {
+            rules.push_str(&format!("+{pattern}\n"));
+        }
+        for pattern in &apm_exclude {
+            rules.push_str(&format!("-{pattern}\n"));
+        }
+        let build = crate::project_monitoring::build_identity(std::path::Path::new(filename));
+        rules.push_str(&format!("@{build}\n"));
+        ir_module.apm_rules = Some(rules);
+    }
     backend::emit_and_link(backend::BackendInputs {
         repl_build: entry.is_repl_host(),
         announce_success: !entry.is_test_suite(),
@@ -1184,4 +1552,51 @@ fn compile_config(config: CliConfig, entry: EntryKind<'_>) {
         emit_asm,
         timings: &mut timings,
     });
+}
+
+
+/// Returns the last INI override for `name`, or an empty string when absent.
+fn ini_override<'a>(overrides: &'a [(String, String)], name: &str) -> &'a str {
+    overrides
+        .iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map_or("", |(_, value)| value.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose:
+    //! Unit coverage for compile-time INI parsing shared by the tidy prelude.
+    //!
+    //! Called from:
+    //! - `cargo test --bin elephc pipeline::tests`.
+    //!
+    //! Key details:
+    //! - Mirrors `zend_ini_parse_bool`'s named spellings and `strtol` fallback.
+
+    use super::ini_bool;
+
+    /// Named truthy/falsy spellings and leading integer prefixes match PHP.
+    #[test]
+    fn ini_bool_matches_php() {
+        for value in ["1", "2", "-3", "on", "On", "true", "yes", "1x", " 2"] {
+            assert!(ini_bool(value), "{value:?} must be true");
+        }
+        for value in [
+            "",
+            "0",
+            "false",
+            "no",
+            "off",
+            "none",
+            " true ",
+            "0x10",
+            "junk",
+            "  none  ",
+        ] {
+            assert!(!ini_bool(value), "{value:?} must be false");
+        }
+        assert!(ini_bool("999999999999999999999999999999999999999999"));
+    }
 }

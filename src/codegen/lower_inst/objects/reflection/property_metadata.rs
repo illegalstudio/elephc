@@ -57,7 +57,6 @@ pub(super) fn reflection_property_metadata(
                 constant_names: Vec::new(),
                 constant_members: Vec::new(),
                 default_property_members: Vec::new(),
-                static_property_members: Vec::new(),
                 constant_reflection_members: Vec::new(),
                 enum_case_members: Vec::new(),
                 method_members: Vec::new(),
@@ -156,6 +155,20 @@ pub(super) fn reflection_function_parameter_metadata(
         return Ok(empty_reflection_metadata());
     };
     let reflected_name = function.name.trim_start_matches('\\').to_string();
+    if let Some(contract) = elephc_builtin_contract::pgsql_function(&reflected_name).filter(|_| function.flags.is_internal) {
+        let contract = elephc_builtin_contract::pgsql_signature(contract, crate::codegen::compile_php_version().version_id());
+        let owner = ReflectionDeclaringFunctionMember::Function {
+            name: reflected_name, attr_names: function.attribute_names.clone(),
+            attr_args: function.attribute_args.clone(),
+            required_parameter_count: contract.required_param_count() as i64,
+            type_metadata: pgsql::pgsql_type(contract.returns),
+            is_deprecated: contract.is_deprecated,
+            is_generator: false, returns_reference: false,
+        };
+        let parameters = pgsql::pgsql_parameters(&contract, Some(owner));
+        return Ok(reflection_parameter_member_for_selector(&parameters, selector)
+            .map_or_else(empty_reflection_metadata, reflection_parameter_owner_metadata));
+    }
     let type_metadata = reflection_return_type_metadata(signature);
     let declaring_function = ReflectionDeclaringFunctionMember::Function {
         name: reflected_name,

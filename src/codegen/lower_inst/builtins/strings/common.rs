@@ -69,6 +69,27 @@ pub(super) fn lower_trim_mask_arg(
     Ok(())
 }
 
+/// Loads the PHP-visible trim function name and warning-enable flag for the mask helper.
+pub(super) fn load_trim_warning_args(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+) -> Result<()> {
+    let (label, len) = ctx.data.add_string(name.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x5", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "x6", len as i64);
+            ctx.emitter.instruction("mov x7, #1");                              // enable invalid-range warnings on the mask scan
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "r8", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "r9", len as i64);
+            ctx.emitter.instruction("mov r10, 1");                              // enable invalid-range warnings on the mask scan
+        }
+    }
+    Ok(())
+}
+
 /// Materializes two string operands into the runtime helper's target ABI registers.
 pub(super) fn load_binary_string_args(
     ctx: &mut FunctionContext<'_>,
@@ -186,6 +207,7 @@ pub(in crate::codegen::lower_inst::builtins) fn load_value_as_string_to_regs(
         }
         PhpType::Float => {
             ctx.load_value_to_result(value)?;
+            crate::codegen::lower_inst::predicates::emit_nan_string_coercion_probe(ctx);
             abi::emit_call_label(ctx.emitter, "__rt_ftoa");
             move_string_result_to_regs(ctx, ptr_reg, len_reg);
             Ok(())
@@ -263,6 +285,7 @@ pub(super) fn emit_mixed_borrowed_string_aarch64(ctx: &mut FunctionContext<'_>, 
 
     ctx.emitter.label(&from_float);
     ctx.emitter.instruction("fmov d0, x1");                                     // move unboxed float bits into the FP argument register
+    crate::codegen::lower_inst::predicates::emit_nan_string_coercion_probe(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa");
     ctx.emitter.instruction(&format!("b {}", done));                            // finish with the concat-backed float string
 
@@ -313,6 +336,7 @@ pub(super) fn emit_mixed_borrowed_string_x86_64(ctx: &mut FunctionContext<'_>, v
 
     ctx.emitter.label(&from_float);
     ctx.emitter.instruction("movq xmm0, rdi");                                  // move unboxed float bits into the FP argument register
+    crate::codegen::lower_inst::predicates::emit_nan_string_coercion_probe(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa");
     ctx.emitter.instruction(&format!("jmp {}", done));                          // finish with the concat-backed float string
 
@@ -378,15 +402,35 @@ pub(super) fn emit_empty_string_result(ctx: &mut FunctionContext<'_>) {
 /// Moves the target ABI string result pair into caller-selected registers when needed.
 pub(super) fn move_string_result_to_regs(ctx: &mut FunctionContext<'_>, ptr_reg: &str, len_reg: &str) {
     let (result_ptr_reg, result_len_reg) = abi::string_result_regs(ctx.emitter);
-    if ptr_reg != result_ptr_reg {
+    if ptr_reg == result_ptr_reg && len_reg == result_len_reg {
+        return;
+    }
+    // On x86_64 the length result lives in `rdx`, which is also the subject-pointer argument
+    // of `preg_split`/`preg_replace_callback`. Writing the pointer first would overwrite the
+    // length source, so move whichever destination aliases the other result register first.
+    if ptr_reg == result_len_reg && len_reg == result_ptr_reg {
+        let scratch = abi::secondary_scratch_reg(ctx.emitter);
+        ctx.emitter.instruction(&format!("mov {scratch}, {result_ptr_reg}"));   // save the pointer while its register still holds the length
+        ctx.emitter.instruction(&format!("mov {len_reg}, {result_len_reg}"));   // move the length after the pointer source is saved
+        ctx.emitter.instruction(&format!("mov {ptr_reg}, {scratch}"));          // move the pointer from the scratch register
+    } else if ptr_reg == result_len_reg {
+        ctx.emitter.instruction(
+            &format!("mov {}, {}", len_reg, result_len_reg)
+        );                                                                      // move the cast string length before its source is overwritten
         ctx.emitter.instruction(
             &format!("mov {}, {}", ptr_reg, result_ptr_reg)
         );                                                                      // move the cast string pointer into the requested argument register
-    }
-    if len_reg != result_len_reg {
-        ctx.emitter.instruction(
-            &format!("mov {}, {}", len_reg, result_len_reg)
-        );                                                                      // move the cast string length into the requested argument register
+    } else {
+        if ptr_reg != result_ptr_reg {
+            ctx.emitter.instruction(
+                &format!("mov {}, {}", ptr_reg, result_ptr_reg)
+            );                                                                  // move the cast string pointer into the requested argument register
+        }
+        if len_reg != result_len_reg {
+            ctx.emitter.instruction(
+                &format!("mov {}, {}", len_reg, result_len_reg)
+            );                                                                  // move the cast string length into the requested argument register
+        }
     }
 }
 

@@ -93,6 +93,16 @@ fn validate_shared_eval_coverage(by_name: &HashMap<String, usize>) {
                 "shared builtin contract {} requires an eval registry binding",
                 contract.name
             ),
+            BackendSupport::Implemented(BackendImplementation::Prelude) => assert!(
+                !registered,
+                "native-prelude contract {} must not shadow its prelude declaration with an eval registry binding",
+                contract.name
+            ),
+            BackendSupport::Implemented(BackendImplementation::RuntimeBridge) => assert!(
+                !registered,
+                "runtime-bridge contract {} must not shadow its compiled routine with an eval registry binding",
+                contract.name
+            ),
             BackendSupport::Implemented(route) => panic!(
                 "shared builtin contract {} declares unsupported eval route {route:?}",
                 contract.name
@@ -360,6 +370,7 @@ fn call_shared_runtime_builtin(
         if let [data] = args {
             if let Some(function) = context.native_function("__elephc_gmp_unserialize") {
                 let arguments = vec![EvaluatedCallArg {
+                    evaluation_owner: None,
                     name: None,
                     value: data.borrowed(),
                     ref_target: None,

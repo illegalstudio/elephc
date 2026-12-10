@@ -128,7 +128,9 @@ echo "[" . $s[99] . "]";  // []
 ```
 
 Negative indices count from end. An out-of-bounds read warns `Uninitialized string offset N`
-and returns an empty string.
+and returns an empty string. The same reads work through a `mixed` receiver, including a
+`mixed` parameter or global that currently holds a string; `isset()` stays quiet and false for
+a missing offset.
 
 ### Writing to a string offset
 
@@ -201,6 +203,9 @@ documented divergence (PHP's `E_DEPRECATED` notices are not emitted).
 `mb_parse_str($string, &$result)` decodes a URL-encoded query into the output
 array, including nested keys and repeated `[]` entries. AOT and `eval()` use the
 same encoding detection, substitution settings, and Core INI query limits.
+Ordinary `parse_str()` is byte-preserving: it does not run mbstring input
+detection, does not change the state `mb_http_input()` reads, and keeps the first
+`max_input_vars` fields before warning.
 The example in `examples/mbstring/main.php` parses a product search and tags.
 
 The current AOT output adapter accepts local variables and managed aliases, while
@@ -270,7 +275,8 @@ routing and web transport verification remain open.
 | `stripos()` | `stripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strpos()`. Folding is ASCII-only (`A`-`Z`), so non-ASCII bytes are matched verbatim. `$offset` behaves exactly as in `strpos()` |
 | `strripos()` | `strripos($haystack, $needle, $offset = 0): int\|false` | Case-insensitive `strrpos()`. Folding is ASCII-only (`A`-`Z`). `$offset` behaves exactly as in `strrpos()` |
 | `strstr()` | `strstr($hay, $needle, $before_needle = false): string\|false` | Find first occurrence and return the rest, or the part before it when `$before_needle` is truthy. Returns `false` if not found |
-| `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences |
+| `strchr()` | `strchr($hay, $needle, $before_needle = false): string\|false` | Alias of `strstr()` |
+| `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences. Array searches are supported only as a non-empty literal array of strings with a literal replacement and three positional arguments; other array-search forms are rejected during type checking |
 | `str_ireplace()` | `str_ireplace($search, $replace, $subject): string` | Case-insensitive replace |
 | `substr_replace()` | `substr_replace($str, $repl, $start [, $len]): string` | Replace a substring. Negative `$start` counts from the end; a negative `$len` preserves that many trailing bytes after the replacement, matching PHP |
 | `strtolower()` | `strtolower($str): string` | Convert to lowercase |
@@ -284,8 +290,36 @@ routing and web transport verification remain open.
 | `chop()` | `chop($str [, $chars]): string` | Alias of `rtrim()` |
 | `str_repeat()` | `str_repeat($str, $times): string` | Repeat a string. A negative `$times` throws `\ValueError`. |
 | `str_pad()` | `str_pad($str, $len [, $pad, $type]): string` | Pad string to length. When padding is actually needed, an empty `$pad` or a `$type` outside `STR_PAD_LEFT`/`STR_PAD_RIGHT`/`STR_PAD_BOTH` throws `\ValueError`. |
+| `str_getcsv()` | `str_getcsv($string, $separator = ",", $enclosure = "\"", $escape = "\\"): array` | Parse one CSV record into an array of strings with the same parser as `fgetcsv()`. A quoted field may span lines. A separator or enclosure that is not one byte, or an escape longer than one byte, throws `\ValueError`. Omitting `$escape` raises PHP 8.4's deprecation. An empty string gives `[""]` (PHP: `[null]`). |
 | `str_split()` | `str_split($str [, $len]): array` | Split into chunks. A `$len` of `0` or less throws `\ValueError`. |
 | `strrev()` | `strrev($str): string` | Reverse a string |
+| `strrchr()` | `strrchr($haystack, $needle, $before_needle = false): string\|false` | Portion of `$haystack` from the last occurrence of the first byte of `$needle`, or the part before it |
+| `strspn()` | `strspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment made only of bytes from `$characters` |
+| `strcspn()` | `strcspn($string, $characters, $offset = 0, $length = null): int` | Length of the initial segment with no byte from `$characters` |
+| `substr_compare()` | `substr_compare($haystack, $needle, $offset, $length = null, $case_insensitive = false): int` | Compare `$haystack` from `$offset` with `$needle`. Returns 0, the difference of the first differing bytes, or -1 / 1 when one compared part is a prefix of the other, like PHP; an offset past the end or a negative length throws `ValueError` |
+| `strcoll()` | `strcoll($string1, $string2): int` | Compare with the collation of the current locale (libc `strcoll`, so `setlocale(LC_COLLATE, ...)` applies). Stops at a NUL byte |
+| `strnatcmp()` | `strnatcmp($string1, $string2): int` | Natural order comparison: digit runs compare as numbers (`img2` before `img10`) |
+| `strnatcasecmp()` | `strnatcasecmp($string1, $string2): int` | Case-insensitive natural order comparison |
+| `version_compare()` | `version_compare($version1, $version2, $operator = null): int\|bool` | Compare version strings with PHP's rules (`dev < alpha < beta < RC < # < pl`). With an operator (`<`, `lt`, `<=`, `le`, `>`, `gt`, `>=`, `ge`, `==`, `eq`, `!=`, `<>`, `ne`) returns bool; an unknown operator throws `ValueError` |
+| `strtok()` | `strtok($string, $token = null): string\|false` | Tokenize a string. The two-argument call starts a new string; the one-argument call takes `$string` as the delimiter set and continues |
+| `str_shuffle()` | `str_shuffle($string): string` | Shuffle the bytes of a string with `mt_rand()`, so `mt_srand()` makes it repeatable |
+| `str_increment()` | `str_increment($string): string` | Increment an ASCII alphanumeric string (`"Az"` becomes `"Ba"`, `"zz"` becomes `"aaa"`). PHP 8.3+ |
+| `str_decrement()` | `str_decrement($string): string` | Decrement an ASCII alphanumeric string; `ValueError` when it is out of range. PHP 8.3+ |
+| `levenshtein()` | `levenshtein($string1, $string2, $insertion_cost = 1, $replacement_cost = 1, $deletion_cost = 1): int` | Levenshtein distance in bytes |
+| `similar_text()` | `similar_text($string1, $string2, &$percent = null): int` | Number of matching bytes; `$percent` receives the similarity as a float. Called through a callable (`'similar_text'`, `similar_text(...)`), it takes the two strings only |
+| `soundex()` | `soundex($string): string` | Soundex key of the ASCII letters of a string |
+| `stripcslashes()` | `stripcslashes($string): string` | Reverse `addcslashes()`: C escapes, `\\xHH` and octal sequences |
+| `quoted_printable_decode()` | `quoted_printable_decode($string): string` | Decode a quoted-printable string, including soft line breaks |
+| `htmlspecialchars_decode()` | `htmlspecialchars_decode($string, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401): string` | Decode `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#039;` and, outside HTML 4.01, `&apos;`, honouring the quote flags |
+| `utf8_encode()` | `utf8_encode($string): string` | ISO-8859-1 to UTF-8. Deprecated since PHP 8.2, reported at run time |
+| `utf8_decode()` | `utf8_decode($string): string` | UTF-8 to ISO-8859-1; invalid or unrepresentable sequences become `?`. Deprecated since PHP 8.2 |
+| `metaphone()` | `metaphone($string, $max_phonemes = 0): string` | Metaphone key of the ASCII letters of a string, optionally limited to `$max_phonemes` |
+| `hebrev()` | `hebrev($string, $max_chars_per_line = 0): string` | Convert logical Hebrew text (ISO-8859-8 bytes) to visual text |
+| `convert_uuencode()` | `convert_uuencode($string): string` | Uuencode a string |
+| `convert_uudecode()` | `convert_uudecode($string): string\|false` | Decode a uuencoded string; a malformed input warns and returns `false` |
+| `http_build_query()` | `http_build_query($data, $numeric_prefix = "", $arg_separator = null, $encoding_type = PHP_QUERY_RFC1738): string` | Build a URL-encoded query string from an array or an object's public properties. Nested values become `a[b]=c`; `null` values are skipped; `PHP_QUERY_RFC3986` encodes spaces as `%20` |
+| `unpack()` | `unpack($format, $string, $offset = 0): array\|false` | Unpack a binary string by a `pack()` format. Supports every PHP format code (`a A Z h H c C s S n v i I l L N V q Q J P f g G d e E x X @`), repeaters, `*` and named elements |
+| `get_html_translation_table()` | `get_html_translation_table($table = HTML_SPECIALCHARS, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = "UTF-8"): array` | Return PHP's character-to-entity table: the special characters, or the HTML 4.01 / XHTML / HTML5 named entities with `HTML_ENTITIES`, keyed in the given charset |
 | `grapheme_strrev()` | `grapheme_strrev($str): string\|false` | Reverse a UTF-8 string by grapheme clusters, preserving embedded NUL bytes and keeping combining marks, emoji modifiers, and ZWJ sequences with their base cluster. Returns `false` on malformed UTF-8. |
 | `strcmp()` | `strcmp($a, $b): int` | Binary-safe string comparison |
 | `strcasecmp()` | `strcasecmp($a, $b): int` | Case-insensitive comparison |
@@ -320,19 +354,32 @@ routing and web transport verification remain open.
 | `md5()` | `md5($str, $binary = false): string` | MD5 hash — 32-char lowercase hex by default, or the raw 16 digest bytes when `$binary` is `true` |
 | `sha1()` | `sha1($str, $binary = false): string` | SHA1 hash — 40-char lowercase hex by default, or the raw 20 digest bytes when `$binary` is `true` |
 | `crc32()` | `crc32($str): int` | CRC-32 checksum (standard zlib/PHP polynomial), returned as a non-negative 32-bit integer |
-| `hash()` | `hash($algo, $data, $binary = false): string` | Hash `$data` with the named algorithm (md5, sha1, sha2 family, sha3 family, ripemd, crc32/crc32b, and more). Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. An unknown algorithm throws `\ValueError`. |
+| `hash()` | `hash($algo, $data, $binary = false, $options = []): string` | Hash `$data` with the named algorithm (md5, sha1, sha2 family, sha3 family, ripemd, crc32/crc32b, and more). Algorithm names are case-insensitive. Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. `$options` takes the `seed` of MurmurHash3 and xxHash and the `secret` of xxh3/xxh128. An unknown algorithm throws `\ValueError`. |
 | `hash_hmac()` | `hash_hmac($algo, $data, $key, $binary = false): string` | Keyed-hash message authentication code of `$data` under `$key` using the named cryptographic algorithm. Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. An unknown algorithm, or a non-cryptographic checksum (crc32/adler/fnv/joaat), throws `\ValueError`. |
-| `hash_file()` | `hash_file($algo, $filename, $binary = false): string\|false` | Hash a file's contents with the named algorithm; returns the digest (hex, or raw bytes when `$binary`), or `false` if the file cannot be read. |
+| `hash_file()` | `hash_file($algo, $filename, $binary = false, $options = []): string\|false` | Hash a file's contents with the named algorithm; returns the digest (hex, or raw bytes when `$binary`), or `false` if the file cannot be read. `$options` is the same as for `hash()`. |
 | `hash_equals()` | `hash_equals($known, $user): bool` | Timing-safe string comparison — constant-time for equal-length strings, returns `false` immediately on a length mismatch. |
 | `hash_algos()` | `hash_algos(): array` | Return the list of supported hash algorithm names. |
-| `hash_init()` | `hash_init($algo): HashContext` | Open an incremental hashing context. An unknown algorithm throws `\ValueError`. (The `HASH_HMAC` flag form is not supported — use `hash_hmac()`.) |
+| `hash_init()` | `hash_init($algo, $flags = 0, $key = "", $options = []): HashContext` | Open an incremental hashing context. `HASH_HMAC` in `$flags` opens an HMAC context keyed by `$key`; `$options` takes the same `seed` / `secret` as `hash()`. An unknown algorithm, a checksum or an empty key with `HASH_HMAC` throws `\ValueError`. |
 | `hash_update()` | `hash_update($context, $data): bool` | Feed data into an incremental hashing context. |
 | `hash_final()` | `hash_final($context, $binary = false): string` | Finalize a context and return the digest (hex, or raw bytes when `$binary`). |
 | `hash_copy()` | `hash_copy($context): HashContext` | Clone an incremental hashing context so the original and copy can diverge. |
-| `openssl_encrypt()` | `openssl_encrypt($data, $cipher_algo, $passphrase, $options = 0, $iv = "", &$tag = null, $aad = "", $tag_length = 16): string\|false` | Encrypt data with a supported AES CBC, CTR, ECB, or GCM cipher. |
-| `openssl_decrypt()` | `openssl_decrypt($data, $cipher_algo, $passphrase, $options = 0, $iv = "", $tag = null, $aad = ""): string\|false` | Decrypt and, for GCM, authenticate data with the supplied tag and AAD. |
+| `hash_update_file()` | `hash_update_file($context, $filename, $stream_context = null): bool` | Feed the contents of a file into an incremental hashing context; `false` (with a warning) if the file cannot be opened. |
+| `hash_update_stream()` | `hash_update_stream($context, $stream, $length = -1): int` | Feed up to `$length` bytes from an open stream into a context (the rest of the stream when negative) and return the number of bytes consumed. |
+| `hash_hmac_file()` | `hash_hmac_file($algo, $filename, $key, $binary = false): string\|false` | HMAC of a file's contents; `false` (with a warning) if the file cannot be opened. |
+| `hash_hmac_algos()` | `hash_hmac_algos(): array` | Return the algorithms `hash_hmac()` accepts: `hash_algos()` without the non-cryptographic checksums. |
+| `hash_pbkdf2()` | `hash_pbkdf2($algo, $password, $salt, $iterations, $length = 0, $binary = false, $options = []): string` | Derive a key with PBKDF2. `$length` counts hex digits unless `$binary` is `true`; `0` returns the whole digest. |
+| `hash_hkdf()` | `hash_hkdf($algo, $key, $length = 0, $info = "", $salt = ""): string` | Derive raw key material with HKDF (RFC 5869). `$length` is at most 255 times the digest size. |
+| `md5_file()` | `md5_file($filename, $binary = false): string\|false` | MD5 of a file's contents; `false` (with a warning) if the file cannot be opened. |
+| `sha1_file()` | `sha1_file($filename, $binary = false): string\|false` | SHA-1 of a file's contents; `false` (with a warning) if the file cannot be opened. |
+| `mhash()` | `mhash($algo, $data, $key = null): string\|false` | Deprecated since PHP 8.1. Raw digest by `MHASH_*` id, or the raw HMAC when `$key` is not `null`; `false` for an unassigned id. |
+| `mhash_count()` | `mhash_count(): int` | Deprecated since PHP 8.1. The highest `MHASH_*` id. |
+| `mhash_get_block_size()` | `mhash_get_block_size($algo): int\|false` | Deprecated since PHP 8.1. The digest size of a `MHASH_*` id. |
+| `mhash_get_hash_name()` | `mhash_get_hash_name($algo): string\|false` | Deprecated since PHP 8.1. The mhash name of a `MHASH_*` id (`SHA256`). |
+| `mhash_keygen_s2k()` | `mhash_keygen_s2k($algo, $password, $salt, $length): string\|false` | Deprecated since PHP 8.1. Salted S2K key generation. |
+| `openssl_encrypt()` | `openssl_encrypt($data, $cipher_algo, $passphrase, $options = 0, $iv = "", &$tag = null, $aad = "", $tag_length = 16): string\|false` | Encrypt data with a cipher from the OpenSSL 3.6.4 default-provider catalog. |
+| `openssl_decrypt()` | `openssl_decrypt($data, $cipher_algo, $passphrase, $options = 0, $iv = "", $tag = null, $aad = ""): string\|false` | Decrypt and authenticate AEAD data with the supplied tag and AAD. |
 | `openssl_cipher_iv_length()` | `openssl_cipher_iv_length($cipher_algo): int\|false` | Return the default IV length for a supported cipher. |
-| `openssl_get_cipher_methods()` | `openssl_get_cipher_methods($aliases = false): array` | Return the exact cipher matrix implemented by elephc. |
+| `openssl_get_cipher_methods()` | `openssl_get_cipher_methods($aliases = false): array` | Return PHP's 135-name OpenSSL 3.6.4 default-provider cipher catalog. |
 | `htmlspecialchars()` | `htmlspecialchars($str, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = "UTF-8"): string` | Escape HTML special chars: `&` `<` `>` always, `"` under `ENT_COMPAT`, `'` under `ENT_QUOTES`; `ENT_NOQUOTES` leaves both quotes literal. The single quote is `&#039;` under `ENT_HTML401` and `&apos;` under `ENT_HTML5`, `ENT_XHTML` or `ENT_XML1`. The `ENT_*` flag constants are defined with PHP's values; `$encoding` is accepted but not applied |
 | `htmlentities()` | `htmlentities($str, $flags = ENT_QUOTES \| ENT_SUBSTITUTE \| ENT_HTML401, $encoding = "UTF-8"): string` | Alias for htmlspecialchars |
 | `html_entity_decode()` | `html_entity_decode($str): string` | Decode HTML entities |
@@ -349,10 +396,43 @@ routing and web transport verification remain open.
 | `gzuncompress()` | `gzuncompress(string $data): string\|false` | Decompress a `gzcompress()`-produced string; `false` on a zlib error |
 | `gzdeflate()` | `gzdeflate(string $data, int $level = -1): string` | Compress a string into raw DEFLATE — no zlib header or trailer; `$level` is `-1` (default) or `0`–`9` |
 | `gzinflate()` | `gzinflate(string $data): string\|false` | Decompress a raw DEFLATE string from `gzdeflate()` or the `zlib.deflate` stream filter; `false` on a zlib error |
-| `ctype_alpha()` | `ctype_alpha($str): bool` | All chars are A-Z/a-z |
-| `ctype_digit()` | `ctype_digit($str): bool` | All chars are 0-9 |
-| `ctype_alnum()` | `ctype_alnum($str): bool` | All chars are alphanumeric |
-| `ctype_space()` | `ctype_space($str): bool` | All chars are whitespace |
+| `ctype_alnum()` | `ctype_alnum(mixed $text): bool` | All chars are alphanumeric |
+| `ctype_alpha()` | `ctype_alpha(mixed $text): bool` | All bytes are letters under the active `LC_CTYPE` (A-Z/a-z in the C locale) |
+| `ctype_cntrl()` | `ctype_cntrl(mixed $text): bool` | All chars are control characters |
+| `ctype_digit()` | `ctype_digit(mixed $text): bool` | All chars are 0-9 |
+| `ctype_graph()` | `ctype_graph(mixed $text): bool` | All chars are printable and not space |
+| `ctype_lower()` | `ctype_lower(mixed $text): bool` | All bytes are lowercase letters under the active `LC_CTYPE` (a-z in the C locale) |
+| `ctype_print()` | `ctype_print(mixed $text): bool` | All chars are printable |
+| `ctype_punct()` | `ctype_punct(mixed $text): bool` | All chars are punctuation |
+| `ctype_space()` | `ctype_space(mixed $text): bool` | All chars are whitespace |
+| `ctype_upper()` | `ctype_upper(mixed $text): bool` | All bytes are uppercase letters under the active `LC_CTYPE` (A-Z in the C locale) |
+| `ctype_xdigit()` | `ctype_xdigit(mixed $text): bool` | All chars are hexadecimal digits |
+
+`strrchr()` through `get_html_translation_table()` in the table above are native runtime routines, like the rest of the string functions (`strcoll()` hands its operands to libc's function). Inside `eval()` they run the same compiled routine, with one limit: `similar_text()` takes the two strings only there, and a third argument throws `ArgumentCountError`. A `$data` argument of `http_build_query()` whose static type is neither an array, an object nor `mixed` is a compile error; a `mixed` one that holds a scalar raises PHP's `TypeError`.
+
+The `ctype_*` functions follow php-src 8.5 exactly: the empty string is always
+`false`, every byte must satisfy the class, and a non-string argument emits
+`E_DEPRECATED` naming its runtime type. The deprecated integer fallback accepts
+`0`–`255` as a character code, wraps `-128`–`-1` into `128`–`255`, answers
+`true` for larger non-negative values only on the classes that allow digits
+(`ctype_alnum`, `ctype_digit`, `ctype_graph`, `ctype_print`, `ctype_xdigit`),
+and answers `true` for values below `-128` only on `ctype_graph` and
+`ctype_print`. Other types answer `false`.
+
+Byte classification is delegated to libc's `is*` predicates under the active
+`LC_CTYPE`, and `setlocale()` is a real libc call. Non-ASCII behavior therefore
+matches the host locale exactly, including `de_DE`'s Latin-1 class table.
+`preg_*` installs PCRE2 character tables built with `pcre2_maketables()` for the
+same locale instead of forcing `C.UTF-8`. `LC_COLLATE` is a real libc category
+too, so `ksort()`/`krsort()` with `SORT_LOCALE_STRING` collate under the locale
+`setlocale()` selected; see [arrays](./arrays.md#sorting-an-associative-array).
+
+`trim()`, `ltrim()`, and `rtrim()` expand PHP's `start..end` character ranges
+(for example `"a..z"`) using the same rules as `php_charmask()`: only an
+increasing range is expanded, and an invalid range leaves its bytes literal.
+Invalid ranges emit PHP's warning with the called function's name in compiled
+and `eval()` code. The shared warning formatter currently omits the source-file
+and line suffix.
 
 #### Known divergence: `inet_pton()` caps its argument at 255 bytes
 
@@ -433,9 +513,12 @@ var_dump($c);                       // object(HashContext)#1 (1) { ["algo"]=> st
 ```
 
 The class is declared by a compiler-injected prelude that is added **only when the
-program references `hash_init`/`hash_update`/`hash_final`/`hash_copy` or names
-`HashContext`**, so programs that never hash neither declare the class nor link the
-`elephc_crypto` bridge.
+program references it**: one of the functions written in elephc-PHP (`hash_init`,
+`hash_update`, `hash_update_file`, `hash_update_stream`, `hash_final`, `hash_copy`,
+`hash_hmac_algos`, `hash_hmac_file`, `hash_pbkdf2`, `hash_hkdf`, `md5_file`,
+`sha1_file`, the `mhash*` family), the `HashContext` class, a `hash()` /
+`hash_file()` call that passes `$options`, or a `use function` import of either.
+Programs that only use the one-shot builtins do not declare the class.
 
 Supported and matching PHP:
 
@@ -451,7 +534,10 @@ Supported and matching PHP:
   compile time. `hash_init()` is the only way to obtain one on either side.
 - Using a context after `hash_final()` raises PHP's exact catchable
   `TypeError: hash_update(): Argument #1 ($context) must be a valid, non-finalized HashContext`
-  (likewise for `hash_final()` and `hash_copy()`).
+  (likewise for `hash_final()`, `hash_copy()`, `hash_update_file()` and
+  `hash_update_stream()`).
+- `clone $context` gives the copy its own state, like `hash_copy()`. Cloning a
+  finalized context throws `ValueError: Cannot clone a finalized HashContext`.
 - The context is freed automatically when the object goes out of scope.
 
 Known divergences:
@@ -460,29 +546,133 @@ Known divergences:
   internal digest state so it round-trips. elephc holds an opaque bridge handle and
   cannot reproduce that, so `__serialize()` raises an `Exception` rather than emitting
   a reduced string that would look like a serialized context without being one.
-- **HMAC streaming is unsupported.** `hash_init($algo, HASH_HMAC, $key)` is rejected at
-  compile time (`Function 'hash_init' expects 1 arguments, got 3`). Use
-  [`hash_hmac()`](builtins/string/hash_hmac.md) instead, which is fully supported.
+- **The object has public properties.** PHP's `HashContext` declares none: `isset()`,
+  `get_object_vars()`, an `(array)` cast, `foreach` and `json_encode()` see an empty
+  object, and `var_dump()` shows `algo` through its debug handler alone. elephc keeps
+  the algorithm name and its internal state in public properties (`$algo` and two
+  named `$__elephc_...`) so the hashing functions can read them, which makes them
+  visible to those operations. Treat them as read-only: writing to one corrupts the
+  context.
 - **Inside `eval()`**, `hash_init()` still returns a resource: the eval interpreter has
-  its own hashing implementation that has not been moved to the object model.
+  its own hashing implementation that has not been moved to the object model, so
+  `clone` does not apply there (use `hash_copy()`). `hash_update_file()`, `md5_file()`,
+  `sha1_file()` and `hash_hmac_file()` read local files only, and `hash_update_stream()`
+  reads streams opened inside the `eval()`.
+- **Three-argument `hash_file()` reports through the shared file reader.** Without
+  `$options` the file is read by the same runtime helper as `file_get_contents()`, so a
+  missing file or a directory yields `false` with
+  `Warning: file_get_contents(): Failed to open stream` where PHP names `hash_file()`,
+  and a `file://` URL is not opened. Passing `$options` (an empty array is enough)
+  selects the stream-based path, which matches PHP.
+
+#### HMAC streaming
+
+`HASH_HMAC` in the `$flags` of `hash_init()` turns the context into an HMAC keyed by
+`$key`. Feeding it in pieces gives the digest of `hash_hmac()`:
+
+```php
+$c = hash_init('sha256', HASH_HMAC, 'the key');
+hash_update($c, 'the ');
+hash_update($c, 'message');
+echo hash_final($c);   // same as hash_hmac('sha256', 'the message', 'the key')
+```
+
+Only cryptographic algorithms can key an HMAC (`hash_hmac_algos()` lists them), and
+the key must not be empty; both mistakes throw `ValueError` with PHP's message.
+
+#### Seeds and secrets
+
+MurmurHash3 (`murmur3a`, `murmur3c`, `murmur3f`) and xxHash (`xxh32`, `xxh64`, `xxh3`,
+`xxh128`) read a `seed` from the `$options` of `hash()`, `hash_file()` and
+`hash_init()`. `xxh3` and `xxh128` alternatively take a `secret` of at least 136 bytes.
+Every other algorithm ignores `$options`.
+
+```php
+echo hash('xxh32', 'hello', false, ['seed' => 42]);     // 4d02c966
+echo hash('xxh64', 'hello', options: ['seed' => 42]);   // c3629e6318d53932
+```
+
+As in PHP, `murmur3a`, `murmur3c` and `xxh32` use the low 32 bits of the seed, a seed
+that is not an `int` counts as `0` (with a deprecation notice from PHP 8.4), bytes of a
+secret past the first 256 are discarded with a warning, and passing both `seed` and
+`secret` throws `Error`.
+
+`hash()` and `hash_file()` are native routines; a direct call that passes `$options` is
+compiled to an elephc-PHP helper instead. A callable (`$f = "hash"; $f(...)`,
+`hash(...)`, `call_user_func("hash", ...)`) reaches the native routine, which takes
+`$algo`, `$data` and `$binary`: passing `$options` that way is refused at compile
+time, where PHP accepts it.
+
+#### Key derivation
+
+```php
+$key  = hash_pbkdf2('sha256', $password, $salt, 600000, 32, true);  // 32 raw bytes
+$okm  = hash_hkdf('sha256', $input_key, 42, 'context info', $salt); // 42 raw bytes
+```
+
+`hash_pbkdf2()` returns hex digits unless `$binary` is `true`, and `$length` then
+counts hex digits. `hash_hkdf()` always returns raw bytes. Both accept only the
+algorithms of `hash_hmac_algos()`. A derived key larger than 1 GiB is refused with
+`ValueError` rather than attempted.
+
+#### Hashing files and streams
+
+`md5_file()`, `sha1_file()`, `hash_hmac_file()` and `hash_update_file()` read the file
+in chunks through PHP streams, so a large file is never held in memory.
+`hash_update_stream()` reads from a stream you opened and reports how many bytes it
+consumed. A file that cannot be opened raises PHP's `Failed to open stream` warning
+and yields `false`; a filename containing a NUL byte throws `ValueError`. A `file://`
+URL names a local path when nothing, a slash or `localhost/` follows the scheme; any
+other host is refused with PHP's `Remote host file access not supported` warning.
+
+A directory the process may read opens and cannot be read (one it may not read fails to
+open, with `Permission denied`). As in PHP, that raises the notice
+`Read of 8192 bytes failed with errno=21 Is a directory`; `md5_file()` then returns the
+digest of the empty input it read, and `sha1_file()`, `hash_hmac_file()`,
+`hash_update_file()` and `hash_file()` called with `$options` return `false`.
+
+`hash_update_file()` takes a stream context as its third argument: any other resource
+throws `TypeError: hash_update_file(): supplied resource is not a valid Stream-Context
+resource`.
+
+A user error handler receives one warning for a local file that does not open, under
+the name of the function called, as in PHP. For a URL that does not open (`php://`,
+`http://`, an unknown scheme) the handler is also called for the underlying
+`fopen(): Failed to open stream`, and the reason reported is `operation failed`.
+
+#### `mhash`
+
+The `mhash*()` functions and the `MHASH_*` constants are provided for old code. As in
+PHP, every `mhash*()` call reports a deprecation naming the function called (for
+example `Function mhash_count() is deprecated since 8.1`) and, from PHP 8.5, every
+read of a `MHASH_*` constant reports its own deprecation. Use
+`hash()` and `hash_hmac()` with `$binary = true` instead.
 
 ### Symmetric encryption (OpenSSL-compatible)
 
 elephc implements `openssl_encrypt()`, `openssl_decrypt()`,
 `openssl_cipher_iv_length()`, and `openssl_get_cipher_methods()` on both compiled
-and `eval()` paths. They use the pure-Rust `elephc-crypto` bridge and do not link
-the system OpenSSL library. Programs that do not use crypto builtins do not link
-the bridge.
+and `eval()` paths. The compiled AOT path links the managed `openssl-crypto`
+package — a libcrypto-only OpenSSL 3.6.4 build — through the `elephc-openssl`
+bridge and reports PHP's exact 135-name default-provider catalog. It does not use
+a system OpenSSL, and programs that do not use cipher builtins do not link
+libcrypto. Declare the package in the project manifest:
 
-The supported cipher list is intentionally smaller than stock PHP/OpenSSL and is
-exactly what `openssl_get_cipher_methods()` returns:
+```toml
+[native.dependencies]
+openssl-crypto = "3.6.4"
+zlib = "1.3.2"
+```
 
-| Mode | Supported names | Key bytes | IV bytes |
-|---|---|---:|---:|
-| CBC | `aes-128-cbc`, `aes-192-cbc`, `aes-256-cbc` | 16 / 24 / 32 | 16 |
-| CTR | `aes-128-ctr`, `aes-192-ctr`, `aes-256-ctr` | 16 / 24 / 32 | 16 |
-| ECB | `aes-128-ecb`, `aes-192-ecb`, `aes-256-ecb` | 16 / 24 / 32 | 0 |
-| GCM | `aes-128-gcm`, `aes-192-gcm`, `aes-256-gcm` | 16 / 24 / 32 | 12 by default |
+The AOT catalog is exactly what `openssl_get_cipher_methods()` returns: AES,
+ARIA, Camellia, ChaCha20, DES-EDE/EDE3, NULL, and SM4 in CBC, CTS, CFB/CFB1/CFB8,
+CTR, ECB, GCM, CCM, OCB, OFB, SIV, GCM-SIV, wrap, and XTS modes, plus the
+AES-CBC-HMAC composite entries. The legacy provider is deliberately not loaded;
+PHP's default-provider list does not include BF/CAST/DES/IDEA/RC2/RC4/SEED.
+
+The `eval()` interpreter retains its smaller pure-Rust cipher implementation
+(the 12 AES CBC/CTR/ECB/GCM methods) so eval-only programs stay free of the
+libcrypto native package. AOT code has the full 135-method surface.
 
 Cipher names are case-insensitive. Without `OPENSSL_RAW_DATA`, encryption returns
 Base64 and decryption accepts Base64. With the flag, both functions exchange raw

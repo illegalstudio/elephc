@@ -19,6 +19,8 @@ use super::arity::{one_arg, three_args, two_args};
 /// Evaluated-argument dispatch hooks for migrated builtins.
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) enum EvalValuesHook {
+    /// Forwards a PHP alias to the binding of the builtin it aliases.
+    Alias,
     /// Dispatches `array_sum(...)` and `array_product(...)`.
     ArrayAggregate,
     /// Dispatches non-mutating array and iterator builtins.
@@ -49,6 +51,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Bcmath,
     /// Dispatches the `ext/gmp` procedural surface by forwarding to the compiled GMP prelude.
     Gmp,
+    /// Dispatches the `ext/sodium` procedural surface by forwarding to the compiled prelude.
+    Sodium,
     /// Dispatches `base64_decode(...)`.
     Base64Decode,
     /// Dispatches `base64_encode(...)`.
@@ -154,6 +158,9 @@ pub(in crate::interpreter) enum EvalValuesHook {
     HashContext,
     /// Dispatches `hash_equals(...)`.
     HashEquals,
+    /// Dispatches the rest of `ext/hash` by name: key derivation, file and stream
+    /// digests, `hash_hmac_algos()` and the deprecated `mhash*` family.
+    HashExtended,
     /// Dispatches one-shot hash digest builtins.
     HashOneShot,
     /// Dispatches `hex2bin(...)`.
@@ -190,8 +197,18 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
+    /// Forwards locale functions to the compiled host prelude.
+    Locale,
+    /// Forwards the tidy surface to the compiled host prelude.
+    Tidy,
+    /// Forwards the filter surface to the compiled host prelude.
+    Filter,
+    /// Forwards the ftp surface to the compiled host prelude.
+    Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -226,6 +243,12 @@ pub(in crate::interpreter) enum EvalValuesHook {
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
     PregReplaceCallback,
+    /// Dispatches `preg_grep(...)`.
+    PregGrep,
+    /// Dispatches `preg_last_error(...)`.
+    PregLastError,
+    /// Dispatches `preg_last_error_msg(...)`.
+    PregLastErrorMsg,
     /// Dispatches `preg_split(...)`.
     PregSplit,
     /// Dispatches `buffer_free(...)`.
@@ -277,6 +300,7 @@ pub(in crate::interpreter) enum EvalValuesHook {
     /// Dispatches by-value `settype(...)` callable calls.
     Settype,
     /// Dispatches `addslashes(...)` and `stripslashes(...)`.
+    Addcslashes,
     Slashes,
     /// Dispatches `strip_tags(...)`.
     StripTags,
@@ -284,6 +308,18 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Sin,
     /// Dispatches `sinh(...)`.
     Sinh,
+    /// Dispatches `acosh(...)`.
+    Acosh,
+    /// Dispatches `asinh(...)`.
+    Asinh,
+    /// Dispatches `atanh(...)`.
+    Atanh,
+    /// Dispatches `expm1(...)`.
+    Expm1,
+    /// Dispatches `log1p(...)`.
+    Log1p,
+    /// Dispatches `fpow(...)`.
+    Fpow,
     /// Dispatches string ASCII case-conversion builtins.
     StringCase,
     /// Dispatches byte-string comparisons with and without a length limit.
@@ -292,7 +328,7 @@ pub(in crate::interpreter) enum EvalValuesHook {
     StringPosition,
     /// Dispatches string search predicate builtins.
     StringSearch,
-    /// Dispatches `explode(...)` and `implode(...)`.
+    /// Dispatches `explode(...)`, `implode(...)` and its `join(...)` alias.
     StringSplitJoin,
     /// Dispatches stream boolean predicate builtins.
     StreamBoolPredicate,
@@ -310,6 +346,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -355,6 +393,9 @@ impl EvalValuesHook {
         values: &mut impl RuntimeValueOps,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match self {
+            Self::Alias => {
+                super::alias::from_values(name, evaluated_args, lexical_scope, context, values)
+            }
             Self::Acos => one_arg(evaluated_args, values, eval_acos_result),
             Self::ArrayAggregate
             | Self::Array
@@ -384,6 +425,7 @@ impl EvalValuesHook {
             Self::BaseConvert => three_args(evaluated_args, values, eval_base_convert_result),
             Self::Bcmath => eval_bcmath_values_result(name, evaluated_args, context, values),
             Self::Gmp => eval_gmp_values_result(name, evaluated_args, context, values),
+            Self::Sodium => eval_sodium_values_result(name, evaluated_args, context, values),
             Self::Base64Decode => match evaluated_args {
                 [value] => eval_base64_decode_result(*value, false, values),
                 [value, strict] => {
@@ -419,12 +461,8 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::Crc32 => one_arg(evaluated_args, values, eval_crc32_result),
-            Self::Ctype => one_arg(evaluated_args, values, |value, values| match name {
-                "ctype_alnum" => eval_ctype_alnum_result(value, values),
-                "ctype_alpha" => eval_ctype_alpha_result(value, values),
-                "ctype_digit" => eval_ctype_digit_result(value, values),
-                "ctype_space" => eval_ctype_space_result(value, values),
-                _ => Err(EvalStatus::RuntimeFatal),
+            Self::Ctype => one_arg(evaluated_args, values, |value, values| {
+                eval_ctype_named_result(name, value, context, values)
             }),
             Self::Deg2rad => one_arg(evaluated_args, values, eval_deg2rad_result),
             Self::Exp => one_arg(evaluated_args, values, eval_exp_result),
@@ -484,9 +522,12 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::HashEquals => two_args(evaluated_args, values, eval_hash_equals_result),
+            Self::HashExtended => {
+                eval_hash_extended_values_result(name, evaluated_args, context, values)
+            }
             Self::HashOneShot => match name {
-                "hash" => eval_hash_result(evaluated_args, values),
-                "hash_file" => eval_hash_file_result(evaluated_args, values),
+                "hash" => eval_hash_result(evaluated_args, context, values),
+                "hash_file" => eval_hash_file_result(evaluated_args, context, values),
                 "hash_hmac" => eval_hash_hmac_result(evaluated_args, values),
                 "md5" => eval_md5_result(evaluated_args, values),
                 "sha1" => eval_sha1_result(evaluated_args, values),
@@ -546,8 +587,13 @@ impl EvalValuesHook {
                 eval_network_env_values_result(name, evaluated_args, context, values)
             }
             Self::Pcntl => eval_pcntl_values_result(name, evaluated_args, context, values),
-            Self::Fileinfo => eval_fileinfo_values_result(name, evaluated_args, context, values),
+            Self::HostPrelude => eval_host_prelude_values_result(name, evaluated_args, context, values),
+            Self::Locale => eval_locale_values_result(name, evaluated_args, context, values),
             Self::Xml => eval_xml_values_result(name, evaluated_args, context, values),
+            Self::Tidy => eval_tidy_values_result(name, evaluated_args, context, values),
+            Self::Filter => eval_filter_values_result(name, evaluated_args, context, values),
+            Self::Ftp => eval_ftp_values_result(name, evaluated_args, context, values),
+            Self::Readline => eval_readline_values_result(name, evaluated_args, context, values),
             Self::NumberFormat => {
                 eval_number_format_declared_values_result(evaluated_args, values)
             }
@@ -580,7 +626,7 @@ impl EvalValuesHook {
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },
-            Self::PregMatch => eval_preg_match_values_result(evaluated_args, values),
+            Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
             Self::PregReplace => eval_preg_replace_values_result(evaluated_args, values),
             Self::PregReplaceCallback => {
@@ -590,6 +636,19 @@ impl EvalValuesHook {
                     context,
                     values,
                 )
+            }
+            Self::PregGrep => eval_preg_grep_values_result(evaluated_args, context, values),
+            Self::PregLastError => {
+                if !evaluated_args.is_empty() {
+                    return Err(EvalStatus::RuntimeFatal);
+                }
+                eval_preg_last_error_result(values)
+            }
+            Self::PregLastErrorMsg => {
+                if !evaluated_args.is_empty() {
+                    return Err(EvalStatus::RuntimeFatal);
+                }
+                eval_preg_last_error_msg_result(values)
             }
             Self::PregSplit => eval_preg_split_values_result(evaluated_args, values),
             Self::BufferFree => eval_buffer_free_values_result(evaluated_args, values),
@@ -618,6 +677,13 @@ impl EvalValuesHook {
             Self::Settype => eval_settype_values_result(evaluated_args, values),
             Self::Sin => one_arg(evaluated_args, values, eval_sin_result),
             Self::Sinh => one_arg(evaluated_args, values, eval_sinh_result),
+            Self::Acosh => one_arg(evaluated_args, values, eval_acosh_result),
+            Self::Asinh => one_arg(evaluated_args, values, eval_asinh_result),
+            Self::Atanh => one_arg(evaluated_args, values, eval_atanh_result),
+            Self::Expm1 => one_arg(evaluated_args, values, eval_expm1_result),
+            Self::Log1p => one_arg(evaluated_args, values, eval_log1p_result),
+            Self::Fpow => two_args(evaluated_args, values, eval_fpow_result),
+            Self::Addcslashes => two_args(evaluated_args, values, eval_addcslashes_result),
             Self::Slashes => one_arg(evaluated_args, values, |value, values| match name {
                 "addslashes" => eval_addslashes_result(value, values),
                 "stripslashes" => eval_stripslashes_result(value, values),
@@ -674,7 +740,8 @@ impl EvalValuesHook {
             }),
             Self::StringSplitJoin => match name {
                 "explode" => eval_explode_declared_values_result(evaluated_args, values),
-                "implode" => eval_implode_declared_values_result(evaluated_args, values),
+                "implode" => eval_implode_declared_values_result(evaluated_args, context, values),
+                "join" => eval_join_declared_values_result(evaluated_args, context, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::StreamBoolPredicate => one_arg(evaluated_args, values, |stream, values| {
@@ -742,6 +809,7 @@ impl EvalValuesHook {
                 "strlen" => one_arg(evaluated_args, values, eval_strlen_result),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_str_getcsv_values_result(evaluated_args, context, values),
             Self::StrRepeat => two_args(evaluated_args, values, eval_str_repeat_result),
             Self::Strval => one_arg(evaluated_args, values, |value, values| {
                 eval_strval_result(value, context, values)

@@ -289,7 +289,13 @@ fn null_coalesce_source_type(
     let default_ty = super::merge_temps::null_only_call_merge_type(ctx, default)
         .unwrap_or_else(|| array_cast_source_type_for_ir(ctx, default))
         .codegen_repr();
-    // Must agree with `null_coalesce_result_type`, which boxes an int/bool pair.
+    // Must agree with `null_coalesce_result_type`, which boxes an int/bool pair and keeps a
+    // scalar beside a null default nullable.
+    if let Some(nullable) =
+        super::merge_temps::scalar_beside_null_merge_type(&value_ty, default, &default_ty)
+    {
+        return nullable;
+    }
     materialized_merge_type(&value_ty, &default_ty)
 }
 
@@ -384,10 +390,10 @@ fn inc_dec_source_type(ctx: &LoweringContext<'_, '_>, name: &str, post: bool) ->
 
 /// Returns the type of a magic constant that survived until EIR lowering.
 ///
-/// `__LINE__` is not a `MagicConstant` variant. The remaining constants are strings, and the
-/// magic-constant pass normally rewrites them to literals before this point.
+/// The magic-constant pass normally rewrites these constants to literals before this point.
 fn magic_constant_source_type(constant: &MagicConstant) -> PhpType {
     match constant {
+        MagicConstant::Line => PhpType::Int,
         MagicConstant::Dir
         | MagicConstant::File
         | MagicConstant::Function

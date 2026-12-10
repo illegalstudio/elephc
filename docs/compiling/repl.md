@@ -14,7 +14,9 @@ elephc repl
 Interactive sessions open with the compiler's ASCII mascot and a random quote,
 followed by the session banner and prompt. Use `--quiet` to hide the welcome output.
 
-Every submission runs through dynamic [`eval()`](../php/eval.md) and Magician.
+Magician, Elephc's embedded PHP interpreter, runs every submission through
+dynamic [`eval()`](../php/eval.md). The session supports the PHP subset and
+capabilities documented in the eval guide.
 Variables, references, functions, classes, and constants survive between submissions.
 Each new invocation starts with fresh PHP state.
 
@@ -30,9 +32,10 @@ int(20)
 
 ## Input and results
 
-Enter PHP fragments without an opening `<?php` tag. Magician's lexer and parser
-recognize incomplete expressions, blocks, strings, and comments and request another
-line at the `...` prompt. Complete statements execute immediately. Paste a whole
+Enter PHP fragments without an opening `<?php` tag. The REPL uses Chopper's scanner
+and parser to recognize incomplete expressions, blocks, strings, and comments.
+Magician requests another line at the `...` prompt and lowers complete input to
+EvalIR for immediate execution. Paste a whole
 `if`/`else` or `try`/`catch` statement together when its first block could stand alone.
 
 Supported expressions and simple variable assignments display their results using

@@ -37,6 +37,8 @@ pub fn constants() -> &'static [ConstantContract] {
         .get_or_init(|| {
             let mut constants = Vec::new();
             constants.extend_from_slice(crate::catalog_constants::CONSTANTS);
+            constants.extend_from_slice(crate::catalog_constants::PGSQL_CONSTANTS);
+            constants.extend_from_slice(crate::catalog_constants_locale::CONSTANTS);
             constants.extend_from_slice(crate::catalog_constants_tokenizer::CONSTANTS);
             constants.extend_from_slice(crate::catalog_constants_curl::CURL_CONSTANTS);
             constants.sort_unstable_by_key(|constant| constant.name);
@@ -210,6 +212,17 @@ mod tests {
             assert_eq!(constant.module, crate::PhpModule::Curl, "{}", constant.name);
             assert!(lookup_constant(constant.name).is_some(), "{} is published", constant.name);
         }
+    }
+
+    /// Verifies the managed PostgreSQL table holds only ext/pgsql constants: the backends
+    /// report that table as `get_defined_constants(true)['pgsql']`, so a constant of another
+    /// module placed there would be grouped under pgsql.
+    #[test]
+    fn pgsql_constant_table_holds_only_pgsql_constants() {
+        for constant in crate::catalog_constants::PGSQL_CONSTANTS {
+            assert_eq!(constant.module, crate::PhpModule::Pgsql, "{}", constant.name);
+        }
+        assert_eq!(crate::catalog_constants::PGSQL_CONSTANTS.len(), 77);
     }
 
     /// Verifies both catalogs validate and resolve representative names.

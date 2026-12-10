@@ -6,26 +6,30 @@
 //!
 //! Key details:
 //! - The analysis iterates assignment and array-growth evidence until local types stop changing.
-//! - Two entry shapes are reported. Array locals whose stable representation needs boxed payloads
+//! - Array locals whose stable representation needs boxed payloads
 //!   (or a boxed whole value) get that representation; a local that enters holding `null` and is
 //!   assigned something else inside the body gets boxed `Mixed`, so the header holds both the
 //!   entering null and the value the back edge carries in (issue #562). Ordinary scalar-flow
 //!   inference remains checker-owned.
 //! - EIR lowering consumes the checker-recorded contract instead of repeating expression
 //!   inference, keeping non-literal RHSs and cascading promotions aligned across both layers.
+//! - Tagged nullable integers gain boxed contracts when loop writes can produce a float or Mixed.
+//! - An indexed object element keeps its class when a write stores a subclass or interface
+//!   implementation of it, the same nominal upcast EIR's indexed local write keeps.
 //! - An `(array)` cast inside a literal uses the same `ArrayCast` classification as the checker,
 //!   so a loop-carried array of those casts does not collapse to `array<int>`.
 
 use std::collections::HashSet;
 
-use crate::parser::ast::{CastType, Expr, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{ArrayEntry, CastType, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::{
     array_key_contiguity_is_unproven, merge_array_key_types, normalized_array_key_type, PhpType,
     TypeEnv,
 };
 
 /// Source recorded for a local assignment that may affect a later loop-carried array rebind.
-enum AssignedValue<'a> {
+#[derive(Clone)]
+pub(super) enum AssignedValue<'a> {
     /// An ordinary assignment whose RHS can be inferred under the evolving environment.
     Expr(&'a Expr),
     /// A binding whose semantic type is declared by its enclosing control-flow construct.
@@ -57,25 +61,108 @@ struct ArrayWrite<'a> {
     skippable: bool,
 }
 
-/// Computes stable storage types for array locals already present at loop entry.
+/// Computes representation changes for locals already present at loop entry.
 ///
 /// `infer_value` receives the evolving fixed-point environment, so a promotion can cascade
 /// through intermediate locals and through later iterations. The result contains only locals
 /// that require an up-front representation contract: indexed/associative arrays with boxed
-/// `mixed` payloads, or whole-value `mixed` when the container kind itself can vary.
-pub fn loop_carried_storage_types(
+/// `mixed` payloads, boxed values that started null, or tagged integers widened by writes.
+/// `tagged_integer_locals` includes physical nullable storage hidden by a coalesced read view.
+#[cfg(test)]
+fn loop_carried_storage_types(
     body: &[Stmt],
     update: Option<&Stmt>,
     entry: &TypeEnv,
     packed_counter: Option<&str>,
+    tagged_integer_locals: &HashSet<String>,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
 ) -> Vec<(String, PhpType)> {
-    let mut assignments = Vec::new();
-    collect_value_assignments(body, &mut assignments);
-    if let Some(update) = update {
-        collect_value_assignment_stmt(update, &mut assignments);
-    }
+    analyze_loop_storage(body, update, None, entry, packed_counter,
+        tagged_integer_locals, &Default::default(), &Default::default(), infer_value,
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None }).contracts
+}
 
+/// Assignment values and executable calls collected without entering nested function bodies.
+#[derive(Clone, Default)]
+pub(super) struct LoopWrites<'a> {
+    pub values: Vec<(&'a str, AssignedValue<'a>)>,
+    pub calls: Vec<&'a Expr>,
+    pub references: Vec<&'a str>,
+    pub containers: Vec<&'a str>,
+    /// Local bindings that a reaching path explicitly removes.
+    pub unbound: HashSet<&'a str>,
+    /// Opaque caller-local effects can replace or remove every binding.
+    pub unbind_all: bool,
+    /// Shared cells, including by-reference foreach roots, cannot prove local retirement.
+    pub shared_bindings: HashSet<&'a str>,
+    /// Avoids extra exception inference for the common case of a loop without handlers.
+    pub has_catches: bool,
+    /// Locals an `&$x` expression or a by-reference array entry hands to other storage.
+    ///
+    /// Read only by `integer_locals`; the loop fixed point keeps its own reference rules.
+    pub taken_references: Vec<&'a str>,
+    /// Whether a runtime `include` runs here: the included code can rebind any local.
+    pub runtime_include: bool,
+}
+
+/// Facts about element writes that the body check applies and the fixed point must share.
+#[derive(Default)]
+pub(super) struct ElementStorageFacts {
+    /// Locals declared `array<K, V>` with a concrete `V`.
+    ///
+    /// A keyed write cannot widen their value payload: `check_array_assign` rejects a value the
+    /// declaration does not admit, and this pass runs before the body's guards are known, so a
+    /// value it can only type `mixed` here (`if (!is_bool($v)) { throw … } $map[$k] = $v;`) is
+    /// either the declared type when the write is checked or a compile error. Widening the
+    /// contract up front instead silently replaced the declared storage for the whole loop.
+    pub declared_hash_values: HashSet<String>,
+    /// Locals whose value lives in a boxed cell other code can replace (a global, a
+    /// by-reference capture). Written as an element they contribute `mixed`, as
+    /// `Checker::element_storage_type` decides for the body, so the loop's contract already
+    /// holds the boxed payload the write stores.
+    pub boxed_volatile_locals: HashSet<String>,
+    /// Appended values, by identity, that the body check converts to a declared `array<int>`
+    /// local's integer element (`integer_locals::loop_integer_appends`). They contribute `int`,
+    /// so integer arithmetic appended in a loop keeps the declared storage.
+    pub integer_appends: HashSet<*const Expr>,
+}
+
+/// Stable physical contracts and the evidence used to reason about iteration entry reads.
+pub(super) struct LoopStorageAnalysis {
+    pub contracts: Vec<(String, PhpType)>,
+    pub fixed: TypeEnv,
+}
+
+/// Nominal class relations of the checked program, as the loop-storage lattice consults them.
+///
+/// Every object element is one counted object pointer, so these are the two cases in which an
+/// indexed array keeps object slots although its items differ in class. EIR lowering applies
+/// the same rules (`ir_lower::expr::object_element_join`), which is what keeps the storage this
+/// pass predicts equal to the storage the loop body is lowered against.
+#[derive(Clone, Copy)]
+pub(super) struct ObjectRelations<'a> {
+    /// `is_a(class, ancestor)`: the nominal upcast an indexed object element write keeps (see
+    /// [`join_indexed_element_write`]).
+    pub is_a: &'a dyn Fn(&str, &str) -> bool,
+    /// `common(left, right)`: the class an indexed literal holding both keeps as its element
+    /// (see [`merge_literal_element_storage`]), or `None` when the two share none.
+    pub common: &'a dyn Fn(&str, &str) -> Option<String>,
+}
+
+/// Computes loop storage while exposing the same write evidence to read-flow analysis.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn analyze_loop_storage<'a>(
+    body: &'a [Stmt], update: Option<&'a Stmt>, condition: Option<&'a Expr>,
+    entry: &TypeEnv, packed_counter: Option<&str>, tagged_integer_locals: &HashSet<String>,
+    promotable_candidates: &super::promotable_arrays::PromotableCandidates,
+    element_storage: &ElementStorageFacts,
+    infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
+) -> LoopStorageAnalysis {
+    let mut assignments = LoopWrites::default();
+    collect_value_assignments(body, &mut assignments);
+    if let Some(update) = update { collect_value_assignment_stmt(update, &mut assignments); }
+    if let Some(condition) = condition { collect_value_assignments_from_expr(condition, &mut assignments); }
     let mut writes = Vec::new();
     collect_array_writes(body, &mut writes, false);
     if let Some(update) = update {
@@ -91,10 +178,12 @@ pub fn loop_carried_storage_types(
     loop {
         let previous = fixed.clone();
         apply_assignment_evidence(
-            &assignments,
+            &assignments.values,
             &mut fixed,
             infer_value,
             &mut whole_mixed_sources,
+            tagged_integer_locals,
+            objects,
         );
         apply_array_write_evidence(
             &writes,
@@ -102,7 +191,10 @@ pub fn loop_carried_storage_types(
             packed_counter,
             &foreach_keys,
             &foreach_values,
+            promotable_candidates,
+            element_storage,
             infer_value,
+            objects,
         );
         if fixed == previous {
             break;
@@ -113,6 +205,12 @@ pub fn loop_carried_storage_types(
         .iter()
         .filter_map(|(name, entry_ty)| {
             let fixed_ty = fixed.get(name)?;
+            if tagged_integer_locals.contains(name)
+                && fixed_ty.codegen_repr() == PhpType::Mixed
+                && join_tagged_numeric_flow_type(fixed_ty, fixed_ty).is_some()
+            {
+                return Some((name.clone(), fixed_ty.clone()));
+            }
             if is_array_like(entry_ty) {
                 return representation_contract(
                     entry_ty,
@@ -125,7 +223,7 @@ pub fn loop_carried_storage_types(
         })
         .collect::<Vec<_>>();
     contracts.sort_by(|left, right| left.0.cmp(&right.0));
-    contracts
+    LoopStorageAnalysis { contracts, fixed }
 }
 
 /// Applies every collected local assignment monotonically to one fixed-point iteration.
@@ -134,17 +232,27 @@ fn apply_assignment_evidence(
     env: &mut TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
     whole_mixed_sources: &mut HashSet<String>,
+    tagged_integer_locals: &HashSet<String>,
+    objects: ObjectRelations<'_>,
 ) {
     for (name, source) in assignments {
         let incoming = match source {
-            AssignedValue::Expr(expr) => infer_storage_value_type(expr, env, infer_value)
+            AssignedValue::Expr(expr) if tagged_integer_locals.contains(*name) => infer_value(expr, env)
+                .or_else(|| precise_scalar_expr_type(expr)).unwrap_or(PhpType::Mixed),
+            AssignedValue::Expr(expr) => infer_storage_value_type(expr, env, infer_value, objects)
                 .or_else(|| precise_scalar_expr_type(expr))
                 .unwrap_or(PhpType::Mixed),
             AssignedValue::Known(ty) => ty.clone(),
             AssignedValue::Opaque => PhpType::Mixed,
-            // PHP's `++` keeps an int an int and a float a float. On anything else it is not
-            // arithmetic at all — `++` on a string is a string increment, on null it yields 1 —
-            // so those stay as unknown as they were.
+            // A checked update can overflow a tagged integer to float. Preserve its null
+            // alternative so the loop contract widens storage without inventing a read guard.
+            AssignedValue::Increment(variable) if tagged_integer_locals.contains(*variable) => {
+                env.get(*variable).and_then(|ty|
+                    join_tagged_numeric_flow_type(ty,
+                        &PhpType::Union(vec![PhpType::Int, PhpType::Float])))
+                    .unwrap_or(PhpType::Mixed)
+            }
+            // Keep the existing bounded raw-counter approximation used by array inference.
             AssignedValue::Increment(variable) => match env.get(*variable) {
                 Some(PhpType::Int) => PhpType::Int,
                 Some(PhpType::Float) => PhpType::Float,
@@ -160,30 +268,69 @@ fn apply_assignment_evidence(
         let merged = env
             .get(*name)
             .cloned()
-            .map(|existing| join_loop_flow_type(existing, incoming.clone()))
+            .map(|existing| {
+                if tagged_integer_locals.contains(*name) {
+                    if let Some(joined) = join_tagged_numeric_flow_type(&existing, &incoming) {
+                        return joined;
+                    }
+                }
+                join_loop_flow_type(existing, incoming.clone())
+            })
             .unwrap_or(incoming);
         env.insert((*name).to_string(), merged);
     }
 }
 
+/// Joins the numeric alternatives of a tagged local without erasing its nullable read type.
+fn join_tagged_numeric_flow_type(left: &PhpType, right: &PhpType) -> Option<PhpType> {
+    let members = |ty: &PhpType| match ty {
+        PhpType::Union(members) => members.clone(),
+        _ => vec![ty.clone()],
+    };
+    let source: Vec<_> = members(left).into_iter().chain(members(right)).collect();
+    if source.iter().any(|ty| !matches!(ty, PhpType::Int | PhpType::Float | PhpType::Void)) {
+        return None;
+    }
+    let joined: Vec<_> = [PhpType::Int, PhpType::Float, PhpType::Void].into_iter()
+        .filter(|ty| source.contains(ty)).collect();
+    Some(if joined.len() == 1 { joined[0].clone() } else { PhpType::Union(joined) })
+}
+
 /// Applies indexed-array growth and element-write evidence to one fixed-point iteration.
+///
+/// `element_storage` carries the two facts about element writes the body check applies and this
+/// pass cannot derive from types alone (see [`ElementStorageFacts`]).
+#[allow(clippy::too_many_arguments)]
 fn apply_array_write_evidence(
     writes: &[ArrayWrite<'_>],
     env: &mut TypeEnv,
     packed_counter: Option<&str>,
     foreach_keys: &HashSet<&str>,
     foreach_values: &HashSet<&str>,
+    promotable_candidates: &super::promotable_arrays::PromotableCandidates,
+    element_storage: &ElementStorageFacts,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
 ) {
     for write in writes {
-        let incoming = infer_storage_value_type(write.value, env, infer_value)
+        let incoming = infer_storage_value_type(write.value, env, infer_value, objects)
             .or_else(|| precise_scalar_expr_type(write.value))
             .unwrap_or(PhpType::Mixed);
+        // The same payloads `Checker::element_storage_type` stores as `mixed` in the body.
+        let boxed_volatile = matches!(&write.value.kind,
+            ExprKind::Variable(name) if element_storage.boxed_volatile_locals.contains(name))
+            && matches!(incoming,
+                PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
+                    | PhpType::Array(_) | PhpType::AssocArray { .. });
+        let incoming = if boxed_volatile { PhpType::Mixed } else { incoming };
+        let integer_append = write.index.is_none()
+            && element_storage.integer_appends.contains(&(write.value as *const Expr));
+        let incoming = if integer_append { PhpType::Int } else { incoming };
         let Some(current) = env.get(write.name).cloned() else {
             continue;
         };
         let key_type = write.index.map(|index| {
-            let inferred = infer_storage_value_type(index, env, infer_value)
+            let inferred = infer_storage_value_type(index, env, infer_value, objects)
                 .or_else(|| precise_scalar_expr_type(index))
                 .unwrap_or(PhpType::Mixed);
             normalized_array_key_type(index, inferred)
@@ -215,6 +362,23 @@ fn apply_array_write_evidence(
                 && array_key_contiguity_is_unproven(index);
             literal_string_key || unbounded_integer_key
         });
+        // `check_array_assign` keeps a promotable candidate's `array<int>` storage under a boxed
+        // or unbounded key when the value is an integer or `?int` (codegen promotes the storage at
+        // run time instead), so this pass must not widen the loop's contract to `mixed` either.
+        let promotable_keep = !forces_hash
+            && promotable_candidates.contains(write.name)
+            && matches!(&current, PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
+            && matches!(incoming.codegen_repr(), PhpType::Int | PhpType::TaggedScalar)
+            && write.index.is_some_and(|index| {
+                !matches!(&index.kind, ExprKind::Variable(name) if foreach_keys.contains(name.as_str()))
+                    && !crate::types::nonempty_array_key_stays_in_range(index)
+                    && infer_value(index, env).is_some_and(|key| {
+                        matches!(key, PhpType::Mixed | PhpType::Int) || key.is_int_float_union()
+                    })
+            });
+        if promotable_keep {
+            continue;
+        }
         let updated = match current {
             PhpType::Array(element) if forces_hash => {
                 let was_empty = matches!(element.as_ref(), PhpType::Never);
@@ -235,14 +399,20 @@ fn apply_array_write_evidence(
                 }
             }
             PhpType::Array(element) => {
-                PhpType::Array(Box::new(join_array_payload_type(*element, incoming)))
+                PhpType::Array(Box::new(join_indexed_element_write(*element, incoming, objects.is_a)))
             }
             PhpType::AssocArray { key, value } => PhpType::AssocArray {
                 key: Box::new(merge_array_key_types(
                     *key,
                     key_type.unwrap_or(PhpType::Int),
                 )),
-                value: Box::new(join_array_payload_type(*value, incoming)),
+                value: if write.index.is_some()
+                    && element_storage.declared_hash_values.contains(write.name)
+                {
+                    value
+                } else {
+                    Box::new(join_array_payload_type(*value, incoming))
+                },
             },
             other => other,
         };
@@ -260,14 +430,15 @@ fn infer_storage_value_type(
     expr: &Expr,
     env: &TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
 ) -> Option<PhpType> {
     match &expr.kind {
         ExprKind::Variable(name) => env.get(name).cloned().or_else(|| infer_value(expr, env)),
         ExprKind::ArrayLiteral(items) => {
             let mut element = PhpType::Never;
             for item in items {
-                let next = infer_array_literal_element_storage(item, env, infer_value);
-                element = merge_materialized_array_element(element, next);
+                let next = infer_array_literal_element_storage(item, env, infer_value, objects);
+                element = merge_literal_element_storage(element, next, objects);
             }
             Some(PhpType::Array(Box::new(element)))
         }
@@ -281,7 +452,7 @@ fn infer_storage_value_type(
                     })
                     .codegen_repr();
                 let next_value =
-                    infer_array_literal_element_storage(value_expr, env, infer_value);
+                    infer_array_literal_element_storage(value_expr, env, infer_value, objects);
                 key = merge_materialized_array_element(key, next_key);
                 value = merge_materialized_array_element(value, next_value);
             }
@@ -290,14 +461,16 @@ fn infer_storage_value_type(
                 value: Box::new(value),
             })
         }
-        ExprKind::ErrorSuppress(inner) => infer_storage_value_type(inner, env, infer_value),
+        ExprKind::ErrorSuppress(inner) => {
+            infer_storage_value_type(inner, env, infer_value, objects)
+        }
         ExprKind::Ternary {
             then_expr,
             else_expr,
             ..
         } => {
-            let then_ty = infer_storage_value_type(then_expr, env, infer_value)?;
-            let else_ty = infer_storage_value_type(else_expr, env, infer_value)?;
+            let then_ty = infer_storage_value_type(then_expr, env, infer_value, objects)?;
+            let else_ty = infer_storage_value_type(else_expr, env, infer_value, objects)?;
             Some(join_loop_flow_type(then_ty, else_ty))
         }
         _ => infer_value(expr, env),
@@ -313,6 +486,7 @@ fn infer_array_literal_element_storage(
     item: &Expr,
     env: &TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
 ) -> PhpType {
     match &item.kind {
         ExprKind::Variable(name) => env
@@ -322,7 +496,7 @@ fn infer_array_literal_element_storage(
             .unwrap_or(PhpType::Mixed)
             .codegen_repr(),
         ExprKind::ArrayAccess { array, .. } => {
-            let source = infer_storage_value_type(array, env, infer_value)
+            let source = infer_storage_value_type(array, env, infer_value, objects)
                 .or_else(|| infer_value(array, env))
                 .unwrap_or(PhpType::Mixed)
                 .codegen_repr();
@@ -334,11 +508,11 @@ fn infer_array_literal_element_storage(
             }
         }
         ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_) => {
-            infer_storage_value_type(item, env, infer_value)
+            infer_storage_value_type(item, env, infer_value, objects)
                 .unwrap_or(PhpType::Mixed)
                 .codegen_repr()
         }
-        ExprKind::Spread(inner) => match infer_storage_value_type(inner, env, infer_value)
+        ExprKind::Spread(inner) => match infer_storage_value_type(inner, env, infer_value, objects)
             .unwrap_or(PhpType::Mixed)
             .codegen_repr()
         {
@@ -401,6 +575,24 @@ fn array_read_storage_type(element: PhpType) -> PhpType {
     } else {
         element.codegen_repr()
     }
+}
+
+/// Merges the storage of two items of one indexed array literal.
+///
+/// Items of related classes keep object slots typed as their common class, as the checker's
+/// `merge_array_element_type` and EIR's `merge_ir_literal_element_type` both decide for the
+/// same literal. Every other pair follows [`merge_materialized_array_element`].
+fn merge_literal_element_storage(
+    left: PhpType, right: PhpType, objects: ObjectRelations<'_>,
+) -> PhpType {
+    if let (PhpType::Object(left_class), PhpType::Object(right_class)) = (&left, &right) {
+        if left_class != right_class {
+            if let Some(common) = (objects.common)(left_class, right_class) {
+                return PhpType::Object(common);
+            }
+        }
+    }
+    merge_materialized_array_element(left, right)
 }
 
 /// Merges two materialized literal element representations.
@@ -528,6 +720,24 @@ fn join_array_payload_type(existing: PhpType, incoming: PhpType) -> PhpType {
     PhpType::Mixed
 }
 
+/// Joins a value written into an indexed array's elements with the element type it already has.
+///
+/// An object element keeps its class when the written object is an instance of it (the class,
+/// a subclass, or an implementation of the element interface): every object element is one
+/// counted pointer, and EIR lowering keeps the same element view for that write instead of
+/// emitting `Op::ArrayToMixed` (`ir_lower::stmt::array_write_storage`). Any other pair, including
+/// a wider or sibling class, still joins on the representation lattice.
+fn join_indexed_element_write(
+    existing: PhpType, incoming: PhpType, object_is_a: &dyn Fn(&str, &str) -> bool,
+) -> PhpType {
+    if let (PhpType::Object(element), PhpType::Object(value)) = (&existing, &incoming) {
+        if !element.is_empty() && object_is_a(value, element) {
+            return existing;
+        }
+    }
+    join_array_payload_type(existing, incoming)
+}
+
 /// Returns the concrete pre-loop storage contract required by a fixed-point result.
 fn representation_contract(
     entry: &PhpType,
@@ -628,10 +838,68 @@ fn precise_scalar_expr_type(value: &Expr) -> Option<PhpType> {
     }
 }
 
+/// Returns every local a loop may assign on some iteration: in its condition, body, or update.
+///
+/// EIR lowering uses it for the entry shape the checker's environment cannot see: a local whose
+/// LOWERING fact is `null` at the loop head (`$o = new C; $o = null; for (…) { … $o = new C; }`
+/// keeps the checker's `C` type) while the body assigns it. See
+/// `ir_lower::stmt::conditionals::apply_null_entry_boxing`.
+pub(crate) fn loop_assigned_local_names(
+    condition: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+) -> HashSet<String> {
+    let mut assignments = LoopWrites::default();
+    if let Some(condition) = condition {
+        collect_value_assignments_from_expr(condition, &mut assignments);
+    }
+    collect_value_assignments(body, &mut assignments);
+    if let Some(update) = update {
+        collect_value_assignment_stmt(update, &mut assignments);
+    }
+    assignments
+        .values
+        .into_iter()
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// Returns every local a loop may assign the literal `null` on some iteration.
+///
+/// EIR lowering uses it beside [`loop_assigned_local_names`] for the opposite entry shape: a
+/// local that enters holding a raw scalar while the body may store `null`
+/// (`$t = 1; while ($n > 5) { $t = null; }`). Such a slot holds both untagged, and a loop exit
+/// keeps the body's facts, so the read after a loop that never ran saw `null`. See
+/// `ir_lower::stmt::conditionals::apply_null_store_boxing`.
+pub(crate) fn loop_null_assigned_local_names(
+    condition: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+) -> HashSet<String> {
+    let mut assignments = LoopWrites::default();
+    if let Some(condition) = condition {
+        collect_value_assignments_from_expr(condition, &mut assignments);
+    }
+    collect_value_assignments(body, &mut assignments);
+    if let Some(update) = update {
+        collect_value_assignment_stmt(update, &mut assignments);
+    }
+    assignments
+        .values
+        .into_iter()
+        .filter(|(_, value)| match value {
+            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null),
+            AssignedValue::Known(ty) => ty.codegen_repr() == PhpType::Void,
+            AssignedValue::Opaque | AssignedValue::Increment(_) => false,
+        })
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
 /// Collects local assignments from every statement in source traversal order.
 fn collect_value_assignments<'a>(
     statements: &'a [Stmt],
-    out: &mut Vec<(&'a str, AssignedValue<'a>)>,
+    out: &mut LoopWrites<'a>,
 ) {
     for statement in statements {
         collect_value_assignment_stmt(statement, out);
@@ -639,35 +907,39 @@ fn collect_value_assignments<'a>(
 }
 
 /// Collects local assignments from one statement and its executable nested bodies.
-fn collect_value_assignment_stmt<'a>(
+pub(super) fn collect_value_assignment_stmt<'a>(
     statement: &'a Stmt,
-    out: &mut Vec<(&'a str, AssignedValue<'a>)>,
+    out: &mut LoopWrites<'a>,
 ) {
     match &statement.kind {
         StmtKind::Assign { name, value } | StmtKind::TypedAssign { name, value, .. } => {
             collect_value_assignments_from_expr(value, out);
-            out.push((name, AssignedValue::Expr(value)));
+            out.values.push((name, AssignedValue::Expr(value)));
         }
         StmtKind::RefAssign { target, source } => {
             collect_value_assignments_from_expr(source, out);
-            out.push((target, AssignedValue::Opaque));
+            out.values.push((target, AssignedValue::Opaque));
+            if let ExprKind::Variable(name) = &source.kind { out.references.push(name); }
         }
         StmtKind::ListUnpack { vars, value } => {
             collect_value_assignments_from_expr(value, out);
-            out.extend(
+            out.values.extend(
                 vars.iter()
                     .map(|name| (name.as_str(), AssignedValue::Opaque)),
             );
         }
-        StmtKind::ArrayAssign { index, value, .. } => {
+        StmtKind::ArrayAssign { array, index, value } => {
+            out.containers.push(array);
             collect_value_assignments_from_expr(index, out);
             collect_value_assignments_from_expr(value, out);
         }
         StmtKind::NestedArrayAssign { target, value } => {
+            if let Some(root) = local_container_write_root(target) { out.containers.push(root); }
             collect_value_assignments_from_expr(target, out);
             collect_value_assignments_from_expr(value, out);
         }
-        StmtKind::ArrayPush { value, .. } => {
+        StmtKind::ArrayPush { array, value } => {
+            out.containers.push(array);
             collect_value_assignments_from_expr(value, out);
         }
         StmtKind::PropertyAssign { object, value, .. }
@@ -697,14 +969,19 @@ fn collect_value_assignment_stmt<'a>(
             array,
             key_var,
             value_var,
+            value_by_ref,
             body,
             ..
         } => {
+            if *value_by_ref {
+                out.shared_bindings.insert(value_var);
+                if let Some(root) = local_container_write_root(array) { out.shared_bindings.insert(root); }
+            }
             collect_value_assignments_from_expr(array, out);
             if let Some(key_var) = key_var {
-                out.push((key_var, AssignedValue::Opaque));
+                out.values.push((key_var, AssignedValue::Opaque));
             }
-            out.push((value_var, AssignedValue::Opaque));
+            out.values.push((value_var, AssignedValue::Opaque));
             collect_value_assignments(body, out);
         }
         StmtKind::If {
@@ -775,6 +1052,7 @@ fn collect_value_assignment_stmt<'a>(
             catches,
             finally_body,
         } => {
+            out.has_catches |= !catches.is_empty();
             collect_value_assignments(try_body, out);
             for catch in catches {
                 if let Some(variable) = &catch.variable {
@@ -788,7 +1066,7 @@ fn collect_value_assignment_stmt<'a>(
                     } else {
                         PhpType::Object("Throwable".to_string())
                     };
-                    out.push((variable, AssignedValue::Known(catch_type)));
+                    out.values.push((variable, AssignedValue::Known(catch_type)));
                 }
                 collect_value_assignments(&catch.body, out);
             }
@@ -799,13 +1077,20 @@ fn collect_value_assignment_stmt<'a>(
         StmtKind::IncludeOnceGuard { body, .. }
         | StmtKind::NamespaceBlock { body, .. }
         | StmtKind::Synthetic(body) => collect_value_assignments(body, out),
+        StmtKind::Include { path, .. } => {
+            out.runtime_include = true;
+            collect_value_assignments_from_expr(path, out);
+        }
         StmtKind::ExprStmt(expr)
         | StmtKind::Echo(expr)
         | StmtKind::Throw(expr)
-        | StmtKind::Include { path: expr, .. }
-        | StmtKind::ConstDecl { value: expr, .. }
-        | StmtKind::StaticVar { init: expr, .. } => {
+        | StmtKind::ConstDecl { value: expr, .. } => {
             collect_value_assignments_from_expr(expr, out);
+        }
+        StmtKind::Global { vars } => out.shared_bindings.extend(vars.iter().map(String::as_str)),
+        StmtKind::StaticVar { name, init } => {
+            out.shared_bindings.insert(name);
+            collect_value_assignments_from_expr(init, out);
         }
         StmtKind::Return(Some(expr)) => collect_value_assignments_from_expr(expr, out),
         _ => {}
@@ -813,10 +1098,44 @@ fn collect_value_assignment_stmt<'a>(
 }
 
 /// Collects assignment expressions and increment/decrement writes from an expression tree.
-fn collect_value_assignments_from_expr<'a>(
+pub(super) fn collect_value_assignments_from_expr<'a>(
     expr: &'a Expr,
-    out: &mut Vec<(&'a str, AssignedValue<'a>)>,
+    out: &mut LoopWrites<'a>,
 ) {
+    if let ExprKind::FunctionCall { name, args, .. } = &expr.kind {
+        let name = name.trim_start_matches('\\');
+        if name.eq_ignore_ascii_case("unset") {
+            out.unbound.extend(args.iter().filter_map(|arg| match &arg.kind {
+                ExprKind::Variable(name) => Some(name.as_str()),
+                _ => None,
+            }));
+        } else if name.eq_ignore_ascii_case("eval") || name.eq_ignore_ascii_case("extract") {
+            out.unbind_all = true;
+        }
+    }
+    if let ExprKind::Closure { capture_refs, .. } = &expr.kind {
+        out.references.extend(capture_refs.iter().map(String::as_str));
+    }
+    match &expr.kind {
+        ExprKind::Reference(inner) => out.taken_references.extend(local_container_write_root(inner)),
+        ExprKind::ArrayLiteralMixed(entries) => {
+            for entry in entries {
+                if let ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) = entry {
+                    out.taken_references.extend(local_container_write_root(value));
+                }
+            }
+        }
+        _ => {}
+    }
+    if matches!(expr.kind,
+        ExprKind::FunctionCall { .. } | ExprKind::MethodCall { .. }
+        | ExprKind::NullsafeMethodCall { .. } | ExprKind::NullsafeDynamicMethodCall { .. }
+        | ExprKind::StaticMethodCall { .. } | ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. } | ExprKind::NewObject { .. }
+        | ExprKind::NewScopedObject { .. } | ExprKind::NewGeneric { .. }
+        | ExprKind::NewDynamic { .. } | ExprKind::NewDynamicObject { .. }
+        | ExprKind::Closure { .. })
+    { out.calls.push(expr); }
     match &expr.kind {
         ExprKind::Assignment {
             target,
@@ -828,7 +1147,9 @@ fn collect_value_assignments_from_expr<'a>(
             collect_value_assignments(prelude, out);
             collect_value_assignments_from_expr(value, out);
             if let ExprKind::Variable(name) = &target.kind {
-                out.push((name, AssignedValue::Expr(value)));
+                out.values.push((name, AssignedValue::Expr(value)));
+            } else if matches!(target.kind, ExprKind::ArrayAccess { .. }) {
+                if let Some(root) = local_container_write_root(target) { out.containers.push(root); }
             }
             collect_value_assignments_from_expr(target, out);
             if let Some(result_target) = result_target {
@@ -838,10 +1159,20 @@ fn collect_value_assignments_from_expr<'a>(
         ExprKind::PreIncrement(name)
         | ExprKind::PostIncrement(name)
         | ExprKind::PreDecrement(name)
-        | ExprKind::PostDecrement(name) => out.push((name, AssignedValue::Increment(name))),
+        | ExprKind::PostDecrement(name) => out.values.push((name, AssignedValue::Increment(name))),
         _ => visit_child_expressions(expr, &mut |child| {
             collect_value_assignments_from_expr(child, out)
         }),
+    }
+}
+
+/// Finds a local container whose payload an indexed or nested target can mutate.
+fn local_container_write_root(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Variable(name) => Some(name),
+        ExprKind::ArrayAccess { array, .. } | ExprKind::ErrorSuppress(array)
+        | ExprKind::NamedArg { value: array, .. } => local_container_write_root(array),
+        _ => None,
     }
 }
 
@@ -1312,7 +1643,7 @@ fn call_arg_value(argument: &Expr) -> &Expr {
 mod tests {
     use super::{
         infer_storage_value_type, join_loop_flow_type, loop_carried_storage_types,
-        representation_contract,
+        representation_contract, ObjectRelations,
     };
     use crate::parser::ast::{CastType, Expr, ExprKind, Stmt, StmtKind};
     use crate::span::Span;
@@ -1329,12 +1660,16 @@ mod tests {
         )
     }
 
+    /// Class relations of a program without related classes.
+    const NO_OBJECTS: ObjectRelations<'static> =
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None };
+
     /// Infers storage with the syntactic type standing in for the checker on literal sources.
     fn storage_type(expr: &Expr, env: &TypeEnv) -> PhpType {
         let mut infer = |expr: &Expr, _env: &TypeEnv| {
             Some(crate::types::checker::infer_expr_type_syntactic(expr))
         };
-        infer_storage_value_type(expr, env, &mut infer).expect("literal storage")
+        infer_storage_value_type(expr, env, &mut infer, NO_OBJECTS).expect("literal storage")
     }
 
     /// An `(array)` cast used as a literal element keeps the cast's array, for both indexed
@@ -1536,13 +1871,82 @@ mod tests {
         entry.insert("b".to_string(), PhpType::Pointer(Some("B".to_string())));
         entry.insert("c".to_string(), PhpType::Pointer(Some("C".to_string())));
         let mut infer = |_expr: &Expr, _env: &TypeEnv| -> Option<PhpType> { None };
-        let contracts = loop_carried_storage_types(&body, None, &entry, None, &mut infer);
+        let contracts = loop_carried_storage_types(&body, None, &entry, None,
+            &std::collections::HashSet::new(), &mut infer);
         assert_eq!(
             contracts,
             vec![(
                 "p".to_string(),
                 PhpType::Union(vec![PhpType::Pointer(None), PhpType::Void]),
             )],
+        );
+    }
+
+    /// Returns the loop contracts of `$items[] = $value;` for one element and value class.
+    ///
+    /// `Player` is the only subclass the fixture oracle knows: it is-a `Actor`.
+    fn object_append_contracts(element: &str, value: &str) -> Vec<(String, PhpType)> {
+        let body = vec![Stmt::new(
+            StmtKind::ArrayPush { array: "items".to_string(), value: Expr::var("value") },
+            Span::dummy(),
+        )];
+        let mut entry = TypeEnv::new();
+        entry.insert("items".to_string(), PhpType::Array(Box::new(PhpType::Object(element.into()))));
+        entry.insert("value".to_string(), PhpType::Object(value.into()));
+        let mut infer = |_expr: &Expr, _env: &TypeEnv| -> Option<PhpType> { None };
+        let object_is_a = |class: &str, ancestor: &str| {
+            class == ancestor || (class == "Player" && ancestor == "Actor")
+        };
+        let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None };
+        super::analyze_loop_storage(&body, None, None, &entry, None,
+            &std::collections::HashSet::new(), &Default::default(), &Default::default(),
+            &mut infer, objects)
+            .contracts
+    }
+
+    /// A loop append of a subclass instance keeps an `array<Actor>` builder's object storage,
+    /// while the wider and unrelated directions still box the builder before the loop, exactly
+    /// as EIR's indexed write keeps or widens the same element.
+    #[test]
+    fn indexed_object_append_keeps_the_element_only_for_a_nominal_upcast() {
+        assert_eq!(object_append_contracts("Actor", "Player"), Vec::new());
+        assert_eq!(object_append_contracts("Actor", "Actor"), Vec::new());
+        let boxed = vec![("items".to_string(), PhpType::Array(Box::new(PhpType::Mixed)))];
+        assert_eq!(object_append_contracts("Player", "Actor"), boxed);
+        assert_eq!(object_append_contracts("Actor", "Stranger"), boxed);
+        assert_eq!(object_append_contracts("", "Player"), boxed);
+    }
+
+    /// An indexed literal of related classes keeps object slots typed as their common class,
+    /// while unrelated classes still box the literal, exactly as EIR types the same literal.
+    #[test]
+    fn indexed_literal_of_related_classes_keeps_object_storage() {
+        let mut env = TypeEnv::new();
+        env.insert("player".to_string(), PhpType::Object("Player".into()));
+        env.insert("enemy".to_string(), PhpType::Object("Enemy".into()));
+        env.insert("stranger".to_string(), PhpType::Object("Stranger".into()));
+        let common = |left: &str, right: &str| {
+            let actor = |class: &str| matches!(class, "Player" | "Enemy" | "Actor");
+            (actor(left) && actor(right)).then(|| "Actor".to_string())
+        };
+        let objects = ObjectRelations { is_a: &|_, _| false, common: &common };
+        let mut infer = |_expr: &Expr, _env: &TypeEnv| -> Option<PhpType> { None };
+        let mut storage = |names: &[&str]| {
+            let items = names.iter().map(|name| Expr::var(*name)).collect();
+            let literal = Expr::new(ExprKind::ArrayLiteral(items), Span::dummy());
+            infer_storage_value_type(&literal, &env, &mut infer, objects)
+        };
+        assert_eq!(
+            storage(&["player", "player", "enemy"]),
+            Some(PhpType::Array(Box::new(PhpType::Object("Actor".into()))))
+        );
+        assert_eq!(
+            storage(&["player"]),
+            Some(PhpType::Array(Box::new(PhpType::Object("Player".into()))))
+        );
+        assert_eq!(
+            storage(&["player", "stranger"]),
+            Some(PhpType::Array(Box::new(PhpType::Mixed)))
         );
     }
 }

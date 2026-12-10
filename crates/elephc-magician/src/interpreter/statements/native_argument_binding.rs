@@ -20,6 +20,7 @@
 //!   and invisible to Reflection even if a caller reached this code with no shape at all.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 
 /// Leaves Number scalar operands intact for its native internal string-or-integer adapter.
 /// Only this invocation's signature copy changes; reflection keeps the declared union.
@@ -46,9 +47,10 @@ pub(super) fn number_scalar_binding_signature(
 }
 
 /// Binds native AOT callable args using the selected by-reference degradation mode.
-pub(super) fn bind_native_callable_bound_args_with_mode(
+pub(in crate::interpreter) fn bind_native_callable_bound_args_with_mode(
     signature: Option<NativeCallableSignature>,
     mut args: Vec<EvaluatedCallArg>,
+    callee: Option<&str>,
     by_ref_mode: EvalByRefBindingMode<'_>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -57,15 +59,17 @@ pub(super) fn bind_native_callable_bound_args_with_mode(
     // containers allocated by this binder belong to the native activation.
     for arg in &mut args { arg.value = arg.value.borrowed(); }
     let Some(signature) = signature else {
-        return positional_evaluated_bound_args(None, args, by_ref_mode, context, values);
+        return positional_evaluated_bound_args(None, args, callee, by_ref_mode, context, values);
     };
     if !signature.bridge_supported() {
         return Err(EvalStatus::RuntimeFatal);
     }
-    if signature.param_names().len() == signature.param_count() {
-        bind_native_signature_args(&signature, args, by_ref_mode, context, values)
+    if signature.has_explicit_shape()
+        || signature.param_names().len() == signature.param_count()
+    {
+        bind_native_signature_args(&signature, args, callee, by_ref_mode, context, values)
     } else {
-        positional_evaluated_bound_args(Some(&signature), args, by_ref_mode, context, values)
+        positional_evaluated_bound_args(Some(&signature), args, callee, by_ref_mode, context, values)
     }
 }
 
@@ -73,6 +77,7 @@ pub(super) fn bind_native_callable_bound_args_with_mode(
 pub(super) fn positional_evaluated_bound_args(
     signature: Option<&NativeCallableSignature>,
     args: Vec<EvaluatedCallArg>,
+    callee: Option<&str>,
     by_ref_mode: EvalByRefBindingMode<'_>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -102,7 +107,7 @@ pub(super) fn positional_evaluated_bound_args(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(signature) = signature {
-        return finish_native_argument_binding(signature, bound_args, by_ref_mode, context, values);
+        return finish_native_argument_binding(signature, bound_args, callee, by_ref_mode, context, values);
     }
     Ok(bound_args)
 }
@@ -120,34 +125,29 @@ pub(in crate::interpreter) fn release_native_bound_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let mut result = Ok(());
-    for arg in args {
-        for (key, _) in &arg.variadic_ref_targets {
-            let released = release_expr_result(*key, context, values);
+    let owners = args.iter().flat_map(|arg|
+        arg.variadic_ref_targets.iter().map(|(key, _)| *key).chain(std::iter::once(arg.value)))
+        .map(RuntimeOwnerSlot::new).collect::<Vec<_>>();
+    with_runtime_owners(&owners, || {
+        let mut result = Ok(());
+        for owner in &owners {
+            let released = release_expr_result(owner.take(), context, values);
             if result.is_ok() { result = released; }
         }
-        let released = release_expr_result(arg.value, context, values);
-        if result.is_ok() { result = released; }
-    }
-    result
+        result
+    })
 }
 
-/// Preserves a native result while releasing the activation's internal argument owners.
-pub(super) fn finish_native_bound_call(
+/// Preserves a call result while releasing the activation's internal argument owners.
+pub(in crate::interpreter) fn finish_native_bound_call(
     result: Result<RuntimeCellHandle, EvalStatus>,
     args: &[BoundMethodArg],
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let released = release_native_bound_args(args, context, values);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = release_expr_result(value, context, values);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    let owners = args.iter().flat_map(|arg|
+        arg.variadic_ref_targets.iter().map(|(key, _)| *key).chain(std::iter::once(arg.value)));
+    finish_eval_argument_values(result, owners, context, values)
 }
 
 /// Writes native AOT by-reference argument cells back to their eval caller targets.
@@ -184,6 +184,7 @@ fn write_back_native_ref_target(
         return Err(EvalStatus::RuntimeFatal);
     };
     if visible_scope_cell(context, scope, name) == Some(value) {
+        mark_scope_binding_changed(context, scope, name)?;
         return Ok(());
     }
     let retained = values.retain(value)?;
@@ -251,6 +252,7 @@ fn stage_hidden_collector_count(
 pub(super) fn bind_native_signature_args(
     signature: &NativeCallableSignature,
     args: Vec<EvaluatedCallArg>,
+    callee: Option<&str>,
     by_ref_mode: EvalByRefBindingMode<'_>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -354,7 +356,7 @@ pub(super) fn bind_native_signature_args(
         let _ = release_native_bound_args(&bound_args, context, values);
         return Err(status);
     }
-    finish_native_argument_binding(signature, bound_args, by_ref_mode, context, values)
+    finish_native_argument_binding(signature, bound_args, callee, by_ref_mode, context, values)
 }
 
 /// Calls one compiler-emitted, zero-argument helper that returns an owned boxed Mixed default.
@@ -405,12 +407,14 @@ mod compiled_default_tests {
 fn finish_native_argument_binding(
     signature: &NativeCallableSignature,
     mut args: Vec<BoundMethodArg>,
+    callee: Option<&str>,
     by_ref_mode: EvalByRefBindingMode<'_>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<BoundMethodArg>, EvalStatus> {
-    let bound = apply_native_callable_bound_arg_types(signature, &mut args, context, values)
-        .and_then(|()| copy_native_call_user_func_by_value_ref_args(signature, &mut args, by_ref_mode, values));
+    let bound = apply_native_callable_bound_arg_types(signature, &mut args, callee, context, values)
+        .and_then(|()| copy_native_call_user_func_by_value_ref_args(signature, &mut args, by_ref_mode, values))
+        .and_then(|()| promote_native_mixed_reference_temporaries(signature, &mut args, context, values));
     if let Err(status) = bound {
         let _ = release_native_bound_args(&args, context, values);
         return Err(status);
@@ -418,10 +422,32 @@ fn finish_native_argument_binding(
     Ok(args)
 }
 
+/// Gives call-local Mixed reference values a persistent owner before native constructors retain them.
+/// These values have no caller target; raw typed and caller-backed references keep their existing ABI.
+fn promote_native_mixed_reference_temporaries(
+    signature: &NativeCallableSignature, args: &mut [BoundMethodArg],
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if !values.supports_persistent_references() { return Ok(()); }
+    for (index, arg) in args.iter_mut().enumerate() {
+        if !signature.param_by_ref(index) || signature.param_variadic(index)
+            || arg.ref_target.is_some()
+        { continue; }
+        let mixed = signature.param_type(index).is_none_or(|ty|
+            !ty.is_intersection() && matches!(ty.variants(), [EvalParameterTypeVariant::Mixed]));
+        if !mixed || values.is_reference(arg.value)? { continue; }
+        let original = arg.value;
+        arg.value = values.reference_new(original)?;
+        release_expr_result(original, context, values)?;
+    }
+    Ok(())
+}
+
 /// Applies registered native AOT parameter types after argument binding and default filling.
 pub(super) fn apply_native_callable_bound_arg_types(
     signature: &NativeCallableSignature,
     bound_args: &mut [BoundMethodArg],
+    callee: Option<&str>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
@@ -430,10 +456,33 @@ pub(super) fn apply_native_callable_bound_arg_types(
             continue;
         };
         if signature.param_variadic(position) {
-            apply_native_callable_variadic_arg_type(param_type, bound_arg, context, values)?;
+            apply_native_callable_variadic_arg_type(
+                callee,
+                position,
+                param_type,
+                bound_arg,
+                context,
+                values,
+            )?;
         } else {
             let original = bound_arg.value;
-            bound_arg.value = eval_method_parameter_value(param_type, original, context, values)?;
+            let coerced = match callee {
+                Some(callee) => eval_method_parameter_value_or_throw(
+                    callee,
+                    position + 1,
+                    signature
+                        .param_names()
+                        .get(position)
+                        .filter(|name| !name.is_empty())
+                        .map(String::as_str),
+                    param_type,
+                    original,
+                    context,
+                    values,
+                )?,
+                None => eval_method_parameter_value(param_type, original, context, values)?,
+            };
+            bound_arg.value = coerced;
             if bound_arg.value != original { release_expr_result(original, context, values)?; }
         }
     }
@@ -442,17 +491,31 @@ pub(super) fn apply_native_callable_bound_arg_types(
 
 /// Applies one registered native variadic parameter type to each collected argument.
 pub(super) fn apply_native_callable_variadic_arg_type(
+    callee: Option<&str>,
+    variadic_index: usize,
     param_type: &EvalParameterType,
     bound_arg: &mut BoundMethodArg,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let len = values.array_len(bound_arg.value)?;
-    for position in 0..len {
-        let key = values.array_iter_key(bound_arg.value, position)?;
+    for element in 0..len {
+        let key = values.array_iter_key(bound_arg.value, element)?;
         let updated = (|| {
             let original = values.array_get(bound_arg.value, key)?;
-            let coerced = eval_method_parameter_value(param_type, original, context, values);
+            // PHP omits the parameter name from a variadic argument TypeError.
+            let coerced = match callee {
+                Some(callee) => eval_method_parameter_value_or_throw(
+                    callee,
+                    variadic_index + 1 + element,
+                    None,
+                    param_type,
+                    original,
+                    context,
+                    values,
+                ),
+                None => eval_method_parameter_value(param_type, original, context, values),
+            };
             let inserted = coerced.and_then(|value| {
                 let inserted = values.array_set(bound_arg.value, key, value);
                 if value != original { release_expr_result(value, context, values)?; }

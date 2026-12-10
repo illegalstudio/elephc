@@ -217,6 +217,7 @@ pub fn date_procedural_alias_names() -> &'static [&'static str] {
 /// Formats an eval builtin default value with its PHP-source spelling.
 fn default_value_php_repr(value: EvalBuiltinDefaultValue) -> String {
     match value {
+        EvalBuiltinDefaultValue::Unknown => "UNKNOWN".to_string(),
         EvalBuiltinDefaultValue::Null => "null".to_string(),
         EvalBuiltinDefaultValue::Bool(true) => "true".to_string(),
         EvalBuiltinDefaultValue::Bool(false) => "false".to_string(),

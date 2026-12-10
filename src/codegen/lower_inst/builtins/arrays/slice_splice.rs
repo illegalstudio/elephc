@@ -496,6 +496,31 @@ pub(super) fn lower_array_pad_call(
     Ok(())
 }
 
+/// Calls the hash-aware pad helper. It returns a Mixed cell: the original hash when
+/// nothing is added, and a renumbered packed list when padding happens.
+pub(super) fn lower_hash_int_array_pad_call(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+    target_size: ValueId,
+    pad_value: ValueId,
+) -> Result<()> {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(array, "x0")?;
+            ctx.load_value_to_reg(target_size, "x1")?;
+            ctx.load_value_to_reg(pad_value, "x2")?;
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(array, "rdi")?;
+            ctx.load_value_to_reg(target_size, "rsi")?;
+            ctx.load_value_to_reg(pad_value, "rdx")?;
+        }
+    }
+    emit_array_pad_length_guard(ctx);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_int_array_pad");
+    Ok(())
+}
+
 
 /// The largest `array_pad()` `$length` magnitude reference PHP will build an array for.
 ///
@@ -517,7 +542,7 @@ const ARRAY_PAD_LENGTH_TOO_LARGE_MESSAGE: &str =
 /// the signed argument here — before it reaches either helper — keeps both out of reach and
 /// raises PHP's catchable `ValueError` in their place. `$length` sits in the second ABI
 /// argument register for every pad helper on every supported target.
-fn emit_array_pad_length_guard(ctx: &mut FunctionContext<'_>) {
+pub(super) fn emit_array_pad_length_guard(ctx: &mut FunctionContext<'_>) {
     let length_reg = match ctx.emitter.target.arch {
         Arch::AArch64 => "x1",
         Arch::X86_64 => "rsi",

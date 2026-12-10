@@ -15,7 +15,7 @@ Using a PCNTL function auto-links the bridge. Use `--with-pcntl` when calls are
 only discoverable at runtime, for example through opaque dynamic `eval()`:
 
 ```bash
-elephc --with-pcntl worker.php
+elephc build --with-pcntl worker.php
 ```
 
 `extension_loaded('pcntl')` and `extension_loaded('posix')` report `true`
@@ -83,8 +83,37 @@ return `false`, and remain available through `pcntl_get_last_error()` /
 `posix_setpgid($process_id, $process_group_id)` moves a process into a process
 group and returns a boolean result. `posix_setsid()` creates a new session for
 the calling process and returns its session identifier, or `-1` after an OS
-failure. Both operations preserve the native errno for
-`pcntl_get_last_error()`.
+failure. Both operations record the native errno for `posix_get_last_error()`.
+
+## POSIX signals, terminals, and errors
+
+The ext/posix helpers below are served by the same bridge, on the same targets:
+
+- `posix_kill(int $process_id, int $signal): bool` sends a signal through
+  `kill(2)`. Signal `0` probes whether a process exists. A process id outside the
+  C `pid_t` range raises PHP 8.5's `ValueError`; the signal is truncated to a C
+  `int`, as PHP does.
+- `posix_isatty(int|resource $file_descriptor): bool` reports whether a
+  descriptor or a stream resource is a terminal. A descriptor outside
+  `0..2147483647` emits PHP's warning and returns `false`; a closed stream throws
+  PHP's `TypeError`.
+- `posix_geteuid(): int` and `posix_getpgrp(): int` return the effective user
+  id and the process group id of the calling process.
+- `posix_get_last_error(): int` (alias `posix_errno()`) returns the errno of the
+  most recent failing `posix_*` call, and `posix_strerror(int $error_code):
+  string` returns its system message.
+
+As in PHP, ext/posix keeps its own last error: a failing `posix_*` call never
+changes `pcntl_get_last_error()`, a failing `pcntl_*` call never changes
+`posix_get_last_error()`, and a later successful call clears neither.
+
+```php
+<?php
+echo posix_isatty(STDOUT) ? "terminal\n" : "redirected\n";
+if (!posix_kill(2147483647, 0)) {
+    echo posix_strerror(posix_get_last_error()), "\n"; // No such process
+}
+```
 
 Elephc also provides `pcntl_daemon(bool $no_chdir = false, bool $no_close =
 false): bool` as a convenience wrapper over the host's `daemon(3)`. This is an
@@ -259,14 +288,14 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 | [`pcntl_signal()`](./builtins/misc/pcntl_signal.md) | `(int $signal, mixed $handler, bool $restart_syscalls = true): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_signal_dispatch()`](./builtins/misc/pcntl_signal_dispatch.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_signal_get_handler()`](./builtins/misc/pcntl_signal_get_handler.md) | `(int $signal): mixed` | `mixed` | ✓ | ✓ |
-| [`pcntl_sigprocmask()`](./builtins/misc/pcntl_sigprocmask.md) | `(int $mode, mixed $signals, mixed $old_signals = []): bool` | `bool` | ✓ | ✓ |
-| [`pcntl_sigtimedwait()`](./builtins/misc/pcntl_sigtimedwait.md) | `(mixed $signals, mixed $info = [], int $seconds = 0, int $nanoseconds = 0): mixed` | `mixed` | ✓ | ✓ |
-| [`pcntl_sigwaitinfo()`](./builtins/misc/pcntl_sigwaitinfo.md) | `(mixed $signals, mixed $info = []): mixed` | `mixed` | ✓ | ✓ |
+| [`pcntl_sigprocmask()`](./builtins/misc/pcntl_sigprocmask.md) | `(int $mode, mixed $signals, mixed &$old_signals = []): bool` | `bool` | ✓ | ✓ |
+| [`pcntl_sigtimedwait()`](./builtins/misc/pcntl_sigtimedwait.md) | `(mixed $signals, mixed &$info = [], int $seconds = 0, int $nanoseconds = 0): mixed` | `mixed` | ✓ | ✓ |
+| [`pcntl_sigwaitinfo()`](./builtins/misc/pcntl_sigwaitinfo.md) | `(mixed $signals, mixed &$info = []): mixed` | `mixed` | ✓ | ✓ |
 | [`pcntl_strerror()`](./builtins/misc/pcntl_strerror.md) | `(int $error_code): string` | `string` | ✓ | ✓ |
 | [`pcntl_unshare()`](./builtins/misc/pcntl_unshare.md) | `(int $flags): bool` | `bool` | ✓ | ✓ |
-| [`pcntl_wait()`](./builtins/misc/pcntl_wait.md) | `(mixed $status, int $flags = 0, mixed $resource_usage = []): int` | `int` | ✓ | ✓ |
-| [`pcntl_waitid()`](./builtins/misc/pcntl_waitid.md) | `(int $idtype = 0, int $id = null, mixed $info = [], int $flags = 4, mixed $resource_usage = []): bool` | `bool` | ✓ | ✓ |
-| [`pcntl_waitpid()`](./builtins/misc/pcntl_waitpid.md) | `(int $process_id, mixed $status, int $flags = 0, mixed $resource_usage = []): int` | `int` | ✓ | ✓ |
+| [`pcntl_wait()`](./builtins/misc/pcntl_wait.md) | `(mixed &$status, int $flags = 0, mixed &$resource_usage = []): int` | `int` | ✓ | ✓ |
+| [`pcntl_waitid()`](./builtins/misc/pcntl_waitid.md) | `(int $idtype = 0, int $id = null, mixed &$info = [], int $flags = 4, mixed &$resource_usage = []): bool` | `bool` | ✓ | ✓ |
+| [`pcntl_waitpid()`](./builtins/misc/pcntl_waitpid.md) | `(int $process_id, mixed &$status, int $flags = 0, mixed &$resource_usage = []): int` | `int` | ✓ | ✓ |
 | [`pcntl_wexitstatus()`](./builtins/misc/pcntl_wexitstatus.md) | `(int $status): mixed` | `mixed` | ✓ | ✓ |
 | [`pcntl_wifcontinued()`](./builtins/misc/pcntl_wifcontinued.md) | `(int $status): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_wifexited()`](./builtins/misc/pcntl_wifexited.md) | `(int $status): bool` | `bool` | ✓ | ✓ |
@@ -281,7 +310,14 @@ Classes: `Pcntl\QosClass`.
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
+| [`posix_errno()`](./builtins/misc/posix_errno.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_get_last_error()`](./builtins/misc/posix_get_last_error.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_geteuid()`](./builtins/misc/posix_geteuid.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_getpgrp()`](./builtins/misc/posix_getpgrp.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_isatty()`](./builtins/misc/posix_isatty.md) | `(mixed $file_descriptor): bool` | `bool` | ✓ | ✓ |
+| [`posix_kill()`](./builtins/misc/posix_kill.md) | `(int $process_id, int $signal): bool` | `bool` | ✓ | ✓ |
 | [`posix_setpgid()`](./builtins/misc/posix_setpgid.md) | `(int $process_id, int $process_group_id): bool` | `bool` | ✓ | ✓ |
 | [`posix_setsid()`](./builtins/misc/posix_setsid.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_strerror()`](./builtins/misc/posix_strerror.md) | `(int $error_code): string` | `string` | ✓ | ✓ |
 
 <!-- elephc:generated:symbols:end -->

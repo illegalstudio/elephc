@@ -7,6 +7,8 @@
 //! Key details:
 //! - Runtime inputs prevent AST folding, and both EIR modes retain PHP promotion order.
 //! - Allocation counters cover nested expressions, typed reassignments and call operands.
+//! - A declared `int` local binds an overflow like an `int` parameter: an out-of-range result
+//!   throws eval's `Typed local $name expects int`.
 
 use super::*;
 
@@ -221,6 +223,64 @@ try { pair(mark(3) * 2, fail()); } catch (Exception $e) { echo 'caught'; }
     for optimized in [false, true] {
         assert_eq!(run(source, optimized).0, "213|3caught");
     }
+}
+
+/// An overflow stored into a declared `int` local binds like an `int` parameter instead of
+/// casting the promoted float back to an int, in both EIR modes: a float in the int range
+/// (`PHP_INT_MIN - 1` rounds to `-2^63`) is stored, any other throws `eval()`'s typed-local
+/// TypeError and the local keeps its value.
+#[test]
+fn test_integer_destinations_typed_local_overflow_throws_type_error() {
+    let source = r#"<?php
+function declared(int $one): string {
+    try { int $value = PHP_INT_MAX + $one; return "stored $value"; }
+    catch (TypeError $e) { return get_class($e) . ': ' . $e->getMessage(); }
+}
+function reassigned(int $one): string {
+    int $value = 4;
+    try { $value = PHP_INT_MAX * ($one + 1); return "stored $value"; }
+    catch (TypeError $e) { return $e->getMessage() . " kept $value"; }
+}
+function chained(int $one): string {
+    int $value = 0;
+    try { $value = (PHP_INT_MAX + $one) - PHP_INT_MAX; return "stored $value"; }
+    catch (TypeError $e) { return $e->getMessage(); }
+}
+function compound(int $one): string {
+    int $total = PHP_INT_MAX - 1;
+    try { $total += $one; $total += $one; return "stored $total"; }
+    catch (TypeError $e) { return $e->getMessage() . " kept $total"; }
+}
+function rounded(int $one): string {
+    int $value = 0;
+    try { $value = PHP_INT_MIN - $one; return "stored $value"; }
+    catch (TypeError $e) { return $e->getMessage(); }
+}
+function inRange(int $one): int {
+    int $value = ($one * 7) + $one;
+    $value = $value - 3;
+    return $value;
+}
+echo declared($argc), "\n", reassigned($argc), "\n", chained($argc), "\n";
+echo compound($argc), "\n", rounded($argc), "\n", inRange($argc), "\n";
+"#;
+    let expected = "TypeError: Typed local $value expects int\n\
+        Typed local $value expects int kept 4\n\
+        stored 0\n\
+        Typed local $total expects int kept 9223372036854775807\n\
+        stored -9223372036854775808\n\
+        5\n";
+    for optimized in [false, true] {
+        assert_eq!(run(source, optimized).0, expected, "optimized: {optimized}");
+    }
+    let ir = super::checked_numeric_chain::emit_main_ir(
+        "<?php int $value = ($argc * 7) + $argc; $value = $value * $argc; echo $value;",
+        &[],
+    );
+    assert!(ir.contains("ichecked_numeric_chain_to_int") && ir.contains("throws data["), "{ir}");
+    assert!(ir.contains("coercive") && !ir.contains("strict"), "{ir}");
+    assert!(ir.contains("ichecked_mul_to_int"), "{ir}");
+    assert!(!ir.contains("typed_local_checked_to_int"), "{ir}");
 }
 
 /// All supported targets consume the same scalar argument and declared-local EIR.

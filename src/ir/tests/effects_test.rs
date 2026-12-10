@@ -66,6 +66,7 @@ fn array_callback_effects_preserve_barriers_without_claiming_io_boundaries() {
     for target in [
         RuntimeFnId::ArrayFilter,
         RuntimeFnId::ArrayFind,
+        RuntimeFnId::ArrayFindKey,
         RuntimeFnId::ArrayAny,
         RuntimeFnId::ArrayAll,
         RuntimeFnId::ArrayReduce,
@@ -79,6 +80,18 @@ fn array_callback_effects_preserve_barriers_without_claiming_io_boundaries() {
         assert!(expected.may_observe() && expected.may_mutate() && expected.is_observable());
         assert!(!target.monitoring_policy().is_evented(), "{target:?}");
     }
+}
+
+/// `array_map()` validates a boxed source at run time and raises PHP's TypeError.
+///
+/// The checker admits `mixed`/union sources, so the lowering owns the
+/// `Argument #2 ($array) must be of type array` guard. A discarded call must stay observable
+/// and a surrounding `try` must keep its handler for the error to remain catchable.
+#[test]
+fn array_map_intrinsic_effects_keep_the_boxed_source_type_error() {
+    let effects = RuntimeFnId::ArrayMap.intrinsic_effects();
+    assert!(effects.contains(Effects::MAY_THROW), "{effects:?}");
+    assert!(effects.contains(Effects::READS_HEAP | Effects::ALLOC_HEAP), "{effects:?}");
 }
 
 /// Joins may invoke string conversions and destructors even when their string result is discarded.
@@ -190,6 +203,14 @@ fn instance_call_opcodes_default_to_may_throw() {
     let expected = Effects::READS_HEAP | Effects::MAY_THROW | Effects::MAY_DEOPT;
     assert_eq!(Op::MethodCall.default_effects(), expected);
     assert_eq!(Op::NullsafeMethodCall.default_effects(), expected);
+}
+
+/// Constructorless factories allocate owning objects and must survive effect-based pruning.
+#[test]
+fn constructorless_object_allocation_preserves_heap_effects() {
+    let effects = Op::DynamicObjectNewWithoutConstructorMixed.default_effects();
+    assert!(effects.contains(Effects::READS_HEAP | Effects::WRITES_HEAP | Effects::ALLOC_HEAP
+        | Effects::REFCOUNT_OP | Effects::MAY_THROW | Effects::MAY_FATAL));
 }
 
 /// Read-only runtime probes avoid the former all-effects fallback.

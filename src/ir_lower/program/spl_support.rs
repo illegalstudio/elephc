@@ -71,6 +71,7 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "getmaxlinelen"
                 | "setmaxlinelen"
                 | "setcsvcontrol"
+                | "getcsvcontrol"
                 | "fgetcsv"
                 | "fputcsv"
         ),
@@ -119,6 +120,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         "ArrayIterator" => matches!(
             method_key,
             "__construct"
+                | "__elephc_offset_index"
+                | "__elephc_fetch_for_write"
                 | "current"
                 | "key"
                 | "next"
@@ -136,6 +139,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         "ArrayObject" => matches!(
             method_key,
             "__construct"
+                | "__elephc_offset_index"
+                | "__elephc_fetch_for_write"
                 | "getiterator"
                 | "count"
                 | "offsetexists"

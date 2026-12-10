@@ -7,7 +7,7 @@
 //! - `crate::codegen::finalize_user_asm()` and runtime method-table emission.
 //!
 //! Key details:
-//! - Only one trailing generated collector can be synthesized because its actual count is known.
+//! - One generated collector can be synthesized, or an existing matching collector forwarded.
 //! - A source variadic keeps its physical entry, and no entry may drop an injected hidden argc.
 //! - The wrapper roots synthesized Mixed arguments and collectors before entering PHP.
 //! - It preserves every return word while releasing temporary owners after the call.
@@ -68,10 +68,11 @@ pub(crate) fn plan_method_abi(
     {
         return Err("source method ABI adaptation cannot synthesize the hidden actual-count parameter".to_string());
     }
-    if caller.variadic.is_some() {
+    let forward_collector = forwards_generated_collector(caller, physical);
+    if caller.variadic.is_some() && !forward_collector {
         return Err("source method ABI adaptation cannot forward a source variadic with an unknown actual count".to_string());
     }
-    let append_collector = crate::func_args::sig_collects_surplus_args(physical);
+    let append_collector = crate::func_args::sig_collects_surplus_args(physical) && !forward_collector;
     let projected = if append_collector {
         source_visible_signature(physical)?
     } else {
@@ -113,6 +114,23 @@ pub(crate) fn plan_method_abi(
         (true, false) => MethodAbiPlan::BoxArguments,
         (true, true) => MethodAbiPlan::BoxArgumentsAndAppendEmptyCollector,
     })
+}
+
+/// Forwards the same compiler-owned tail without rebuilding its actual-count metadata.
+fn forwards_generated_collector(caller: &FunctionSig, physical: &FunctionSig) -> bool {
+    let generated_tail = |sig: &FunctionSig| {
+        crate::func_args::sig_collects_surplus_args(sig)
+            && sig.params.last().is_some_and(|(name, ty)| {
+                name == crate::func_args::HIDDEN_ARGS_PARAM
+                    && matches!(ty, PhpType::Array(element) if **element == PhpType::Mixed)
+            })
+            && sig.ref_params.last() == Some(&false)
+    };
+    generated_tail(caller)
+        && generated_tail(physical)
+        && caller.params.len() == physical.params.len()
+        && crate::func_args::sig_collects_optional_arg_count(caller)
+            == crate::func_args::sig_collects_optional_arg_count(physical)
 }
 
 /// Plans ordinary EIR calls using declared parameters rather than generated frame slots.
@@ -405,7 +423,8 @@ pub(crate) fn emit_method_adapter(
     }).collect::<Vec<_>>();
     let owner_offset = (incoming_types.len() + boxed_offsets.len() + 1) * 16;
     let return_offset = owner_offset + 16;
-    let frame_size = return_offset + 16;
+    let return_status_offset = return_offset + 16;
+    let frame_size = return_status_offset + 16;
 
     emitter.raw(".align 2");
     emitter.label_global(wrapper);
@@ -475,20 +494,8 @@ pub(crate) fn emit_method_adapter(
     } else {
         physical.return_type.codegen_repr()
     };
-    preserve_return_value(emitter, &physical_return, return_offset);
-    if plan.appends_collector() {
-        abi::emit_pop_call_operand_owner(emitter);
-        abi::load_at_offset(emitter, abi::int_result_reg(emitter), owner_offset);
-        abi::emit_store_zero_to_local_slot(emitter, owner_offset);
-        abi::emit_call_label(emitter, "__rt_decref_any");
-    }
-    for &offset in boxed_offsets.iter().rev() {
-        abi::emit_pop_call_operand_owner(emitter);
-        abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
-        abi::emit_store_zero_to_local_slot(emitter, offset);
-        abi::emit_call_label(emitter, "__rt_decref_any");
-    }
-    restore_return_value(emitter, &physical_return, return_offset);
+    // Normalize while argument owners are still rooted: a borrowed return may
+    // refer to a boxed argument that adapter cleanup is about to retire.
     if box_return_as_mixed {
         if physical_return == PhpType::Void {
             abi::emit_load_int_immediate(
@@ -503,8 +510,28 @@ pub(crate) fn emit_method_adapter(
         } else {
             crate::types::mixed_box_php_type(&physical.return_type)
         };
-        super::value_boxing::emit_box_current_value_as_mixed(emitter, &box_ty);
+        super::value_boxing::emit_box_current_php_return_as_mixed(
+            emitter, &box_ty,
+            &format!("{wrapper}_return_box_owned"), &format!("{wrapper}_return_box_done"),
+        );
     }
+    let stored_return = if box_return_as_mixed { PhpType::Mixed } else { physical_return };
+    abi::emit_store_php_return_status(emitter, return_status_offset);
+    preserve_return_value(emitter, &stored_return, return_offset);
+    if plan.appends_collector() {
+        abi::emit_pop_call_operand_owner(emitter);
+        abi::load_at_offset(emitter, abi::int_result_reg(emitter), owner_offset);
+        abi::emit_store_zero_to_local_slot(emitter, owner_offset);
+        abi::emit_call_label(emitter, "__rt_decref_any");
+    }
+    for &offset in boxed_offsets.iter().rev() {
+        abi::emit_pop_call_operand_owner(emitter);
+        abi::load_at_offset(emitter, abi::int_result_reg(emitter), offset);
+        abi::emit_store_zero_to_local_slot(emitter, offset);
+        abi::emit_call_label(emitter, "__rt_decref_any");
+    }
+    restore_return_value(emitter, &stored_return, return_offset);
+    abi::emit_load_php_return_status(emitter, return_status_offset);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
     Ok(())
@@ -652,6 +679,57 @@ mod tests {
             variadic,
             deprecation: None,
             is_generator: false,
+        }
+    }
+
+    /// Existing generated collectors allow fixed-prefix boxing without weakening tail contracts.
+    #[test]
+    fn planner_forwards_generated_collectors_while_boxing_contravariant_parameters() {
+        let hidden = crate::func_args::HIDDEN_ARGS_PARAM.to_string();
+        let source = signature(vec![
+            ("label".into(), PhpType::Str), ("number".into(), PhpType::Float),
+            (hidden.clone(), PhpType::Array(Box::new(PhpType::Mixed))),
+        ], Some(hidden));
+        let mut physical = source.clone();
+        physical.params[0].1 = PhpType::Mixed;
+        physical.params[1].1 = PhpType::Mixed;
+        assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::BoxArguments));
+
+        physical.ref_params[2] = true;
+        assert!(plan_method_abi(&source, &physical).is_err());
+        physical.ref_params[2] = false;
+        physical.params[2].1 = PhpType::Array(Box::new(PhpType::Int));
+        assert!(plan_method_abi(&source, &physical).is_err());
+        physical.params[2].1 = source.params[2].1.clone();
+        physical.defaults[0] = Some(crate::parser::ast::Expr::new(
+            crate::parser::ast::ExprKind::StringLiteral("default".into()), crate::span::Span::dummy(),
+        ));
+        assert!(plan_method_abi(&source, &physical).is_err());
+    }
+
+    /// Every target forwards an existing collector while boxing fixed values and a void result.
+    #[test]
+    fn generated_collector_forwarding_emits_on_all_targets_without_an_empty_tail() {
+        let hidden = crate::func_args::HIDDEN_ARGS_PARAM.to_string();
+        let mut source = signature(vec![
+            ("label".into(), PhpType::Str), ("number".into(), PhpType::Float),
+            (hidden.clone(), PhpType::Array(Box::new(PhpType::Mixed))),
+        ], Some(hidden));
+        source.return_type = PhpType::Mixed;
+        let mut physical = source.clone();
+        physical.params[0].1 = PhpType::Mixed;
+        physical.params[1].1 = PhpType::Mixed;
+        physical.return_type = PhpType::Void;
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for kind in [MethodKind::Instance, MethodKind::Static] {
+                let mut emitter = Emitter::new(crate::codegen_support::platform::Target::parse(target).unwrap());
+                emit_method_adapter(&mut emitter, "_test_forwarded_tail", "_test_forwarded_tail_callee",
+                    kind, &source, &physical, true).unwrap();
+                let asm = emitter.output();
+                assert!(asm.contains("_test_forwarded_tail_callee"), "{target}: {asm}");
+                assert!(!asm.contains("__rt_array_new"), "{target}: {asm}");
+                assert!(asm.contains("__rt_mixed_from_value"), "{target}: {asm}");
+            }
         }
     }
 
@@ -969,6 +1047,41 @@ mod tests {
                 "movz x0, #0xfffe"
             };
             assert!(asm.contains(null_payload), "{target}");
+        }
+    }
+
+    /// Adapter cleanup preserves the PHP owner marker and boxed strings retire their raw owner.
+    #[test]
+    fn source_adapter_preserves_and_consumes_return_owners_on_all_targets() {
+        let mut caller = signature(vec![("value".into(), PhpType::Int)], None);
+        caller.return_type = PhpType::Str;
+        let mut physical = caller.clone();
+        physical.params[0].1 = PhpType::Mixed;
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for boxed in [false, true] {
+                let mut emitter = Emitter::new(
+                    crate::codegen_support::platform::Target::parse(target).unwrap(),
+                );
+                emit_method_adapter(&mut emitter, "_owner_adapter", "_owner_implementation",
+                    MethodKind::Instance, &caller, &physical, boxed).unwrap();
+                let asm = emitter.output();
+                let call = asm.find(if target == "linux-x86_64" {
+                    "call _owner_implementation"
+                } else { "bl _owner_implementation" }).unwrap();
+                let save = asm[call..].find(if target == "linux-x86_64" {
+                    "mov QWORD PTR [rbp - 96], r11"
+                } else { "stur x15, [x29, #-96]" }).unwrap() + call;
+                let cleanup = asm[save..].find("__rt_decref_any").unwrap() + save;
+                let restore = asm[cleanup..].find(if target == "linux-x86_64" {
+                    "mov r11, QWORD PTR [rbp - 96]"
+                } else { "ldur x15, [x29, #-96]" }).unwrap() + cleanup;
+                assert!(call < save && save < cleanup && cleanup < restore, "{target}");
+                if boxed {
+                    let branch = asm[call..].find("_owner_adapter_return_box_owned").unwrap() + call;
+                    let release = asm[call..].find("__rt_heap_free_safe").unwrap() + call;
+                    assert!(branch < release && release < save, "{target}: box and retire while arguments are rooted");
+                }
+            }
         }
     }
 

@@ -1,0 +1,26 @@
+[package]
+name = "elephc-ftp"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "FTP and FTPS client bridge for elephc's ext/ftp surface"
+publish = false
+
+# staticlib: linked into compiled PHP programs that use ftp_*. rlib: lets the
+# protocol engine be unit-tested via `cargo test -p elephc-ftp`.
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+elephc-monitoring-contract = { path = "../elephc-monitoring-contract" }
+# poll(2), getaddrinfo(3), mktime(3) and strerror_r(3): php-src's ext/ftp reports
+# the C library's own error strings and uses the C time zone for MDTM, so the
+# bridge calls the same functions instead of approximating them.
+libc = "0.2"
+# Same rustls/ring pair as crates/elephc-tls and crates/elephc-pdo: one TLS
+# stack in the workspace, musl-friendly, no aws-lc-rs toolchain prerequisites.
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+
+[dev-dependencies]
+# The crate tests host an in-process FTPS server for the AUTH TLS path.
+rustls-pemfile = "2"

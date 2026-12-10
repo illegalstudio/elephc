@@ -226,12 +226,15 @@ echo $box->missing;
     );
 }
 
-/// Verifies the error diagnostic for undefined method.
+/// Verifies a STATIC call to an absent method remains a compile-time diagnostic.
+///
+/// Direct INSTANCE calls on user classes keep PHP's runtime `Error` (covered by
+/// `codegen/objects/classes.rs`); the static closed-world dispatch has no runtime
+/// fallback and keeps refusing here.
 #[test]
 fn test_error_undefined_method() {
-    // calling an absent method on an object reports undefined method with the class name.
     expect_error(
-        "<?php class Box {} $b = new Box(); $b->missing();",
+        "<?php class Box { public static function make() {} } Box::missing();",
         "Undefined method: Box::missing",
     );
 }
@@ -468,12 +471,12 @@ fn test_error_constructor_promotion_by_reference_requires_variable_arg() {
     );
 }
 
-/// A promoted reference property cannot outlive a managed array-entry argument lease.
+/// A raw typed reference property cannot retain managed array-entry storage.
 #[test]
 fn test_error_constructor_promoted_reference_rejects_array_element() {
     for source in [
-        "<?php class Box { public function __construct(public mixed &$value) {} } $items = ['k' => new stdClass()]; $box = new Box($items['k']); $items = []; echo $box->value;",
-        "<?php class Box { public function __construct(public mixed &$value) {} } $items = ['k' => new stdClass()]; $alias =& $items['k']; $box = new Box($alias); unset($alias); $items = []; echo $box->value;",
+        "<?php class Box { public function __construct(public stdClass &$value) {} } $items = ['k' => new stdClass()]; $box = new Box($items['k']); $items = []; echo $box->value;",
+        "<?php class Box { public function __construct(public stdClass &$value) {} } $items = ['k' => new stdClass()]; $alias =& $items['k']; $box = new Box($alias); unset($alias); $items = []; echo $box->value;",
     ] {
         expect_error(
             source,
@@ -489,6 +492,29 @@ fn test_error_constructor_promotion_readonly_by_reference() {
     expect_error(
         "<?php class Box { public function __construct(public readonly int &$value) {} }",
         "Readonly promoted property cannot be by-reference",
+    );
+}
+
+/// Verifies a promoted parameter with a `null` default on a non-nullable type is refused as
+/// php-src refuses it, while explicitly nullable and `mixed` promoted parameters stay valid.
+#[test]
+fn test_error_constructor_promotion_null_default_on_non_nullable_type() {
+    expect_error(
+        "<?php class Box { public function __construct(public string $label = null) {} }",
+        "Cannot use null as default value for parameter $label of type string",
+    );
+    expect_no_error(
+        "<?php class Box { public function __construct(public ?string $a = null, public mixed $b = null, public int|null $c = null) {} } new Box();",
+    );
+}
+
+/// Verifies a promoted intersection-typed parameter with a `null` default is refused with
+/// php-src's message, like any other promoted type that rejects null.
+#[test]
+fn test_error_constructor_promotion_null_default_on_intersection_type() {
+    expect_error(
+        "<?php interface A {} interface B {} class P { public function __construct(public A&B $x = null) {} }",
+        "Cannot use null as default value for parameter $x of type A&B",
     );
 }
 
@@ -913,7 +939,7 @@ fn test_error_final_abstract_method() {
     // an abstract method cannot also be final.
     expect_error(
         "<?php abstract class Base { final abstract public function run(); }",
-        "Cannot use the final modifier on an abstract method: Base::run",
+        "Cannot use the final modifier on an abstract method",
     );
 }
 
@@ -1496,22 +1522,18 @@ fn test_error_array_element_write_to_a_scope_dynamic_property() {
     );
 }
 
-/// Verifies a `readonly` class refuses to CREATE the dynamic property a strict ancestor's private
-/// name resolves to, instead of storing one.
+/// Verifies a `readonly` class COMPILES the write a strict ancestor's private name resolves to.
 ///
 /// A `readonly` class carries php's no-dynamic-properties flag, so php answers this write with
-/// `Cannot create dynamic property ROChild::$p`, not with a creation. The scope-dynamic arm
-/// answers before the whole visibility and readonly ladder runs, so without its own check the arm
-/// would have created storage php forbids, and the reservation would have charged every instance
-/// a hash that no legal write can ever fill.
+/// `Cannot create dynamic property ROChild::$p`; the throw is a runtime `Error`, not a compile
+/// error. `tests/codegen/objects/property_access/mutations.rs` pins the thrown message.
 #[test]
-fn test_error_dynamic_property_creation_on_a_readonly_class() {
-    expect_error(
+fn test_readonly_class_compiles_dynamic_property_creation_for_a_runtime_error() {
+    expect_no_error(
         "<?php readonly class ROBase { private string $p; \
          public function __construct() { $this->p = 'base'; } } \
          readonly class ROChild extends ROBase {} \
          $c = new ROChild(); $c->p = 'x';",
-        "Cannot create dynamic property ROChild::$p",
     );
 }
 
@@ -1530,5 +1552,65 @@ fn test_error_dynamic_constructor_rejects_array_element_reference_argument() {
     expect_error(
         "<?php class DynamicRefCtor { public function __construct(mixed &$value) {} } $class = $argc > 1 ? 'DynamicRefCtor' : 'DynamicRefCtor'; $items = ['k' => 1]; new $class($items['k']);",
         "Dynamic constructor cannot bind an array element by reference because its runtime signature is unknown",
+    );
+}
+
+/// A repeated member modifier is refused with php 8.5's message, on properties, methods and
+/// constants alike (#2502). A second read or write visibility is an access type repeat.
+#[test]
+fn test_error_repeated_member_modifiers_use_php_messages() {
+    for (member, message) in [
+        ("public public $p;", "Multiple access type modifiers are not allowed"),
+        ("protected private $p;", "Multiple access type modifiers are not allowed"),
+        ("public public function m() {}", "Multiple access type modifiers are not allowed"),
+        ("public public const C = 1;", "Multiple access type modifiers are not allowed"),
+        ("public private(set) protected(set) int $p;", "Multiple access type modifiers are not allowed"),
+        ("static static $p;", "Multiple static modifiers are not allowed"),
+        ("static static function m() {}", "Multiple static modifiers are not allowed"),
+        ("public static static function m() {}", "Multiple static modifiers are not allowed"),
+        ("public readonly readonly int $p;", "Multiple readonly modifiers are not allowed"),
+        ("final final public function m() {}", "Multiple final modifiers are not allowed"),
+        ("final final const C = 1;", "Multiple final modifiers are not allowed"),
+        ("abstract abstract function m();", "Multiple abstract modifiers are not allowed"),
+        ("public public static static $p;", "Multiple access type modifiers are not allowed"),
+        ("final static final function m() {}", "Multiple final modifiers are not allowed"),
+    ] {
+        expect_error(&format!("<?php\nabstract class A {{ {member} }}\necho \"ok\\n\";\n"), message);
+    }
+    expect_error(
+        "<?php\ninterface I { public public function m(); }\n",
+        "Multiple access type modifiers are not allowed",
+    );
+}
+
+/// A modifier a member kind cannot take is named in php 8.5's message, checked in source order
+/// before repeats: `static static const` reports the misplaced `static` (#2501).
+#[test]
+fn test_error_misplaced_member_modifiers_use_php_messages() {
+    for (member, message) in [
+        ("static const X = 1;", "Cannot use the static modifier on a class constant"),
+        ("readonly const X = 1;", "Cannot use the readonly modifier on a class constant"),
+        ("abstract const X = 1;", "Cannot use the abstract modifier on a class constant"),
+        ("static static const X = 1;", "Cannot use the static modifier on a class constant"),
+        ("public static private const X = 1;", "Cannot use the static modifier on a class constant"),
+        ("private(set) const X = 1;", "Cannot use the private(set) modifier on a class constant"),
+        ("readonly function m() {}", "Cannot use the readonly modifier on a method"),
+        ("readonly readonly function m() {}", "Cannot use the readonly modifier on a method"),
+        ("private(set) function m() {}", "Cannot use the private(set) modifier on a method"),
+    ] {
+        expect_error(&format!("<?php\nclass A {{ {member} }}\n"), message);
+    }
+    expect_error(
+        "<?php\ninterface I { static const X = 1; }\n",
+        "Cannot use the static modifier on a class constant",
+    );
+}
+
+/// Members whose modifiers php 8.5 accepts still compile: one visibility with a write
+/// visibility, and `final` on a constant.
+#[test]
+fn test_valid_member_modifier_combinations_still_compile() {
+    expect_no_error(
+        "<?php\nclass A { public private(set) int $p = 1; final public const C = 1; public static function m() {} }\n",
     );
 }

@@ -54,7 +54,7 @@ pub(super) fn emit_scalar_export(
         "#[Export] recoverable scalar boundary for PHP function {}",
         export.name
     ));
-    emitter.label_global(&exported);
+    emitter.label_global_c_entry(&exported, c_stack_words(emitter, export));
     let invalid = emitter_data_label(&suffix, "scalar_invalid");
     let escaped = emitter_data_label(&suffix, "scalar_escaped");
     let allocation = emitter_data_label(&suffix, "scalar_allocation");
@@ -156,6 +156,24 @@ pub(super) fn flattened_c_param_types(export: &ExportedFunction) -> Vec<PhpType>
             other => vec![other.clone()],
         })
         .collect()
+}
+
+/// How many 8-byte words of an export's C arguments arrive on the stack.
+///
+/// The x86_64 callee-saved shim and the `--with-apm` trampoline both copy these words so the
+/// wrapper behind them reads its caller's stack arguments at the standard offsets.
+pub(super) fn c_stack_words(emitter: &Emitter, export: &ExportedFunction) -> usize {
+    let mut types = flattened_c_param_types(export);
+    // A string-returning export takes its output pointer and length after
+    // the PHP arguments (`owned_string::emit_save_public_arguments`); missing
+    // them left a host's stack-passed outputs behind (a SIGBUS in the e2e).
+    if crate::exports::is_string_return_signature(&export.source_sig) {
+        types.extend([PhpType::Int, PhpType::Int]);
+    }
+    abi::build_outgoing_arg_assignments_for_target(emitter.target, &types, 0)
+        .iter()
+        .filter(|assignment| !assignment.in_register())
+        .count()
 }
 
 /// Saves every public C input register or overflow word into stable wrapper-frame slots.
@@ -508,6 +526,7 @@ fn emit_scalar_export_aarch64(
         emitter,
         &format!("L_cdylib_{suffix}_stack_limit_ready"),
     );
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     emit_clear_error_inline(emitter);
     emit_validate_string_inputs(emitter, export, &layout.param_offsets, invalid, suffix);
     emit_enter_boundary(emitter, layout.concat_offset, suffix);
@@ -598,6 +617,7 @@ fn emit_scalar_export_x86_64(
         emitter,
         &format!("L_cdylib_{suffix}_stack_limit_ready"),
     );
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     emit_clear_error_inline(emitter);
     emit_validate_string_inputs(emitter, export, &layout.param_offsets, invalid, suffix);
     emit_enter_boundary(emitter, layout.concat_offset, suffix);

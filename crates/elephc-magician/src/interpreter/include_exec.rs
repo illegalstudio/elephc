@@ -35,7 +35,9 @@ pub(super) fn eval_nested_eval(
     let code = code.and_then(|code| released.map(|()| code))?;
     let program = parse_fragment_cached(&code).map_err(EvalParseError::status)?;
     context.push_eval_backtrace_boundary();
-    let outcome = execute_program_with_context(context, program.as_ref(), scope, values);
+    let outcome = with_executable_cache_key(&code, || {
+        execute_program_with_context(context, program.as_ref(), scope, values)
+    });
     context.pop_eval_backtrace_boundary();
     outcome
 }
@@ -134,7 +136,7 @@ fn eval_replay_include_segments(
                 context.set_pending_throw(value);
                 return Err(EvalStatus::UncaughtThrowable);
             }
-            EvalControl::Break | EvalControl::Continue => {
+            EvalControl::Break | EvalControl::Continue | EvalControl::Goto(_) => {
                 return Err(EvalStatus::UnsupportedConstruct);
             }
         }
@@ -161,7 +163,12 @@ fn eval_execute_include_program(
         .unwrap_or_default();
     context.set_call_site(file.clone(), dir, 1);
     context.set_file_magic_override(Some(file));
+    // The included file's own `declare(strict_types=...)` governs its declarations and calls,
+    // then the includer's mode is restored.
+    let previous_strict_types = context.strict_types();
+    context.set_strict_types(program.strict_types());
     let result = execute_program_statements(program, context, scope, values);
+    context.set_strict_types(previous_strict_types);
     context.set_call_site(previous.0, previous.1, previous.2);
     context.set_file_magic_override(previous.3);
     result

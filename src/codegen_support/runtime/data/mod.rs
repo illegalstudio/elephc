@@ -22,12 +22,24 @@ pub(crate) use serialization::SerializableReturnAbi;
 pub(crate) use fixed::emit_runtime_data_fixed;
 /// Emit fixed runtime data section (heap globals, fatal/assertion messages, lookup tables, builtin callable metadata).
 pub(crate) use user::emit_runtime_data_user;
+pub(crate) use user::is_uri_opaque_handle;
 pub(crate) use user::{is_user_filter_contract_method, is_user_wrapper_contract_method};
 pub(crate) use user::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 pub(crate) use user::USER_WRAPPER_VTABLE_CAST_RESULT_OFFSET;
 
+/// PHP's heap-exhaustion fatal prefix, before the limit in bytes.
+pub(crate) const HEAP_FATAL_PREFIX: &str = "Fatal error: Allowed memory size of ";
+/// Separates the limit from the requested allocation size.
+pub(crate) const HEAP_FATAL_MIDDLE: &str = " bytes exhausted (tried to allocate ";
+/// Closes the diagnostic. elephc does not track a source line at allocation time; the `%s`/`%d`
+/// wildcards in php-src's EXPECTF accept this stable location spelling.
+pub(crate) const HEAP_FATAL_SUFFIX: &str = " bytes) in Unknown on line 0\n";
+
 /// Optional native stream closer installed only by an application worker after its startup reset.
 pub(crate) const WEB_STREAM_CLOSE_SLOT: &str = "_web_application_stream_close";
+/// `elephc_proc_release`'s address, published by every `proc_open()` resource boxing so the
+/// shared runtime's kind-11 destructor can reap a dropped process without naming the bridge.
+pub(crate) const PROC_RELEASE_SLOT: &str = "_elephc_proc_release_fn";
 /// Program-specific close body shared with explicit fclose lowering.
 pub(crate) const WEB_STREAM_CLOSE_ENTRY: &str = "__rt_web_application_close_stream";
 
@@ -186,7 +198,7 @@ pub(crate) const UNSER_OPTIONS_TYPE_PREFIX: &str =
 /// and the call-site line.
 pub(crate) const UNSER_ERROR_PREFIX: &str = "Warning: unserialize(): Error at offset ";
 pub(crate) const UNSER_ERROR_OF: &str = " of ";
-pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes in ";
+pub(crate) const UNSER_ERROR_BYTES_IN: &str = " bytes";
 pub(crate) const UNSER_ERROR_ON_LINE: &str = " on line ";
 pub(crate) const UNSER_ERROR_NEWLINE: &str = "\n";
 
@@ -241,6 +253,8 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "WeakReference",
     "WeakMap",
     "SensitiveParameterValue",
+    "SimpleXMLElement",
+    "SimpleXMLIterator",
     "CURLFile",
     "Closure",
     "CurlHandle",
@@ -250,6 +264,7 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "DirectoryIterator",
     "Fiber",
     "FilesystemIterator",
+    "FTP\\Connection",
     "GdImage",
     "finfo",
     "Generator",
@@ -286,6 +301,8 @@ pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
     "SplFileInfo",
     "SplFileObject",
     "SplTempFileObject",
+    "tidy",
+    "tidyNode",
     "XMLParser",
 ];
 /// Prefix for PHP's catchable Error when a name and its positional alias both arrive.
@@ -349,6 +366,15 @@ pub(crate) const SPRINTF_ARGCOUNT_MSG: &str =
 /// `snprintf` (that would expose `%n` and friends), so it reports PHP's `ValueError` instead.
 pub(crate) const SPRINTF_UNKNOWN_SPEC_MSG: &str =
     "Fatal error: Uncaught ValueError: Unknown format specifier\n";
+/// Notice emitted before retrying tempnam in the system temporary directory.
+pub(crate) const TEMPNAM_FALLBACK_NOTICE: &str =
+    "Notice: tempnam(): file created in the system's temporary directory\n";
+/// ValueError message for an embedded null byte in tempnam's directory.
+pub(crate) const TEMPNAM_DIRECTORY_ERROR: &str =
+    "tempnam(): Argument #1 ($directory) must not contain any null bytes";
+/// ValueError message for an embedded null byte in tempnam's prefix.
+pub(crate) const TEMPNAM_PREFIX_ERROR: &str =
+    "tempnam(): Argument #2 ($prefix) must not contain any null bytes";
 /// Catchable `\ValueError` message when `iconv_strpos()` receives an out-of-range offset.
 pub(crate) const ICONV_STRPOS_OFFSET_MSG: &str =
     "iconv_strpos(): Argument #3 ($offset) must be contained in argument #1 ($haystack)";

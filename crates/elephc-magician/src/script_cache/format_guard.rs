@@ -100,7 +100,22 @@ mod tests {
     /// BUMPED TO 21: both branches' deferred-default expressions and retained readonly
     /// setter contracts now share generic declarations and caller-scope access masks.
     /// BUMPED TO 22: retained token streams distinguish reserved qualified-name segments.
-    const RECORDED_FINGERPRINT: u64 = 11016239859085291084;
+    /// BUMPED TO 23 on the SimpleXML branch: array casts.
+    /// BUMPED TO 24: retained method reference-return flags and dimension-write statements.
+    /// BUMPED TO 25: main's assignment expressions coexist with the SimpleXML layout.
+    /// BUMPED TO 26: property updates return values and retain dynamic name evaluation.
+    /// BUMPED TO 27: SimpleXML property updates coexist with native variable increment statements.
+    /// BUMPED TO 28: function metadata carries a skipped bytecode cache. The source guard
+    /// requires a new identity even though the serialized field layout is unchanged.
+    /// BUMPED TO 29: `EvalStmt::Goto` and `EvalStmt::Label`, plus `EvalParseError::InvalidJump`.
+    /// BUMPED TO 31: eval callables and generic templates record their defining
+    /// `strict_types` mode, which changes the serialized payload.
+    /// BUMPED TO 32: strict_types declarations must precede every other eval statement.
+    /// BUMPED TO 33: Chopper scans and parses included scripts and eval fragments.
+    /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
+    /// the by-reference return flag of eval functions and closures.
+    /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
+    const RECORDED_FINGERPRINT: u64 = 1430359161855741173;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

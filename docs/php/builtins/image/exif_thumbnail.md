@@ -1,14 +1,12 @@
 ---
 title: "exif_thumbnail()"
 description: "Returns the embedded thumbnail of an image, with its size and type."
-sidebar:
-  order: 459
 ---
 
 ## exif_thumbnail()
 
 ```php
-function exif_thumbnail(string $filename, mixed $width = 0, mixed $height = 0, mixed $image_type = 0): mixed
+function exif_thumbnail(string $filename, mixed &$width = 0, mixed &$height = 0, mixed &$image_type = 0): mixed
 ```
 
 Returns the embedded thumbnail of an image, with its size and type.
@@ -23,8 +21,9 @@ Returns the embedded thumbnail of an image, with its size and type.
 
 ## Availability
 
-- **Compiled (AOT)**: supported through the compiler-injected image prelude.
-- **`eval()` (magician interpreter)**: not available inside eval'd code.
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Not available yet |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -3,7 +3,7 @@
 //! result at run time (a body the compiler cannot fold into static descriptor rows).
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests` through Rust's test harness.
+//! - `cargo test --test codegen_tests_oop` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expectation is reference PHP 8.5 output, byte for byte (stdout only).
@@ -346,7 +346,7 @@ fn assert_debug_info_fatal(out: &ProgramOutput) {
 /// `catch (\TypeError)` never runs, the process exits non-zero and `var_dump` has written nothing for the object.
 #[test]
 fn test_debug_info_non_array_return_is_uncatchable_fatal_var_dump() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class Bad {
     public function __debugInfo() { return $_SERVER["argc"] > 0 ? 5 : []; }
 }
@@ -368,7 +368,7 @@ echo "unreachable\n";
 /// The same fatal through `print_r`: PHP builds the text in a buffer, so nothing of the call reaches stdout.
 #[test]
 fn test_debug_info_non_array_return_is_uncatchable_fatal_print_r() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class Bad {
     public function __debugInfo() { return $_SERVER["argc"] > 0 ? "text" : []; }
 }
@@ -394,7 +394,7 @@ echo "unreachable\n";
 /// ones elephc cannot list, since internal calls have no activation record).
 #[test]
 fn test_debug_info_exception_is_uncatchable_var_dump_top_level() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class Flaky {
     public function __debugInfo(): array { throw new RuntimeException("boom"); }
 }
@@ -420,7 +420,7 @@ echo "unreachable\n";
 /// value's indent (PHP's partial output), then the warning and the fatal follow on the same stream.
 #[test]
 fn test_debug_info_exception_is_uncatchable_var_dump_nested() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class Inner {
     public function __debugInfo(): array { throw new RuntimeException("boom"); }
 }
@@ -475,21 +475,21 @@ echo "start\n";
 catch (Throwable $e) { echo "caught\n"; } finally { echo "outer finally\n"; }
 echo "unreachable\n";
 "#;
-    let nested = compile_and_run_capture(&format!("{classes}try {{ print_r($outer); }}{tail}"));
+    let nested = compile_and_run_capture_raw(&format!("{classes}try {{ print_r($outer); }}{tail}"));
     assert_debug_info_exception_report(&nested, "start\n");
 
-    let in_array = compile_and_run_capture(&format!("{classes}try {{ print_r([1, [\"k\" => $outer], 3]); }}{tail}"));
+    let in_array = compile_and_run_capture_raw(&format!("{classes}try {{ print_r([1, [\"k\" => $outer], 3]); }}{tail}"));
     assert_debug_info_exception_report(&in_array, "start\n");
 
-    let returned = compile_and_run_capture(&format!("{classes}try {{ $t = print_r($outer, true); echo \"got\\n\"; }}{tail}"));
+    let returned = compile_and_run_capture_raw(&format!("{classes}try {{ $t = print_r($outer, true); echo \"got\\n\"; }}{tail}"));
     assert_debug_info_exception_report(&returned, "start\n");
 
-    let buffered = compile_and_run_capture(&format!(
+    let buffered = compile_and_run_capture_raw(&format!(
         "{classes}try {{ ob_start(); echo \"buffered;\"; print_r($outer); echo \"never\"; ob_end_flush(); }}{tail}"
     ));
     assert_debug_info_exception_report(&buffered, "start\nbuffered;");
 
-    let runtime_flag = compile_and_run_capture(&format!(
+    let runtime_flag = compile_and_run_capture_raw(&format!(
         "{classes}$flag = $_SERVER[\"argc\"] > 5; try {{ print_r($outer, $flag); }}{tail}"
     ));
     assert_debug_info_exception_report(&runtime_flag, "start\n");
@@ -500,7 +500,7 @@ echo "unreachable\n";
 /// outer one.
 #[test]
 fn test_debug_info_print_r_buffer_survives_nested_user_code() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class Chatty {
     public $v = 7;
     public function __debugInfo(): array {
@@ -539,7 +539,7 @@ print_r($o);
 /// Output beyond the 64 KiB capture buffer is streamed out instead of truncated, in a program that defers `print_r`.
 #[test]
 fn test_debug_info_print_r_deferred_buffer_streams_large_output() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class H { public function __debugInfo() { return ["n" => 1]; } }
 $h = new H();
 $w = [];
@@ -562,7 +562,7 @@ echo "end\n";
 /// A `try`/`catch` INSIDE `__debugInfo()` still handles its own exception normally; only an escaping one is fatal.
 #[test]
 fn test_debug_info_exception_caught_inside_the_method_is_not_fatal() {
-    let out = compile_and_run_capture(r#"<?php
+    let out = compile_and_run_capture_raw(r#"<?php
 class Careful {
     public function __debugInfo(): array {
         try {
@@ -626,7 +626,7 @@ echo "\n";
 /// Both used to be skipped, so the dump showed the declared properties instead.
 #[test]
 fn test_debug_info_returning_nothing_still_runs() {
-    let thrower = compile_and_run_capture(r#"<?php
+    let thrower = compile_and_run_capture_raw(r#"<?php
 class Inner {
     public function __debugInfo() { throw new RuntimeException("boom"); }
 }
@@ -675,7 +675,7 @@ echo "unreachable\n";
         )
     };
     let head = "object(Holder)#1 (1) {\n  [\"a\"]=>\n  \n";
-    let invalid = compile_and_run_capture(&program("", r#"return $_SERVER["argc"] > 0 ? 5 : [];"#));
+    let invalid = compile_and_run_capture_raw(&program("", r#"return $_SERVER["argc"] > 0 ? 5 : [];"#));
     assert_debug_info_fatal(&invalid);
     assert!(
         invalid.stdout.starts_with(&format!("{head}Fatal error: __debuginfo() must return an array in ")),
@@ -684,7 +684,7 @@ echo "unreachable\n";
     );
     assert!(invalid.stdout.ends_with(" on line 11\n"), "{}", invalid.stdout);
 
-    let thrown = compile_and_run_capture(&program(": array", r#"throw new RuntimeException("boom");"#));
+    let thrown = compile_and_run_capture_raw(&program(": array", r#"throw new RuntimeException("boom");"#));
     assert_debug_info_fatal(&thrown);
     assert!(
         thrown.stdout.starts_with(&format!("{head}Warning: Uncaught RuntimeException: boom in ")),

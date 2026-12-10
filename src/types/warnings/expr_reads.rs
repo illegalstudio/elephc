@@ -27,6 +27,14 @@ pub(super) fn collect_expr_reads(
     warnings: &mut Vec<CompileWarning>,
 ) {
     match &expr.kind {
+        ExprKind::Runtime(runtime) => {
+            for value in runtime.exprs() {
+                collect_expr_reads(value, scope, warnings);
+            }
+        },
+        // A reference bind creates an undefined variable silently in PHP. The inner
+        // variable is the bind target, not a read that should raise Undefined variable.
+        ExprKind::Reference(_) => {}
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -487,6 +495,8 @@ pub(super) fn collect_closure_warnings_in_stmt(stmt: &Stmt, warnings: &mut Vec<C
         | StmtKind::Return(None)
         | StmtKind::ListUnpack { .. }
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::ExternFunctionDecl { .. }
         | StmtKind::ExternClassDecl { .. }

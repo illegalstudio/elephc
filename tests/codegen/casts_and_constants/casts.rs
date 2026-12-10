@@ -70,6 +70,39 @@ fn test_cast_int_from_bool() {
     assert_eq!(out, "1");
 }
 
+/// Casting an object to int yields its object handle, the same small dense id
+/// `spl_object_id()` returns. A fresh object is `1`, the next is `2`, and the id is reused
+/// PHP warns and answers 1 for EVERY ordinary object, including enums; the dense object
+/// handle is what `spl_object_id()` returns, not the cast. The display copy of the warning
+/// goes to stdout like php CLI's `display_errors=1`.
+#[test]
+fn test_cast_int_from_object_warns_and_answers_one() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class Widget {}
+$a = new Widget();
+echo (int) $a, ":";
+$b = new Widget();
+echo (int) $b, ":";
+echo spl_object_id($b), ":";
+unset($b);
+$c = new Widget();
+echo (int) $c;
+"#,
+    );
+    // The display copy of each warning is split back onto stderr by the test harness, the
+    // way the phpt suite does it; the VALUES are what php prints.
+    assert_eq!(out.stdout, "1:1:2:1");
+    assert_eq!(
+        out.stderr
+            .matches("Warning: Object of class Widget could not be converted to int")
+            .count(),
+        3,
+        "each object cast must warn once: {}",
+        out.stderr
+    );
+}
+
 /// Compiles `<?php echo (float)42;` and asserts stdout is `"42"` — int widens to float without truncation.
 #[test]
 fn test_cast_float_from_int() {
@@ -439,4 +472,34 @@ echo "|", strlen($a) + strlen($b) + strlen($c);
 "#,
     );
     assert_eq!(out, "[S][T][42][1.5][1][raw]|4");
+}
+
+/// Runtime boolean casts must re-stamp the result as an int: `echo (int)false` prints `0`
+/// while `echo false` prints nothing, even though both share one storage word.
+#[test]
+fn test_cast_int_from_runtime_false_prints_zero() {
+    let out = compile_and_run(
+        r#"<?php
+$x = 1;
+$f = $x > 2;
+$t = $x < 2;
+echo (int)$f, '|', (int)$t, '|', (int)is_string($x), '|', (int)is_int($x), "\n";
+"#,
+    );
+    assert_eq!(out, "0|1|0|1\n");
+}
+
+/// `(int)` on a resource reports its display id, not the raw resource storage word.
+#[test]
+fn test_cast_int_from_resource_uses_display_id() {
+    let out = compile_and_run(
+        r#"<?php
+echo ((int)STDOUT === get_resource_id(STDOUT)) ? 'T' : 'F', '|';
+$f = fopen('php://stdout', 'w');
+echo ((int)$f === get_resource_id($f)) ? 'T' : 'F', '|';
+echo gettype((int)STDOUT), '|';
+echo ((float)STDOUT === (float)get_resource_id(STDOUT)) ? 'T' : 'F', "\n";
+"#,
+    );
+    assert_eq!(out, "T|T|integer|T\n");
 }

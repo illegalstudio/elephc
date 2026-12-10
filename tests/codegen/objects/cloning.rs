@@ -159,6 +159,26 @@ echo $p->k . "|" . $q->k;
     assert_eq!(out, "hook;1|11;5|9");
 }
 
+/// Verifies reversed named `clone()` overrides still widen a runtime callable's untyped slots.
+///
+/// The runtime string callable cannot name its callee, so the widening has to see the
+/// `withProperties:` argument wherever it appears — PHP matches named arguments by name, not by
+/// source position. An untyped property that keeps its inferred `int` slot coerces `"hello"` to
+/// `0`, which is the regression this test pins.
+#[test]
+fn test_clone_callable_widens_untyped_properties_with_reversed_named_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+class U { public $u = 0; }
+$f = 'clone';
+$o = new U();
+$copy = $f(withProperties: ["u" => "hello"], object: $o);
+echo $copy->u;
+"#,
+    );
+    assert_eq!(out, "hello");
+}
+
 /// Verifies `clone(...)` reaches the same lowering through a runtime callable, with and
 /// without an explicit empty override array.
 #[test]
@@ -1120,6 +1140,25 @@ var_dump($plain->fromInt);
     );
 }
 
+/// A single unpack can carry the object AND its overrides through one runtime argument.
+///
+/// The widening gate must keep that shape on the conservative path: reading only the arguments
+/// after the first one misses `$f(...$args)` entirely, so the untyped slot kept its inferred
+/// `int` storage and answered `int(0)` for the string override.
+#[test]
+fn test_clone_function_writes_untyped_properties_through_a_single_unpack() {
+    let out = compile_and_run(
+        r#"<?php
+class U { public $fromInt = 0; }
+$args = [new U(), ["fromInt" => "hello"]];
+$f = 'clone';
+$c = $f(...$args);
+var_dump($c->fromInt);
+"#,
+    );
+    assert_eq!(out, "string(5) \"hello\"\n");
+}
+
 /// Verifies a DECLARED array, associative-array and nullable slot materializes a runtime override
 /// value safely, including `null` for every nullable form.
 ///
@@ -1538,26 +1577,26 @@ echo $alias . "|" . $c->p . "|" . $o->p;
 /// Verifies an override ARRAY ELEMENT that is itself a reference never reaches the applicator.
 ///
 /// php 8.5 raises `Cannot assign by reference when cloning with updated properties` at run time.
-/// This compiler has no by-reference element representation at all, so both syntactic ways of
-/// building one are refused before any clone runs. The test pins that refusal so the day element
-/// references become representable, the clone path is revisited rather than silently applying an
-/// aliased value.
+/// Element references became representable on this branch, so the clone path must reject the
+/// aliased value instead of writing through it.
 #[test]
 fn test_clone_function_never_receives_a_by_reference_override_element() {
-    let source = r#"<?php
+    let out = compile_and_run(
+        r#"<?php
 class R { public int $n = 1; }
 $v = 5;
 $ov = ["n" => &$v];
-clone(new R(), $ov);
-"#;
-    let tokens = elephc::lexer::tokenize(source).expect("tokenize failed");
-    let error = elephc::parser::parse(&tokens).expect_err("a by-reference element must be refused");
-    assert!(
-        error
-            .message
-            .contains("Reference elements in array literals"),
-        "unexpected diagnostic: {}",
-        error.message
+try {
+    clone(new R(), $ov);
+    echo "no throw";
+} catch (Error $e) {
+    echo $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Cannot assign by reference when cloning with updated properties"
     );
 }
 
@@ -2166,6 +2205,7 @@ fn emit_clone_dynamic_property_assembly(dir: &std::path::Path, target: &str) -> 
     let mut command = std::process::Command::new(binary);
     command.env("XDG_CACHE_HOME", dir.join("cache-root"));
     command.current_dir(dir);
+    command.arg("build");
     command.args(["--emit-asm", "--target", target]);
     if target.starts_with("ios") {
         command.args(["--emit", "staticlib"]);

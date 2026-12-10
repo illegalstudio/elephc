@@ -15,6 +15,7 @@
 //!   check hook controls argument inference order.
 
 pub mod boolval;
+pub mod doubleval;
 pub mod floatval;
 pub mod get_resource_id;
 pub mod get_resource_type;

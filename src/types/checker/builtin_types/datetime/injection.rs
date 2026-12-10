@@ -86,17 +86,30 @@ pub(crate) fn inject_builtin_datetime(
                 is_abstract: false,
                 is_final: false,
                 is_readonly_class: false,
-                properties: vec![property(
-                    "name",
-                    TypeExpr::Str,
-                    Expr::new(ExprKind::StringLiteral("UTC".to_string()), dummy()),
-                )],
+                properties: vec![
+                    property(
+                        "name",
+                        TypeExpr::Str,
+                        Expr::new(ExprKind::StringLiteral("UTC".to_string()), dummy()),
+                    ),
+                    property(
+                        "__elephc_fixed",
+                        TypeExpr::Bool,
+                        Expr::new(ExprKind::BoolLiteral(false), dummy()),
+                    ),
+                    property(
+                        "__elephc_fixed_offset",
+                        TypeExpr::Int,
+                        Expr::new(ExprKind::IntLiteral(0), dummy()),
+                    ),
+                ],
                 methods: {
                     let mut methods = vec![
                         datetime_zone_constructor(),
                         datetime_zone_get_name(),
                         datetime_zone_get_offset(),
                         datetime_zone_list_identifiers(),
+                        datetime_zone_from_parts(),
                     ];
                     // getLocation/getTransitions/listAbbreviations call the
                     // tz_prelude marshalling helpers, which are only declared when
@@ -133,14 +146,14 @@ pub(crate) fn inject_builtin_datetime(
                 is_readonly_class: false,
                 properties: datetime_backing_properties(),
                 methods: {
-                    let mut m = datetime_shared_methods();
-                    m.extend(datetime_setter_methods(false, "DateTimeImmutable"));
+                    let mut m = datetime_shared_methods("DateTimeImmutable");
+                    m.extend(datetime_setter_methods(false));
                     m.push(datetime_create_from_format("DateTimeImmutable"));
                     m.push(datetime_get_last_errors("DateTimeImmutable"));
                     m.push(datetime_create_from_timestamp("DateTimeImmutable"));
                     m.push(datetime_create_from_object("createFromInterface", "DateTimeImmutable"));
                     m.push(datetime_create_from_object("createFromMutable", "DateTimeImmutable"));
-                    m.push(datetime_set_isodate("DateTimeImmutable"));
+                    m.push(datetime_set_isodate());
                     m
                 },
                 attributes: Vec::new(),
@@ -152,20 +165,28 @@ pub(crate) fn inject_builtin_datetime(
     }
 
     if !class_map.contains_key("DateTime") {
-        let mut methods = datetime_shared_methods();
-        methods.extend(datetime_setter_methods(true, "DateTime"));
+        let mut methods = datetime_shared_methods("DateTime");
+        methods.extend(datetime_setter_methods(true));
         methods.push(datetime_create_from_format("DateTime"));
         methods.push(datetime_get_last_errors("DateTime"));
         methods.push(datetime_create_from_timestamp("DateTime"));
         methods.push(datetime_create_from_object("createFromInterface", "DateTime"));
         methods.push(datetime_create_from_object("createFromImmutable", "DateTime"));
-        methods.push(datetime_set_isodate("DateTime"));
+        methods.push(datetime_set_isodate());
         methods.push(datetime_date_parse_from_format());
         methods.push(datetime_date_parse());
         methods.push(datetime_gettimeofday());
         methods.push(datetime_strftime());
         methods.push(datetime_extract_micros());
         methods.push(datetime_strip_micros());
+        methods.push(datetime_split_trailing_zone());
+        methods.push(datetime_date_malformed_message());
+        methods.push(datetime_strtotime_zone());
+        methods.push(datetime_parse_zone_token());
+        methods.push(datetime_zone_offset_parts());
+        methods.push(datetime_abbreviation_offsets());
+        methods.push(datetime_timezone_ids());
+        methods.push(datetime_construct_state());
         methods.push(datetime_extract_modify_micros());
         methods.push(datetime_strip_modify_micros());
         methods.push(datetime_sun_rs());

@@ -7,6 +7,7 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::try_handlers::{
     TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
@@ -213,7 +214,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("add rdi, QWORD PTR [rbp - 16]");                       // pointer to the type byte
     emitter.instruction("add rdi, 2");                                          // strtod source = first byte after "d:"
     emitter.instruction("lea rsi, [rbp - 72]");                                 // strtod endptr = &scratch
-    emitter.instruction("call strtod");                                         // parse the float (stops at ';') -> xmm0, scratch=endptr
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // bounded conversion end pointer
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // source base
     emitter.instruction("add r11, QWORD PTR [rbp - 16]");                       // pointer to the type byte
@@ -321,7 +322,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // key_lo
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // key_hi (-1 for int keys)
-    emitter.instruction("call __rt_unser_store_entry");                        // insert the entry, reusing a duplicate key's box
+    emitter.instruction("call __rt_unser_store_entry");                         // insert the entry, reusing a duplicate key's box
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the updated hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 104], rax");                      // keep the unfinished array reachable by exception cleanup
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the entry index
@@ -496,7 +497,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // $data hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // key_lo
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // key_hi (-1 for int keys)
-    emitter.instruction("call __rt_unser_store_entry");                        // insert the entry, reusing a duplicate key's box
+    emitter.instruction("call __rt_unser_store_entry");                         // insert the entry, reusing a duplicate key's box
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save the updated $data hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 112], rax");                      // keep unfinished hydration data reachable by exception cleanup
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the entry index
@@ -547,7 +548,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rdi + 24]");                       // opaque property hash
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // serialized property key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // serialized property key length
-    emitter.instruction("call __rt_unser_store_entry");                        // insert the property, reusing a duplicate key's box
+    emitter.instruction("call __rt_unser_store_entry");                         // insert the property, reusing a duplicate key's box
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // incomplete-object payload after a possible hash grow
     emitter.instruction("mov QWORD PTR [r10 + 24], rax");                       // retain updated property hash pointer
     emitter.label("__rt_unser_obj_skip_prop_store_x");

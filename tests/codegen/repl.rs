@@ -2,13 +2,13 @@
 //! Exercises the real cached REPL host through the public compiler command.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests codegen::repl` on supported desktop hosts.
+//! - `cargo test --test codegen_tests_core codegen::repl` on supported desktop hosts.
 //!
 //! Key details:
 //! - Each fixture owns its project and cache and removes both even after an assertion fails.
 //! - Tests submit input through stdin; no external PHP installation is required.
 
-use crate::support::{configure_prebuilt_cli_bridges, elephc_cli_command, ensure_cli_bridge_staticlibs, make_cli_test_dir};
+use crate::support::{configure_prebuilt_cli_bridges, elephc_root_command, ensure_cli_bridge_staticlibs, make_cli_test_dir};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ mod review;
 
 /// Uses authoritative build-job archives for both piped and terminal sessions in CI.
 fn repl_cli_command(directory: &Path) -> Command {
-    let mut command = elephc_cli_command(directory);
+    let mut command = elephc_root_command(directory);
     configure_prebuilt_cli_bridges(&mut command);
     command
 }
@@ -184,10 +184,21 @@ fn test_repl_recovers_reported_eval_failures() {
     assert_eq!(output.status.code(), Some(1));
     let out = String::from_utf8_lossy(&output.stdout);
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(out.starts_with("int(0)\nint(1)\nint(2)\n"), "stdout: {out}\nstderr: {error}");
+    // The E_USER_ERROR display copy is a diagnostic on stdout, so compare the submission
+    // RESULTS as a sequence with the display lines removed.
+    let results: String = out
+        .lines()
+        .filter(|line| !line.starts_with("Fatal error:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        results.starts_with("int(0)\nint(1)\nint(2)\n"),
+        "results: {results}\nstdout: {out}\nstderr: {error}"
+    );
     assert!(out.ends_with("int(1)\nalive"), "{out}");
+    assert!(out.contains("Fatal error: recover user fatal"), "{out}");
     for diagnostic in ["unsupported construct", "fragment is invalid",
-        "runtime failed", "recover user fatal", "ArgumentCountError", "TypeError"] {
+        "runtime failed", "ArgumentCountError", "TypeError"] {
         assert!(error.contains(diagnostic), "missing {diagnostic}: {error}");
     }
     assert!(!error.contains("use-after-free") && !error.contains("double free"), "{error}");
@@ -210,7 +221,7 @@ fn test_repl_recovers_nested_failures() {
     ), &["--heap-debug"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "int(0)\nint(1)\nint(42)\nint(2)\ncaughtalive");
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "Error: eval() runtime failed\n");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "Error: Undefined constant \"das\"\n");
 }
 
 /// Includes, magic directory constants, and project configuration use the launch directory.

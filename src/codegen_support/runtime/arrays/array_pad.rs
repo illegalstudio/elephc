@@ -1,5 +1,6 @@
 //! Purpose:
-//! Emits the `__rt_array_pad`, `__rt_array_pad_positive` runtime helper assembly for array pad.
+//! Emits the `__rt_array_pad`, `__rt_array_pad_positive`, and `__rt_hash_int_array_pad`
+//! runtime helper assembly for array pad.
 //! Keeps PHP array/hash storage, heap ownership, and target-specific ABI variants in one focused emitter.
 //!
 //! Called from:
@@ -21,6 +22,7 @@ use crate::codegen_support::platform::Arch;
 /// The absolute size is computed once, clamped to a non-negative value, and reused for both
 /// the destination capacity and the destination header length so neither can go negative.
 pub fn emit_array_pad(emitter: &mut Emitter) {
+    emit_hash_int_array_pad(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_array_pad_linux_x86_64(emitter);
         return;
@@ -261,4 +263,168 @@ fn emit_array_pad_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 48");                                         // release the scalar pad spill slots before returning to the caller
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the scalar pad helper completes
     emitter.instruction("ret");                                                 // return the padded indexed-array pointer in rax
+}
+
+/// Pads an int-keyed hash of integers and returns an int-keyed hash.
+///
+/// When `abs(length)` does not exceed the entry count, the result is a shallow copy of
+/// the hash, so its keys survive. Padding renumbers the values, which is what PHP does once
+/// it actually inserts elements: the padded list is copied into a hash under keys `0..n-1`,
+/// so both outcomes have the layout the checker gives `array_pad()` of an int-keyed hash.
+fn emit_hash_int_array_pad(emitter: &mut Emitter) {
+    if emitter.target.arch == Arch::X86_64 {
+        emit_hash_int_array_pad_x86_64(emitter);
+    } else {
+        emit_hash_int_array_pad_aarch64(emitter);
+    }
+}
+
+/// Emits the x86_64 int-keyed hash pad helper.
+fn emit_hash_int_array_pad_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: hash_int_array_pad ---");
+    emitter.label_global("__rt_hash_int_array_pad");
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the hash pad frame
+    emitter.instruction("sub rsp, 48");                                         // reserve the hash, length, value, and result slots
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the source hash
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested length
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the pad value
+    emitter.instruction("mov rax, rsi");                                        // copy the requested length
+    emitter.instruction("test rax, rax");                                       // is the requested length negative?
+    emitter.instruction("jns __rt_hash_pad_abs_x");                             // a positive length is already a magnitude
+    emitter.instruction("neg rax");                                             // absolute value of a representable negative length
+    emitter.instruction("test rax, rax");                                       // INT64_MIN stays negative after negation
+    emitter.instruction("jns __rt_hash_pad_abs_x");                             // a positive magnitude can be compared
+    emitter.instruction("xor eax, eax");                                        // clamp that unrepresentable magnitude to zero
+    emitter.label("__rt_hash_pad_abs_x");
+    emitter.instruction("mov rcx, QWORD PTR [rdi]");                            // load the live entry count
+    emitter.instruction("cmp rax, rcx");                                        // does the request add any elements?
+    emitter.instruction("jg __rt_hash_pad_extract_x");                          // padding renumbers the values first
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the source hash to the shallow clone
+    emitter.instruction("call __rt_hash_clone_shallow");                        // copy the hash and its keys
+    emitter.instruction("jmp __rt_hash_pad_leave_x");                           // the copy keeps every key and is the result
+    emitter.label("__rt_hash_pad_extract_x");
+    emitter.instruction("mov rdi, rcx");                                        // pass the entry count as the packed capacity
+    emitter.instruction("mov rsi, 8");                                          // integer values occupy one word
+    emitter.instruction("call __rt_array_new");                                 // allocate the renumbered value list
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the packed value list
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source hash
+    emitter.instruction("mov r8, QWORD PTR [r10 + 40]");                        // borrow the entry storage
+    emitter.instruction("mov r11, QWORD PTR [r10 + 24]");                       // start at the insertion-order head
+    emitter.instruction("xor r9, r9");                                          // no values have been copied yet
+    emitter.label("__rt_hash_pad_walk_x");
+    emitter.instruction("cmp r11, -1");                                         // has the chain ended?
+    emitter.instruction("je __rt_hash_pad_walk_done_x");                        // the packed list now holds every value
+    emitter.instruction("mov rax, r11");                                        // copy the slot index before scaling
+    emitter.instruction("shl rax, 6");                                          // convert the slot to a 64-byte entry offset
+    emitter.instruction("add rax, r8");                                         // address the entry
+    emitter.instruction("mov rdx, QWORD PTR [rax + 24]");                       // load the integer value
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the packed value list
+    emitter.instruction("mov QWORD PTR [rcx + 24 + r9 * 8], rdx");              // store the value at the next packed slot
+    emitter.instruction("mov r11, QWORD PTR [rax + 56]");                       // follow the original next link
+    emitter.instruction("add r9, 1");                                           // count the copied value
+    emitter.instruction("jmp __rt_hash_pad_walk_x");                            // continue until the chain ends
+    emitter.label("__rt_hash_pad_walk_done_x");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the packed value list
+    emitter.instruction("mov QWORD PTR [rax], r9");                             // publish how many values were copied
+    emitter.instruction("mov rdi, rax");                                        // pass the renumbered list
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the original requested length
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // pass the pad value
+    emitter.instruction("call __rt_array_pad");                                 // pad the renumbered list
+    emitter.instruction("mov r11, rax");                                        // keep the padded list across the source release
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // x86 decref reads the extracted list from rax
+    emitter.instruction("mov QWORD PTR [rbp - 32], r11");                       // save the padded list
+    emitter.instruction("call __rt_decref_array");                              // release the extracted list now that its values were copied
+    emitter.instruction("mov edi, 16");                                         // initial capacity of the hash that receives the padded list
+    emitter.instruction("mov esi, 7");                                          // runtime tag 7 = mixed, the same seed ArrayToHash uses
+    emitter.instruction("call __rt_hash_new");                                  // allocate the empty union operand
+    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the empty hash for its release
+    emitter.instruction("mov rsi, rax");                                        // pass the empty hash as the right union operand
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the padded list as the left union operand
+    emitter.instruction("call __rt_array_hash_union");                          // copy the padded values under keys 0..n-1
+    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the result hash across the releases
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // x86 decref reads the empty union operand from rax
+    emitter.instruction("call __rt_decref_hash");                               // the union borrowed it, so release it now
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // x86 decref reads the padded list from rax
+    emitter.instruction("call __rt_decref_array");                              // the union copied its values, so release it now
+    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the int-keyed result hash
+    emitter.label("__rt_hash_pad_leave_x");
+    emitter.instruction("add rsp, 48");                                         // release the hash pad frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return the int-keyed hash in rax
+}
+
+/// Emits the AArch64 int-keyed hash pad helper.
+fn emit_hash_int_array_pad_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: hash_int_array_pad ---");
+    emitter.label_global("__rt_hash_int_array_pad");
+    emitter.instruction("sub sp, sp, #80");                                     // allocate the hash pad frame
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // preserve frame pointer and return address
+    emitter.instruction("add x29, sp, #64");                                    // establish the hash pad frame
+    emitter.instruction("str x0, [sp, #0]");                                    // save the source hash
+    emitter.instruction("str x1, [sp, #8]");                                    // save the requested length
+    emitter.instruction("str x2, [sp, #16]");                                   // save the pad value
+    emitter.instruction("cmp x1, #0");                                          // is the requested length negative?
+    emitter.instruction("b.ge __rt_hash_pad_abs");                              // a positive length is already a magnitude
+    emitter.instruction("neg x3, x1");                                          // absolute value of a representable negative length
+    emitter.instruction("cmp x3, #0");                                          // INT64_MIN stays negative after negation
+    emitter.instruction("csel x3, x3, xzr, ge");                                // clamp that unrepresentable magnitude to zero
+    emitter.instruction("b __rt_hash_pad_cmp");                                 // compare the magnitude with the entry count
+    emitter.label("__rt_hash_pad_abs");
+    emitter.instruction("mov x3, x1");                                          // the positive length is the magnitude
+    emitter.label("__rt_hash_pad_cmp");
+    emitter.instruction("ldr x9, [x0]");                                        // load the live entry count
+    emitter.instruction("cmp x3, x9");                                          // does the request add any elements?
+    emitter.instruction("b.gt __rt_hash_pad_extract");                          // padding renumbers the values first
+    emitter.instruction("ldr x0, [sp, #0]");                                    // pass the source hash to the shallow clone
+    emitter.instruction("bl __rt_hash_clone_shallow");                          // copy the hash and its keys
+    emitter.instruction("b __rt_hash_pad_leave");                               // the copy keeps every key and is the result
+    emitter.label("__rt_hash_pad_extract");
+    emitter.instruction("mov x0, x9");                                          // pass the entry count as the packed capacity
+    emitter.instruction("mov x1, #8");                                          // integer values occupy one word
+    emitter.instruction("bl __rt_array_new");                                   // allocate the renumbered value list
+    emitter.instruction("str x0, [sp, #24]");                                   // save the packed value list
+    emitter.instruction("ldr x10, [sp, #0]");                                   // reload the source hash
+    emitter.instruction("ldr x11, [x10, #40]");                                 // borrow the entry storage
+    emitter.instruction("ldr x12, [x10, #24]");                                 // start at the insertion-order head
+    emitter.instruction("mov x13, #0");                                         // no values have been copied yet
+    emitter.label("__rt_hash_pad_walk");
+    emitter.instruction("cmn x12, #1");                                         // has the chain ended?
+    emitter.instruction("b.eq __rt_hash_pad_walk_done");                        // the packed list now holds every value
+    emitter.instruction("add x14, x11, x12, lsl #6");                           // address the entry
+    emitter.instruction("ldr x15, [x14, #24]");                                 // load the integer value
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the packed value list
+    emitter.instruction("add x16, x0, #24");                                    // address its payload
+    emitter.instruction("str x15, [x16, x13, lsl #3]");                         // store the value at the next packed slot
+    emitter.instruction("ldr x12, [x14, #56]");                                 // follow the original next link
+    emitter.instruction("add x13, x13, #1");                                    // count the copied value
+    emitter.instruction("b __rt_hash_pad_walk");                                // continue until the chain ends
+    emitter.label("__rt_hash_pad_walk_done");
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the packed value list
+    emitter.instruction("str x13, [x0]");                                       // publish how many values were copied
+    emitter.instruction("ldr x1, [sp, #8]");                                    // pass the original requested length
+    emitter.instruction("ldr x2, [sp, #16]");                                   // pass the pad value
+    emitter.instruction("bl __rt_array_pad");                                   // pad the renumbered list
+    emitter.instruction("str x0, [sp, #32]");                                   // save the padded list
+    emitter.instruction("ldr x0, [sp, #24]");                                   // the extracted list is still owned by this helper
+    emitter.instruction("bl __rt_decref_array");                                // release the extracted list now that its values were copied
+    emitter.instruction("mov x0, #16");                                         // initial capacity of the hash that receives the padded list
+    emitter.instruction("mov x1, #7");                                          // runtime tag 7 = mixed, the same seed ArrayToHash uses
+    emitter.instruction("bl __rt_hash_new");                                    // allocate the empty union operand
+    emitter.instruction("str x0, [sp, #40]");                                   // save the empty hash for its release
+    emitter.instruction("mov x1, x0");                                          // pass the empty hash as the right union operand
+    emitter.instruction("ldr x0, [sp, #32]");                                   // pass the padded list as the left union operand
+    emitter.instruction("bl __rt_array_hash_union");                            // copy the padded values under keys 0..n-1
+    emitter.instruction("str x0, [sp, #48]");                                   // save the result hash across the releases
+    emitter.instruction("ldr x0, [sp, #40]");                                   // reload the empty union operand
+    emitter.instruction("bl __rt_decref_hash");                                 // the union borrowed it, so release it now
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the padded list
+    emitter.instruction("bl __rt_decref_array");                                // the union copied its values, so release it now
+    emitter.instruction("ldr x0, [sp, #48]");                                   // return the int-keyed result hash
+    emitter.label("__rt_hash_pad_leave");
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the hash pad frame
+    emitter.instruction("ret");                                                 // return the int-keyed hash in x0
 }

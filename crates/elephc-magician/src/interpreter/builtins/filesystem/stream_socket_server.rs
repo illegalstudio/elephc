@@ -17,17 +17,23 @@ eval_builtin! {
 use super::super::super::*;
 use super::*;
 
-/// Evaluates `stream_socket_server($address)`.
+/// Evaluates `stream_socket_server($address[, &$error_code, &$error_message])`.
+///
+/// The trailing by-reference outputs are write-only on PHP's failure path; this adapter shares
+/// the AOT lowering's contract and evaluates them for their side effects without writing back.
 pub(in crate::interpreter) fn eval_stream_socket_server_declared_call(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [address] = args else {
+    let Some((address, outputs)) = args.split_first() else {
         return Err(EvalStatus::RuntimeFatal);
     };
     let address = eval_expr(address, context, scope, values)?;
+    for output in outputs {
+        eval_expr(output, context, scope, values)?;
+    }
     eval_stream_socket_server_result(address, context, values)
 }
 
@@ -37,7 +43,7 @@ pub(in crate::interpreter) fn eval_stream_socket_server_declared_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [address] = evaluated_args else {
+    let Some((address, _outputs)) = evaluated_args.split_first() else {
         return Err(EvalStatus::RuntimeFatal);
     };
     eval_stream_socket_server_result(*address, context, values)

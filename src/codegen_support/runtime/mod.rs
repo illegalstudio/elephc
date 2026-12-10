@@ -10,6 +10,12 @@
 //! - Keep this surface small: runtime codegen imports these re-exports instead of reaching into leaf emitters directly.
 
 mod arrays;
+pub(crate) use arrays::emit_native_frame_owners;
+/// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
+pub(crate) use arrays::{
+    SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_VALUES_IGNORED,
+};
 mod buffers;
 mod callables;
 /// PHP loose-equality (`==`) walkers for boxed Mixed values, arrays, and objects.
@@ -18,9 +24,11 @@ mod compare;
 mod curl;
 pub(crate) mod data;
 mod diagnostics;
+mod filter_regex;
 mod error_handlers;
 mod handler_state;
 mod warning_dispatch;
+pub(crate) use warning_dispatch::{replace_reporting_mask, REPORTING_TEXT_INVALIDATED};
 mod emitters;
 mod bcmath;
 mod eval_bridge;
@@ -37,9 +45,13 @@ mod objects;
 /// PDO Tier-D callback adapters (`__rt_pdo_*`) re-entering compiled-PHP callables.
 mod pdo;
 mod pointers;
+/// The two-architecture macro assembler the ported ext/standard helpers are written on.
+mod portable;
 mod resource_ids;
 mod resource_inventory;
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
+pub(crate) mod property_ref_cells;
+pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
 mod round_mode;
@@ -51,6 +63,10 @@ pub(crate) mod spl;
 mod sysv_call_alignment;
 mod strings;
 pub(crate) use strings::concat_scratch::scratch_capacity as concat_scratch_capacity;
+/// The separator `http_build_query()` uses when the call passes none.
+pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
+/// Status words `__rt_unpack` reports to the `unpack()` lowering.
+pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 mod system;
 #[cfg(test)]
 mod hosted_fatals;
@@ -92,7 +108,9 @@ pub(crate) use data::{is_user_filter_contract_method, is_user_wrapper_contract_m
 pub(crate) use emitters::emit_runtime;
 /// The PHP 8.5 NAN-to-bool coercion probe, reached from `src/codegen/lower_inst` float
 /// truthiness lowering as well as from the boxed-Mixed runtime helpers.
-pub(crate) use arrays::{emit_nan_bool_coercion_probe, nan_bool_coercion_warning_enabled};
+pub(crate) use arrays::{
+    emit_nan_bool_coercion_probe, emit_nan_string_coercion_probe, nan_bool_coercion_warning_enabled,
+};
 /// The `__rt_hash_map` callback result-kind selector, chosen by the `array_map()` lowering.
 pub(crate) use arrays::HashMapResultKind;
 /// Retire allocator payload-base metadata before bulk web arena reclamation.

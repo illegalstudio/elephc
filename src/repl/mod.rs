@@ -27,11 +27,14 @@ pub(crate) fn canonical_entry_path(source: &str) -> Option<String> {
 
 /// Runs the requested session or builds its host in an isolated compiler subprocess.
 pub(crate) fn run(command: ReplCommand) -> i32 {
-    if command.help { print!("{HELP}"); return 0; }
+    if command.help {
+        crate::terminal_style::print_help(HELP);
+        return 0;
+    }
     if !command.quiet && command.build_output.is_none()
         && io::stdin().is_terminal() && io::stdout().is_terminal() {
         println!();
-        crate::cli::print_mascotte();
+        crate::cli::print_mascotte(false);
     }
     match run_inner(command) {
         Ok(code) => code,
@@ -47,14 +50,14 @@ fn run_inner(command: ReplCommand) -> Result<i32, String> {
     let mut args = vec!["elephc".to_string(), source.to_string(), "--quiet".to_string()];
     args.extend(command.compile_args.clone());
     let mut config = crate::cli::parse_compile_args(&args);
-    crate::apply_project_ini(&mut config);
+    crate::entry::apply_project_ini(&mut config);
     // Preloading belongs to a different execution model: it would compile arbitrary PHP
     // into the host and require its whole include graph in the executable cache identity.
     if config.ini_overrides.iter().rev().find(|(key, _)| key == "opcache.preload")
         .is_some_and(|(_, value)| !value.is_empty()) {
         return Err("opcache.preload is not supported in the REPL; use require_once in the session".into());
     }
-    crate::emit_ini_override_warnings(&config);
+    crate::entry::emit_ini_override_warnings(&config);
     if let Some(output) = command.build_output {
         crate::pipeline::compile_repl(config, &output);
         return Ok(0);

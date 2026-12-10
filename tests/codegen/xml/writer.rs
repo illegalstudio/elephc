@@ -4,7 +4,7 @@
 //! `flush()` return shapes and URI output.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests xml::writer` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext xml::writer` through Rust's test harness.
 //!
 //! Key details:
 //! - Expected bytes are PHP 8.5.10 / libxml2 2.15.3 output.
@@ -230,4 +230,25 @@ unlink($path);
 "#,
     );
     assert_eq!(out, "UTF-16: 98 fffe3c003f0078006d006c00 same 0\nUTF-16LE: 100 3c003f0078006d006c002000 same 0\nUTF-16BE: 100 003c003f0078006d006c0020 same 0\nUCS-4: 188 0000003c0000003f00000078 same 0\nISO-8859-1: 52 3c3f786d6c2076657273696f same 0\nfile: 102 3c003f0078006d00\n");
+}
+
+/// A closed stream raises PHP's TypeError while an open stream receives the XML bytes.
+#[test]
+fn test_xmlwriter_to_stream_rejects_a_closed_resource() {
+    if skip_without_xml_native("test_xmlwriter_to_stream_rejects_a_closed_resource") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+$h = fopen("php://memory", "w+");
+fclose($h);
+try { $w = XMLWriter::toStream($h); var_dump($w instanceof XMLWriter); var_dump($w->writeElement("s")); var_dump(is_int($w->flush())); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$g = fopen("php://memory", "w+");
+$w = XMLWriter::toStream($g); $w->writeElement("ok"); var_dump($w->flush()); rewind($g); var_dump(stream_get_contents($g));
+"#,
+    );
+    assert_eq!(
+        out,
+        "TypeError: XMLWriter::toStream(): supplied resource is not a valid stream resource\nint(5)\nstring(5) \"<ok/>\"\n"
+    );
 }

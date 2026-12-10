@@ -2,7 +2,7 @@
 //! Regression coverage for key sorting nested array values stored in heterogeneous parents.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests` through `tests/codegen/arrays/indexed.rs`.
+//! - `cargo test --test codegen_tests_data` through `tests/codegen/arrays/indexed.rs`.
 //!
 //! Key details:
 //! - Both key-sort directions must share runtime tag validation, COW separation, and write-back.
@@ -189,7 +189,7 @@ foreach ($original[0] as $key => $value) {
 /// Verifies a scalar Mixed child reaches a controlled `ksort()` array TypeError.
 #[test]
 fn test_ksort_scalar_child_of_mixed_parent_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $grid = [["b" => 2, "a" => 1], "sentinel"];
 ksort($grid[1]);
@@ -208,7 +208,7 @@ ksort($grid[1]);
 /// Verifies a missing Mixed child reaches a controlled `ksort()` array TypeError.
 #[test]
 fn test_ksort_missing_child_of_mixed_parent_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $grid = [["b" => 2, "a" => 1], "sentinel"];
 ksort($grid[9]);

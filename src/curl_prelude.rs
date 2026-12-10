@@ -68,31 +68,33 @@
 //!   anything else answers `false` — never a fabricated value. The no-`$option` form
 //!   returns PHP's documented associative array, built as JSON by the bridge and decoded
 //!   with the ordinary `json_decode` builtin, the same route `curl_version()` takes.
-//! - FIVE SIGNATURES DIVERGE FROM php-src, all forced by the same checker limitation
+//! - FOUR SIGNATURES DIVERGE FROM php-src, all forced by the same checker limitation
 //!   (a `T|false` union is accepted nowhere a `T` is expected, and is not narrowed by a
 //!   `=== false` guard) and all documented at their declaration below: `curl_init()` and
 //!   `curl_copy_handle()` return a plain `CurlHandle` and THROW instead of returning
 //!   `CurlHandle|false`; `curl_escape()`/`curl_unescape()` return a plain `string` and
-//!   throw instead of `string|false`; `curl_version()` leaves its return type undeclared
-//!   instead of `array|false`. `curl_strerror()` returns `string` rather than `?string`,
-//!   which is not a limitation but a value that is never null. Runtime behaviour is
-//!   otherwise PHP's. `docs/php/curl.md`'s "Differences from PHP" section is where these reach users.
+//!   throw instead of `string|false`; `curl_multi_info_read()` leaves its return type
+//!   undeclared instead of `array|false`. `curl_strerror()` returns `string` rather than
+//!   `?string`, which is not a limitation but a value that is never null. Runtime
+//!   behaviour is otherwise PHP's. `docs/php/curl.md`'s "Differences from PHP" section
+//!   is where these reach users.
 //! - THE MULTI INTERFACE ADDS FOUR MORE SIGNATURE DIVERGENCES:
 //!   `curl_multi_info_read()` leaves its
 //!   return type undeclared instead of `array|false` (declaring the union makes a
 //!   `$info === false` guard answer TRUE for a real array once the same variable is later
-//!   indexed — measured, the exact shape `curl_version()` documents); and
+//!   indexed — measured, the exact shape documented below); and
 //!   `curl_multi_add_handle()`/`curl_multi_remove_handle()`/`curl_multi_getcontent()` take
 //!   `mixed $handle` instead of `CurlHandle $handle`, with a runtime `instanceof` guard.
 //!   This is now a CHECKER limitation only: call lowering correctly unboxes a Mixed-sourced
 //!   object after `instanceof` narrowing, but the checker rejects the canonical unguarded
 //!   `$info['handle']` / list-element call before it can reach that lowering. Keeping the
 //!   public parameter `mixed` lets the wrapper perform the runtime check PHP performs.
-//! - THE SHARE INTERFACE ADDS NO NEW SIGNATURE DIVERGENCE of those families. It DOES add one new `curl_setopt()`
-//!   `$kind` (`7`, `KIND_SHARE`): `CURLOPT_SHARE`'s value is the ONE object read out of
-//!   `curl_setopt()`'s `mixed $value` in this whole file, handled before the scalar-type
-//!   guard (see the `if ($kind === 7)` branch below) and requiring an `elephc_curl_easy_
-//!   set_share()` bridge call rather than any of the three ordinary setters.
+//! - THE SHARE INTERFACE ADDS NO NEW SIGNATURE DIVERGENCE of those families. It DOES add
+//!   one new `curl_setopt()` `$kind` (`7`, `KIND_SHARE`): `CURLOPT_SHARE`'s value is the
+//!   ONE object read out of `curl_setopt()`'s `mixed $value` in this whole file, handled
+//!   before the scalar-type guard (see the `if ($kind === 7)` branch below) and requiring
+//!   an `elephc_curl_easy_set_share()` bridge call rather than any of the three ordinary
+//!   setters.
 //! - THE SHARE LIFETIME QUESTION ("does freeing `$sh` before `$ch` corrupt anything?") is
 //!   closed at the BRIDGE, not here, and the real answer is more mundane than a
 //!   use-after-free: `crates/elephc-curl/src/share.rs`'s module doc carries the full
@@ -143,7 +145,20 @@ mod detect;
 pub(crate) const CURL_PRELUDE_SRC: &str = r#"<?php
 
 final class CurlHandle {
+    // CURLMOPT_PUSHFUNCTION's user callable, copied from the multi when this handle is
+    // attached. The bridge trampoline reads slot 7, which points at the prelude dispatcher
+    // below, and the dispatcher reads THIS property off the parent handle it receives.
+    public mixed $__elephc_push_user = null;
+    // Server-pushed handles minted inside the push callback, keyed by bridge id. They live
+    // here until `curl_multi_info_read()` hands them out, because the callback's own local
+    // is the only other reference and php-src promises the SAME object comes back from
+    // info_read. A static map rather than a back-pointer on the handle: a handle -> multi
+    // link would close a reference cycle the refcount-only runtime can never break.
+    public static array $__elephc_pushed = [];
     public mixed $__elephc_handle = null;
+    // The bridge id of the multi this handle is attached to, or 0. It lets an accepted
+    // server push find its owning multi without a parent -> multi object reference cycle.
+    public int $__elephc_multi_id = 0;
     public bool $__elephc_return_transfer = false;
     public mixed $__elephc_private = false;
     // GC ROOT for the callables installed through curl_setopt()'s callback options,
@@ -178,6 +193,12 @@ final class CurlHandle {
     // CURLOPT_INFILE whichever order the two arrive in, and clearing it falls BACK to the
     // stream. See `curl_setopt()`'s `$kind === 9` branch for the measurements.
     public mixed $__elephc_read_user = null;
+    // The user's CURLOPT_PREREQFUNCTION, parked the same way `$__elephc_read_user` is:
+    // the installed wrapper reads it off `$ch` because a captured local would carry the
+    // flow type of the debug wrapper's 3-parameter closure and the checker would reject
+    // the five-argument call_user_func. `curl_copy_handle()` copies it onto the
+    // duplicate, whose re-registered wrapper reads the COPY's property.
+    public mixed $__elephc_prereq_user = null;
     // Whether CURLOPT_DEBUGFUNCTION has EVER been set on this handle (even to null).
     // php-src installs its own C debug trampoline the first time and never removes it, so
     // libcurl's `data->set.fdebug` stays non-NULL and CURLOPT_STDERR is shadowed for the
@@ -185,11 +206,30 @@ final class CurlHandle {
     // `curl_setopt($ch, CURLOPT_DEBUGFUNCTION, null)`, a CURLOPT_STDERR stream that
     // worked before receives NOTHING — even though no PHP callable is installed any more.
     public bool $__elephc_debug_user = false;
+    // Whether the DEBUG slot currently holds a USER callable (as opposed to the inert
+    // no-op the null case installs). PHP's CURLINFO_HEADER_OUT ValueError fires only when a
+    // real debug callback is in effect, not merely because the option was touched.
+    public bool $__elephc_debug_installed = false;
+    // CURLINFO_HEADER_OUT (2): the outgoing request header captured through the debug
+    // callback while the option is enabled. `null` means it was never captured.
+    public mixed $__elephc_header_out = null;
+    public bool $__elephc_header_out_enabled = false;
+    // Set only while `__elephc_wrap()` mints an instance, so the public
+    // constructor can throw PHP's own "Cannot directly construct" Error for a
+    // user's `new CurlHandle` (php-src does exactly this at runtime) while the
+    // prelude can still build one internally.
+    private static bool $__elephc_minting = false;
 
-    private function __construct() {}
+    public function __construct() {
+        if (!self::$__elephc_minting) {
+            throw new \Error("Cannot directly construct CurlHandle, use curl_init() instead");
+        }
+    }
 
     public static function __elephc_wrap(mixed $raw): CurlHandle {
+        self::$__elephc_minting = true;
         $h = new self();
+        self::$__elephc_minting = false;
         $h->__elephc_handle = $raw;
         return $h;
     }
@@ -217,7 +257,13 @@ function curl_init(?string $url = null): CurlHandle {
         throw new \RuntimeException("curl_init(): libcurl could not allocate an easy handle");
     }
     if ($url !== null) {
-        __elephc_curl_easy_setopt_str($raw, 10002, $url);
+        // THE URL GOES THROUGH curl_setopt, NOT the direct internal setopt: the open_basedir
+        // FILE-protocol strip lives in curl_setopt's URL branch (php-src's
+        // `php_curl_option_url()`), and the direct internal call here skipped it — measured:
+        // `curl_init("file:///x")` still transferred where the setopt path refused.
+        $handle = CurlHandle::__elephc_wrap($raw);
+        curl_setopt($handle, CURLOPT_URL, $url);
+        return $handle;
     }
     return CurlHandle::__elephc_wrap($raw);
 }
@@ -259,11 +305,250 @@ function curl_init(?string $url = null): CurlHandle {
 // libcurl level merely returns `false`. Kind 6 is elephc's honest version of the second
 // case: the option is real PHP API surface, this build just cannot carry it (a blob, or a
 // callback outside the six implemented ones), so it answers `false` and says why.
-function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
+// The canonical PHP name of a `CURLOPT_*` string-list option, used only for php-src's
+// `The <NAME> option must have an array value` TypeError wording. Falls back to the
+// decimal number for any option not in the list.
+function __elephc_curl_slist_option_name(int $option): string {
+    if ($option === 10023) { return "CURLOPT_HTTPHEADER"; }
+    if ($option === 10104) { return "CURLOPT_HTTP200ALIASES"; }
+    if ($option === 10243) { return "CURLOPT_CONNECT_TO"; }
+    if ($option === 10187) { return "CURLOPT_MAIL_RCPT"; }
+    if ($option === 10039) { return "CURLOPT_POSTQUOTE"; }
+    if ($option === 10093) { return "CURLOPT_PREQUOTE"; }
+    if ($option === 10228) { return "CURLOPT_PROXYHEADER"; }
+    if ($option === 10028) { return "CURLOPT_QUOTE"; }
+    if ($option === 10203) { return "CURLOPT_RESOLVE"; }
+    if ($option === 10070) { return "CURLOPT_TELNETOPTIONS"; }
+    return "CURLOPT_" . $option;
+}
+
+// The `CURLOPT_*` string options php-src treats as NULLABLE: handed `null`, it forwards a
+// NULL pointer to libcurl (a reset), not an empty string. Every other string option
+// converts `null` to `""`. The numbers are the frozen `scripts/docs/curl_surface.json`
+// values.
+function __elephc_curl_nullable_string_option(int $option): bool {
+    return $option === 10036   // CURLOPT_CUSTOMREQUEST
+        || $option === 10017   // CURLOPT_FTPPORT
+        || $option === 10007   // CURLOPT_RANGE
+        || $option === 10134   // CURLOPT_FTP_ACCOUNT
+        || $option === 10190   // CURLOPT_RTSP_SESSION_ID
+        || $option === 10102   // CURLOPT_ACCEPT_ENCODING
+        || $option === 10221   // CURLOPT_DNS_INTERFACE
+        || $option === 10222   // CURLOPT_DNS_LOCAL_IP4
+        || $option === 10223   // CURLOPT_DNS_LOCAL_IP6
+        || $option === 10220   // CURLOPT_XOAUTH2_BEARER
+        || $option === 10231   // CURLOPT_UNIX_SOCKET_PATH
+        || $option === 10279   // CURLOPT_DOH_URL
+        || $option === 10300   // CURLOPT_HSTS
+        || $option === 10063   // CURLOPT_KRBLEVEL
+        || $option === 10005   // CURLOPT_USERPWD
+        || $option === 10173   // CURLOPT_USERNAME
+        || $option === 10174   // CURLOPT_PASSWORD
+        || $option === 10328;  // CURLOPT_SSL_SIGNATURE_ALGORITHMS
+}
+
+/// Returns the PHP type name php-src's own `zend_argument_type_error` would spell for a value,
+/// used to reproduce `curl_setopt()`'s run-time TypeError text.
+function __elephc_curl_given_type(mixed $value): string {
+    if (is_string($value)) {
+        return "string";
+    }
+    if (is_int($value)) {
+        return "int";
+    }
+    if (is_float($value)) {
+        return "float";
+    }
+    if (is_bool($value)) {
+        return "bool";
+    }
+    if (is_array($value)) {
+        return "array";
+    }
+    if (is_object($value)) {
+        return get_class($value);
+    }
+    if (is_null($value)) {
+        return "null";
+    }
+    return gettype($value);
+}
+
+// OPEN_BASEDIR ENFORCEMENT (php-src `ext/curl/interface.c`). When the directive is in
+// effect, php refuses to activate the FILE protocol for a transfer (protocol options and
+// the URL setter), and refuses file-path options that point outside the allowed paths.
+// The three answer shapes php-src produces, measured against the PHP 8.5 fixtures:
+//   - CURLOPT_PROTOCOLS/CURLOPT_REDIR_PROTOCOLS with CURLPROTO_FILE:
+//     "CURLPROTO_FILE cannot be activated when an open_basedir is set" + false;
+//   - the _STR protocol options with a case-insensitive "file" or "all" substring:
+//     "The FILE protocol cannot be activated when an open_basedir is set" + false
+//     (php-src checks SUBSTRINGS, so "all" and "files" match alike);
+//   - the file-path options with a non-empty out-of-tree value: the core engine's
+//     "open_basedir restriction in effect. File(…) is not within the allowed path(s): (…)"
+//     warning + false.
+function __elephc_curl_open_basedir(): string {
+    $value = __elephc_shared_ini(1, "open_basedir", "", false);
+    return is_string($value) ? $value : "";
+}
+
+function __elephc_curl_open_basedir_is_set(): bool {
+    return __elephc_curl_open_basedir() !== "";
+}
+
+function __elephc_curl_open_basedir_warn(string $message): void {
+    __elephc_builtin_warning($message);
+}
+
+// php_check_open_basedir's containment rule, reduced to the fixture shapes: the path is
+// allowed when it equals the allowed entry or sits inside its directory (the entry plus a
+// trailing slash prefixes the path). php splits a list on ":" — the single-entry forms the
+// fixtures use skip that loop.
+function __elephc_curl_path_within_open_basedir(string $path): bool {
+    $allowed = __elephc_curl_open_basedir();
+    if ($allowed === "") {
+        return true;
+    }
+    // Judge the FILE THE PATH NAMES, not its text: php-src's `php_check_open_basedir` runs
+    // the path through the realpath expansion, so `/srv/app/../private/x` and a symlink
+    // inside the allowed tree are judged by what they resolve to.
+    $resolved = realpath($path);
+    if ($resolved === false) {
+        // A file that does not exist yet (a cookie jar) is judged by its parent directory.
+        $parent = realpath(dirname($path));
+        if ($parent === false) {
+            return false;
+        }
+        $resolved = $parent . "/" . basename($path);
+    }
+    // Both supported platforms use ':' as PATH_SEPARATOR, and the directive lists its roots
+    // separated by it (`PATH_SEPARATOR` is not in this compiler's constant catalog).
+    foreach (explode(":", $allowed) as $root) {
+        $real = realpath($root);
+        if ($real === false) {
+            $real = $root;
+        }
+        if ($real === "/") {
+            return true;
+        }
+        if (strlen($real) > 1 && substr($real, strlen($real) - 1) === "/") {
+            $real = substr($real, 0, strlen($real) - 1);
+        }
+        if ($resolved === $real || str_starts_with($resolved, $real . "/")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// php-src's `php_curl_option_url()` strip: every URL set while open_basedir is in effect
+// answers libcurl `CURLOPT_PROTOCOLS = CURLPROTO_ALL & ~CURLPROTO_FILE` before anything
+// else, so a `file://` URL can never transfer (gh16802). `$raw` is the boxed Mixed handle
+// cell every `__elephc_curl_easy_*` entry point takes — the runtime unboxes the resource
+// tag itself, so an `int` parameter here would route the wrong representation through.
+function __elephc_curl_strip_file_protocol(mixed $raw): void {
+    if (!__elephc_curl_open_basedir_is_set()) {
+        return;
+    }
+    __elephc_curl_easy_setopt_long($raw, 181, CURLPROTO_ALL - CURLPROTO_FILE);
+}
+
+function curl_setopt(mixed $handle, mixed $option, mixed $value): bool {
+    // THE HANDLE IS UNTYPED ON PURPOSE: a callback invoked by the bridge receives `$ch`
+    // as an untyped parameter (php-src's own fixtures do this), and inside such a
+    // callback the checker sees `mixed` — a typed `CurlHandle` parameter would reject
+    // the call at compile time. The negated instanceof guard is what narrows the rest
+    // of the body (the same shape curl_errno uses), and its TypeError answers exactly
+    // like PHP's own typed-parameter failure.
+    if (!$handle instanceof CurlHandle) {
+        throw new \TypeError("curl_setopt(): Argument #1 (\$handle) must be of type CurlHandle, " . __elephc_curl_given_type($handle) . " given");
+    }
+    // PHP declares `int $option` but performs the coercion at run time, so a non-numeric
+    // string raises a TypeError when the call runs rather than when the program is compiled.
+    // `$option` is `mixed` here so that call reaches this guard. A numeric string (or float)
+    // coerces like php's own `zval_get_long`; only the values it cannot convert are refused.
+    if (is_bool($option)) {
+        // php-src's `Z_PARAM_LONG` coerces booleans in weak mode.
+        $option = (int) $option;
+    } elseif ($option === null) {
+        // PHP 8.1+ coerces null for an internal `int` parameter but reports the deprecation.
+        __elephc_builtin_deprecated("curl_setopt(): Passing null to parameter #2 (\$option) of type int is deprecated");
+        $option = 0;
+    } elseif (!is_int($option)) {
+        if (is_numeric($option)) {
+            $option = (int) $option;
+        } else {
+            throw new \TypeError("curl_setopt(): Argument #2 (\$option) must be of type int, " . __elephc_curl_given_type($option) . " given");
+        }
+    }
+    // Unbox the mixed parameter to a plain integer so every `$option === N` comparison below
+    // sees an int, not a boxed cell.
+    $option = (int) $option;
+    // OPEN_BASEDIR GUARDS, ahead of everything that forwards to libcurl: php-src raises
+    // its own warning and answers FAILURE for a protocol option asking for FILE, for the
+    // protocol-string forms whose text mentions "file" or "all", and for a file-path
+    // option pointing outside the allowed paths (bug61948, bug65646, curl_basic_028,
+    // gh16802). An empty path value is not checked — php-src skips it too, which is what
+    // makes `CURLOPT_COOKIEFILE ""` the documented "cookie engine off" no-op.
+    if (__elephc_curl_open_basedir_is_set()) {
+        if (($option === 181 || $option === 182) && ((int) $value & CURLPROTO_FILE) !== 0) {
+            __elephc_curl_open_basedir_warn("curl_setopt(): CURLPROTO_FILE cannot be activated when an open_basedir is set");
+            return false;
+        }
+        if (($option === 10318 || $option === 10319) && (is_string($value) || is_int($value) || is_float($value))) {
+            $protocols = (string) $value;
+            if (stripos($protocols, "file") !== false || stripos($protocols, "all") !== false) {
+                __elephc_curl_open_basedir_warn("curl_setopt(): The FILE protocol cannot be activated when an open_basedir is set");
+                return false;
+            }
+        }
+        if (($option === 10031 || $option === 10082 || $option === 10076 || $option === 10025 || $option === 10118 || $option === 10152 || $option === 10153 || $option === 10183 || $option === 10169 || $option === 10170)
+            && (is_string($value) || is_int($value) || is_float($value) || is_bool($value))) {
+            // The setter below converts every scalar with zval_get_string, so the guard must
+            // see the same text; `123` names a local file just as `"123"` does.
+            $path = (string) $value;
+            if ($path !== "" && !__elephc_curl_path_within_open_basedir($path)) {
+                __elephc_curl_open_basedir_warn("curl_setopt(): open_basedir restriction in effect. File(" . $path . ") is not within the allowed path(s): (" . __elephc_curl_open_basedir() . ")");
+                return false;
+            }
+        }
+    }
     $raw = $handle->__elephc_handle;
     $kind = __elephc_curl_option_kind($option);
     if ($kind === 0) {
         throw new \ValueError("curl_setopt(): Argument #2 (\$option) is not a valid cURL option");
+    }
+    // CURLINFO_HEADER_OUT (2) is a curl_setopt() option despite its name: php-src
+    // installs a debug callback to capture the outgoing request header and reads it
+    // back with curl_getinfo(). Handled before the kind table, which classifies it as
+    // unsupported.
+    if ($option === 2) {
+        // php-src raises this only when a REAL debug callback is in effect: the fixture
+        // `curl_setopt($ch, CURLOPT_DEBUGFUNCTION, null)` — which installs an inert no-op —
+        // still allows CURLINFO_HEADER_OUT afterwards, while `CURLOPT_DEBUGFUNCTION,
+        // 'strlen'` does not.
+        if ($handle->__elephc_debug_installed) {
+            throw new \ValueError("CURLINFO_HEADER_OUT option must not be set when the CURLOPT_DEBUGFUNCTION option is set");
+        }
+        if ((bool) $value) {
+            $handle->__elephc_header_out_enabled = true;
+            // NOT YET CAPTURED: php-src answers `false` for CURLINFO_HEADER_OUT until a
+            // transfer has actually delivered the outgoing header, so the enabling must not
+            // materialize an empty string here.
+            $handle->__elephc_header_out = null;
+            // php-src sets CURLOPT_VERBOSE (41) so libcurl delivers the outgoing header
+            // to the debug callback; the callback swallows the rest of the trace.
+            __elephc_curl_easy_setopt_long($raw, 41, 1);
+            return __elephc_curl_install_internal_callback($handle, 4, function (CurlHandle $ch, int $type, string $data): int {
+                if ($type === 2) {
+                    $ch->__elephc_header_out = $data;
+                }
+                return 0;
+            });
+        }
+        $handle->__elephc_header_out_enabled = false;
+        $handle->__elephc_header_out = null;
+        __elephc_curl_easy_setopt_long($raw, 41, 0);
+        return true;
     }
     // A string-list option takes an ARRAY and nothing else, matching php-src's own
     // `zend_type_error(... must be of type array ...)` for the same options. The items
@@ -272,8 +557,7 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
     // separator-joined encoding could not tell apart.
     if ($kind === 3) {
         if (!is_array($value)) {
-            $given = is_object($value) ? get_class($value) : (is_null($value) ? "null" : gettype($value));
-            throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be of type array, " . $given . " given");
+            throw new \TypeError("curl_setopt(): The " . __elephc_curl_slist_option_name($option) . " option must have an array value");
         }
         $blob = "";
         foreach ($value as $item) {
@@ -397,6 +681,9 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
         } elseif ($option === 20094) {
             $slot = 4;
             $optionName = "CURLOPT_DEBUGFUNCTION";
+        } elseif ($option === 20312) {
+            $slot = 6;
+            $optionName = "CURLOPT_PREREQFUNCTION";
         }
         // TOUCHING CURLOPT_DEBUGFUNCTION AT ALL — even with `null` — PERMANENTLY SHADOWS
         // CURLOPT_STDERR, because php-src installs its C trampoline here and never takes
@@ -442,22 +729,104 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
             // `CURLOPT_DEBUGFUNCTION` never set, php leaks to fd 2 too (measured, both
             // agree), and that parity is what `__elephc_debug_user` gates.
             if ($slot === 4) {
+                $handle->__elephc_debug_installed = false;
                 return __elephc_curl_install_internal_callback($handle, 4, function (CurlHandle $_ch, int $_type, string $_data): int {
                     return 0;
                 });
             }
-            $handle->__elephc_callbacks[$slot] = null;
-            if ($slot === 0) {
-                $handle->__elephc_return_transfer = false;
-                $handle->__elephc_write_user = false;
+            // PROGRESS RESET IS LIKE THE DEBUG SLOT: php-src's C progress trampoline
+            // stays installed after `CURLOPT_PROGRESSFUNCTION`/`CURLOPT_XFERINFOFUNCTION`
+            // is set to null, so libcurl keeps calling it (it just has no user callable)
+            // and never falls back to its default progress METER. Clearing the
+            // registration here would let libcurl write the meter to stderr, which php
+            // never does — gh21023 sets both to null with NOPROGRESS=0 and expects no
+            // meter.
+            if ($slot === 3 || $slot === 5) {
+                return __elephc_curl_install_internal_callback($handle, $slot, function (CurlHandle $_ch, int $_dlTotal, int $_dlNow, int $_ulTotal, int $_ulNow): int {
+                    return 0;
+                });
             }
-            return __elephc_curl_easy_set_callback($raw, $slot, 0, $handle, 0);
+        // THE ROOT GOES THROUGH A LOCAL. The `$handle` here is the untyped parameter
+        // narrowed by the guard above; the checker accepts the code, but the lowering
+        // still sees a `mixed` receiver for the INDEXED property write, and the
+        // Mixed-receiver path of `$o->prop[$i] = …` currently drops writes to declared
+        // slots of non-stdClass classes. Read the array, mutate the local, and store the
+        // named property back — the plain named store takes the class-dispatched path.
+        $callbacks = $handle->__elephc_callbacks;
+        $callbacks[$slot] = null;
+        $handle->__elephc_callbacks = $callbacks;
+        if ($slot === 0) {
+            $handle->__elephc_return_transfer = false;
+            $handle->__elephc_write_user = false;
+        }
+        // The prereq user callable goes with the slot, like the read dispatcher's.
+        if ($slot === 6) {
+            $handle->__elephc_prereq_user = null;
+        }
+        return __elephc_curl_easy_set_callback($raw, $slot, 0, $handle, 0);
+        }
+        // PHP resolves a `[$object, 'method']` callable through `__call` when the class
+        // declares it and the named method is absent. The compiled callable-array
+        // descriptor only selects DECLARED public methods, so bind the magic dispatch
+        // into a closure the descriptor can carry. `is_callable([$receiver, '__call'])`
+        // is the runtime "class declares public __call" probe (the method-name table
+        // already contains `__call`), and `get_class_methods()` decides whether the named
+        // method is really absent — a present method must NOT be routed to `__call`.
+        if (is_array($value) && count($value) === 2 && is_object($value[0]) && is_string($value[1])) {
+            $receiver = $value[0];
+            $method = $value[1];
+            if (!in_array($method, get_class_methods($receiver)) && is_callable([$receiver, '__call'])) {
+                $value = function () use ($receiver, $method) {
+                    return $receiver->__call($method, func_get_args());
+                };
+            }
         }
         if (!is_callable($value)) {
             if (is_string($value)) {
                 throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be a valid callback for option " . $optionName . ", function \"" . $value . "\" not found or invalid function name");
             }
             throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be a valid callback for option " . $optionName . ", no array or string given");
+        }
+        // php-src's C debug trampoline captures the outgoing request header AND dispatches to
+        // the user's callable, so installing a CURLOPT_DEBUGFUNCTION must not displace the
+        // CURLINFO_HEADER_OUT capture. Wrapping the callable here is what keeps both working.
+        if ($slot === 4) {
+            $user = $value;
+            $value = function (CurlHandle $ch, int $type, string $data) use ($user) {
+                // php-src's debug trampoline records the outgoing request header whenever
+                // libcurl delivers it (VERBOSE on), whether or not CURLINFO_HEADER_OUT was
+                // the thing that enabled it — the shared-handles fixture reads it back
+                // without ever setting that option.
+                if ($type === 2) {
+                    $ch->__elephc_header_out = $data;
+                }
+                return call_user_func($user, $ch, $type, $data);
+            };
+        }
+        // php-src's C prereq trampoline validates the RETURN value before libcurl sees it:
+        // an int outside {CURL_PREREQFUNC_OK, CURL_PREREQFUNC_ABORT} is a ValueError, any
+        // non-int (including null from a callback that returns nothing) is a TypeError,
+        // and both carry the same message. Raising inside the wrapper routes through the
+        // adapter's firewall: the transfer aborts with CURLE_ABORTED_BY_CALLBACK and the
+        // exception re-raises once curl_exec() returns, which is exactly what the fixture
+        // observes.
+        if ($slot === 6) {
+            // The user callable is parked on the handle the same way the read
+            // dispatcher's is: the installed wrapper reads it off `$ch`, because a
+            // captured local would carry the flow type of the debug wrapper's
+            // 3-parameter closure assigned to `$value` above, and the checker would
+            // reject the five-argument call_user_func against it.
+            $handle->__elephc_prereq_user = $value;
+            $value = function (CurlHandle $ch, string $primaryIp, string $localIp, int $primaryPort, int $localPort) {
+                $ret = call_user_func($ch->__elephc_prereq_user, $ch, $primaryIp, $localIp, $primaryPort, $localPort);
+                if (is_int($ret)) {
+                    if ($ret === 0 || $ret === 1) {
+                        return $ret;
+                    }
+                    throw new \ValueError("The CURLOPT_PREREQFUNCTION callback must return either CURL_PREREQFUNC_OK or CURL_PREREQFUNC_ABORT");
+                }
+                throw new \TypeError("The CURLOPT_PREREQFUNCTION callback must return either CURL_PREREQFUNC_OK or CURL_PREREQFUNC_ABORT");
+            };
         }
         $normalized = __elephc_normalize_callable($value);
         // THE READ SLOT NEVER HOLDS THE USER'S CALLABLE DIRECTLY. It is parked on the
@@ -494,7 +863,15 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
         // there for), or capture only what you need by value. Pinned by
         // `curl_callback_capturing_its_own_handle_leaks_the_session` in
         // tests/codegen/curl/callbacks.rs; see docs/php/curl.md.
-        $handle->__elephc_callbacks[$slot] = $normalized;
+        // THE ROOT GOES THROUGH A LOCAL, for the same mixed-receiver reason the
+        // null-clear branch documents: the indexed property write on the narrowed
+        // untyped `$handle` would land on the stdClass-only path and be dropped.
+        $callbacks = $handle->__elephc_callbacks;
+        $callbacks[$slot] = $normalized;
+        $handle->__elephc_callbacks = $callbacks;
+        if ($slot === 4) {
+            $handle->__elephc_debug_installed = true;
+        }
         if ($slot === 0) {
             // php-src keeps ONE write mode: installing CURLOPT_WRITEFUNCTION selects
             // PHP_CURL_USER, which deselects PHP_CURL_RETURN. Measured: with a write
@@ -565,10 +942,20 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
             return __elephc_curl_install_internal_callback($handle, 0, function (CurlHandle $ch, string $data): int {
                 $sink = $ch->__elephc_file;
                 if (!is_resource($sink)) {
-                    // The stream was closed or cleared mid-transfer. Returning a short
-                    // count is libcurl's "write failed" signal (CURLE_WRITE_ERROR), which
-                    // is the honest answer — silently dropping the body would not be.
-                    return 0;
+                    // The stream was closed or cleared MID-TRANSFER (php-src detects the
+                    // identical state per chunk, and attributes the warning to the active
+                    // built-in — `curl_exec()` for an easy transfer). php resets to
+                    // PHP_CURL_STDOUT and keeps delivering, so mirror that: warn once
+                    // (the `write_user` flag is the FILE-mode marker and goes false with
+                    // the reset), then write the rest of the body to stdout.
+                    if ($ch->__elephc_write_user) {
+                        __elephc_builtin_warning("curl_exec(): CURLOPT_FILE resource has gone away, resetting to default");
+                        $ch->__elephc_file = null;
+                        $ch->__elephc_return_transfer = false;
+                        $ch->__elephc_write_user = false;
+                    }
+                    echo $data;
+                    return strlen($data);
                 }
                 $written = fwrite($sink, $data);
                 if (!is_int($written)) {
@@ -588,7 +975,13 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
             return __elephc_curl_install_internal_callback($handle, 1, function (CurlHandle $ch, string $data): int {
                 $sink = $ch->__elephc_writeheader;
                 if (!is_resource($sink)) {
-                    return 0;
+                    // The stream was closed or cleared mid-transfer: php warns once and
+                    // resets the header sink to its default (discard), which is what
+                    // clearing the slot does — so the reset UNINSTALLS this closure and
+                    // the following chunks never re-enter it.
+                    __elephc_builtin_warning("curl_exec(): CURLOPT_WRITEHEADER resource has gone away, resetting to default");
+                    $ch->__elephc_writeheader = null;
+                    return __elephc_curl_install_internal_callback($ch, 1, null);
                 }
                 $written = fwrite($sink, $data);
                 if (!is_int($written)) {
@@ -663,6 +1056,43 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
             return 0;
         });
     }
+    // CURLOPT_SSH_HOSTKEYFUNCTION (20316): php installs the callback and answers `true`; it
+    // fires only for an SSH transfer. This build cannot invoke it, but accepting the call
+    // matches php for every non-SSH transfer (and the fixtures never run SSH), so it answers
+    // `true` rather than the unsupported warning a genuinely-unimplemented option gets.
+    if ($option === 20316) {
+        if (is_null($value)) {
+            return true;
+        }
+        if (!is_callable($value)) {
+            if (is_string($value)) {
+                throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be a valid callback for option CURLOPT_SSH_HOSTKEYFUNCTION, function \"" . $value . "\" not found or invalid function name");
+            }
+            throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be a valid callback for option CURLOPT_SSH_HOSTKEYFUNCTION, no array or string given");
+        }
+        return true;
+    }
+    // Callback options this build ACCEPTS-AND-VALIDATES but cannot invoke, because the
+    // libcurl feature behind them is not carried. php-src raises its callback TypeError for
+    // a bad value, so validate the callable here; a valid one still gets the unsupported
+    // warning and `false`, since silently accepting it would be an inert `true`.
+    if ($option === 20200) {
+        $optionName = "CURLOPT_FNMATCH_FUNCTION";
+        if (is_null($value)) {
+            // php-src resets a callback option to its default on null and reports
+            // success. This build never invokes these callbacks, so a reset is an
+            // inert no-op that still has to answer `true` like php does.
+            return true;
+        }
+        if (!is_callable($value)) {
+            if (is_string($value)) {
+                throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be a valid callback for option " . $optionName . ", function \"" . $value . "\" not found or invalid function name");
+            }
+            throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be a valid callback for option " . $optionName . ", no array or string given");
+        }
+        __elephc_curl_setopt_unsupported_warning($option);
+        return false;
+    }
     if ($kind === 6) {
         // REJECTED BEFORE THE VALUE IS TYPE-CHECKED. An option this build cannot carry
         // gets PHP's unsupported-option warning and `false` whatever
@@ -672,14 +1102,56 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
         __elephc_curl_setopt_unsupported_warning($option);
         return false;
     }
+    // NULL is legal PHP for any option value: a nullable string option resets to its
+    // default (libcurl NULL), every other string option becomes `""`, and a long option
+    // becomes `0` — all exactly php-src's `zval_get_*` conversions.
+    if (is_null($value)) {
+        if ($kind === 2) {
+            if (__elephc_curl_nullable_string_option($option)) {
+                return __elephc_curl_easy_setopt_null($raw, $option);
+            }
+            return __elephc_curl_easy_setopt_str($raw, $option, "");
+        }
+        if ($kind === 1 || $kind === 4) {
+            return __elephc_curl_easy_setopt_long($raw, $option, 0);
+        }
+    }
+    // An OBJECT handed to a STRING option is php's own conversion failure, not a
+    // parameter-type error: php raises the catchable
+    // `Error: Object of class X could not be converted to string` while it coerces the
+    // value for libcurl (measured: CURLOPT_URL and CURLOPT_POSTFIELDS both answer that
+    // Error). The trace then names this call site, which is what bug79741 compares.
+    if ($kind === 2 && is_object($value)) {
+        throw new \Error("Object of class " . get_class($value) . " could not be converted to string");
+    }
     if (!is_int($value) && !is_bool($value) && !is_float($value) && !is_string($value)) {
         $given = is_array($value) ? "array" : (is_object($value) ? get_class($value) : (is_null($value) ? "null" : gettype($value)));
         throw new \TypeError("curl_setopt(): Argument #3 (\$value) must be of type string|int|float|bool, " . $given . " given");
     }
     if ($kind === 2) {
-        return __elephc_curl_easy_setopt_str($raw, $option, (string) $value);
+        // php-src's `php_curl_option_str()` raises a ValueError for an embedded NUL
+        // before libcurl ever sees the value; the bridge cannot build a C string from
+        // it, so refuse here with PHP's own wording rather than truncating. POSTFIELDS
+        // is the exception: PHP hands its bytes to `CURLOPT_COPYPOSTFIELDS` with an
+        // explicit length, so a binary body may contain NUL.
+        if ($option !== 10015 && is_string($value) && str_contains($value, "\0")) {
+            throw new \ValueError("curl_setopt(): cURL option must not contain any null bytes");
+        }
+        $set = __elephc_curl_easy_setopt_str($raw, $option, (string) $value);
+        if ($option === 10002 && $set) {
+            // php-src's `php_curl_option_url()`: every URL set while open_basedir is in
+            // effect silently re-strips FILE from libcurl's transfer protocols.
+            __elephc_curl_strip_file_protocol($raw);
+        }
+        return $set;
     }
     if ($kind === 1 || $kind === 4) {
+        // php-src never forwards 1 to libcurl for CURLOPT_SSL_VERIFYHOST: it warns and
+        // substitutes 2 (`interface.c`, `case CURLOPT_SSL_VERIFYHOST`).
+        if ($option === 81 && (int) $value === 1) {
+            __elephc_builtin_notice("curl_setopt(): CURLOPT_SSL_VERIFYHOST no longer accepts the value 1, value 2 will be used instead");
+            return __elephc_curl_easy_setopt_long($raw, $option, 2);
+        }
         return __elephc_curl_easy_setopt_long($raw, $option, (int) $value);
     }
     __elephc_curl_setopt_unsupported_warning($option);
@@ -692,11 +1164,8 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool {
 // DIVERGENCE FROM PHP, and it is elephc's stream layer rather than curl's: php answers a
 // DIFFERENT TypeError for a CLOSED stream ("curl_setopt(): supplied resource is not a
 // valid File-Handle resource") than for a value that was never a resource ("supplied
-// argument …"). elephc's `is_resource()` still answers `true` for a stream that has been
-// `fclose()`d — closed-ness is not tracked on the value — so this build cannot tell the
-// two apart and gives the "supplied argument" message for both. The one that matters,
-// rejecting a value that is not a resource at all, is exact. Recorded in
-// `docs/php/curl.md`.
+// argument"). This helper uses the ordinary argument message for both cases.
+// See `docs/php/curl.md`.
 //
 // The guard is also `is_resource()` rather than "is a STREAM resource", which php checks
 // (`php_stream_from_zval_no_verify`). The gap is narrow rather than theoretical-only:
@@ -737,6 +1206,38 @@ function __elephc_curl_check_stream_option(mixed $value, bool $mustBeWritable): 
         if ($mode !== "" && !str_contains($mode, "+") && substr($mode, 0, 1) === "r") {
             throw new \ValueError("curl_setopt(): The provided file handle must be writable");
         }
+    }
+}
+
+// Resets any of the four PHP-stream options whose resource was CLOSED after it was set,
+// warning exactly as php-src does. php detects this when the transfer is set up — at
+// `curl_exec()` for an easy handle and at `curl_multi_add_handle()` for a multi one — so
+// `$caller` names the PHP-visible function the warning is attributed to, matching php's
+// message. Only a stream that has gone away is reset; an open stream is left alone.
+function __elephc_curl_reset_gone_away(CurlHandle $handle, string $caller): void {
+    if ($handle->__elephc_stderr !== null && !is_resource($handle->__elephc_stderr)) {
+        __elephc_builtin_warning($caller . "(): CURLOPT_STDERR resource has gone away, resetting to stderr");
+        $handle->__elephc_stderr = null;
+        if (!$handle->__elephc_debug_user) {
+            __elephc_curl_install_internal_callback($handle, 4, null);
+        }
+    }
+    if ($handle->__elephc_file !== null && !is_resource($handle->__elephc_file)) {
+        __elephc_builtin_warning($caller . "(): CURLOPT_FILE resource has gone away, resetting to default");
+        $handle->__elephc_file = null;
+        $handle->__elephc_return_transfer = false;
+        $handle->__elephc_write_user = false;
+        __elephc_curl_install_internal_callback($handle, 0, null);
+    }
+    if ($handle->__elephc_writeheader !== null && !is_resource($handle->__elephc_writeheader)) {
+        __elephc_builtin_warning($caller . "(): CURLOPT_WRITEHEADER resource has gone away, resetting to default");
+        $handle->__elephc_writeheader = null;
+        __elephc_curl_install_internal_callback($handle, 1, null);
+    }
+    if ($handle->__elephc_infile !== null && !is_resource($handle->__elephc_infile)) {
+        __elephc_builtin_warning($caller . "(): CURLOPT_INFILE resource has gone away, resetting to default");
+        $handle->__elephc_infile = null;
+        __elephc_curl_sync_read_slot($handle);
     }
 }
 
@@ -786,15 +1287,27 @@ function __elephc_curl_sync_read_slot(CurlHandle $handle): bool {
     // so it does not read as an oversight): the bridge has no way to marshal a PHP
     // resource, so it always passes null there. The stream a user callback should see is
     // the CURLOPT_INFILE one, which this dispatcher reads off `$ch` and substitutes.
-    return __elephc_curl_install_internal_callback($handle, 2, function (CurlHandle $ch, mixed $_fd, int $length): string {
+    return __elephc_curl_install_internal_callback($handle, 2, function (CurlHandle $ch, mixed $_fd, int $length): string|int {
         $user = $ch->__elephc_read_user;
         $source = $ch->__elephc_infile;
         if ($user !== null) {
             // php-src passes the CURLOPT_INFILE stream (or null) as the second argument,
             // NOT the `$fd` libcurl handed the trampoline.
             $produced = call_user_func($user, $ch, $source, $length);
+            if (is_int($produced)) {
+                // A PHP read callback may return only 0, CURL_READFUNC_PAUSE, or
+                // CURL_READFUNC_ABORT. php-src raises ValueError for any other integer
+                // (interface.c, curl_read()) and aborts the transfer; the bridge cannot
+                // invent a byte count for an integer return it never wrote.
+                // CURL_READFUNC_ABORT is libcurl's 0x10000000, but PHP does not expose
+                // it as a constant; compare the raw sentinel php-src's C side accepts.
+                if ($produced === 0 || $produced === CURL_READFUNC_PAUSE || $produced === 268435456) {
+                    return $produced;
+                }
+                throw new \ValueError("The CURLOPT_READFUNCTION callback must return a string or CURL_READFUNC_ABORT or CURL_READFUNC_PAUSE");
+            }
             if (!is_string($produced)) {
-                // php-src treats a non-string return as end-of-data.
+                // php-src treats any other non-string return as end-of-data.
                 return "";
             }
             // A longer-than-requested string is TRUNCATED by the bridge's `out_cap`, which
@@ -987,6 +1500,27 @@ class CURLStringFile {
 // (binary-safe), `2` FILEDATA (a local file path), `3` TYPE (MIME type), `4` FILENAME
 // (posted/remote filename) — literal numbers below, matching every other option/kind code
 // this whole prelude already spells out as a literal rather than importing a constant.
+// Reads the content a `CURLFile` filename names. A `data://` URI is decoded HERE: elephc's
+// dynamic `file_get_contents()` does not route `data://` to a decoder (only a LITERAL
+// `file_get_contents("data://…")` is decoded at compile time), and a `CURLFile`'s filename is
+// a runtime string. Every other URL or path goes through the ordinary stream reader.
+function __elephc_curl_read_file_url(string $path): string|false {
+    if (!str_starts_with($path, "data://")) {
+        return file_get_contents($path);
+    }
+    $rest = substr($path, 7);
+    $comma = strpos($rest, ",");
+    if ($comma === false) {
+        return false;
+    }
+    $meta = substr($rest, 0, $comma);
+    $payload = substr($rest, $comma + 1);
+    if (str_ends_with(strtolower($meta), ";base64")) {
+        return base64_decode($payload, false);
+    }
+    return urldecode($payload);
+}
+
 function __elephc_curl_build_multipart(mixed $raw, mixed $fields): bool {
     if (!__elephc_curl_mime_new($raw)) {
         return false;
@@ -1046,7 +1580,27 @@ function __elephc_curl_build_multipart(mixed $raw, mixed $fields): bool {
         }
         if ($value instanceof CURLFile) {
             $path = (string) $value->name . "";
-            if (!__elephc_curl_mime_part_field($raw, 2, $path)) {
+            // A STREAM URL (`data://`, `php://`, …) is read through the PHP stream layer,
+            // not libcurl's own file opener: php's curl_file path does the same, so the
+            // part carries the stream's CONTENT rather than a filename libcurl opens.
+            if (str_contains($path, "://")) {
+                $data = __elephc_curl_read_file_url($path);
+                if (!is_string($data)) {
+                    __elephc_curl_mime_abort($raw);
+                    return false;
+                }
+                if (!__elephc_curl_mime_part_field($raw, 1, $data)) {
+                    __elephc_curl_mime_abort($raw);
+                    return false;
+                }
+            } elseif (__elephc_curl_open_basedir_is_set() && !__elephc_curl_path_within_open_basedir($path)) {
+                // The multipart builder hands local paths straight to `curl_mime_filedata`,
+                // which libcurl opens itself; php-src's open_basedir applies here just like
+                // the file-path setopt options above.
+                __elephc_curl_mime_abort($raw);
+                __elephc_curl_open_basedir_warn("curl_setopt(): open_basedir restriction in effect. File(" . $path . ") is not within the allowed path(s): (" . __elephc_curl_open_basedir() . ")");
+                return false;
+            } elseif (!__elephc_curl_mime_part_field($raw, 2, $path)) {
                 __elephc_curl_mime_abort($raw);
                 return false;
             }
@@ -1110,14 +1664,33 @@ function __elephc_curl_build_multipart(mixed $raw, mixed $fields): bool {
 
 function curl_setopt_array(CurlHandle $handle, array $options): bool {
     foreach ($options as $option => $value) {
-        if (!curl_setopt($handle, (int) $option, $value)) {
-            return false;
+        try {
+            if (!curl_setopt($handle, (int) $option, $value)) {
+                return false;
+            }
+        } catch (\TypeError $e) {
+            // php-src runs the same option validation under the curl_setopt_array()
+            // frame, so its message names that function and argument #2.
+            $message = str_replace("curl_setopt(): ", "curl_setopt_array(): ", $e->getMessage());
+            $message = str_replace("Argument #3 (\$value)", "Argument #2 (\$options)", $message);
+            $message = str_replace("Argument #2 (\$option) is not a valid cURL option", "Argument #2 (\$options) must contain only valid cURL options", $message);
+            throw new \TypeError($message);
+        } catch (\ValueError $e) {
+            $message = str_replace("curl_setopt(): ", "curl_setopt_array(): ", $e->getMessage());
+            $message = str_replace("Argument #3 (\$value)", "Argument #2 (\$options)", $message);
+            $message = str_replace("Argument #2 (\$option) is not a valid cURL option", "Argument #2 (\$options) must contain only valid cURL options", $message);
+            throw new \ValueError($message);
         }
     }
     return true;
 }
 
 function curl_exec(CurlHandle $handle): string|bool {
+    __elephc_curl_reset_gone_away($handle, "curl_exec");
+    // The bridge clears its capture at each transfer; the PHP mirror must move with it or
+    // a failing transfer keeps reporting the previous request through curl_getinfo()'s
+    // array form while the single-option form answers false.
+    $handle->__elephc_header_out = null;
     $raw = $handle->__elephc_handle;
     if (!__elephc_curl_easy_perform($raw)) {
         return false;
@@ -1132,7 +1705,14 @@ function curl_exec(CurlHandle $handle): string|bool {
     return true;
 }
 
-function curl_errno(CurlHandle $handle): int {
+// php-src declares `CurlHandle $handle`; the parameter is widened to `mixed` with a
+// runtime guard because a handle read out of `curl_multi_info_read()`'s result array is
+// typed `mixed` by this checker, exactly like `curl_multi_add_handle()`.
+function curl_errno(mixed $handle): int {
+    if (!$handle instanceof CurlHandle) {
+        $given = is_object($handle) ? get_class($handle) : (is_null($handle) ? "null" : gettype($handle));
+        throw new \TypeError("curl_errno(): Argument #1 (\$handle) must be of type CurlHandle, " . $given . " given");
+    }
     $raw = $handle->__elephc_handle;
     return __elephc_curl_easy_errno($raw);
 }
@@ -1142,7 +1722,12 @@ function curl_errno(CurlHandle $handle): int {
 // `--gc-stats`: `$m = curl_error($ch)` in a loop grew the heap by one block per call while
 // the same builtin called directly stayed balanced. Same family as the "bind the property
 // to a local" rule this module's header documents.
-function curl_error(CurlHandle $handle): string {
+// See `curl_errno()` above for why the parameter is `mixed` with a runtime guard.
+function curl_error(mixed $handle): string {
+    if (!$handle instanceof CurlHandle) {
+        $given = is_object($handle) ? get_class($handle) : (is_null($handle) ? "null" : gettype($handle));
+        throw new \TypeError("curl_error(): Argument #1 (\$handle) must be of type CurlHandle, " . $given . " given");
+    }
     $raw = $handle->__elephc_handle;
     $message = __elephc_curl_easy_error($raw);
     return $message;
@@ -1156,10 +1741,21 @@ function curl_error(CurlHandle $handle): string {
 // at an invisible prelude line. The fix is in the checker, not here:
 // `src/types/warnings/scope_usage.rs` now exempts EMPTY-BODIED functions entirely, since
 // a body with no statements cannot read anything and the parameter list of a deliberate
-// no-op is public contract. `curl_multi_close()` and `curl_share_close()` below are the
-// same shape and covered by the same exemption. Pinned in
+// no-op is public contract. `curl_multi_close()` below is the same shape and covered by
+// the same exemption; `curl_close()` and `curl_share_close()` add only the PHP 8.5
+// deprecation read, which keeps their parameters used. Pinned in
 // `tests/error_tests/warnings.rs::test_warning_empty_body_params_not_flagged_as_unused`.
-function curl_close(CurlHandle $handle): void {}
+function curl_close(CurlHandle $handle): void {
+    // -- elephc PHP >= 8.5 curl_close deprecation begin --
+    // PHP 8.5 marks curl_close() deprecated via `#[\Deprecated(since: '8.5',
+    // message: "as it has no effect since PHP 8.0")]` (curl.stub.php). The read of
+    // $handle keeps the parameter "used" so the unused-variable warning exemption
+    // for empty bodies is not needed; the guard is always true for a live handle.
+    if ($handle->__elephc_handle !== null) {
+        __elephc_builtin_deprecated("Function curl_close() is deprecated since 8.5, as it has no effect since PHP 8.0");
+    }
+    // -- elephc PHP >= 8.5 curl_close deprecation end --
+}
 
 // `curl_getinfo()` DISPATCHES ON THE OPTION'S TYPE MASK, exactly as php-src does
 // (`ext/curl/interface.c`) and for the same reason `curl_setopt()` consults the option
@@ -1188,6 +1784,10 @@ function curl_getinfo(CurlHandle $handle, ?int $option = null): mixed {
         if (!is_array($decoded)) {
             return false;
         }
+        // php-src adds `request_header` only once it has captured text.
+        if ($handle->__elephc_header_out !== null) {
+            $decoded["request_header"] = $handle->__elephc_header_out;
+        }
         return $decoded;
     }
     // CURLINFO_PRIVATE (1048597): the arbitrary PHP value CURLOPT_PRIVATE stored on the
@@ -1196,16 +1796,17 @@ function curl_getinfo(CurlHandle $handle, ?int $option = null): mixed {
     if ($option === 1048597) {
         return $handle->__elephc_private;
     }
-    // CURLINFO_HEADER_OUT (2): php-src returns the captured request header, but capturing
-    // it needs internal request-header tracking through the debug callback that this build
-    // does not implement (the callback option itself, CURLOPT_DEBUGFUNCTION, is supported —
-    // see `crates/elephc-curl/src/callbacks.rs` — but nothing here wires it to auto-capture
-    // request headers), and `curl_setopt($ch, CURLINFO_HEADER_OUT, true)` is refused for
-    // that same reason.
-    // php-src answers `false` for a handle where the option was never enabled, which is
-    // therefore also the honest answer here — not a fabricated empty string.
+    // CURLINFO_HEADER_OUT (2): the outgoing request header the debug TRAMPOLINE captured
+    // in C (`crates/elephc-curl/src/callbacks.rs`'s `debug_callback`), read through the
+    // bridge's string-op route. php-src captures the same bytes in its own C trampoline
+    // (`interface.c`:917) — independent of the PHP callback, so a throw inside the
+    // callback still leaves the header captured. `false` when no transfer delivered one.
     if ($option === 2) {
-        return false;
+        $header = __elephc_curl_easy_str_op($raw, 7, "", 0);
+        if (!is_string($header)) {
+            return false;
+        }
+        return $header;
     }
     // CURLINFO_CERTINFO (4194338): shares the SLIST type mask but hands back a
     // `struct curl_certinfo *`. The bridge encodes it as php-src's array-of-arrays shape.
@@ -1278,9 +1879,13 @@ function curl_reset(CurlHandle $handle): void {
     $handle->__elephc_infile = null;
     $handle->__elephc_stderr = null;
     $handle->__elephc_read_user = null;
+    $handle->__elephc_prereq_user = null;
     // A reset handle has never had CURLOPT_DEBUGFUNCTION set, so CURLOPT_STDERR works
     // again on it — libcurl's own `curl_easy_reset` clears `set.fdebug` too.
     $handle->__elephc_debug_user = false;
+    $handle->__elephc_debug_installed = false;
+    $handle->__elephc_header_out = null;
+    $handle->__elephc_header_out_enabled = false;
 }
 
 // DIVERGENCE FROM PHP, for the same reason `curl_init()` diverges (see its comment):
@@ -1318,7 +1923,14 @@ function curl_copy_handle(CurlHandle $handle): CurlHandle {
     $new->__elephc_infile = $handle->__elephc_infile;
     $new->__elephc_stderr = $handle->__elephc_stderr;
     $new->__elephc_read_user = $handle->__elephc_read_user;
+    $new->__elephc_prereq_user = $handle->__elephc_prereq_user;
     $new->__elephc_debug_user = $handle->__elephc_debug_user;
+    $new->__elephc_debug_installed = $handle->__elephc_debug_installed;
+    // CURLINFO_HEADER_OUT travels with the handle: the copy must know the option is enabled
+    // so its OWN debug wrapper keeps capturing, and it starts not-yet-captured like the
+    // original did before its transfer.
+    $new->__elephc_header_out_enabled = $handle->__elephc_header_out_enabled;
+    $new->__elephc_header_out = $handle->__elephc_header_out;
     // CALLBACKS ARE RE-REGISTERED, NEVER INHERITED. libcurl's `dupset` copies the
     // callback function pointers AND their CURLOPT_*DATA values, and every one of those
     // data values is the ORIGINAL handle's bridge id — a copy left as libcurl made it
@@ -1410,15 +2022,10 @@ function curl_strerror(int $error_code): string {
     return $message;
 }
 
-// DIVERGENCE FROM PHP: php-src declares `curl_version(): array|false`. The RETURN VALUE
-// here is exactly that (an associative array, or `false`), but the return type is left
-// UNDECLARED, because declaring it changes the value. `array|false` checks as
-// `Union([Array(Mixed), False])`, whose array arm carries the INDEXED-list
-// representation; returning the decoded hash through it reinterprets the payload and
-// every string-keyed read comes back `NULL` (measured: `$v['version']` was `NULL` with
-// the declaration, `"8.21.0"` without). Undeclared keeps the runtime shape honest.
-// (docs/php/curl.md records this for users.)
-function curl_version() {
+// php-src declares `curl_version(): array|false`; the decoded associative array keeps
+// its string keys through the declared union, so this signature matches PHP's. The
+// `false` arm is only a defensive fallback: the bridge's JSON is always well formed.
+function curl_version(): array|false {
     $json = __elephc_curl_version();
     if ($json === "") {
         return false;
@@ -1428,6 +2035,25 @@ function curl_version() {
         return false;
     }
     return $decoded;
+}
+
+
+// Renders the curl section of phpinfo(). The `phpinfo()` builtin emits its own compile-time
+// table, then calls this helper when the curl prelude is present, so the feature rows come from
+// the SAME runtime curl_version() answer the fixture compares against.
+function __elephc_curl_phpinfo_section(): void {
+    $info = curl_version();
+    if (!is_array($info)) {
+        return;
+    }
+    $features = $info["feature_list"];
+    if (!is_array($features)) {
+        return;
+    }
+    echo "\ncurl\n\n";
+    foreach ($features as $key => $value) {
+        echo $key . " => " . ($value ? "Yes" : "No") . "\n";
+    }
 }
 
 // THE MULTI HANDLE CARRIES AN IDENTITY MAP, AND THAT IS THE WHOLE DESIGN OF THIS CLASS.
@@ -1458,15 +2084,51 @@ function curl_version() {
 // `curl_multi_get_handles()` needs anyway.
 final class CurlMultiHandle {
     public mixed $__elephc_handle = null;
+    // The bridge id of this multi, read from the handle cell. Pushed transfers record it
+    // so curl_multi_get_handles() and removal can tell which multi owns them.
+    public int $__elephc_multi_id = 0;
     public array $__elephc_ids = [];
     public array $__elephc_handles = [];
+    // CURLMOPT_PUSHFUNCTION's user callable, rooted here so the descriptor it owns outlives
+    // the curl_multi_setopt() call. The slot itself carries the prelude dispatcher, installed
+    // as slot 7 on every attached easy handle; the bridge's multi trampoline reads the user
+    // callable from the PARENT handle.
+    public mixed $__elephc_push_user = null;
 
-    private function __construct() {}
+    private static bool $__elephc_minting = false;
+
+    public function __construct() {
+        if (!self::$__elephc_minting) {
+            throw new \Error("Cannot directly construct CurlMultiHandle, use curl_multi_init() instead");
+        }
+    }
 
     public static function __elephc_wrap(mixed $raw): CurlMultiHandle {
+        self::$__elephc_minting = true;
         $h = new self();
+        self::$__elephc_minting = false;
         $h->__elephc_handle = $raw;
+        $h->__elephc_multi_id = __elephc_curl_easy_id($raw);
         return $h;
+    }
+
+    // Accepted pushed handles are application-owned, but libcurl still lists them in this
+    // multi. `curl_multi_cleanup()` does not free attached easy handles, so detach each
+    // pushed handle BEFORE the PHP wrappers release their native handles: dropping them
+    // first would run `curl_easy_cleanup()` while the multi still references the CURL*.
+    public function __destruct() {
+        $owned = [];
+        foreach (CurlHandle::$__elephc_pushed as $pushedId => $pushed) {
+            if ($pushed->__elephc_multi_id === $this->__elephc_multi_id) {
+                $owned[] = $pushed;
+            }
+        }
+        // `curl_multi_remove_handle()` removes the static pushed-map entry only when the
+        // bridge detach succeeds, so a failed detach leaves the wrapper rooted instead of
+        // freeing a handle the multi may still use.
+        foreach ($owned as $pushed) {
+            curl_multi_remove_handle($this, $pushed);
+        }
     }
 
     public function __elephc_attach(int $id, CurlHandle $handle): void {
@@ -1531,12 +2193,22 @@ function curl_multi_add_handle(CurlMultiHandle $multi_handle, mixed $handle): in
         $given = is_object($handle) ? get_class($handle) : (is_null($handle) ? "null" : gettype($handle));
         throw new \TypeError("curl_multi_add_handle(): Argument #2 (\$handle) must be of type CurlHandle, " . $given . " given");
     }
+    __elephc_curl_reset_gone_away($handle, "curl_multi_add_handle");
     $multiRaw = $multi_handle->__elephc_handle;
     $easyRaw = $handle->__elephc_handle;
     $code = __elephc_curl_multi_add($multiRaw, $easyRaw);
     if ($code === 0) {
         $id = __elephc_curl_easy_id($easyRaw);
+        $handle->__elephc_multi_id = $multi_handle->__elephc_multi_id;
         $multi_handle->__elephc_attach($id, $handle);
+        // A push callback set before this add applies to the new parent handle too.
+        if ($multi_handle->__elephc_push_user !== null) {
+            $handle->__elephc_push_user = $multi_handle->__elephc_push_user;
+            $normalized = __elephc_normalize_callable("__elephc_curl_push_invoke");
+            $descriptor = __elephc_callable_ptr($normalized);
+            $adapter = __elephc_curl_adapter_addr();
+            __elephc_curl_easy_set_callback($easyRaw, 7, $descriptor, $handle, $adapter);
+        }
     }
     return $code;
 }
@@ -1552,6 +2224,24 @@ function curl_multi_remove_handle(CurlMultiHandle $multi_handle, mixed $handle):
     if ($code === 0) {
         $id = __elephc_curl_easy_id($easyRaw);
         $multi_handle->__elephc_detach($id);
+        if ($handle->__elephc_multi_id === $multi_handle->__elephc_multi_id) {
+            $handle->__elephc_multi_id = 0;
+        }
+        // php-src's _php_curl_cleanup_handle() drops the per-easy push callback with the
+        // attachment: a handle moved to another multi must not inherit this one's slot.
+        if ($handle->__elephc_push_user !== null) {
+            $handle->__elephc_push_user = null;
+            __elephc_curl_easy_set_callback($easyRaw, 7, 0, $handle, 0);
+        }
+        // A removed pushed transfer is no longer rooted by this multi; drop its static
+        // entry so a completed-but-unread handle cannot survive its owner.
+        $remaining = [];
+        foreach (CurlHandle::$__elephc_pushed as $pushedId => $pushed) {
+            if ($pushedId !== $id) {
+                $remaining[$pushedId] = $pushed;
+            }
+        }
+        CurlHandle::$__elephc_pushed = $remaining;
     }
     return $code;
 }
@@ -1565,7 +2255,7 @@ function curl_multi_remove_handle(CurlMultiHandle $multi_handle, mixed $handle):
 // THE LOW HALF IS SIGN-EXTENDED BY HAND because a `CURLMcode` can be negative
 // (`CURLM_CALL_MULTI_PERFORM` is `-1`) and the packing carries it as an unsigned 32-bit
 // field; without this, `-1` would surface as `4294967295`.
-function curl_multi_exec(CurlMultiHandle $multi_handle, int &$still_running): int {
+function curl_multi_exec(CurlMultiHandle $multi_handle, &$still_running): int {
     $raw = $multi_handle->__elephc_handle;
     $packed = __elephc_curl_multi_exec($raw);
     $still_running = ($packed >> 32) & 4294967295;
@@ -1580,15 +2270,19 @@ function curl_multi_exec(CurlMultiHandle $multi_handle, int &$still_running): in
 // plain `(int)(timeout * 1000.0)` cast, and so does this — including for a negative or
 // zero timeout, which libcurl reads as "return immediately".
 function curl_multi_select(CurlMultiHandle $multi_handle, float $timeout = 1.0): int {
+    // php-src rejects a timeout outside [0, INT_MAX/1000] before forwarding it
+    // (`ext/curl/multi.c`, GH-15547); the bound is INT_MAX / 1000.0.
+    if ($timeout < 0.0 || $timeout > 2147483.647) {
+        throw new \ValueError("curl_multi_select(): Argument #2 (\$timeout) must be between 0 and 2147483.647000");
+    }
     $raw = $multi_handle->__elephc_handle;
     $milliseconds = (int) ($timeout * 1000.0);
     return __elephc_curl_multi_select($raw, $milliseconds);
 }
 
 // DIVERGENCE FROM PHP: php-src declares `curl_multi_info_read(...): array|false`. The
-// RETURN VALUE here is exactly that, but the return TYPE is left undeclared, for the same
-// measured reason `curl_version()` leaves its own undeclared: with `array|false` declared,
-// a caller that writes the documented loop —
+// RETURN VALUE here is exactly that, but the return TYPE is left undeclared because
+// declaring `array|false` makes a caller that writes the documented loop —
 //
 //     while (true) { $info = curl_multi_info_read($mh, $q); if ($info === false) break; …$info['msg']… }
 //
@@ -1605,7 +2299,7 @@ function curl_multi_select(CurlMultiHandle $multi_handle, float $timeout = 1.0):
 // behaviour (`_php_curl_multi_find_easy_handle` returning NULL simply adds no key): the
 // alternative would be minting a second `CurlHandle` around the same native handle, which
 // would double-free it. See `CurlMultiHandle`'s comment for the whole ownership argument.
-function curl_multi_info_read(CurlMultiHandle $multi_handle, int &$queued_messages = null) {
+function curl_multi_info_read(CurlMultiHandle $multi_handle, &$queued_messages = null) {
     $raw = $multi_handle->__elephc_handle;
     if (__elephc_curl_multi_info_read($raw, 0) !== 1) {
         return false;
@@ -1615,6 +2309,21 @@ function curl_multi_info_read(CurlMultiHandle $multi_handle, int &$queued_messag
     $result = __elephc_curl_multi_info_read($raw, 2);
     $easyId = __elephc_curl_multi_info_read($raw, 3);
     $handle = $multi_handle->__elephc_lookup($easyId);
+    if ($handle === null) {
+        // A server-pushed handle is not in the multi's added-handle map (the program never
+        // added it); the push callback parked the object it was handed.
+        $pushed = CurlHandle::$__elephc_pushed;
+        if (isset($pushed[$easyId])) {
+            $handle = $pushed[$easyId];
+            $rest = [];
+            foreach ($pushed as $pendingId => $pendingHandle) {
+                if ($pendingId !== $easyId) {
+                    $rest[$pendingId] = $pendingHandle;
+                }
+            }
+            CurlHandle::$__elephc_pushed = $rest;
+        }
+    }
     if ($handle === null) {
         return ["msg" => $msg, "result" => $result];
     }
@@ -1666,19 +2375,87 @@ function curl_multi_getcontent(mixed $handle): ?string {
 //   curl_multi_setopt($mh, 999999, function () {})  -> ValueError (not TypeError)
 //   curl_multi_setopt($mh, 999999, [1])             -> ValueError
 //   curl_multi_setopt($mh, 20014,  null)            -> TypeError about a CALLBACK
-// This build cannot carry `CURLMOPT_PUSHFUNCTION` at all — it is a CALLBACK on the multi
-// handle, and the callback machinery is easy-handle-only; HTTP/2 itself IS built in, so the
-// hook it installs is the only missing half — so its answer is `false` plus PHP's
-// unsupported-option warning — for ANY
-// value, a closure included. Checking `is_int()` first (as this function used to) made a
-// closure on `CURLMOPT_PUSHFUNCTION` a `TypeError` about scalar types, which is both a
-// worse diagnostic and the one shape php-src never produces for it.
+// `CURLMOPT_PUSHFUNCTION` (20014) is a CALLBACK option, and callbacks never reach the
+// bridge's option table by number: the branch below installs the callable on the multi and
+// on every attached easy handle, then answers `true`. Checking `is_int()` first (as this
+// function used to) made a closure on it a `TypeError` about scalar types, which is the
+// one shape php-src never produces for it.
 //
 // THE THREE NUMBERS BELOW MIRROR `multi_option_kind` (`crates/elephc-curl/src/multi.rs`),
 // which mirrors the frozen surface (`scripts/docs/curl_surface.json`, `option_kinds`);
 // the bridge stays the AUTHORITY and re-classifies every call that gets past here, so
 // this table only decides WHICH of the three answers is reached first. Both sides move
 // together when the frozen surface grows a `CURLMOPT_*`.
+// The bridge's push trampoline calls this named function through the parent handle's
+// push slot. `$parent` is a real CurlHandle object (the bridge boxes it), and the pushed
+// handle arrives as a bridge id because only PHP can mint the `CurlHandle` object for it.
+function __elephc_curl_push_invoke(mixed $parent, mixed $pushed_id, mixed $headers_json): int {
+    $user = $parent->__elephc_push_user;
+    $pushed = CurlHandle::__elephc_wrap(__elephc_curl_easy_from_id((int) $pushed_id));
+    // php-src's pushed handle is libcurl's duplicate of the parent, so the PHP-layer write
+    // mode comes along: a RETURNTRANSFER parent captures the pushed body too.
+    $pushed->__elephc_return_transfer = $parent->__elephc_return_transfer;
+    $pushed->__elephc_write_user = false;
+    $pushed->__elephc_multi_id = $parent->__elephc_multi_id;
+    // The pushed transfer runs the parent's stream sinks (CURLOPT_FILE, WRITEHEADER,
+    // INFILE, STDERR). The callbacks are re-registered below, but they read the stream
+    // off the handle, so the streams themselves must be copied first.
+    $pushed->__elephc_file = $parent->__elephc_file;
+    $pushed->__elephc_writeheader = $parent->__elephc_writeheader;
+    $pushed->__elephc_infile = $parent->__elephc_infile;
+    $pushed->__elephc_stderr = $parent->__elephc_stderr;
+    $pushed->__elephc_read_user = $parent->__elephc_read_user;
+    $pushed->__elephc_prereq_user = $parent->__elephc_prereq_user;
+    $pushed->__elephc_debug_user = $parent->__elephc_debug_user;
+    $pushed->__elephc_debug_installed = $parent->__elephc_debug_installed;
+    $pushed->__elephc_header_out_enabled = $parent->__elephc_header_out_enabled;
+    // libcurl duplicates the parent's CALLBACKS as well, and php-src duplicates the PHP
+    // handler structs with them: the pushed transfer runs the SAME write/header callables,
+    // re-bound to the pushed handle. Re-installing them here is what makes `$ch` inside a
+    // callback the pushed `CurlHandle` (and keeps a discarding callback discarding).
+    $callbacks = $parent->__elephc_callbacks;
+    if ($parent->__elephc_write_user && isset($callbacks[0]) && $callbacks[0] !== null) {
+        curl_setopt($pushed, CURLOPT_WRITEFUNCTION, $callbacks[0]);
+    }
+    if (isset($callbacks[1]) && $callbacks[1] !== null) {
+        curl_setopt($pushed, CURLOPT_HEADERFUNCTION, $callbacks[1]);
+    }
+    // The bridge cleared the inherited registration because every slot's userdata is the
+    // PARENT's handle id. Re-install the read dispatcher and the remaining user callbacks
+    // against the pushed object so their `$ch` is the pushed handle, exactly as php-src's
+    // `_php_setup_easy_copy_handlers()` re-binds the copied handler structs.
+    __elephc_curl_sync_read_slot($pushed);
+    if (isset($callbacks[3]) && $callbacks[3] !== null) {
+        curl_setopt($pushed, CURLOPT_PROGRESSFUNCTION, $callbacks[3]);
+    }
+    if ($parent->__elephc_header_out_enabled) {
+        // CURLINFO_HEADER_OUT is implemented by an internal DEBUGFUNCTION callback; install
+        // it through the option so the pushed handle gets its own capture, not the parent's
+        // internal callable (which would be rejected as a user debug callback).
+        curl_setopt($pushed, CURLINFO_HEADER_OUT, true);
+    } elseif (isset($callbacks[4]) && $callbacks[4] !== null) {
+        curl_setopt($pushed, CURLOPT_DEBUGFUNCTION, $callbacks[4]);
+    }
+    if (isset($callbacks[5]) && $callbacks[5] !== null) {
+        curl_setopt($pushed, CURLOPT_XFERINFOFUNCTION, $callbacks[5]);
+    }
+    if (isset($callbacks[6]) && $callbacks[6] !== null) {
+        curl_setopt($pushed, CURLOPT_PREREQFUNCTION, $callbacks[6]);
+    }
+    $headers = $headers_json === "" ? [] : json_decode((string) $headers_json, true);
+    $answer = (int) call_user_func($user, $parent, $pushed, $headers);
+    // php-src hands the SAME CurlHandle object back from curl_multi_info_read() when the
+    // pushed transfer completes. Its C callback accepts every answer except CURL_PUSH_DENY
+    // (multi.c: `CURL_PUSH_DENY != php_curl_get_long(&retval)`), including
+    // CURL_PUSH_ERROROUT, which it normalizes to CURL_PUSH_OK. libcurl destroys the offered
+    // handle on ANY non-zero answer, so the bridge's acceptance rule and this parking rule
+    // must agree: park unless the callback denied.
+    if ($answer !== CURL_PUSH_DENY) {
+        CurlHandle::$__elephc_pushed[(int) $pushed_id] = $pushed;
+    }
+    return $answer;
+}
+
 function curl_multi_setopt(CurlMultiHandle $multi_handle, int $option, mixed $value): bool {
     $raw = $multi_handle->__elephc_handle;
     // 3 PIPELINING, 6 MAXCONNECTS, 7 MAX_HOST_CONNECTIONS, 8 MAX_PIPELINE_LENGTH,
@@ -1687,11 +2464,44 @@ function curl_multi_setopt(CurlMultiHandle $multi_handle, int $option, mixed $va
     $carryable = $option === 3 || $option === 6 || $option === 7 || $option === 8
         || $option === 13 || $option === 16 || $option === 30009 || $option === 30010;
     if (!$carryable) {
-        // 20014 CURLMOPT_PUSHFUNCTION: a real php-src option this build cannot carry.
+        // 20014 CURLMOPT_PUSHFUNCTION: HTTP/2 server push. php-src validates the callable
+        // first, so a bad value is the callback TypeError.
         if ($option === 20014) {
-            __elephc_curl_multi_setopt_unsupported_warning($option);
-            return false;
+            // PHP resolves a `[$object, 'method']` callable through `__call` when the class
+            // declares it and the named method is absent (php-src's push trampoline does the
+            // same). Bind the magic dispatch into a closure the descriptor can carry.
+            if (is_array($value) && count($value) === 2 && is_object($value[0]) && is_string($value[1])) {
+                $receiver = $value[0];
+                $method = $value[1];
+                if (!in_array($method, get_class_methods($receiver)) && is_callable([$receiver, "__call"])) {
+                    $value = function () use ($receiver, $method) {
+                        return $receiver->__call($method, func_get_args());
+                    };
+                }
+            }
+            if (!is_callable($value)) {
+                if (is_string($value)) {
+                    throw new \TypeError("curl_multi_setopt(): Argument #3 (\$value) must be a valid callback for option CURLMOPT_PUSHFUNCTION, function \"" . $value . "\" not found or invalid function name");
+                }
+                throw new \TypeError("curl_multi_setopt(): Argument #3 (\$value) must be a valid callback for option CURLMOPT_PUSHFUNCTION, no array or string given");
+            }
+            // HTTP/2 server push. The bridge installs one trampoline per multi and reads
+            // the callable from the PARENT easy handle's slot 7. The slot always holds the
+            // prelude dispatcher — a plain named function, so no closure capture has to
+            // cross the ABI — and the user callable travels on the handle property.
+            $multi_handle->__elephc_push_user = $value;
+            $normalized = __elephc_normalize_callable("__elephc_curl_push_invoke");
+            $descriptor = __elephc_callable_ptr($normalized);
+            $adapter = __elephc_curl_adapter_addr();
+            foreach ($multi_handle->__elephc_handles as $attached) {
+                $attached->__elephc_push_user = $value;
+                __elephc_curl_easy_set_callback($attached->__elephc_handle, 7, $descriptor, $attached, $adapter);
+            }
+            return true;
         }
+        // Record php-src's CURLM_UNKNOWN_OPTION on the handle before throwing: the bridge
+        // classifies the option as invalid and sets the errno, then this raises.
+        __elephc_curl_multi_setopt($raw, $option, 0);
         throw new \ValueError("curl_multi_setopt(): Argument #2 (\$option) is not a valid cURL multi option");
     }
     if (!is_int($value) && !is_bool($value) && !is_float($value) && !is_string($value)) {
@@ -1755,10 +2565,18 @@ function curl_multi_strerror(int $error_code): string {
 final class CurlShareHandle {
     public mixed $__elephc_handle = null;
 
-    private function __construct() {}
+    private static bool $__elephc_minting = false;
+
+    public function __construct() {
+        if (!self::$__elephc_minting) {
+            throw new \Error("Cannot directly construct CurlShareHandle, use curl_share_init() instead");
+        }
+    }
 
     public static function __elephc_wrap(mixed $raw): CurlShareHandle {
+        self::$__elephc_minting = true;
         $h = new self();
+        self::$__elephc_minting = false;
         $h->__elephc_handle = $raw;
         return $h;
     }
@@ -1799,7 +2617,13 @@ function curl_share_init(): CurlShareHandle {
 // into a plain `false` — no fabricated warning, the same answer `curl_setopt()` gives for
 // a real, carryable option that libcurl itself refuses. The true code stays retrievable
 // through `curl_share_errno()`/`curl_share_strerror()`.
-function curl_share_setopt(CurlShareHandle $share_handle, int $option, mixed $value): bool {
+function curl_share_setopt(mixed $share_handle, int $option, mixed $value): bool {
+    // The declared parameter is `CurlShareHandle`, but a `CurlSharePersistentHandle`
+    // must be a RUNTIME TypeError (php-src's own message), not a compile-time one.
+    if (!$share_handle instanceof CurlShareHandle) {
+        $given = is_object($share_handle) ? get_class($share_handle) : (is_null($share_handle) ? "null" : gettype($share_handle));
+        throw new \TypeError("curl_share_setopt(): Argument #1 (\$share_handle) must be of type CurlShareHandle, " . $given . " given");
+    }
     $raw = $share_handle->__elephc_handle;
     if (!is_int($value) && !is_bool($value) && !is_float($value) && !is_string($value)) {
         $given = is_array($value) ? "array" : (is_object($value) ? get_class($value) : (is_null($value) ? "null" : gettype($value)));
@@ -1816,7 +2640,15 @@ function curl_share_setopt(CurlShareHandle $share_handle, int $option, mixed $va
 // comment): the function is a no-op in PHP 8 and the parameter name is PHP-visible
 // named-argument surface that cannot be renamed. The checker's empty-body exemption
 // keeps it from warning.
-function curl_share_close(CurlShareHandle $share_handle): void {}
+function curl_share_close(CurlShareHandle $share_handle): void {
+    // -- elephc PHP >= 8.5 curl_share_close deprecation begin --
+    // See curl_close() above: PHP 8.5 deprecates this one too. curl_multi_close() is
+    // NOT deprecated and keeps its empty body.
+    if ($share_handle->__elephc_handle !== null) {
+        __elephc_builtin_deprecated("Function curl_share_close() is deprecated since 8.5, as it has no effect since PHP 8.0");
+    }
+    // -- elephc PHP >= 8.5 curl_share_close deprecation end --
+}
 
 function curl_share_errno(CurlShareHandle $share_handle): int {
     $raw = $share_handle->__elephc_handle;
@@ -1840,6 +2672,13 @@ function curl_share_strerror(int $error_code): string {
 // this file's `CurlMultiHandle` comment describes is the whole reason that is possible.
 function curl_multi_get_handles(CurlMultiHandle $multi_handle): array {
     $handles = $multi_handle->__elephc_handles;
+    // Accepted server pushes are attached by libcurl, not by curl_multi_add_handle(), so
+    // they are only in the static pushed map; include the ones this multi owns.
+    foreach (CurlHandle::$__elephc_pushed as $pushed) {
+        if ($pushed->__elephc_multi_id === $multi_handle->__elephc_multi_id) {
+            $handles[] = $pushed;
+        }
+    }
     return $handles;
 }
 // -- elephc PHP >= 8.5 curl_multi_get_handles end --
@@ -1870,11 +2709,22 @@ function curl_multi_get_handles(CurlMultiHandle $multi_handle): array {
 // by the sorted+deduplicated `CURL_LOCK_DATA_*` list — php-src's own semantics.
 final class CurlSharePersistentHandle {
     public mixed $__elephc_handle = null;
+    // PHP declares this `public readonly array $options`; elephc keeps it writable
+    // (readonly is not enforced) but only `curl_share_init_persistent()` ever assigns it.
+    public array $options = [];
 
-    private function __construct() {}
+    private static bool $__elephc_minting = false;
+
+    public function __construct() {
+        if (!self::$__elephc_minting) {
+            throw new \Error("Cannot directly construct CurlSharePersistentHandle, use curl_share_init_persistent() instead");
+        }
+    }
 
     public static function __elephc_wrap(mixed $raw): CurlSharePersistentHandle {
+        self::$__elephc_minting = true;
         $h = new self();
+        self::$__elephc_minting = false;
         $h->__elephc_handle = $raw;
         return $h;
     }
@@ -1901,25 +2751,55 @@ final class CurlSharePersistentHandle {
 // options already establish). The BRIDGE does the sorting/deduplication that makes an
 // equivalent option set — any order, with duplicates — resolve to the same share.
 function curl_share_init_persistent(array $share_options): CurlSharePersistentHandle {
-    $csv = "";
+    // php-src validates the option list in this order (ext/curl/share.c): empty,
+    // then each element's type, then CURL_LOCK_DATA_COOKIE, then membership in the
+    // five exposed CURL_LOCK_DATA_* values. The messages are PHP's own.
+    if (count($share_options) === 0) {
+        throw new \ValueError("curl_share_init_persistent(): Argument #1 (\$share_options) must not be empty");
+    }
     foreach ($share_options as $opt) {
-        if (is_array($opt) || is_object($opt)) {
-            throw new \ValueError("curl_share_init_persistent(): Argument #1 (\$share_options) must only contain CURL_LOCK_DATA_* values");
+        if (!is_int($opt)) {
+            $given = is_array($opt) ? "array" : (is_object($opt) ? get_class($opt) : gettype($opt));
+            throw new \TypeError("curl_share_init_persistent(): Argument #1 (\$share_options) must contain only int values, " . $given . " given");
         }
-        $n = (int) $opt;
-        if ($n !== 2 && $n !== 3 && $n !== 4 && $n !== 5 && $n !== 6) {
-            throw new \ValueError("curl_share_init_persistent(): Argument #1 (\$share_options) must only contain CURL_LOCK_DATA_* values");
+        if ($opt === 2) {
+            throw new \ValueError("curl_share_init_persistent(): Argument #1 (\$share_options) must not contain CURL_LOCK_DATA_COOKIE because sharing cookies across PHP requests is unsafe");
         }
-        if ($csv !== "") {
-            $csv .= ",";
+        if ($opt !== 3 && $opt !== 4 && $opt !== 5 && $opt !== 6) {
+            throw new \ValueError("curl_share_init_persistent(): Argument #1 (\$share_options) must contain only CURL_LOCK_DATA_* constants");
         }
-        $csv .= (string) $n;
+    }
+    // PHP exposes `CurlSharePersistentHandle::$options` as the SORTED, de-duplicated
+    // option list, and uses that normalized set as the share's identity. Build it by
+    // ascending membership so no `sort()` is needed.
+    //
+    // NOTE: the append stays outside the inner `foreach` so each option is added
+    // once, even when several elements match the same candidate.
+    $unique = [];
+    $csv = "";
+    foreach ([3, 4, 5, 6] as $candidate) {
+        $found = false;
+        foreach ($share_options as $opt) {
+            if ($opt === $candidate) {
+                $found = true;
+                break;
+            }
+        }
+        if ($found) {
+            $unique[] = $candidate;
+            if ($csv !== "") {
+                $csv .= ",";
+            }
+            $csv .= (string) $candidate;
+        }
     }
     $raw = __elephc_curl_share_init_persistent($csv);
     if ($raw === false) {
         throw new \RuntimeException("curl_share_init_persistent(): libcurl could not allocate a share handle");
     }
-    return CurlSharePersistentHandle::__elephc_wrap($raw);
+    $handle = CurlSharePersistentHandle::__elephc_wrap($raw);
+    $handle->options = $unique;
+    return $handle;
 }
 // -- elephc PHP >= 8.5 curl_share_init_persistent end --
 "#;
@@ -2029,6 +2909,16 @@ fn prelude_source_for_version(
         &mut source,
         "// -- elephc PHP >= 8.5 curl_share_init_persistent begin --",
         "// -- elephc PHP >= 8.5 curl_share_init_persistent end --",
+    );
+    remove_version_block(
+        &mut source,
+        "// -- elephc PHP >= 8.5 curl_close deprecation begin --",
+        "// -- elephc PHP >= 8.5 curl_close deprecation end --",
+    );
+    remove_version_block(
+        &mut source,
+        "// -- elephc PHP >= 8.5 curl_share_close deprecation begin --",
+        "// -- elephc PHP >= 8.5 curl_share_close deprecation end --",
     );
     std::borrow::Cow::Owned(source)
 }

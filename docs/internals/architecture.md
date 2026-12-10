@@ -12,14 +12,14 @@ Source (.php or .lfc)
     │
     ▼
 ┌─────────┐
-│  Lexer   │  src/lexer/
+│  Lexer   │  crates/elephc-chopper/src/syntax/lexer/
 │          │  scan.rs, literals.rs, cursor.rs, token.rs
 │          │  Source text -> Vec<SpannedToken> (Token + TokenMetadata)
 └────┬─────┘
      │
      ▼
 ┌─────────┐
-│  Parser  │  src/parser/
+│  Parser  │  crates/elephc-chopper/src/syntax/parser/
 │          │  expr/, stmt/, control.rs, ast/
 │          │  Tokens → Program (Vec<Stmt>)
 └────┬─────┘
@@ -54,13 +54,19 @@ Source (.php or .lfc)
      │
      ▼
 ┌──────────────┐
-│   Preludes   │  src/{pdo,mysqli,tz,list_id,var_export,opcache,image,hash,curl,xml,dom_html,web,version}_prelude*
+│   Preludes   │  src/*_prelude* + src/php_ext/prelude.rs
 │              │  Injects only the compiler-owned PHP surfaces required by
 │              │  resolved source usage, forced bridge flags, or --web. Before
 │              │  injection, src/autoload/prelude_probe.rs scans an autoloaded
-│              │  copy for PDO/mysqli/tz/image/hash/curl/xml/var_export usage.
+│              │  copy for PDO/mysqli/tz/image/hash/tokenizer/curl/xml/
+│              │  fileinfo/ftp/readline/var_export/WeakMap/WeakReference usage,
+│              │  and for Random, BcMath, GMP, DateTimeZone::listIdentifiers,
+│              │  and preg_grep.
+│              │  Includes finfo declarations and wrappers for hosted extensions.
 │              │  The same probe retains per-request web environment copies for
 │              │  autoloaded observers in both request and application lifecycles.
+│              │  The per-function OPcache/INI and version preludes are probed
+│              │  by name (ini_get, ini_set, opcache_*, ini_restore, ...).
 └─────┬────────┘
       │
       ▼
@@ -121,8 +127,8 @@ Source (.php or .lfc)
      ▼
 ┌──────────────┐
 │   Exports    │  src/exports.rs
-│    Scan      │  Collects #[Export]-marked functions and validates their
-│              │  native-library or PHP-extension signatures and post-lowering
+│    Scan      │  Collects #[Export]-marked functions, classes and constants;
+│              │  validates native-library or PHP-extension signatures and post-lowering
 │              │  safety graph (warns and
 │              │  ignores them only in normal executable emission).
 └─────┬────────┘
@@ -205,12 +211,32 @@ Source (.php or .lfc)
 └─────────┘
 ```
 
-Experimental `eval()` follows the same front-end pipeline. A literal fragment
-is classified inside EIR lowering by `src/eval_aot.rs`: eligible fragments
-become native EIR, scope-backed fragments use only core runtime helpers, and
-dynamic fragments enable the optional `elephc-magician` interpreter staticlib
-at final linking. This is a lowering/linking decision, not a separate timed
-compiler phase. See [Eval Runtime Architecture](eval-runtime.md).
+Web environment demand runs before namespace resolution. Its declaration closure
+excludes unreferenced opaque calls while preserving whole-program direct ENV,
+eval and variable-table observers. `src/prelude_prune/environment_parameters.rs`
+also checks every syntactic caller of a source helper. Only simple literal
+callable inputs certify a parameter; escaped identities, implicit entries,
+by-reference parameters and named/spread calls prevent that proof. Method calls
+through untyped receivers are unioned by method spelling; statically named
+receivers follow source alias and inheritance edges. Binding
+facts are isolated per callable, with explicit by-value closure captures carrying
+proven identities into the child scope. This analysis only selects prelude
+population and never rewrites user calls or their argument evaluation.
+
+Invoked captures retain dependencies on the enclosing binding summary, so an
+opaque write across a loop back edge cannot leave a stale simple capture.
+Unknown captures enter the child as opaque even if a later assignment is simple.
+Reachable global declarations also invalidate top-level bindings after the
+complete walk. Dimension writes, reference aliases, lvalue arguments and
+by-reference iteration invalidate the owning array; by-value iteration keeps its
+independent element bindings.
+
+During EIR lowering, `src/eval_aot.rs` classifies literal `eval()` fragments.
+Eligible fragments become native EIR and use core runtime helpers when they
+need a materialized scope. Fragments that require runtime evaluation select
+the `elephc-magician` static library at final linking. Magician executes those
+fragments and exchanges values with native code through the runtime ABI. See
+[Eval Runtime Architecture](eval-runtime.md).
 
 Before EIR validation, `src/ir_lower/boxed_array_appends.rs` reconciles single-use append
 receivers with their final local storage. A later reference call can widen a local from a
@@ -280,6 +306,65 @@ object path **as handed to it** (`keep_obj_for_debug` in `pipeline/backend.rs`
 deliberately keeps the object at that path for debuggers to follow), and
 `dsymutil` names its bundle after the binary it is given.
 
+The compiler re-exports its lexer, parser, AST, source profiles, spans, and names
+from `elephc_chopper::syntax`. The `elephc_chopper::scanner` module runs the
+same byte scanner for the compiler, the PHP tokenizer APIs, and Magician. The
+scanner keeps the token boundary rules for each source profile. The compiler
+projects recognized lexemes to syntax tokens, attaches source spans, and decodes
+literals with its existing diagnostics. The PHP tokenizer keeps trivia and the
+original byte ranges. The compiler's double-quote and heredoc decoders consume
+their literal bodies and return the offset where the shared scanner resumes.
+
+For dynamic eval fragments, the Chopper scanner starts in PHP code mode and
+preserves offsets in the original string. It starts in HTML mode for included
+files and scans across opening and closing tags in one pass. Magician decodes
+runtime literal values, lowers the Chopper AST to EvalIR, and derives
+caller-scope metadata from the token stream. The tagless parser entry point retains implicit array keys and
+reference elements, the strict-types directive, and declaration source ranges.
+Magician resolves namespace aliases during lowering and attaches anonymous class
+declarations to their construction expressions. The AST retains unary plus and
+the operands of computed member access and writes so Magician controls numeric
+coercion, call argument binding, nullsafe evaluation, and write semantics.
+Declaration lowering retains attributes and property hook metadata for reflection.
+The runtime parser entry point also accepts assembled script tokens and concrete
+generic declarations with their original namespace and strict-types mode.
+For generic declarations, Chopper records the header and the token positions
+bound to each type parameter. Magician uses those positions to build the
+specialization template alongside the EvalIR prototype. The file adapter
+validates UTF-8 in code and retains the original bytes of inline HTML.
+
+The tokenizer bridge and Magician share the Rust API in
+`elephc_chopper::syntax::php_tokenizer`. It uses the scanner for every call. With
+`TOKEN_PARSE`, supported native scanner tokens are projected directly into
+source-spanned compiler tokens by the token view, which then enters a scoped mode
+on the shared parser. Normalization-sensitive constructs still use the text
+parser view and its second scanner as the automatic fallback; the token view is
+never a second grammar. The scoped mode discards each parsed statement and
+collects PHP diagnostics and semi-reserved-word feedback. `ELEPHC_TOKEN_VIEW`
+accepts `text`, `off`, or `0` to force the legacy text view while rolling out or
+comparing the two paths. `scripts/bench/token_view.py` alternates both views on
+generated fixtures and reports median nanoseconds per validation.
+
+The full parser-enabled engine can be measured with
+`scripts/measure-tokenizer-engine-size.sh size` or `fast`. Both profiles use
+`panic = "immediate-abort"` through `-Z build-std=std,panic_abort`, which removes
+the std panic/backtrace formatter from the executable. `size` uses opt-level z
+and `fast` uses opt-level 3.
+
+The macOS ARM64 results below are a historical baseline from the `66a5ad66d8`
+revision of [PR #2180](https://github.com/illegalstudio/elephc/pull/2180), before
+the move to Chopper. Its fast profile used separate optimization levels for
+the scanner and parser. Sizes are in bytes.
+
+| Profile | #2180 snapshot | Mago 1.51 |
+| --- | ---: | ---: |
+| `size` | 501,184 | 367,504 with matching immediate-abort profile, 634,352 with `size-z` |
+| `fast` | 533,856 | 498,736 with matching immediate-abort profile, 798,784 with `release-lto` |
+| Plain Cargo release, 16 codegen units, unwind, no LTO or stripping | 1,741,168 | |
+| Fat LTO, one codegen unit, stripped, abort | 1,014,000 | |
+| Fat LTO, one codegen unit, stripped, unwind | 1,113,344 | |
+| Fat LTO, one codegen unit, stripped, immediate-abort | 763,808 | |
+
 ## Target Model
 
 The compiler now distinguishes the operating-system side of a target from the instruction set:
@@ -298,8 +383,9 @@ iOS device and Simulator, and Linux.
 
 ```
 src/
-├── lib.rs                     Public module exports
-├── main.rs                    CLI binary entry point
+├── lib.rs                     Module tree: the compiler API, plus the crate-private CLI modules
+├── main.rs                    CLI binary entry point: calls `entry::run`, declares no modules
+├── entry.rs                   Top-level command dispatch (build/run/check, help, repl, native, extension, monitor/apm/trace, test, doctor, init)
 ├── cli.rs                     Command-line option parsing
 ├── repl/                      Interactive `elephc repl` session: parsing, cached native host, and history
 ├── pipeline.rs                Frontend/backend compilation pipeline
@@ -307,18 +393,20 @@ src/
 │                              validation and O_EXCL-staged atomic replacement
 ├── exports.rs                 #[Export] collection and boundary validation for library outputs
 ├── phpext/                    PHP 8.5 SDK discovery, Zend adapter, registration, transport, and linking
+├── php_ext/                   Hosted PHP extension commands, project declarations, builds, and wrapper injection
 ├── link_plan.rs               Ordered typed archives, libraries, paths, frameworks, and Linux link mode
 ├── link_planning.rs           Compile/runtime/user/managed inputs to one final ordered link plan
 ├── linker/                    Link-plan rendering, bridge discovery, SDK lookup, and archive handling
 ├── native_deps/               Curated native package subsystem
 │   ├── orchestration.rs       Slim native-command state-transition coordinator
 │   ├── materialize.rs         Locked download/extract/build/receipt/publication path
+│   ├── download.rs            Bounded HTTPS downloads, transport retries, and same-checksum GNU mirrors
 │   ├── catalog.rs             Exact trusted source, dependency, and recipe metadata for all curated packages
 │   ├── cache.rs               Cache keys, advisory locks, and atomic publication
 │   ├── doctor.rs              Read-only project/artifact/cache-size diagnostics
 │   ├── prune.rs               Explicit stale-fingerprint and abandoned-staging cleanup
 │   ├── resolver.rs            Read-only compile requirement to exact archive resolution
-│   └── recipes/               Reviewed PCRE2, zlib, OpenSSL, nghttp2, libssh2, curl, Oniguruma, and libxml2 source-build recipes
+│   └── recipes/               Reviewed PCRE2, zlib, OpenSSL, nghttp2, libssh2, curl, Oniguruma, libxml2, GMP, and libmagic source-build recipes
 ├── timings.rs                 Phase timing collection/reporting
 ├── span.rs                    Source position (line, col)
 ├── intrinsics.rs              Compiler-recognized intrinsic method calls for runtime-managed core objects
@@ -332,6 +420,8 @@ src/
 ├── magic_constants.rs         Per-file lowering for PHP magic constants
 ├── magic_constants/           File/scope/trait magic-constant walkers
 ├── conditional/               Build-time `ifdef` pass
+├── goto_lowering.rs           Per-file `goto`/label validation and rewrite into structured loops and `continue N`
+├── goto_lowering/             Jump analysis, dispatch-loop planning, rewriting, and unit tests
 ├── strict_php.rs              `--strict-php` mode state and audit entry point
 ├── strict_php/                Strict-mode AST audit pass rejecting elephc-only syntax extensions
 ├── autoload/                  Composer/SPL AOT autoload indexing, rule interpretation, and file insertion
@@ -365,6 +455,7 @@ src/
 ├── name_resolver/             Namespace/use resolution to canonical names
 ├── pdo_prelude.rs             PDO standard-library prelude injection entry point
 ├── pdo_prelude/               PDO driver detection from the DSN prefix
+├── pgsql_prelude/             Procedural PostgreSQL declarations, profile gates, and detection
 ├── mysqli_prelude.rs          mysqli prelude injection entry point (over the shared elephc_pdo bridge)
 ├── mysqli_prelude/            mysqli connection, statement, result, procedural, and detection surfaces
 ├── tz_prelude.rs              Timezone-introspection prelude injection entry point
@@ -373,8 +464,24 @@ src/
 ├── list_id_prelude/           Identifier-list prelude detection and baked table data
 ├── var_export_prelude.rs      var_export prelude injection entry point
 ├── var_export_prelude/        var_export prelude usage detection
+├── xml_prelude.rs             Usage-gated XMLParser, XMLWriter, and SimpleXML declaration injection
+├── xml_prelude/               XML usage detection and parser/writer prelude declarations
+├── tidy_prelude.rs            Usage-gated `tidy`/`tidyNode` and `tidy_*` declaration injection over the elephc_tidy bridge
+├── tidy_prelude/              Tidy usage detection, built class/function declarations, and fragments
+├── uri_prelude/               `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, and related declarations over the elephc_uri bridge
+├── locale_prelude.rs          libc-backed `setlocale()` and `nl_langinfo()` declarations when referenced
+├── pcre_prelude.rs            `preg_grep()` declaration backed by reusable PCRE2 pattern handles
+├── filter_prelude.rs          Usage-gated `filter_*` declarations and request-input initialization
+├── filter_prelude/            Filter declaration builders, input snapshots, and configuration
+├── ftp_prelude.rs             Usage-gated `FTP\Connection` and `ftp_*` declaration injection over the elephc_ftp bridge
+├── ftp_prelude/               FTP usage detection, built class/function declarations, and fragments
+├── readline_prelude.rs        Usage-gated `readline*` declaration injection over the elephc_readline bridge
+├── readline_prelude/          Readline usage detection, built function declarations, and fragments
+├── apm_prelude.rs             Transaction boundaries for `--apm-transaction` and Symfony Messenger in transaction-monitoring builds
+├── simplexml_prelude.rs       Cached synthetic AST declarations for the SimpleXML surface
+├── simplexml_prelude/         Built SimpleXML classes, functions, and native bridge declarations
 ├── dom_html_prelude.rs        Pay-for-use DOM HTML injection before name resolution and after autoload
-├── dom_html_prelude/          Cached declarations, HTML entity data, and DOM usage detection
+├── dom_html_prelude/          Built AST declarations, HTML entity builders, and DOM usage detection
 ├── image_prelude.rs           Image (GD, Exif/IPTC, Imagick, Gmagick, Cairo) prelude injection entry point
 ├── image_prelude/             Image prelude usage detection
 ├── web_prelude.rs             --web request superglobals and session prelude injection (flag-gated, not usage-detected)
@@ -443,7 +550,7 @@ src/
 │   ├── frame.rs               EIR frame layout and local/temporary slots
 │   ├── frame/                 Frame-layout unit tests
 │   ├── stack_numeric.rs       Escape/lifetime proofs for frame-local checked numeric cells
-│   ├── stack_numeric/         Numeric frame-cell proof unit tests
+│   ├── stack_numeric/         Numeric frame-cell lifetime proofs, retirement analysis, and unit tests
 │   ├── block_emit.rs          Basic-block scheduling and emission
 │   ├── block_layout.rs        Hot/cold block order and compare-and-branch fusion
 │   ├── parallel_moves.rs      Direct scalar moves for integer, boolean, and float block arguments
@@ -458,7 +565,7 @@ src/
 │   ├── function_variants.rs   Include-loaded function-variant dispatcher emission
 │   ├── literal_defaults.rs    Literal property defaults → backend-native values
 │   ├── eval_*_helpers.rs      Eval-to-native bridge helpers: arguments, callables, class constants, constructors, error handlers, methods, properties, ref args, reflection (+ owners), static properties, and values (13 files)
-│   ├── shared_*.rs            Shared once-per-program helper frames: the count() TypeError guard, mbstring callable dispatch, the boxed-mixed __toString ladder, their common helper-frame plumbing, and the module-wide state that dedupes callable descriptors and owns the label counter (5 files)
+│   ├── shared_*.rs            Shared once-per-program helper frames: the count() TypeError guard, mbstring callable dispatch, the boxed-mixed __toString ladder, the shared property-read ladder, their common helper-frame plumbing, and the module-wide state that dedupes callable descriptors and owns the label counter (6 files)
 │   ├── fibers.rs              Fiber-aware EIR codegen integration
 │   └── web.rs                 `--web` program-entry lowering
 │
@@ -525,25 +632,26 @@ src/
 │       ├── resource_ids.rs    Runtime resource-kind identifiers shared by cleanup paths
 │       ├── round_mode.rs      PHP rounding-mode constants used by runtime helpers
 │       ├── sysv_call_alignment.rs x86_64 SysV nested-call stack-alignment helpers
-│       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (106 top-level Rust files + 62 nested Rust helpers)
-│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (210 top-level Rust files + 9 nested target/debug/test helpers)
-│       ├── callables/         Runtime `is_callable()` fallback for dynamic strings/arrays/hashes/objects/Mixed, callable descriptor release, and `Closure::bind` support (7 files)
-│       ├── compare/           Loose/strict comparison and truthiness helpers (5 files)
-│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (126 top-level files + 1 nested response-metadata helper)
+│       ├── strings/           itoa, concat, resource display, ftoa, sprintf, hashes, iconv, mbstring, parse_url, and conversion helpers (118 top-level Rust files + 69 nested Rust helpers)
+│       ├── arrays/            heap_alloc, heap_free, array_free_deep, array_grow, hash_grow, hash_*, mixed boxing/freeing, mixed instanceof, sort, usort, refcount, gc/decref dispatch, ... (237 top-level Rust files + 26 nested target/debug/test helpers)
+│       ├── callables/         Runtime `is_callable()` fallback, descriptor release, and Closure conversion and binding (8 files)
+│       ├── compare/           Loose/strict comparison and truthiness helpers (5 top-level Rust files + 1 nested object-conversion helper)
+│       ├── io/                fopen, fgets, fread, stat, streams, sockets, filters, scandir, ... (135 top-level Rust files + 2 nested response-metadata helpers)
 │       ├── buffers/           Generation-safe handle resolution, allocation/free, length, bounds/size/use-after-free diagnostics (8 files incl. mod.rs)
 │       ├── bcmath/            Target-aware C-ABI marshalling for exact decimal bridge calls (3 files incl. target assembly)
 │       ├── curl/              Easy, multi, share, callback, multipart, error, and version bridge adapters (14 files)
-│       ├── eval_bridge/       Magician value, array, cast, reflection, clone, mbstring, output, and builtin adapters (37 top-level files + 1 nested output helper)
+│       ├── eval_bridge/       Magician value, array, cast, reflection, clone, mbstring, output, and builtin adapters (44 top-level files + 1 nested output helper)
 │       ├── exceptions.rs      Exception runtime module root / re-exports
-│       ├── exceptions/        cleanup frames, handler dispatch, dynamic instanceof, matching, throwing, and Throwable helpers (23 top-level Rust files + 2 nested cleanup helpers)
+│       ├── exceptions/        cleanup frames, handler dispatch, dynamic instanceof, matching, throwing, and Throwable helpers (24 top-level Rust files + 3 nested cleanup helpers)
 │       ├── pdo/               Target-aware PDO callable callback adapters (5 files)
-│       ├── system/            build_argv, time, getenv, shell_exec, date/JSON/strtotime, serialize/unserialize, preg_*, ... (50 top-level Rust files + 61 nested Rust files)
+│       ├── system/            build_argv, time, getenv, shell_exec, date/JSON/strtotime, serialize/unserialize, preg_*, ... (55 top-level Rust files + 65 nested Rust files)
 │       ├── pointers/          ptoa, ptr_check_nonnull, str_to_cstr, cstr_to_str, ptr_read_string, ptr_write_string, ... (7 files)
-│       ├── fibers/            stack allocation/free, context switch, entry trampoline (4 top-level files) + `api/` (4 target-aware public API helper files)
-│       ├── objects/           stdClass, object handles, Mixed property/index autovivification, object-vars/export, destructor dispatch, and new-by-name helpers (19 files)
+│       ├── fibers/            stack allocation/free, context switch, entry trampoline (5 top-level files) + `api/` (4 target-aware public API helper files)
+│       ├── objects/           stdClass, object handles, Mixed property/index autovivification, object-vars/export, destructor dispatch, and new-by-name helpers (22 files)
+│       ├── reference_cells/   Native reference bindings, validation roots, and property lifecycles (15 files)
 │       ├── spl/               SplDoublyLinkedList and SplFixedArray runtime container helpers, including shared PHP offset conversion (4 files)
 │       ├── generators/        Generator frame layout and fiber-backed coroutine __rt_gen_* helpers (3 files)
-│       └── zval/              Zval bridge packing, unpacking, type, and lifetime helpers (11 files)
+│       └── zval/              Zval bridge packing, unpacking, type, and lifetime helpers (12 files)
 │
 │
 └── errors/
@@ -553,24 +661,39 @@ src/
 crates/
 ├── elephc-builtin-contract/   Dependency-neutral builtin catalog and signatures
 ├── elephc-bcmath/             Pure-Rust arbitrary-precision decimal bridge for PHP `bc*()` functions and immutable `BcMath\Number` objects
+├── elephc-chopper/            PHP scanner, parser, AST, and tokenizer validation
 ├── elephc-crypto/             Pure-Rust hashing/HMAC bridge staticlib behind PHP `hash()` / `hash_hmac()`
 ├── elephc-curl/               Static libcurl easy, multi, share, callback, and multipart bridge
+├── elephc-fileinfo/           Binary-safe fileinfo bridge over the managed libmagic package
+├── elephc-filter/             PHP validation, sanitization, and request-input filter bridge
+├── elephc-ftp/                Pure-Rust FTP and explicit-FTPS client bridge, a port of php-src's `ftp.c` protocol engine
 ├── elephc-generics/           Shared structural generic type terms, binding, and variance for AOT compilation and Magician
+├── elephc-gmp/                Arbitrary-precision integer engine over the managed libgmp package
 ├── elephc-iconv/              Charset-conversion and RFC 2047 MIME bridge staticlib behind PHP `iconv*()`
 ├── elephc-image/              Pure-Rust image bridge staticlib (GD, Exif, Imagick, Gmagick, Cairo C ABI)
 ├── elephc-instr/              Exact profiling instrumentation runtime
-├── elephc-magician/           Optional EvalIR parser/interpreter staticlib for dynamic eval
+├── elephc-magician/           Embedded PHP interpreter, EvalIR bytecode and tree-walk execution, native bridge, and REPL input
 ├── elephc-mbstring/           Shared mbstring engine and native bridge with managed Oniguruma-backed mbregex
 ├── elephc-monitoring-contract/ Typed monitoring policy shared by the compiler and every bridge
+├── elephc-openssl/            Symmetric-cipher bridge over the managed openssl-crypto default provider
 ├── elephc-pcntl/              Unix process control, wait, exec, priority, and signal bridge staticlib
 ├── elephc-pdo/                Multi-driver database bridge staticlib behind the PDO prelude
+├── elephc-pgsql/              Procedural PostgreSQL bridge over the managed libpq package
 ├── elephc-phar/               Pure-Rust PHAR/tar/zip archive bridge for `phar://` runtime paths
 ├── elephc-probe/              Sampled profiling and authenticated service endpoint
+├── elephc-process-context/    Shared worker signal deferral and child-process inheritance
 ├── elephc-random/             Pure-Rust `ext/random` engines, CSPRNG, and global Mt19937 state bridge
+├── elephc-readline/           Pure-Rust line editor bridge behind `ext/readline`: termios sessions, GNU Readline's emacs keymap, history, completion
+├── elephc-reference/          Dependency-neutral native property-reference metadata and validation
+├── elephc-tidy/               ext/tidy bridge over the catalog's static libtidy 5.8.0
 ├── elephc-tls/                TLS bridge for the `https://` stream wrapper
+├── elephc-tokenizer/          Standalone C bridge for the PHP tokenizer APIs
 ├── elephc-tz/                 IANA timezone-introspection bridge staticlib with baked tz tables
+├── elephc-uri/                PHP 8.5 `ext/uri` bridge for RFC 3986 and WHATWG URL values
 ├── elephc-web/                Prefork HTTP bridge with compile-time worker/pool/request isolation
-└── elephc-xml/                ext/xml and ext/xmlwriter bridge over the catalog's static libxml2
+├── elephc-zend/               PHP extension ABI implementation for hosted PECL/PIE extensions
+├── elephc-xml/                XML, XMLWriter, and SimpleXML bridge over the catalog's static libxml2
+└── elephc-zip/                ZipArchive and procedural zip bridge over the managed libzip package
 ```
 
 ## ARM64 calling conventions
@@ -629,7 +752,7 @@ Namespace syntax is preserved through parsing and include resolution, then norma
 - rewrites supported string-literal callbacks such as `call_user_func("name", ...)` to the resolved target name; `function_exists($name)` keeps PHP's introspection semantics instead — a literal name is not namespace-resolved, and a dynamic name is matched at run time against the declared-function set baked into the binary
 - flattens namespace-only AST statements so downstream passes operate on a simpler canonical AST
 
-`src/names.rs` is the shared utility layer for this work. It defines the internal `Name` representation plus common helpers for:
+`crates/elephc-chopper/src/syntax/names.rs` is the shared utility layer for this work. It defines the internal `Name` representation plus common helpers for:
 
 - canonical declaration names
 - namespace qualification rules
@@ -679,7 +802,7 @@ The runtime data emission in `src/codegen_support/runtime/data/` is split into `
 | CLI globals | `_global_argc`, `_global_argv` | Saved OS argument state used to build `$argv` |
 | Heap allocator | `_heap_buf`, `_heap_off`, `_heap_free_list`, `_heap_small_bins`, `_heap_bin_marks`, `_heap_debug_enabled`, `_heap_max` | Heap storage plus general/small-bin allocator metadata, the per-granule bin marks behind the O(1) double-free check, and heap-debug toggle |
 | Buffer registry | `_buffer_registry`, `_buffer_registry_free`, `_buffer_registry_next` | Static generation-safe descriptors, recycled-slot free-list head, and next never-issued descriptor index |
-| Runtime diagnostics | `_rt_diag_suppression`, `_rt_diag_pending_*`, `_php_diagnostic_*`, `_diag_*`, `_heap_err_msg`, `_arr_cap_err_msg`, `_ptr_null_err_msg`, `_buffer_bounds_msg`, `_buffer_uaf_msg`, `_buffer_alloc_size_msg`, `_buffer_registry_exhausted_msg`, `_match_unhandled_msg`, `_uncaught_exc_msg`, `_instanceof_target_type_msg`, `_heap_dbg_*` | Suppressible and deferred warning state/text plus source locations, fatal messages, and heap-debug summary/failure strings |
+| Runtime diagnostics | `_rt_diag_suppression`, `_rt_diag_pending_*`, `_php_diagnostic_*`, `_diag_*`, `_heap_err_msg`, `_arr_cap_err_msg`, `_ptr_null_err_msg`, `_buffer_bounds_msg`, `_buffer_uaf_msg`, `_buffer_alloc_size_msg`, `_buffer_registry_exhausted_msg`, `_match_unhandled_msg`, `_uncaught_exc_msg`, `_instanceof_target_type_msg`, `_heap_dbg_*` | Suppressible and deferred warning state/text plus source locations, runtime error messages, and heap-debug summary/failure strings |
 | GC statistics and cycle state | `_gc_allocs`, `_gc_frees`, `_gc_live`, `_gc_peak`, `_gc_enabled`, `_gc_collecting`, `_gc_freeing_unreachable`, `_gc_pin_head`, `_gc_pending_throw`, `_gc_release_suppressed`, `_gc_runs`, `_gc_collected`, `_gc_application_started`, `_gc_*_started`, `_gc_*_time`, `_gc_destructor_depth` | Allocation/free/live-byte counters, collector lifecycle and timing state, pinned roots, and deferred throws |
 | Exception and handler state | `_exc_handler_top`, `_exc_call_frame_top`, `_exc_value`, `_magic_set_guard_head`, `_php_error_handler_*`, `_php_exception_handler_*`, `_class_parent_ids` | Active exception and cleanup stacks, current user handlers with heap-backed restore stacks, magic-set recursion guard, and parent links used for catch matching |
 | Reference and resource tracking | `_rt_unmanaged_ref_borrow_top`, `_resource_inventory_head`, `_resource_inventory_tail` | Active unmanaged array-element borrow plus the heap-backed resource-incarnation inventory used by `get_resources()` |
@@ -687,13 +810,14 @@ The runtime data emission in `src/codegen_support/runtime/data/` is split into `
 | Include-loaded function variants | `_fn_variant_active_<function>` | Active hidden implementation pointer for a function loaded through an include point |
 | I/O scratch | `_cstr_buf`, `_cstr_buf2`, `_eof_flags`, `_principal_lookup_buf`, `_etc_passwd_path`, `_etc_group_path`, `_principal_lookup_read_mode` | Syscall-oriented C-string scratch buffers, EOF bookkeeping, and passwd/group lookup state for `chown()` / `chgrp()` name resolution |
 | String/runtime tables | `_fmt_g`, `_b64_encode_tbl`, `_b64_decode_tbl` | Formatting and lookup tables for runtime helpers |
+| Monitoring and value rendering | `elephc_probe_trace_fn`, `elephc_trace_active`, `elephc_instr_live_ptr`, `_vd_ref_prefix`, `_vd_amp` | Trace handoff and propagation state, live-heap counter address, and the `var_dump()` reference marker |
 | JSON/date state and tables | `_json_last_error`, `_json_active_flags`, `_json_active_depth`, `_json_indent_depth`, `_json_depth_limit`, `_json_validate_*`, `_json_decode_assoc`, `_json_error_*`, `_json_true`, `_json_false`, `_json_null`, `_json_err_msg_*`, `_json_err_msg_table`, `_json_err_loc_*`, `_json_int_max_str`, `_json_int_min_str`, `_day_names`, `_month_names`, `_strtotime_*` | Runtime JSON state, JSON literal/error lookup data, decode error-location fragments, bigint thresholds, date lookup tables, and `strtotime()` keyword/unit tables |
 | User-dependent storage | `_gvar_<name>`, `_static_<func>_<name>`, `_static_<func>_<name>_init`, `_static_prop_<class>_<prop>`, enum-case `.comm` symbols via `enum_case_symbol(...)` | Global/static local storage, class static-property storage, plus singleton backing slots for enum cases |
 | Class/interface metadata tables | `_instanceof_target_count`, `_instanceof_target_entries`, `_instanceof_name_*`, `_interface_count`, `_interface_method_ptrs`, `_interface_methods_<id>`, `_class_interface_ptrs`, `_class_interfaces_<id>`, `_class_interface_impl_<class>_<iface>`, `_classes_by_name`, `_classes_by_name_count`, `_generator_class_id`, `_fiber_class_id`, `_fiber_error_class_id`, `_class_gc_desc_count`, `_class_gc_desc_ptrs`, `_class_gc_desc_<id>`, `_class_destruct_ptrs`, `_class_vtable_ptrs`, `_class_vtable_<id>`, `_class_static_vtable_ptrs`, `_class_static_vtable_<id>`, `_class_tostring_count`, `_class_tostring_ptrs`, `_class_iface_method_count`, `_class_serprop_declaring_ptrs`, `_class_serprop_declaring_missing`, `_class_serprop_declaring_<id>` | Dynamic `instanceof` lookup names, case-insensitive `new $name()` class lookup table, built-in runtime-managed class ids, per-interface method-order metadata, per-class property traversal metadata, per-class `__destruct` pointers, and instance/static dispatch tables |
 
 ### Heap allocator
 
-128MB (by default) free-list + bump hybrid allocator in BSS (`_heap_buf`). Each allocation has a uniform 16-byte header: `[size:4][refcount:4][kind:8]` — a 32-bit block size, a 32-bit reference count, and an 8-byte heap-kind tag shared by arrays, hashes, objects, boxed mixed cells, persisted strings, and raw helper buffers. The allocator keeps one exact size-class bin per 8-byte payload size up to 2048 bytes in `_heap_small_bins` ahead of the general address-ordered free list, so allocating and freeing such blocks is one push or pop whatever the number of free blocks; `__rt_heap_consolidate` merges the binned blocks in one pass over the heap when the bump end is full, before the allocator reports exhaustion. When memory is freed (via `__rt_heap_free`), tail blocks still fold directly back into `_heap_off`, non-tail blocks up to 2048 bytes are cached in their exact size class, and larger blocks remain in the ordered free list where adjacent neighbors are coalesced and any free chain that reaches the current bump tail is trimmed back into the bump pointer. New allocations pop the matching exact bin first, then the general free list (splitting oversized free blocks when needed), and only bump allocate when neither path can satisfy the request. Reference counting (`__rt_incref`, `__rt_decref_array`, `__rt_decref_hash`, `__rt_decref_mixed`, `__rt_decref_object`) still handles the common acyclic case, while arrays and hashes now add copy-on-write splitting through `__rt_array_ensure_unique` / `__rt_hash_ensure_unique` plus shallow clone helpers before mutating shared containers. The low 16 bits of the kind word are now persistent container metadata: low byte = heap kind, bits 8-14 = indexed-array `value_type`, bit 15 = copy-on-write container flag, and higher bits remain reserved for transient cycle-collector state. Heap kind tags now use `0=raw/untyped`, `1=string`, `2=indexed array`, `3=assoc/hash`, `4=object`, `5=boxed mixed`, giving the runtime a uniform discriminator regardless of payload layout. With `--heap-debug`, the runtime validates both the ordered free list and the exact size-class bin chains on allocator/free mutations, traps on double free or zero-refcount `incref`/`decref` paths, poisons freed payload bytes, and prints an end-of-process summary with alloc/free counts, live blocks, live bytes, and the peak live-byte watermark. With `--gc-stats`, generated programs also print allocation/free counters to stderr at exit without enabling the heavier heap-debug checks. Fiber execution state uses dedicated BSS slots (`_fiber_current`, `_fiber_main_saved_sp`, `_fiber_main_saved_exc`, `_fiber_main_saved_call_frame`) plus guarded per-fiber stacks allocated with `mmap`; Fiber objects release those stacks through `__rt_fiber_free_stack` during object deep-free. Codegen now records a local ownership lattice (`Owned`, `Borrowed`, `MaybeOwned`, `NonHeap`) plus an `epilogue_cleanup_safe` bit in `Context::variables` so it can distinguish between stack slots that truly own a heap value and slots that merely alias global/static/container-backed storage. Ownership transfer points currently include ordinary reassignments, by-value call arguments, borrowed heap returns, indexed array writes, associative-array/hash writes, object property writes, `static` slot writes, `global` loads, `foreach` targets, and `list(...)` targets, while container-copy builtins now dispatch to dedicated `_refcounted` runtime helpers for nested array/hash/object/string payloads (`array` literals with spreads, `array_merge`, `array_chunk`, `array_slice`, `array_reverse`, `array_pad`, `array_unique`, `array_splice`, `array_diff`, `array_intersect`, `array_filter`, `array_fill`, `array_combine`, `array_fill_keys`). Mixed heap releases now funnel through `__rt_decref_any`, and object/container deep-free paths use richer runtime metadata plus per-class GC descriptor tables to discover nested heap-backed children. Function epilogues now clean up only locals that are both `Owned` and still marked safe; borrowed aliases such as `$this`, ref params, globals, and statics are explicitly excluded, and exhaustive `if` / `elseif` / `else` branches can now restore epilogue cleanup when every fallthrough branch directly stores the same heap-backed type into the same local. Loop-driven, switch-driven, and more dynamic alias-heavy joins remain conservative until more control-flow cases are proven. Configurable via `--heap-size=BYTES` (minimum 64KB), `--gc-stats`, and `--heap-debug` for runtime verification. Bounds-checked with fatal error on overflow.
+128MB (by default) free-list + bump hybrid allocator in BSS (`_heap_buf`). Each allocation has a uniform 16-byte header: `[size:4][refcount:4][kind:8]` — a 32-bit block size, a 32-bit reference count, and an 8-byte heap-kind tag shared by arrays, hashes, objects, boxed mixed cells, persisted strings, and raw helper buffers. The allocator keeps one exact size-class bin per 8-byte payload size up to 2048 bytes in `_heap_small_bins` ahead of the general address-ordered free list, so allocating and freeing such blocks is one push or pop whatever the number of free blocks; `__rt_heap_consolidate` merges the binned blocks in one pass over the heap when the bump end is full, before the allocator reports exhaustion. When memory is freed (via `__rt_heap_free`), tail blocks still fold directly back into `_heap_off`, non-tail blocks up to 2048 bytes are cached in their exact size class, and larger blocks remain in the ordered free list where adjacent neighbors are coalesced and any free chain that reaches the current bump tail is trimmed back into the bump pointer. New allocations pop the matching exact bin first, then the general free list (splitting oversized free blocks when needed), and only bump allocate when neither path can satisfy the request. Reference counting (`__rt_incref`, `__rt_decref_array`, `__rt_decref_hash`, `__rt_decref_mixed`, `__rt_decref_object`) still handles the common acyclic case, while arrays and hashes now add copy-on-write splitting through `__rt_array_ensure_unique` / `__rt_hash_ensure_unique` plus shallow clone helpers before mutating shared containers. The low 16 bits of the kind word are now persistent container metadata: low byte = heap kind, bits 8-14 = indexed-array `value_type`, bit 15 = copy-on-write container flag, and higher bits remain reserved for transient cycle-collector state. Heap kind tags now use `0=raw/untyped`, `1=string`, `2=indexed array`, `3=assoc/hash`, `4=object`, `5=boxed mixed`, giving the runtime a uniform discriminator regardless of payload layout. With `--heap-debug`, the runtime validates both the ordered free list and the exact size-class bin chains on allocator/free mutations, traps on double free or zero-refcount `incref`/`decref` paths, poisons freed payload bytes, and prints an end-of-process summary with alloc/free counts, live blocks, live bytes, and the peak live-byte watermark. With `--gc-stats`, generated programs also print allocation/free counters to stderr at exit without enabling the heavier heap-debug checks. Fiber execution state uses dedicated BSS slots (`_fiber_current`, `_fiber_main_saved_sp`, `_fiber_main_saved_exc`, `_fiber_main_saved_call_frame`) plus guarded per-fiber stacks allocated with `mmap`; Fiber objects release those stacks through `__rt_fiber_free_stack` during object deep-free. EIR attaches an ownership state to each SSA value in `src/ir/value.rs`: `NonHeap`, `Owned`, `Borrowed`, `MaybeOwned`, `Persistent`, or `Moved`. Lowering emits explicit acquire, release, and assignment-copy operations at PHP ownership boundaries. Owned heap values and borrowed aliases require different cleanup, including on exceptional exits. Mixed heap releases use `__rt_decref_any`, while object and container releases use runtime kind tags and per-class GC descriptors to discover nested children. Configurable via `--heap-size=BYTES` (minimum 64KB), `--gc-stats`, and `--heap-debug` for runtime verification. Bounds-checked with fatal error on overflow.
 
 ### Hash table header (heap-allocated, for associative arrays)
 
@@ -756,4 +880,4 @@ Heap-sized scratch buffer in BSS (`_concat_buf`, sized by `--heap-size`). Used b
 
 ### I/O buffers
 
-Two 4KB C-string conversion buffers (`_cstr_buf`, `_cstr_buf2`) are still used by low-level I/O helpers and syscalls. FFI string calls do not use these scratch buffers anymore; they allocate per-call C strings through `__rt_str_to_cstr` so multiple string arguments remain valid across the same native call and are then released as soon as control returns from C. A 256-byte EOF flag array (`_eof_flags`) tracks end-of-file state per file descriptor. `chown()` / `chgrp()` string-name variants resolve local principals by scanning `/etc/passwd` and `/etc/group` through `_principal_lookup_buf` and fixed path/mode literals, avoiding NSS calls in static Linux binaries.
+Two 4KB C-string conversion buffers (`_cstr_buf`, `_cstr_buf2`) are still used by low-level I/O helpers and syscalls. FFI string calls do not use these scratch buffers anymore; they allocate per-call C strings through `__rt_str_to_cstr` so multiple string arguments remain valid across the same native call and are then released as soon as control returns from C. A growable per-descriptor EOF flag table (`_eof_flags`, one of the fd tables in `src/codegen_support/fd_tables.rs`) tracks end-of-file state for any descriptor number; `__rt_fread` sets it on a zero-byte read, and keeps reading a short plain-file read (a regular file not tagged in `_php_wrapper_fds`, which marks the standard streams at startup and `php://stdin`/`php://fd/N` duplicates; the open paths that can yield a regular file, `__rt_fopen` and `__rt_tmpfile`, reset the tag, and the close paths clear it only defensively) until the request fills or such a read occurs, as PHP's plain-file stream does. `chown()` / `chgrp()` string-name variants resolve local principals by scanning `/etc/passwd` and `/etc/group` through `_principal_lookup_buf` and fixed path/mode literals, avoiding NSS calls in static Linux binaries.

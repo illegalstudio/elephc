@@ -17,7 +17,11 @@ pub(super) fn lower_null_coalesce(
     expr: &Expr,
 ) -> LoweredValue {
     let value_expr = value;
+    // The left operand of `??` is a PHP null probe: an undeclared root answers the default
+    // without an Undefined variable warning.
+    ctx.begin_quiet_undefined_reads(value_expr);
     let value = lower_null_coalesce_value(ctx, value_expr);
+    ctx.end_quiet_undefined_reads();
     let is_null = ctx.emit_value(
         Op::IsNull,
         vec![value.value],
@@ -55,22 +59,26 @@ pub(super) fn lower_null_coalesce(
         else_args: Vec::new(),
     });
 
+    let mut join = crate::ir_lower::stmt::ExprBranchJoin::at_split(ctx);
+
     ctx.builder.position_at_end(default_block);
     ctx.restore_initialized_slots(split_initialized.clone());
+    join.enter_arm(ctx);
     store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span);
     release_discarded_branch_value(ctx, value, expr.span);
     let default_reachable = !ctx.builder.insertion_block_is_terminated();
     let default_initialized = ctx.initialized_slots_snapshot();
-    branch_to(ctx, merge);
+    join.leave_arm(ctx);
 
     ctx.builder.position_at_end(value_block);
     ctx.restore_initialized_slots(split_initialized.clone());
+    join.enter_arm(ctx);
     store_value_into_temp(ctx, &temp_name, result_type, value, expr.span);
     let value_reachable = !ctx.builder.insertion_block_is_terminated();
     let value_initialized = ctx.initialized_slots_snapshot();
-    branch_to(ctx, merge);
+    join.leave_arm(ctx);
 
-    ctx.builder.position_at_end(merge);
+    join.finish(ctx, merge, expr.span);
     ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
         &split_initialized,
         default_initialized,
@@ -137,14 +145,22 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
         let (receiver, receiver_temp) = evaluate_once(ctx, object, value);
         let rebuilt = Expr::new(
             if nullsafe {
-                ExprKind::NullsafePropertyAccess { object: Box::new(receiver), property: property.clone() }
+                ExprKind::NullsafePropertyAccess { object: Box::new(receiver.clone()), property: property.clone() }
             } else {
-                ExprKind::PropertyAccess { object: Box::new(receiver), property: property.clone() }
+                ExprKind::PropertyAccess { object: Box::new(receiver.clone()), property: property.clone() }
             },
             value.span,
         );
-        let result = match lazy_empty_magic_property_calls(ctx, &rebuilt) {
-            Some((exists, get)) => {
+        let result = match (&value.kind, lazy_empty_magic_property_calls(ctx, &rebuilt)) {
+            // A literal `??` probe reaches the hash-aware Empty action: a stored dynamic
+            // entry wins over `__isset()`, and only a miss consults the accessor pair.
+            (ExprKind::PropertyAccess { property, .. }, _) => {
+                let receiver = lower_member_receiver(ctx, &receiver, value);
+                super::property_access::lower_property_empty_probe_from_value(
+                    ctx, receiver, property, value,
+                )
+            }
+            (_, Some((exists, get))) => {
                 let probe = Expr::new(
                     ExprKind::Ternary {
                         condition: Box::new(exists),
@@ -156,7 +172,7 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
                 lower_expr(ctx, &probe)
             }
             // The held receiver no longer types as the magic class: probe it the ordinary way.
-            None => lower_null_coalesce_value(ctx, &rebuilt),
+            (_, None) => lower_null_coalesce_value(ctx, &rebuilt),
         };
         release_evaluated_once(ctx, receiver_temp, value.span);
         return result;
@@ -166,14 +182,41 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
         // this scope may not reach answers the DEFAULT rather than raising, and a name that was
         // never created answers it without an `Undefined property` warning. A receiver whose
         // class is only known at run time needs the runtime-name form to carry that mode.
-        let needs_probe = property_probe_needs_runtime_name_form(ctx, object);
-        let object = lower_member_receiver(ctx, object, value);
+        let receiver_expr = object;
+        let needs_probe = property_probe_needs_runtime_name_form(ctx, receiver_expr);
+        let object = match &receiver_expr.kind {
+            ExprKind::ArrayAccess { array, index } => {
+                let receiver = lower_array_access_with_missing_warning(ctx, array, index, object, false);
+                refine_member_receiver(ctx, receiver, receiver_expr)
+            }
+            _ => lower_member_receiver(ctx, receiver_expr, value),
+        };
+        if native_property_method_for_value(ctx, object.value, property,
+            elephc_builtin_contract::ObjectProperty::Probe).is_some()
+        {
+            return lower_property_probe_from_value(ctx, object, property, value);
+        }
         if property_can_be_uninitialized(ctx, object.value, property)
             || union_hook_probe_class(ctx, object.value, property).is_some() {
             return lower_initialized_property_value(ctx, object, property, value);
         }
         if needs_probe {
             return lower_property_probe_from_value(ctx, object, property, value);
+        }
+        // A class with neither a declared slot nor a dynamic hash can never hold the name:
+        // `??` answers its default without reading and without an Undefined-property warning.
+        if matches!(
+            super::native_isset::property_isset_action(ctx, receiver_expr, property, value),
+            Some(super::native_isset::IssetPropertyAction::AlwaysFalse)
+        ) && super::lazy_isset::property_existence_magic_class(
+            ctx,
+            receiver_expr,
+            property,
+            "__get",
+        )
+        .is_none()
+        {
+            return lower_boxed_null(ctx, value);
         }
         return lower_property_get_from_value(ctx, object, property, Op::PropGet, value);
     }
@@ -264,6 +307,13 @@ pub(super) fn null_coalesce_merge_type(
     // side's slot type win and then reading the stored null back as an object.
     if matches!(value_ty, PhpType::Object(_) | PhpType::Callable) && php_type_allows_null(&default_ty) {
         return nullable_aware_branch_merge_type(&value_ty, &default_ty);
+    }
+    // `$n ?? null` with `?int $n` (or any unboxed scalar): the null arm is the default's, and
+    // the value's own slot type cannot hold it (`scalar_beside_null_merge_type`).
+    if let Some(nullable) =
+        super::merge_temps::scalar_beside_null_merge_type(&value_ty, default, &default_ty)
+    {
+        return nullable;
     }
     materialized_merge_type(&value_ty, &default_ty)
 }
@@ -406,22 +456,26 @@ pub(super) fn lower_short_ternary(
         else_args: Vec::new(),
     });
 
+    let mut join = crate::ir_lower::stmt::ExprBranchJoin::at_split(ctx);
+
     ctx.builder.position_at_end(value_block);
     ctx.restore_initialized_slots(split_initialized.clone());
+    join.enter_arm(ctx);
     store_value_into_temp(ctx, &temp_name, result_type.clone(), value, expr.span);
     let value_reachable = !ctx.builder.insertion_block_is_terminated();
     let value_initialized = ctx.initialized_slots_snapshot();
-    branch_to(ctx, merge);
+    join.leave_arm(ctx);
 
     ctx.builder.position_at_end(default_block);
     ctx.restore_initialized_slots(split_initialized.clone());
+    join.enter_arm(ctx);
     store_expr_into_temp(ctx, &temp_name, result_type, default, expr.span);
     release_discarded_branch_value(ctx, value, expr.span);
     let default_reachable = !ctx.builder.insertion_block_is_terminated();
     let default_initialized = ctx.initialized_slots_snapshot();
-    branch_to(ctx, merge);
+    join.leave_arm(ctx);
 
-    ctx.builder.position_at_end(merge);
+    join.finish(ctx, merge, expr.span);
     ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
         &split_initialized,
         value_initialized,

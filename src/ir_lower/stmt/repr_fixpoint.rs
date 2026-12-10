@@ -568,6 +568,8 @@ impl<'a> ConversionScan<'a> {
             // own locals, so it cannot convert one of ours.
             StmtKind::Break(_)
             | StmtKind::Continue(_)
+            | StmtKind::Goto(_)
+            | StmtKind::GotoLabel(_)
             | StmtKind::IncludeOnceMark { .. }
             | StmtKind::NamespaceDecl { .. }
             | StmtKind::UseDecl { .. }
@@ -591,6 +593,12 @@ impl<'a> ConversionScan<'a> {
             return;
         }
         match &expr.kind {
+            ExprKind::Runtime(runtime) => {
+                for value in runtime.exprs() {
+                    self.expr(value);
+                }
+            },
+            ExprKind::Reference(inner) => self.expr(inner),
             ExprKind::Variable(name) => self.name(name),
             ExprKind::PreIncrement(name)
             | ExprKind::PostIncrement(name)
@@ -722,6 +730,7 @@ impl<'a> ConversionScan<'a> {
                 variadic_by_ref: _,
                 captures,
                 capture_refs,
+                ..
             } => {
                 // The body is lowered as its own function against its own locals; only the capture
                 // list touches ours, and a by-reference capture makes the local ref-bound (never a

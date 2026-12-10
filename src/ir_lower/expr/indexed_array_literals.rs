@@ -429,21 +429,48 @@ pub(super) fn lower_mixed_array_literal(
             }
             ArrayEntry::Keyed(key, value) => {
                 let span = key.span;
+                let reference_source = match &value.kind {
+                    ExprKind::Reference(inner) => Some(inner.as_ref()),
+                    _ => None,
+                };
+                let value_expr = reference_source.unwrap_or(value);
                 let key = lower_expr(ctx, key);
                 let (key, key_owner) = root_owned_call_operand(ctx, key, span);
-                let value_span = value.span;
-                let value = lower_expr(ctx, value);
+                let value_span = value_expr.span;
+                let value = if reference_source.is_some() {
+                    // A reference bind creates an undefined variable silently in PHP.
+                    ctx.begin_quiet_undefined_reads(value_expr);
+                    let value = crate::ir_lower::expr::assoc_array_literals::lower_reference_literal_value(
+                        ctx, value_expr,
+                    )
+                    .unwrap_or_else(|| lower_expr(ctx, value_expr));
+                    ctx.end_quiet_undefined_reads();
+                    value
+                } else {
+                    crate::ir_lower::expr::assoc_array_literals::lower_reference_literal_value(
+                        ctx, value_expr,
+                    )
+                    .unwrap_or_else(|| lower_expr(ctx, value_expr))
+                };
                 let value = retype_pointer_literal_value(ctx, value, pointer_elem.as_ref(), value_span);
                 ctx.emit_void(
-                    Op::HashSet,
+                    Op::HashSetValue,
                     vec![hash.value, key.value, value.value],
                     None,
-                    Op::HashSet.default_effects(),
+                    Op::HashSetValue.default_effects(),
                     Some(span),
                 );
+                if let Some(source) = reference_source {
+                    crate::ir_lower::expr::assoc_array_literals::bind_reference_literal_entry(
+                        ctx, hash.value, key.value, source, value_span,
+                    );
+                }
                 if let Some(owner) = key_owner {
                     retire_owned_call_operand(ctx, owner, span);
                 }
+            }
+            ArrayEntry::Reference(_) | ArrayEntry::KeyReference(_, _) => {
+                unreachable!("array references must be rejected by the native frontend");
             }
             ArrayEntry::Value(value) => {
                 let span = value.span;
@@ -482,7 +509,8 @@ pub(super) fn assoc_array_literal_type_from_entries(
         .iter()
         .map(|entry| match entry {
             ArrayEntry::Spread(_) => None,
-            ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value) => {
+            ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value)
+            | ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => {
                 Some(array_literal_element_type_for_ir(ctx, value))
             }
         })
@@ -491,7 +519,8 @@ pub(super) fn assoc_array_literal_type_from_entries(
         ctx,
         entries.iter().zip(&value_types).map(|(entry, value_ty)| match entry {
             ArrayEntry::Spread(source) => (spread_entry_source(source), true, None),
-            ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value) => (value, false, value_ty.clone()),
+            ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value)
+            | ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => (value, false, value_ty.clone()),
         }),
         false,
     ) {
@@ -507,7 +536,8 @@ pub(super) fn assoc_array_literal_type_from_entries(
                 spread_storage_probe_element_type(&spread_source_storage_type_for_ir(ctx, inner))
             }
             (_, Some(ty)) => ty.codegen_repr(),
-            (ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value), None) => {
+            (ArrayEntry::Keyed(_, value) | ArrayEntry::Value(value)
+            | ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value), None) => {
                 array_literal_element_type_for_ir(ctx, value).codegen_repr()
             }
         };
@@ -714,7 +744,9 @@ pub(super) fn release_value_after_retaining_insert(
     ) {
         return;
     }
-    if ctx.value_is_owning_temporary(value) {
+    let detached_string = ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Str
+        && ctx.value_needs_release_after_use(value);
+    if ctx.value_is_owning_temporary(value) || detached_string {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
 }
@@ -766,21 +798,28 @@ pub(crate) fn array_literal_type_for_ir(
             None => array_literal_element_type_for_ir(ctx, item),
         })
         .collect();
-    let probe_types: Vec<Option<PhpType>> = item_types
-        .iter()
-        .zip(&spread_storage)
-        .map(|(item_ty, storage)| match storage {
-            Some(storage) => Some(spread_storage_probe_element_type(storage)),
-            None => Some(item_ty.clone()),
-        })
-        .collect();
-    if let Some(pointer) = pointer_literal_element_type(ctx, items, &probe_types) {
-        return PhpType::Array(Box::new(pointer));
+    // A nested literal is a container, never a pointer element. Reject that shape before
+    // cloning its recursively nested type just to let the pointer probe reject it again.
+    if !items.iter().any(|item| matches!(item.kind,
+        ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))) {
+        let probe_types: Vec<Option<PhpType>> = item_types
+            .iter()
+            .zip(&spread_storage)
+            .map(|(item_ty, storage)| match storage {
+                Some(storage) => Some(spread_storage_probe_element_type(storage)),
+                None => Some(item_ty.clone()),
+            })
+            .collect();
+        if let Some(pointer) = pointer_literal_element_type(ctx, items, &probe_types) {
+            return PhpType::Array(Box::new(pointer));
+        }
     }
+    // Items of related classes share object slots typed as their common ancestor, the element
+    // the checker infers for the same literal (`object_element_join`).
     let mut item_types = item_types.into_iter();
     let mut elem_ty = item_types.next().expect("a non-empty literal has a first item");
     for item_ty in item_types {
-        elem_ty = merge_ir_indexed_element_type(elem_ty, item_ty);
+        elem_ty = merge_ir_literal_element_type(ctx, elem_ty, item_ty);
     }
     PhpType::Array(Box::new(elem_ty))
 }
@@ -986,10 +1025,41 @@ pub(super) fn array_literal_element_type_for_ir(
     ctx: &LoweringContext<'_, '_>,
     item: &Expr,
 ) -> PhpType {
+    box_tagged_scalar_element(array_literal_element_type_for_ir_unboxed(ctx, item))
+}
+
+/// Boxes an element whose own storage is the inline tagged scalar (`int|null`) as `mixed`.
+///
+/// An indexed array of 16-byte `{payload, tag}` slots exists only as the append specialization
+/// of `lower_array_push_tagged_scalar_*`: `foreach`, `json_encode` and the value walkers do not
+/// read it, so `[$n]` with `?int $n` iterated as an unsupported element type and encoded `[6]`
+/// as `[null]`, and a hash has no tagged entry at all (`hash_new` had no static tag for it).
+/// A literal item, the first write into an empty array (`$a[] = $n ?? null`, `$a[0] = $n`) and
+/// a string-key write that promotes an indexed array to a hash therefore keep such a value as a
+/// boxed `mixed` cell, which carries the tag and reads back as the int or the null it holds,
+/// the way `[$c ? $n : null]` was built before the merge kept its tag word (#1944).
+pub(in crate::ir_lower) fn box_tagged_scalar_element(element: PhpType) -> PhpType {
+    // Other kinds cannot become tagged scalars. Inspect them without cloning nested metadata.
+    if matches!(element, PhpType::TaggedScalar | PhpType::Union(_))
+        && element.codegen_repr() == PhpType::TaggedScalar {
+        PhpType::Mixed
+    } else {
+        element
+    }
+}
+
+/// Types one literal item by its own storage, before `box_tagged_scalar_element`.
+fn array_literal_element_type_for_ir_unboxed(
+    ctx: &LoweringContext<'_, '_>,
+    item: &Expr,
+) -> PhpType {
     if let Some(storage) = nullsafe_chain::result_storage_type(item) {
         return storage;
     }
     match &item.kind {
+        // A reference entry's payload is a boxed Mixed cell owned by the managed reference, so
+        // the hash storage stays dynamic regardless of the aliased place's declared type.
+        ExprKind::Reference(_) => PhpType::Mixed,
         ExprKind::Null | ExprKind::Throw(_) => PhpType::Mixed,
         ExprKind::Cast {
             target: CastType::Array,
@@ -1007,7 +1077,8 @@ pub(super) fn array_literal_element_type_for_ir(
         ExprKind::Spread(inner) => {
             spread_storage_element_type(&spread_source_storage_type_for_ir(ctx, inner).codegen_repr())
         }
-        ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, item).codegen_repr(),
+        // Literal inference already returns materializable container storage.
+        ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, item),
         ExprKind::ArrayLiteralAssoc(pairs) => assoc_array_literal_type_for_ir(ctx, pairs, item),
         ExprKind::ConstRef(name) => ctx
             .constant_value(name.as_str())
@@ -1017,15 +1088,15 @@ pub(super) fn array_literal_element_type_for_ir(
             scoped_constant_value_type_for_ir(ctx, receiver, name, item)
         }
         ExprKind::Variable(name) => ir_array_storage_type(
-            ctx.local_types
+            local_values::projected_local_value_type(ctx, name, item.span).or_else(|| ctx.local_types
                 .get(name)
-                .cloned()
+                .cloned())
                 .unwrap_or_else(|| infer_expr_type_syntactic(item)),
         ),
         ExprKind::FunctionCall { name, .. } => {
             let canonical = name.as_str();
             if let Some(sig) = ctx.functions.get(canonical) {
-                return ir_array_storage_type(eir_user_function_return_type(sig));
+                return materializable_array_element_type(eir_user_function_return_type(sig));
             }
             if let Some(sig) = ctx.extern_functions.get(canonical) {
                 return ir_array_storage_type(sig.return_type.clone());
@@ -1043,12 +1114,12 @@ pub(super) fn array_literal_element_type_for_ir(
         // or an object result is cast into an incorrectly stamped scalar array.
         ExprKind::MethodCall { object, method, .. } => {
             method_call_expr_type_for_ir(ctx, object, method)
-                .and_then(materializable_array_element_type)
+                .map(materializable_array_element_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
         }
         ExprKind::StaticMethodCall { receiver, method, .. } => {
             static_method_call_expr_type_for_ir(ctx, receiver, method)
-                .and_then(materializable_array_element_type)
+                .map(materializable_array_element_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
@@ -1065,6 +1136,11 @@ pub(super) fn array_literal_element_type_for_ir(
                 .map(ir_array_storage_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
         }
+        // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
+        // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the
+        // literal with an integer element and cast away (or release) the returned string or
+        // array. Keep the boxed runtime result.
+        ExprKind::ClosureCall { .. } | ExprKind::ExprCall { .. } => PhpType::Mixed,
         _ => ir_array_storage_type(infer_expr_type_syntactic(item)),
     }
 }
@@ -1121,6 +1197,11 @@ pub(super) fn spread_source_storage_type_for_ir(
         if let Some(sig) = ctx.extern_functions.get(canonical) {
             return ir_array_storage_type(sig.return_type.clone());
         }
+        // `array_values()` of a sorted list stays the list it unpacks, rather than the broad
+        // declared result that the operand-free builtin lookup below answers.
+        if let Some(list) = super::positional_spreads::int_keyed_hash_values_type(ctx, canonical, args) {
+            return list;
+        }
         if let Some(result) = super::function_calls::resolve_registry_builtin_result_type(
             ctx,
             canonical,
@@ -1145,16 +1226,15 @@ pub(super) fn spread_source_storage_type_for_ir(
     source_ty
 }
 
-/// Returns the EIR array storage type for a resolved element type, or `None` when the type
-/// cannot be an array element. A `Void`/`Never` method return (a value-less call whose result
-/// is nonetheless collected into a literal) has no array-element representation — stamping it
-/// would emit an unsupported `array_push for PHP type Void` — so the caller keeps its syntactic
-/// fallback for that degenerate case, exactly as before this arm existed (no regression).
-pub(super) fn materializable_array_element_type(return_type: PhpType) -> Option<PhpType> {
+/// Returns the EIR array storage type for a resolved element type.
+///
+/// A `Void` or `Never` call result is PHP `null` when a literal collects it. Stamping
+/// `mixed` makes the push box that null instead of falling back to a syntactic integer slot.
+pub(super) fn materializable_array_element_type(return_type: PhpType) -> PhpType {
     let stored = ir_array_storage_type(return_type);
     match stored.codegen_repr() {
-        PhpType::Void | PhpType::Never => None,
-        _ => Some(stored),
+        PhpType::Void | PhpType::Never => PhpType::Mixed,
+        _ => stored,
     }
 }
 
@@ -1208,7 +1288,7 @@ pub(super) fn builtin_call_result_type_for_ir(
     {
         return Some(checked.codegen_repr());
     }
-    match materializable_array_element_type(checked)? {
+    match materializable_array_element_type(checked) {
         scalar @ (PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str) => Some(scalar),
         _ => Some(PhpType::Mixed),
     }

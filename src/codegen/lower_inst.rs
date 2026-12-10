@@ -21,8 +21,7 @@ use crate::ir::{
     IrType, LocalKind, LocalSlotId, Module, Op, Ownership, Terminator, ValueDef, ValueId,
 };
 use crate::names::{
-    function_symbol, ir_global_symbol, method_symbol, php_symbol_key,
-    static_method_symbol,
+    function_symbol, ir_global_symbol, method_symbol, php_symbol_key, static_method_symbol,
 };
 use crate::types::{callable_wrapper_sig, first_class_callable_builtin_sig, FunctionSig, PhpType};
 
@@ -52,6 +51,10 @@ mod implicit_int_cast;
 mod enums;
 pub(super) mod exceptions;
 mod mixed_narrowing;
+mod scalar_param_guard;
+pub(in crate::codegen) use scalar_param_guard::{
+    invoker_numeric_status_reg, INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,
+};
 mod numeric_payloads;
 mod numeric_comparisons;
 mod numeric_cast;
@@ -70,10 +73,15 @@ mod property_values;
 mod receiver_place;
 mod runtime_calls;
 mod runtime_array_liveness;
+mod spl_storage_write_fetch;
 mod string_write_offsets;
 mod runtime_class_messages;
 mod literal_parameter_guards;
-pub(in crate::codegen) use literal_parameter_guards::emit_boxed_literal_parameter_guard;
+pub(in crate::codegen) use literal_parameter_guards::{
+    emit_boxed_literal_parameter_guard, emit_invoker_class_name_lookup,
+    refuse_invoker_argument_loaded, refuse_invoker_argument_static,
+};
+pub(in crate::codegen) use objects::RUNTIME_TAGS;
 mod scoped_constants;
 mod static_locals;
 mod static_properties;
@@ -99,15 +107,23 @@ mod local_loads;
 pub(in crate::codegen) mod local_stores;
 mod method_call_types;
 mod method_dispatch;
+mod method_dispatch_errors;
 mod method_intrinsics;
 mod method_resolution;
+mod method_lookup;
+mod reference_return_dispatch;
 #[cfg(test)]
 #[path = "lower_inst/null_parameter_guard_tests.rs"]
 mod null_parameter_guard_tests;
+#[cfg(test)]
+#[path = "lower_inst/mixed_unbox_ownership_tests.rs"]
+mod mixed_unbox_ownership_tests;
 mod mixed_array_runtime;
 mod mixed_property_runtime;
 mod output_values;
 mod reference_arguments;
+mod reference_argument_handoff;
+mod reference_payloads;
 mod runtime_wrappers;
 mod static_method_calls;
 mod throwable_methods;
@@ -154,19 +170,21 @@ pub(in crate::codegen) use conversions::{
 };
 pub(super) use core_closures::function_signature_from_eir;
 pub(in crate::codegen) use core_builtins::emit_function_frame_reader;
+pub(in crate::codegen) use objects::emit_pending_reflection_class_builders;
 pub(super) use descriptor_entries::emit_static_method_descriptor_entry_wrapper;
 pub(super) use descriptor_metadata::{
     class_method_body_exists, emit_runtime_descriptor_with_receiver_capture,
 };
 pub(super) use floats::{emit_fused_float_compare, float_branch_condition_suffix};
+pub(in crate::codegen) use arithmetic::{emit_fused_overflow, OverflowBranch};
 pub(super) use direct_calls::{
     coerce_loaded_value_to_tagged_scalar, materialize_direct_call_args,
 };
 pub(super) use instruction_helpers::instruction_strict_php_profile;
 pub(super) use local_loads::coerce_loaded_local_to_result_type;
 pub(super) use runtime_wrappers::{
-    emit_runtime_builtin_wrapper_inline, emit_runtime_extern_wrapper_inline,
-    runtime_builtin_wrapper_sig,
+    emit_eval_bridge_builtin_wrapper_inline, emit_runtime_builtin_wrapper_inline,
+    emit_runtime_extern_wrapper_inline, runtime_builtin_wrapper_sig,
 };
 
 const BORROWED_MIXED_ARG_CELL_BYTES: usize = 32;
@@ -205,8 +223,8 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
     if inst.result.is_some_and(|value| ctx.allocation.rematerialized(value).is_some()) {
         return Ok(());
     }
-    if ctx.is_fused_compare(inst_id) {
-        // The block's `cond_br` emits this compare and branches on its flags directly.
+    if ctx.is_fused_compare(inst_id) || ctx.is_fused_overflow(inst_id) {
+        // The block's `cond_br` emits this compare or overflow test and branches on its flags.
         return Ok(());
     }
     match inst.op {
@@ -222,21 +240,29 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::UnsetLocal => lower_unset_local(ctx, &inst),
         Op::ZeroLocalSlot => lower_zero_local_slot(ctx, &inst),
         Op::LoadRefCell => lower_load_ref_cell(ctx, &inst),
+        Op::LoadLocalRefCellPtr => local_loads::lower_load_local_ref_cell_ptr(ctx, &inst),
+        Op::LoadRefCellValue => local_loads::lower_load_ref_cell_value(ctx, &inst),
         Op::StoreRefCell => lower_store_ref_cell(ctx, &inst),
         Op::PromoteLocalRefCell => lower_promote_local_ref_cell(ctx, &inst),
         Op::AliasLocalRefCell => lower_alias_local_ref_cell(ctx, &inst),
         Op::RetainLocalRefCell => lower_retain_local_ref_cell(ctx, &inst),
         Op::ReleaseLocalRefCell => lower_release_local_ref_cell(ctx, &inst),
         Op::ReleaseLocalSlot => lower_release_local_slot(ctx, inst_id, &inst),
+        Op::ReleaseRawLocalSlot => local_stores::lower_release_raw_local_slot(ctx, &inst),
         Op::PushCallOperandOwner => ownership::lower_push_call_operand_owner(ctx, &inst),
         Op::PopCallOperandOwner => ownership::lower_pop_call_operand_owner(ctx, &inst),
         Op::LoadGlobal => lower_load_global(ctx, &inst),
+        Op::LoadGlobalRefCell => lower_load_global_ref_cell(ctx, &inst),
         Op::StoreGlobal => lower_store_global(ctx, &inst),
+        Op::GlobalWritten => lower_global_written(ctx, &inst),
+        Op::MarkGlobalWritten => lower_mark_global_written(ctx, &inst),
+        Op::ClearGlobalWritten => lower_clear_global_written(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
         Op::IAdd => arithmetic::lower_int_binop(ctx, &inst, "add", "add"),
         Op::ISub => arithmetic::lower_int_binop(ctx, &inst, "sub", "sub"),
         Op::IMul => arithmetic::lower_int_binop(ctx, &inst, "mul", "imul"),
+        Op::IOverflows => arithmetic::lower_ioverflows(ctx, &inst),
         Op::ICheckedAdd => arithmetic::lower_int_checked_binop(ctx, &inst, "__rt_int_add_checked"),
         Op::ICheckedSub => arithmetic::lower_int_checked_binop(ctx, &inst, "__rt_int_sub_checked"),
         Op::ICheckedMul => arithmetic::lower_int_checked_binop(ctx, &inst, "__rt_int_mul_checked"),
@@ -269,6 +295,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::IShl => arithmetic::lower_int_shift(ctx, &inst, true),
         Op::IShrA => arithmetic::lower_int_shift(ctx, &inst, false),
         Op::MixedNumericBinop => arithmetic::lower_mixed_numeric_binop(ctx, &inst),
+        Op::MixedMinMax => arithmetic::min_max::lower_mixed_min_max(ctx, &inst),
         Op::StrIncDec => strings::lower_str_inc_dec(ctx, &inst),
         Op::FAdd => floats::lower_float_binop(ctx, &inst, "fadd", "addsd"),
         Op::FSub => floats::lower_float_binop(ctx, &inst, "fsub", "subsd"),
@@ -312,6 +339,9 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ArrayNew => arrays::lower_array_new(ctx, &inst),
         Op::ArrayLen => arrays::lower_array_len(ctx, &inst),
         Op::ArrayGet => arrays::lower_array_get(ctx, &inst, true),
+        Op::ArrayGetUnchecked => arrays::lower_array_get_unchecked(ctx, &inst),
+        Op::ArraySumInt => arrays::lower_array_sum_int(ctx, &inst),
+        Op::ArrayPushReserved => arrays::lower_array_push_reserved(ctx, &inst),
         Op::ArrayGetSilent => arrays::lower_array_get(ctx, &inst, false),
         Op::ArrayGetForWrite => arrays::lower_array_get_for_write(ctx, &inst),
         Op::ArrayIsset => builtins::lower_array_isset(ctx, &inst),
@@ -333,6 +363,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::HashGetSilent => hashes::lower_hash_get(ctx, &inst, false),
         Op::HashIsset => builtins::lower_hash_isset(ctx, &inst),
         Op::HashSet => hashes::lower_hash_set(ctx, &inst),
+        Op::HashSetValue => hashes::lower_hash_set_value(ctx, &inst),
         Op::DescriptorArgSet => hashes::lower_descriptor_arg_set(ctx, &inst),
         Op::DescriptorArgKeyExists => hashes::lower_descriptor_arg_key_exists(ctx, &inst),
         Op::ThrowNamedParameterOverwrite => {
@@ -388,6 +419,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PropInitialized => objects::lower_prop_initialized(ctx, &inst),
         Op::LoadPropRefCell => objects::lower_load_prop_ref_cell(ctx, &inst),
         Op::LoadPropRefCellChecked => objects::lower_load_prop_ref_cell_checked(ctx, &inst),
+        Op::BindPropertyRefCell => objects::lower_bind_property_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCell => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCellExisting => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::BindRefCellPtr | Op::AdoptRefCellPtr => lower_bind_ref_cell_ptr(ctx, &inst),
@@ -397,6 +429,9 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PropSet => objects::lower_prop_set(ctx, &inst),
         Op::PropUnset => objects::lower_prop_unset(ctx, &inst),
         Op::DynamicPropSet => objects::lower_dynamic_prop_set(ctx, &inst),
+        Op::ReferenceArgumentTypeError => {
+            objects::lower_reference_argument_type_error(ctx, &inst)
+        }
         Op::DynamicPropUnset => objects::lower_dynamic_prop_unset_runtime(ctx, &inst),
         Op::InstanceOf => objects::lower_instanceof(ctx, &inst),
         Op::InstanceOfDynamic => objects::lower_instanceof_dynamic(ctx, &inst),
@@ -430,6 +465,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ExprCall => callables::lower_expr_call(ctx, &inst),
         Op::CallableDescriptorInvoke => callables::lower_callable_descriptor_invoke(ctx, &inst),
         Op::PipeCall => callables::lower_pipe_call(ctx, &inst),
+        Op::MethodLookup => method_lookup::lower_method_lookup(ctx, &inst),
         Op::MethodCall => lower_method_call(ctx, &inst),
         Op::NullsafeMethodCall => lower_nullsafe_method_call(ctx, &inst),
         Op::StaticMethodCall => lower_static_method_call(ctx, &inst),
@@ -450,6 +486,10 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ReturnBoundaryMixedToInt => {
             mixed_narrowing::lower_return_boundary_mixed_to_int(ctx, &inst)
         }
+        Op::ScalarParamGuard => scalar_param_guard::lower_scalar_param_guard(ctx, &inst),
+        Op::PropertyBoundaryCheckedToInt | Op::TypedLocalCheckedToInt => {
+            mixed_narrowing::lower_property_boundary_checked_to_int(ctx, &inst)
+        }
         Op::ExternCall => externs::lower_extern_call(ctx, &inst),
         Op::LanguageConstructCall => builtins::lower_language_construct_call(ctx, &inst),
         Op::EvalLiteralCall => builtins::lower_eval_literal_call(ctx, &inst),
@@ -462,9 +502,10 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::EvalClassExists => builtins::lower_eval_class_exists(ctx, &inst),
         Op::EvalConstantExists => builtins::lower_eval_constant_exists(ctx, &inst),
         Op::EvalConstantFetch => builtins::lower_eval_constant_fetch(ctx, &inst),
+        Op::EvalConstantFetchOrGlobal => builtins::lower_eval_constant_fetch_or_global(ctx, &inst),
         Op::ClosureCapture => lower_closure_capture(ctx, &inst),
         Op::ClosureNew => lower_closure_new(ctx, &inst),
-        Op::FirstClassCallableNew => lower_first_class_callable_new(ctx, &inst),
+        Op::FirstClassCallableNew | Op::CallableValueNew | Op::CallableArrayNew => lower_first_class_callable_new(ctx, &inst),
         Op::Acquire => ownership::lower_acquire(ctx, &inst),
         Op::Release => ownership::lower_release(ctx, &inst),
         Op::ReleaseUnlessAliases => ownership::lower_release_unless_aliases(ctx, &inst),
@@ -486,6 +527,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::ErrorSuppressEnd => lower_runtime_void_call(ctx, "__rt_diag_pop_suppression"),
         Op::IncludeOnceMark => lower_include_once_mark(ctx, &inst),
         Op::IncludeOnceGuard => lower_include_once_guard(ctx, &inst),
+        Op::IncludeOnceTest => lower_include_once_test(ctx, &inst),
         Op::FunctionVariantDispatch => Ok(()),
         Op::FunctionVariantMark => lower_function_variant_mark(ctx, &inst),
         Op::RuntimeCall => lower_runtime_call(ctx, &inst),

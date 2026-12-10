@@ -16,8 +16,8 @@ pub(in crate::ir_lower) fn load_array_local_for_write(
     name: &str,
     span: Span,
 ) -> LoweredValue {
-    let ty = ctx.local_type(name);
-    let value = ctx.load_local(name, Some(span));
+    let value = ctx.load_local_for_mutation(name, Some(span));
+    let ty = ctx.builder.value_php_type(value.value);
     if ty.codegen_repr() != PhpType::Mixed
         || ctx.append_update_cell_aliases.contains(name)
     {
@@ -32,40 +32,166 @@ pub(in crate::ir_lower) fn load_array_local_for_write(
         Some(span),
     );
     ctx.store_call_argument_local(name, detached, ty, Some(span));
-    ctx.load_local(name, Some(span))
+    ctx.load_local_for_mutation(name, Some(span))
+}
+
+/// Returns the container type an undefined local must be auto-vivified as, if this write is its
+/// first binding. PHP creates an indexed array for `$undefined[$k] = $v`, with no undefined-read
+/// diagnostic.
+pub(super) fn auto_vivified_array_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+) -> Option<PhpType> {
+    if ctx.is_ref_bound_local(name) {
+        return None;
+    }
+    // `unset($a)` (or `$a = null`) leaves a Void binding. PHP re-creates the variable on the
+    // next array write; the fresh container is hash-backed because a reference element needs
+    // tag-11 storage regardless of the key shape. Inside a loop the body is lowered once, so
+    // the write must keep reading the slot the previous iteration published; the established
+    // boxed path does that in place, while this first-binding branch would allocate a fresh
+    // hash on every iteration and drop the earlier entries.
+    if ctx.local_type(name).codegen_repr() == PhpType::Void {
+        return Some(PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        });
+    }
+    if let Some(slot) = ctx.local_slots.get(name).copied() {
+        if ctx.slot_is_initialized(slot) {
+            return None;
+        }
+    }
+    match ctx.local_type(name).codegen_repr() {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => Some(ctx.local_type(name)),
+        _ => None,
+    }
+}
+
+/// Builds the empty container an undefined array local starts from. It is stored only after the
+/// offset and value expressions have run, matching PHP's evaluation order when they throw.
+pub(super) fn empty_auto_vivified_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    ty: &PhpType,
+    span: Span,
+) -> LoweredValue {
+    // The raw load is zero (or the in-band null sentinel after `unset()`) while the variable
+    // is unbound; the runtime helper allocates only in that case, so a loop body does not
+    // reset a container created by an earlier iteration.
+    // only in that case, so a loop body does not reset a container created by an earlier
+    // iteration.
+    let target = if ctx.local_type(name).codegen_repr() == PhpType::Void {
+        crate::ir::RuntimeCallTarget::AutoVivifyHash
+    } else if matches!(ty.codegen_repr(), PhpType::AssocArray { .. }) {
+        crate::ir::RuntimeCallTarget::AutoVivifyHash
+    } else {
+        crate::ir::RuntimeCallTarget::AutoVivifyArray
+    };
+    if ctx.local_type(name).codegen_repr() == PhpType::Void {
+        // A killed binding has no container slot yet (an abandoned `unset()` removes it).
+        // Create one at the container's own type so this load and the loop's back-edge read
+        // the word a previous iteration published, then read that word as the container.
+        if !ctx.local_slots.contains_key(name) {
+            ctx.declare_local(name, ty.clone());
+        }
+        let loaded = ctx.load_local_mutation_as(name, ty.clone(), Some(span));
+        return ctx.emit_value(
+            Op::RuntimeCall,
+            vec![loaded.value],
+            Some(Immediate::RuntimeCall(target)),
+            ty.clone(),
+            crate::ir_lower::effects_lookup::runtime_effects(),
+            Some(span),
+        );
+    }
+    let loaded = ctx.load_local(name, Some(span));
+    ctx.emit_value(
+        Op::RuntimeCall,
+        vec![loaded.value],
+        Some(Immediate::RuntimeCall(target)),
+        ty.clone(),
+        crate::ir_lower::effects_lookup::runtime_effects(),
+        Some(span),
+    )
+}
+
+/// Stores the auto-vivified container into its local and returns the reloaded write receiver.
+pub(super) fn publish_auto_vivified_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value: LoweredValue,
+    ty: PhpType,
+    span: Span,
+) -> LoweredValue {
+    // A loop iteration may publish the same hash pointer the slot already holds. The store's
+    // retain/release pair cancels for that case (and releases the previous container when a
+    // fresh one was allocated), so the writer below still owns one balanced reference.
+    ctx.store_call_argument_local(name, value, ty, Some(span));
+    ctx.load_local_for_mutation(name, Some(span))
+}
+
+/// Publishes an auto-vivified container after the write operands ran.
+///
+/// The container captured before operand evaluation is stale when a value or key expression
+/// binds the destination (`$a[0] = count($a = [10, 20])`). Re-read the slot instead: the
+/// auto-vivify helper returns the assigned container while it is bound and allocates a fresh
+/// empty one only while it is still unbound.
+pub(super) fn publish_current_auto_vivified_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    stale: LoweredValue,
+    ty: PhpType,
+    span: Span,
+) -> LoweredValue {
+    crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
+    // The operands may have changed the kind of container bound to the local
+    // (`$a = null; $a[0] = count($a = [10, 20])` binds a packed array over a killed slot).
+    // Auto-vivify against the CURRENT storage type so the helper and the writer agree.
+    let current_ty = match ctx.local_type(name).codegen_repr() {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => ctx.local_type(name),
+        _ => ty,
+    };
+    let current = empty_auto_vivified_container(ctx, name, &current_ty, span);
+    publish_auto_vivified_container(ctx, name, current, current_ty, span)
 }
 
 /// Lowers `$array[] = value`.
 pub(super) fn lower_array_push(ctx: &mut LoweringContext<'_, '_>, array: &str, value: &Expr, span: Span) {
+    if super::native_reference_mutations::lower(ctx, array, span,
+        |ctx| lower_array_push_inner(ctx, array, value, span)) { return; }
+    lower_array_push_inner(ctx, array, value, span);
+}
+
+/// Emits one append after native reference layout dispatch has selected its writable view.
+fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value: &Expr, span: Span) {
     let receiver = Expr::new(ExprKind::Variable(array.into()), span);
     if crate::ir_lower::expr::lower_weak_map_denied_append(ctx, &receiver, value, span) { return; }
+    let value_span = value.span;
     let value = lower_expr(ctx, value);
     // PHP selects the current append target after RHS effects, including reference writes.
     // Loading here also gives the ordinary parent guards the RHS-updated storage type.
     // Append's final-storage normalization mutates a bound box directly. Other indexed
     // writers still require the detached cell published by load_array_local_for_write.
-    // PHP 8 auto-vivifies a missing variable on `$a[] = ...`. The checker admitted the
-    // write, so declare a generic boxed array local before loading it for the append.
-    if !ctx.has_local_slot(array) && !ctx.is_ref_bound_local(array) {
-        let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
-        ctx.declare_local(array, array_ty.clone());
-        let empty = ctx.emit_value(
-            Op::ArrayNew,
-            Vec::new(),
-            Some(crate::ir::Immediate::Capacity(0)),
-            array_ty.clone(),
-            Op::ArrayNew.default_effects(),
-            Some(span),
-        );
-        ctx.store_local(array, empty, array_ty, Some(span));
-    }
-    let array_value = if ctx.is_ref_bound_local(array) {
-        ctx.load_local(array, Some(span))
+    let array_value = if let Some(ty) = auto_vivified_array_type(ctx, array) {
+        let empty = empty_auto_vivified_container(ctx, array, &ty, span);
+        publish_auto_vivified_container(ctx, array, empty, ty, span)
+    } else if ctx.is_ref_bound_local(array) {
+        ctx.load_local_for_mutation(array, Some(span))
     } else {
         load_array_local_for_write(ctx, array, span)
     };
     let array_ty = ctx.builder.value_php_type(array_value.value);
     let value = ctx.retype_value_for_container_element(&array_ty, value, Some(span));
+    // A boxed operand the checker typed as the payload this container stores is appended as
+    // that payload; widening here is a storage change no checked consumer was compiled for.
+    let value = match crate::ir_lower::expr::container_element_type(&array_ty) {
+        Some(element) => crate::ir_lower::expr::project_element_value(
+            ctx, value, value_span, None, Some(&element),
+        ),
+        None => value,
+    };
+    let value = coerce_declared_array_append(ctx, &array_ty, value, span);
     let pins = crate::ir_lower::expr::pin_in_flight_owners(
         ctx,
         &[array_value.value, value.value],
@@ -104,10 +230,15 @@ pub(super) fn lower_array_push(ctx: &mut LoweringContext<'_, '_>, array: &str, v
             } else {
                 prepare_indexed_array_local_write(ctx, array_value, value, span)
             };
+        // A promotable `array<int>` local may already be hash storage: its append keeps the raw
+        // integer under its own tag, as the typed reads of the promoted hash expect.
+        let promotable = ctx.is_promotable_array_local(array)
+            && matches!(ctx.builder.value_php_type(array_value.value).codegen_repr(),
+                PhpType::Array(element) if element.codegen_repr() == PhpType::Int);
         ctx.emit_void(
             op,
             vec![array_value.value, value.value],
-            None,
+            promotable.then_some(crate::ir::Immediate::PromotableArray),
             op.default_effects(),
             Some(span),
         );
@@ -123,15 +254,104 @@ pub(super) fn lower_array_push(ctx: &mut LoweringContext<'_, '_>, array: &str, v
         release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, span);
         return;
     }
-    ctx.emit_void(
-        op,
-        vec![array_value.value, value.value],
-        None,
-        op.default_effects(),
-        Some(span),
-    );
+    if super::native_dimension_append::lower(ctx, array_value, value, span, |ctx, array, value| {
+        emit_array_append_operation(ctx, op, array, value, span);
+    }) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        // A concrete object read from final Mixed storage owns its unboxed lease.
+        // A boxed receiver still borrows its local/global cell after the append.
+        if matches!(ctx.builder.value_php_type(array_value.value).codegen_repr(), PhpType::Object(_)) {
+            crate::ir_lower::ownership::release_if_owned(ctx, array_value, Some(span));
+        }
+        return;
+    }
+    emit_array_append_operation(ctx, op, array_value, value, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
     release_persisted_string_operand(ctx, value, span);
+}
+
+/// Passes a null offset to user ArrayAccess while preserving internal dimension handlers.
+fn emit_array_append_operation(
+    ctx: &mut LoweringContext<'_, '_>, op: Op, array: LoweredValue,
+    value: LoweredValue, span: Span,
+) {
+    let user_array_access = op == Op::RuntimeCall
+        && matches!(ctx.builder.value_php_type(array.value).codegen_repr(), PhpType::Object(name)
+            if ctx.interfaces.contains_key(&name)
+                || ctx.classes.get(&name).is_some_and(|info| !info.is_internal));
+    let operands = if user_array_access {
+        let null = ctx.builder.emit_const_null();
+        vec![array.value, null, value.value]
+    } else {
+        vec![array.value, value.value]
+    };
+    ctx.emit_void(op, operands, None, op.default_effects(), Some(span));
+}
+
+/// Extracts an admitted value into a declared builder's scalar or callable element storage.
+///
+/// The checker separately proves the declared element, current receiver and stable RHS type
+/// agree at this source point. An `int|float` contract is integer arithmetic appended to a
+/// declared `array<int>`: `narrow_integer_arithmetic_append` stores its int and refuses an
+/// overflowed float. Unknown or widening appends retain their previous semantics.
+fn coerce_declared_array_append(
+    ctx: &mut LoweringContext<'_, '_>, array_ty: &PhpType,
+    value: LoweredValue, span: Span,
+) -> LoweredValue {
+    let Some(Some(element)) = ctx.array_append_element_types
+        .get(&(ctx.loop_storage_scope.clone(), span)).cloned() else { return value; };
+    let PhpType::Array(current) = array_ty.codegen_repr() else { return value; };
+    if element.is_int_float_union() {
+        return narrow_integer_arithmetic_append(ctx, &current, value, span);
+    }
+    let target = element.codegen_repr();
+    if current.codegen_repr() != target { return value; }
+    let source = ctx.builder.value_php_type(value.value).codegen_repr();
+    if source != PhpType::Mixed { return value; }
+    if target == PhpType::Callable && source == PhpType::Mixed {
+        return coerce_typed_assign_value(ctx, value, &element, span);
+    }
+    if !matches!(target, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str) {
+        return value;
+    }
+    let result = ctx.emit_value(
+        Op::Cast, vec![value.value],
+        Some(Immediate::CastTarget(crate::ir_lower::context::value_ir_type(&target))),
+        target, Op::Cast.default_effects(), Some(span),
+    );
+    // String casts detach their result; scalar casts cannot alias the source cell. Borrowed
+    // loop-local boxes keep their owner, while independent temporary sources retire here.
+    if ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+    result
+}
+
+/// Narrows integer arithmetic appended to a declared `array<int>` local to its `int` element.
+///
+/// The checker proved the value holds an int, the float overflow promoted it to, or `null` read
+/// before a local's first store. An int is stored as is; anything else violates the declaration
+/// and throws the `TypeError` eval raises for the same write (`Array write violates typed local
+/// array<int>`), through the narrowing a declared `int` local uses, always strict: a generic
+/// element contract binds no float, as in eval. A value in neither a box nor a float register (a
+/// tagged `?int`, a `null`) is boxed first, so the narrowing reads its runtime tag. A value
+/// already lowered as an `int`, or a receiver that is no longer `array<int>`, is left to the
+/// ordinary append.
+fn narrow_integer_arithmetic_append(
+    ctx: &mut LoweringContext<'_, '_>, current: &PhpType,
+    value: LoweredValue, span: Span,
+) -> LoweredValue {
+    if current.codegen_repr() != PhpType::Int {
+        return value;
+    }
+    let value = match ctx.builder.value_php_type(value.value).codegen_repr() {
+        PhpType::Int => return value,
+        PhpType::Mixed | PhpType::Float => value,
+        _ => ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)),
+    };
+    crate::ir_lower::expr::narrow_to_typed_local_int(
+        ctx, value, "Array write violates typed local array<int>", true, span,
+    )
 }
 
 /// Prepares an indexed-array local for an offset assignment.
@@ -143,6 +363,9 @@ pub(super) fn prepare_indexed_array_local_set(
 ) -> (LoweredValue, Option<PhpType>, bool) {
     let current_ty = ctx.builder.value_php_type(array_value.value);
     let value_ty = ctx.builder.value_php_type(value.value);
+    if indexed_object_write_keeps_element(ctx, &current_ty, &value_ty) {
+        return (array_value, None, false);
+    }
     if indexed_array_refcounted_set_needs_mixed_conversion(&current_ty, &value_ty) {
         let updated_ty = PhpType::Array(Box::new(PhpType::Mixed));
         let converted = ctx.emit_value(
@@ -204,6 +427,9 @@ pub(in crate::ir_lower) fn prepare_indexed_array_local_write(
 ) -> (LoweredValue, Option<PhpType>, bool) {
     let current_ty = ctx.builder.value_php_type(array_value.value);
     let value_ty = ctx.builder.value_php_type(value.value);
+    if indexed_object_write_keeps_element(ctx, &current_ty, &value_ty) {
+        return (array_value, None, false);
+    }
     let Some(updated_ty) = indexed_array_write_updated_type(current_ty.clone(), value_ty) else {
         return (array_value, None, false);
     };
@@ -219,6 +445,23 @@ pub(in crate::ir_lower) fn prepare_indexed_array_local_write(
         Some(span),
     );
     (converted, Some(updated_ty), true)
+}
+
+/// Returns whether an object write keeps an indexed array's declared object element type.
+///
+/// Every object element is one counted object pointer whatever its class, so storing an
+/// instance of the element class, of a subclass, or of a class implementing the element
+/// interface is a safe upcast: the slots keep their layout and the array keeps its element
+/// view instead of being boxed into `mixed` slots. Wider, sibling or unrelated classes still
+/// widen. The checker's loop-storage join (`types::checker::loop_storage`) applies the same
+/// nominal rule, so both layers agree on when a builder's storage changes.
+fn indexed_object_write_keeps_element(
+    ctx: &LoweringContext<'_, '_>, current_ty: &PhpType, value_ty: &PhpType,
+) -> bool {
+    let PhpType::Array(element) = current_ty.codegen_repr() else { return false; };
+    let (PhpType::Object(element), PhpType::Object(value)) =
+        (element.codegen_repr(), value_ty.codegen_repr()) else { return false; };
+    crate::ir_lower::expr::object_class_is_a(ctx, &value, &element)
 }
 
 /// Returns the widened storage when a stamped hash value type cannot hold `value_ty`.
@@ -360,8 +603,13 @@ pub(super) fn is_empty_indexed_array_element(elem_ty: &PhpType) -> bool {
 }
 
 /// Preserves the first concrete value type written into an empty indexed array.
+///
+/// A first value whose storage is the inline tagged scalar (`int|null`, as `$n ?? null` over a
+/// `?int $n` is) widens the array to boxed `mixed` slots instead: the tagged indexed array has no
+/// `ArrayPush`/`ArraySet` entry for an empty receiver and most consumers refuse it (see
+/// `box_tagged_scalar_element`), so the append and the offset write box the value like a literal.
 pub(super) fn normalize_empty_array_write_element_type(item_type: PhpType) -> PhpType {
-    match normalize_materialized_element_type(item_type) {
+    match crate::ir_lower::expr::box_tagged_scalar_element(normalize_materialized_element_type(item_type)) {
         PhpType::Void => PhpType::Mixed,
         other => other,
     }

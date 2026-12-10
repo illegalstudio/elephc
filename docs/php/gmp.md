@@ -30,7 +30,7 @@ source (an interpreted string, a serialized class name, or a callable table
 behind `mixed`):
 
 ```bash
-elephc --with-gmp program.php
+elephc build --with-gmp program.php
 ```
 
 A missing package fails closed with the `elephc native add gmp` recovery; there
@@ -43,7 +43,7 @@ The same compiled GMP prelude backs `eval()` fragments. Because the fragment
 source is only known at run time, force the surface when it is the only caller:
 
 ```bash
-elephc --with-gmp program.php
+elephc build --with-gmp program.php
 ```
 
 `eval()` supports the whole procedural surface, `new GMP()`, operators,
@@ -186,8 +186,8 @@ echo gmp_strval($power, 16), "\n";
 A complete runnable example lives in `examples/gmp/main.php`.
 
 Very large values are bounded by the compiler's fixed heap. The default is
-8 MiB; a workload such as `1000!` needs php-src's usual 128 MiB headroom, so
-compile it with `--heap-size=134217728` (or larger).
+128 MiB (`134217728` bytes), matching PHP's default `memory_limit`. Use
+`--heap-size=BYTES` to select a different budget for the workload.
 
 ## Compatibility notes
 

@@ -13,11 +13,15 @@ use crate::{BuiltinId, BuiltinRequirement};
 
 const BCMATH: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_bcmath")];
 const CRYPTO: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_crypto")];
+const OPENSSL_CRYPTO: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_openssl")];
 const PHAR: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_phar")];
 const PCNTL: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_pcntl")];
+const PROC: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_proc")];
 const FILEINFO: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_fileinfo")];
 const XML: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_xml")];
 const GMP: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_gmp")];
+const SODIUM: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_sodium")];
+const PASSWORD: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_password")];
 const TLS: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_tls")];
 const ZLIB: &[BuiltinRequirement] = &[BuiltinRequirement::SystemLibrary("z")];
 const MBSTRING: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_mbstring")];
@@ -29,9 +33,12 @@ const ICONV_BRIDGE: &[BuiltinRequirement] = &[
     BuiltinRequirement::MacOsLibrary("iconv"),
 ];
 const REGEX: &[BuiltinRequirement] = &[BuiltinRequirement::RuntimeCapability("pcre2")];
+const INTL: &[BuiltinRequirement] = &[BuiltinRequirement::Bridge("elephc_intl")];
 
 /// Returns fixed neutral requirements for one canonical shared contract ID.
 pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement] {
+    if crate::catalog_sysv::CONTRACTS.iter().any(|c| c.id == id) { return &[BuiltinRequirement::Bridge("elephc_sysv")]; }
+    if crate::catalog_pgsql::CONTRACTS.iter().any(|c| c.id == id) { return &[BuiltinRequirement::Bridge("elephc_pgsql")]; }
     if matches_name(id, &["finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type"]) { return FILEINFO; }
     if matches_name(id, &["mb_ereg_match", "mb_split", "mb_ereg_replace", "mb_eregi_replace",
         "mb_ereg_search_init", "mb_ereg_search", "mb_ereg_search_pos", "mb_ereg_search_regs", "mb_ereg_search_getpos", "mb_ereg_search_getregs", "mb_ereg_search_setpos"
@@ -45,6 +52,26 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
         .any(|name| id == BuiltinId::from_canonical_name(name))
     {
         return GMP;
+    }
+    if crate::catalog_sodium::contract_names()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+    {
+        return SODIUM;
+    }
+    if crate::catalog_password::contract_names()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+    {
+        return PASSWORD;
+    }
+    if crate::catalog_proc::contract_names()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+    {
+        return PROC;
+    }
+    if crate::catalog_intl::contract_names()
+        .any(|name| id == BuiltinId::from_canonical_name(name))
+    {
+        return INTL;
     }
     if matches_name(
         id,
@@ -82,8 +109,15 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
             "pcntl_wifstopped",
             "pcntl_wstopsig",
             "pcntl_wtermsig",
+            "posix_errno",
+            "posix_get_last_error",
+            "posix_geteuid",
+            "posix_getpgrp",
+            "posix_isatty",
+            "posix_kill",
             "posix_setpgid",
             "posix_setsid",
+            "posix_strerror",
         ],
     ) {
         return PCNTL;
@@ -135,18 +169,38 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
             "hash_copy",
             "hash_file",
             "hash_final",
+            "hash_hkdf",
             "hash_hmac",
+            "hash_hmac_algos",
+            "hash_hmac_file",
             "hash_init",
+            "hash_pbkdf2",
             "hash_update",
+            "hash_update_file",
+            "hash_update_stream",
             "md5",
+            "md5_file",
+            "mhash",
+            "mhash_count",
+            "mhash_get_block_size",
+            "mhash_get_hash_name",
+            "mhash_keygen_s2k",
+            "sha1",
+            "sha1_file",
+        ],
+    ) {
+        return CRYPTO;
+    }
+    if matches_name(
+        id,
+        &[
             "openssl_cipher_iv_length",
             "openssl_decrypt",
             "openssl_encrypt",
             "openssl_get_cipher_methods",
-            "sha1",
         ],
     ) {
-        return CRYPTO;
+        return OPENSSL_CRYPTO;
     }
     if matches_name(
         id,

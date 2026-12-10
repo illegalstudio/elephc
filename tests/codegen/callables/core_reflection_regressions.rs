@@ -2,12 +2,31 @@
 //! Pins metadata ordering, trait defaults, introspection visibility, and reflection value ownership.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests test_core_reflection_regression_`.
+//! - `cargo test --test codegen_tests_core test_core_reflection_regression_`.
 //!
 //! Key details:
 //! - Fixtures keep class-name and callable dispatch independent of reflection metadata order.
 
 use crate::support::*;
+
+/// A discarded ternary preserves the selected Reflection target for the following live write.
+#[test]
+fn test_core_reflection_static_setter_after_discarded_ternary_preserves_selected_class() {
+    let source = r#"<?php
+class TernaryReflectedA { public static string $value = 'a'; }
+class TernaryReflectedB { public static string $value = 'b'; }
+function writeTernaryReflection(bool $flag, string $value): void {
+    $class = new ReflectionClass(TernaryReflectedA::class);
+    $flag ? ($class = new ReflectionClass(TernaryReflectedB::class)) : $class;
+    $class->setStaticPropertyValue('value', $value);
+}
+writeTernaryReflection(false, 'first');
+echo TernaryReflectedA::$value, ':', TernaryReflectedB::$value, '|';
+writeTernaryReflection(true, 'second');
+echo TernaryReflectedA::$value, ':', TernaryReflectedB::$value;
+"#;
+    assert_eq!(compile_and_run(source), "first:b|first:second");
+}
 
 /// Invalid class-introspection arguments remain catchable through opaque eval, CUF, CUFA, and FCC.
 #[test]

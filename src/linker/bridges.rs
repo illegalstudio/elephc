@@ -12,6 +12,7 @@
 //! - An unresolved, empty, non-file, or symlinked bridge fails before command rendering.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -55,6 +56,30 @@ pub(super) struct BridgeStaticlib {
 /// Every Elephc bridge known to discovery and CLI flag validation.
 pub(super) const BRIDGES: &[BridgeStaticlib] = &[
     BridgeStaticlib {
+        lib_name: "elephc_sysv",
+        env_var: "ELEPHC_SYSV_LIB_DIR",
+        crate_name: "elephc-sysv",
+        flag_name: "sysv",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["sysvmsg", "sysvsem", "sysvshm"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_intl",
+        env_var: "ELEPHC_INTL_LIB_DIR",
+        crate_name: "elephc-intl",
+        flag_name: "intl",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["intl"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_tokenizer",
         env_var: "ELEPHC_TOKENIZER_LIB_DIR",
         crate_name: "elephc-tokenizer",
@@ -79,6 +104,54 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_ftp",
+        env_var: "ELEPHC_FTP_LIB_DIR",
+        crate_name: "elephc-ftp",
+        flag_name: "ftp",
+        whole_archive: false,
+        // Pure Rust: std sockets, libc and rustls with the ring provider. No framework,
+        // no system library and no managed native package.
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["ftp"],
+        // Every command and transfer step is outgoing network work. FTP has no header
+        // that could carry a trace context.
+        monitoring: MonitoringPolicy::Io {
+            kind: IoKind::Network,
+            wait: WaitPolicy::Measured,
+            trace_context: TraceContextPolicy::NotApplicable,
+        },
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_readline",
+        env_var: "ELEPHC_READLINE_LIB_DIR",
+        crate_name: "elephc-readline",
+        flag_name: "readline",
+        whole_archive: false,
+        // Pure Rust over libc's termios and signals. No framework, no system library and
+        // no managed native package.
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["readline"],
+        // Waiting for a key press is idle time at a terminal, not I/O worth a typed
+        // event; the functions are timed like any other.
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_filter",
+        env_var: "ELEPHC_FILTER_LIB_DIR",
+        crate_name: "elephc-filter",
+        flag_name: "filter",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["filter"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_tls",
         env_var: "ELEPHC_TLS_LIB_DIR",
         crate_name: "elephc-tls",
@@ -90,6 +163,22 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         // The TLS bridge implements PHP's OpenSSL-backed stream crypto surface.
         php_extensions: &["openssl"],
         monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_pgsql",
+        env_var: "ELEPHC_PGSQL_LIB_DIR",
+        crate_name: "elephc-pgsql",
+        flag_name: "pgsql",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &["pgsql"],
+        monitoring: MonitoringPolicy::Io {
+            kind: IoKind::Database,
+            wait: WaitPolicy::Measured,
+            trace_context: TraceContextPolicy::NotApplicable,
+        },
     },
     BridgeStaticlib {
         lib_name: "elephc_pdo",
@@ -125,6 +214,19 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_openssl",
+        env_var: "ELEPHC_OPENSSL_BRIDGE_LIB_DIR",
+        crate_name: "elephc-openssl",
+        flag_name: "openssl",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The cipher bridge implements PHP's OpenSSL cipher catalog and EVP path.
+        php_extensions: &["openssl"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_bcmath",
         env_var: "ELEPHC_BCMATH_LIB_DIR",
         crate_name: "elephc-bcmath",
@@ -139,7 +241,7 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
     },
     BridgeStaticlib {
         lib_name: "elephc_gmp",
-        env_var: "ELEPHC_GMP_LIB_DIR",
+        env_var: "ELEPHC_GMP_BRIDGE_DIR",
         crate_name: "elephc-gmp",
         flag_name: "gmp",
         whole_archive: false,
@@ -163,6 +265,46 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         needs_libdl: true,
         // The random bridge implements PHP's always-compiled `random` extension.
         php_extensions: &["random"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_uri",
+        env_var: "ELEPHC_URI_LIB_DIR",
+        crate_name: "elephc-uri",
+        flag_name: "uri",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The uri bridge implements PHP 8.5's always-compiled `uri` extension.
+        php_extensions: &["uri"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_sodium",
+        env_var: "ELEPHC_SODIUM_LIB_DIR",
+        crate_name: "elephc-sodium",
+        flag_name: "sodium",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge is a thin adapter over libsodium (the managed `libsodium`
+        // catalog package) and owns PHP's procedural `sodium` extension surface.
+        php_extensions: &["sodium"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_password",
+        env_var: "ELEPHC_PASSWORD_LIB_DIR",
+        crate_name: "elephc-password",
+        flag_name: "password",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // Core `password_*` bcrypt provider; no managed native package.
+        php_extensions: &[],
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
@@ -294,6 +436,20 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
+        lib_name: "elephc_proc",
+        env_var: "ELEPHC_PROC_LIB_DIR",
+        crate_name: "elephc-proc",
+        flag_name: "proc",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: false,
+        // `proc_open()` and its family belong to PHP's always-present `standard`
+        // extension, so linking this bridge reports no extension of its own.
+        php_extensions: &[],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
         lib_name: "elephc_xml",
         env_var: "ELEPHC_XML_LIB_DIR",
         crate_name: "elephc-xml",
@@ -310,7 +466,38 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         needs_libdl: true,
         // The libxml2-backed XML bridge implements PHP's `xml` (SAX parser) and
         // `xmlwriter` extensions; both surfaces are declared by the same injected prelude.
-        php_extensions: &["xml", "xmlwriter"],
+        php_extensions: &["xml", "xmlwriter", "SimpleXML"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_tidy",
+        env_var: "ELEPHC_TIDY_LIB_DIR",
+        crate_name: "elephc-tidy",
+        flag_name: "tidy",
+        whole_archive: false,
+        apple_frameworks: &[],
+        // The bridge's parser IS libtidy (the managed `libtidy` catalog package,
+        // spliced in by `src/pipeline/backend.rs` whenever this bridge is planned).
+        // libtidy is plain C and needs neither a framework nor iconv.
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The libtidy-backed bridge implements PHP's `tidy` extension.
+        php_extensions: &["tidy"],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_zip",
+        env_var: "ELEPHC_ZIP_LIB_DIR",
+        crate_name: "elephc-zip",
+        flag_name: "zip",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge is a thin FFI layer over libzip (the managed `libzip` catalog package,
+        // whose bzip2/LZMA/zlib/OpenSSL archives `src/pipeline/backend.rs` splices in whenever
+        // this bridge is planned).
+        php_extensions: &["zip"],
         monitoring: MonitoringPolicy::GenericTiming,
     },
     BridgeStaticlib {
@@ -331,6 +518,20 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         // The eval interpreter is an internal compiler facility, not an extension.
         php_extensions: &[],
         monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_reference",
+        env_var: "ELEPHC_REFERENCE_LIB_DIR",
+        crate_name: "elephc-reference",
+        flag_name: "reference",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        php_extensions: &[],
+        monitoring: MonitoringPolicy::Infrastructure {
+            reason: "native reference metadata and protected validation coordination",
+        },
     },
     BridgeStaticlib {
         lib_name: "elephc_curl",
@@ -367,6 +568,20 @@ pub(super) const BRIDGES: &[BridgeStaticlib] = &[
         // The engine hosted PECL/PIE extensions run on; the extensions themselves
         // report their own names.
         php_extensions: &[],
+        monitoring: MonitoringPolicy::GenericTiming,
+    },
+    BridgeStaticlib {
+        lib_name: "elephc_ffi",
+        env_var: "ELEPHC_FFI_LIB_DIR",
+        crate_name: "elephc-ffi",
+        flag_name: "ffi",
+        whole_archive: false,
+        apple_frameworks: &[],
+        apple_libraries: &[],
+        needs_libdl: true,
+        // The bridge implements PHP's ext/ffi declaration parser, CData/CType model,
+        // and dynamic C calls; the libffi sources are compiled into the archive.
+        php_extensions: &["ffi"],
         monitoring: MonitoringPolicy::GenericTiming,
     },
 ];
@@ -756,6 +971,8 @@ fn path_dependency_dirs(crate_dir: &Path) -> Vec<PathBuf> {
             collect_path_dependencies(entry, crate_dir, &mut dirs);
         }
     }
+    // A wrapper target may point to a sibling crate's library source.
+    dirs.extend(crate::bridge_sources::external_source_crates(&parsed, crate_dir));
     dirs
 }
 
@@ -785,6 +1002,23 @@ impl BridgeStaticlib {
             return self.validate_override_archive(&self.archive_filename(), Path::new(&env_dir));
         }
         if let Some(archive) = self.find_archive() {
+            // `cargo test` builds the FFI archive with the `php-src-fixtures` feature, and Cargo
+            // writes both feature profiles to the same filename. A later ordinary compile in
+            // this checkout would otherwise link the test-only `zend_test` shims into a user
+            // binary. Rebuild without the feature unless this process is a test/CI run that
+            // deliberately wants them.
+            if self.lib_name == "elephc_ffi"
+                && std::env::var_os("ELEPHC_TEST_PREBUILT_BRIDGES").is_none()
+                && std::env::var_os("ELEPHC_FFI_FIXTURES").is_none()
+                && ffi_archive_has_fixture_symbol(&archive)
+            {
+                if let Some(workspace) = self.find_workspace() {
+                    self.build_staticlib(&workspace);
+                    if let Some(rebuilt) = self.find_archive() {
+                        return self.validate_archive(rebuilt);
+                    }
+                }
+            }
             if self.lib_name == "elephc_pdo"
                 && super::pdo::profile_selected()
                 && self.claim_rebuild_attempt()
@@ -1209,6 +1443,34 @@ impl BridgeStaticlib {
         let Some(workspace) = self.find_workspace() else {
             return archive;
         };
+        if !rebuild_replaces(&archive, &rebuild_output_dir(&workspace)) {
+            // The rebuild can only ever write Cargo's own output directory, so an archive
+            // found anywhere else is one it cannot refresh. Two very different situations
+            // reach this point and they must not be reported the same way:
+            //
+            // - A CI shard unpacks the bridges somewhere under the runner's temp directory and
+            //   clones the checkout beside them, so every archive here looks stale. That is the
+            //   case this skip exists for, and the tests on those shards assert an empty
+            //   stderr, so saying anything breaks them.
+            // - A `build.target-dir` in a Cargo config, or a custom profile, means Cargo writes
+            //   somewhere this function does not guess, and a genuinely stale bridge would be
+            //   linked without a word.
+            //
+            // They are indistinguishable without resolving Cargo's own configuration, so the
+            // diagnostic is opt-in: silent by default, and available on request.
+            if std::env::var_os(UNREBUILDABLE_BRIDGE_DIAGNOSTIC).is_some()
+                && self.sources_are_newer_than(&workspace, &archive)
+                && self.warn_once_about_unrebuildable_archive()
+            {
+                eprintln!(
+                    "warning: {} looks stale but sits outside this build's output directory ({}); \
+                     cargo cannot refresh it there, so it is linked as-is",
+                    archive.display(),
+                    rebuild_output_dir(&workspace).display()
+                );
+            }
+            return archive;
+        }
         if !self.sources_are_newer_than(&workspace, &archive) {
             return archive;
         }
@@ -1217,6 +1479,19 @@ impl BridgeStaticlib {
         }
         self.build_staticlib(&workspace);
         self.find_archive().unwrap_or(archive)
+    }
+
+    /// Returns true the first time this bridge reports an archive it cannot rebuild.
+    ///
+    /// Separate from [`Self::claim_rebuild_attempt`] so the diagnostic never consumes the
+    /// once-per-process rebuild budget: the two answer different questions and a link that
+    /// only warned must still be able to rebuild later.
+    fn warn_once_about_unrebuildable_archive(&self) -> bool {
+        static WARNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+        WARNED
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .is_ok_and(|mut warned| warned.insert(self.crate_name))
     }
 
     /// Registers this bridge as rebuild-attempted, returning whether the caller won the claim.
@@ -1297,10 +1572,7 @@ impl BridgeStaticlib {
 
     /// Best-effort builds this bridge in the active debug or release profile.
     fn build_staticlib(&self, workspace: &Path) {
-        let release = std::env::current_exe()
-            .ok()
-            .and_then(|executable| executable.parent().map(Path::to_path_buf))
-            .is_some_and(|directory| directory.file_name().is_some_and(|name| name == "release"));
+        let release = compiler_runs_from_release_profile();
         let mut command = Command::new("cargo");
         command.args(["build", "-p", self.crate_name]);
         if self.lib_name == "elephc_pdo" {
@@ -1314,6 +1586,87 @@ impl BridgeStaticlib {
         }
         let _ = command.current_dir(workspace).status();
     }
+}
+
+/// Returns whether this compiler runs from a Cargo `release` output directory.
+fn compiler_runs_from_release_profile() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|executable| executable.parent().map(Path::to_path_buf))
+        .is_some_and(|directory| directory.file_name().is_some_and(|name| name == "release"))
+}
+
+/// Returns the directory `build_staticlib` writes its archive to.
+///
+/// That is Cargo's own choice for a `cargo build` run in `workspace`, which inherits this
+/// process's environment, under the profile `build_staticlib` selects.
+fn rebuild_output_dir(workspace: &Path) -> PathBuf {
+    cargo_output_dir(
+        workspace,
+        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+        std::env::var_os("CARGO_BUILD_TARGET").as_deref(),
+        compiler_runs_from_release_profile(),
+    )
+}
+
+/// Returns Cargo's output directory for a build run in `workspace`.
+///
+/// The root is `CARGO_TARGET_DIR` when set (relative to the workspace, where the build runs),
+/// else `<workspace>/target`. `CARGO_BUILD_TARGET` adds a directory for the selected target,
+/// even when it names the host; a custom target specification is named by its file stem.
+fn cargo_output_dir(
+    workspace: &Path,
+    target_dir: Option<&OsStr>,
+    build_target: Option<&OsStr>,
+    release: bool,
+) -> PathBuf {
+    let mut output_dir = match target_dir.filter(|directory| !directory.is_empty()) {
+        Some(directory) => workspace.join(directory),
+        None => workspace.join("target"),
+    };
+    if let Some(target) = build_target.filter(|target| !target.is_empty()) {
+        let specification = Path::new(target);
+        if specification.extension().is_some_and(|extension| extension == "json") {
+            output_dir.push(specification.file_stem().unwrap_or(target));
+        } else {
+            output_dir.push(target);
+        }
+    }
+    output_dir.join(if release { "release" } else { "debug" })
+}
+
+/// Environment variable that makes a skipped bridge rebuild explain itself.
+///
+/// An archive found outside Cargo's output directory cannot be refreshed, which is normal on
+/// a CI shard that unpacks the bridges into the runner's temp directory. It is ALSO what a
+/// `build.target-dir` in a Cargo config or a custom profile looks like, where the skip hides
+/// a genuinely stale bridge. The two are indistinguishable without resolving Cargo's own
+/// configuration, and shard tests assert an empty stderr, so the explanation is opt-in.
+const UNREBUILDABLE_BRIDGE_DIAGNOSTIC: &str = "ELEPHC_WARN_UNREBUILDABLE_BRIDGE";
+
+/// Returns whether a rebuild writing into `output_dir` would replace `archive`.
+///
+/// An archive found anywhere else, such as beside a compiler unpacked from a nextest archive
+/// on a CI shard, is one the rebuild cannot refresh: the compiler would keep linking it while
+/// Cargo built a second copy from scratch. Its timestamps also say nothing about the checkout
+/// beside it, which CI clones after the archive was built, so every shard used to start that
+/// pointless build on its first link of each bridge and stall the tests waiting on it.
+fn rebuild_replaces(archive: &Path, output_dir: &Path) -> bool {
+    let Some(archive_dir) = archive.parent() else {
+        return false;
+    };
+    match (std::fs::canonicalize(archive_dir), std::fs::canonicalize(output_dir)) {
+        (Ok(archive_dir), Ok(output_dir)) => archive_dir == output_dir,
+        _ => false,
+    }
+}
+
+/// Returns whether an FFI archive carries the test-only `php-src-fixtures` symbols.
+fn ffi_archive_has_fixture_symbol(path: &Path) -> bool {
+    const MARKER: &[u8] = b"elephc_ffi_bug79096";
+    std::fs::read(path)
+        .map(|bytes| bytes.windows(MARKER.len()).any(|window| window == MARKER))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1344,6 +1697,19 @@ mod tests {
                 bridge.lib_name
             );
         }
+    }
+
+    /// The stale FFI archive guard recognizes the test-only fixture symbol in an archive.
+    #[test]
+    fn ffi_archive_fixture_marker_is_detected() {
+        let dir = scratch("ffi_fixture_marker");
+        let with = dir.join("with.a");
+        let without = dir.join("without.a");
+        std::fs::write(&with, b"prefix elephc_ffi_bug79096 suffix").expect("write marker archive");
+        std::fs::write(&without, b"ordinary archive").expect("write clean archive");
+        assert!(ffi_archive_has_fixture_symbol(&with));
+        assert!(!ffi_archive_has_fixture_symbol(&without));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Creates an empty directory unique across parallel test threads.
@@ -1477,6 +1843,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&workspace);
     }
 
+    /// Only an archive in the directory the rebuild writes to is ever rebuilt.
+    ///
+    /// Regression for CI shards, which link the bridges unpacked beside the archived compiler
+    /// while their fresh checkout makes every source look newer. Each shard's first link of a
+    /// bridge started a from-scratch `cargo build` into the checkout's empty `target/` that
+    /// could never refresh the archive actually linked; once the dev profile was optimized,
+    /// that build outlasted the slow-test limit on macOS runners and every retry restarted it.
+    #[test]
+    fn a_rebuild_only_answers_for_the_archive_it_would_replace() {
+        let workspace = scratch("rebuild_target");
+        let output_dir = workspace.join("target/debug");
+        let unpacked_dir = scratch("rebuild_unpacked").join("target/debug");
+        std::fs::create_dir_all(&output_dir).expect("create output dir");
+        std::fs::create_dir_all(&unpacked_dir).expect("create unpacked dir");
+
+        assert!(rebuild_replaces(&output_dir.join("libelephc_magician.a"), &output_dir));
+        assert!(rebuild_replaces(
+            &workspace.join("target/debug/../debug/libelephc_magician.a"),
+            &output_dir
+        ));
+        assert!(!rebuild_replaces(&unpacked_dir.join("libelephc_magician.a"), &output_dir));
+        assert!(!rebuild_replaces(
+            &output_dir.join("libelephc_magician.a"),
+            &workspace.join("target/absent")
+        ));
+
+        let _ = std::fs::remove_dir_all(&workspace);
+        let _ = std::fs::remove_dir_all(unpacked_dir.parent().and_then(Path::parent).unwrap());
+    }
+
+    /// The rebuild targets Cargo's own output directory for a build run in the workspace.
+    ///
+    /// `CARGO_BUILD_TARGET` is inherited by the rebuild, so leaving its directory out made a
+    /// stale bridge look like one the rebuild could not refresh, and link unrebuilt.
+    #[test]
+    fn the_rebuild_output_dir_follows_cargo() {
+        for (target_dir, build_target, release, expected) in [
+            ("", "", false, "/checkout/target/debug"),
+            ("", "", true, "/checkout/target/release"),
+            ("out", "", false, "/checkout/out/debug"),
+            ("/shared", "", true, "/shared/release"),
+            ("", "aarch64-apple-darwin", false, "/checkout/target/aarch64-apple-darwin/debug"),
+            ("/shared", "x86_64-unknown-linux-gnu", true, "/shared/x86_64-unknown-linux-gnu/release"),
+            ("", "specs/custom.json", false, "/checkout/target/custom/debug"),
+        ] {
+            assert_eq!(
+                cargo_output_dir(
+                    Path::new("/checkout"),
+                    Some(OsStr::new(target_dir)),
+                    Some(OsStr::new(build_target)),
+                    release,
+                ),
+                Path::new(expected)
+            );
+        }
+        assert_eq!(
+            cargo_output_dir(Path::new("/checkout"), None, None, false),
+            Path::new("/checkout/target/debug")
+        );
+    }
+
     /// The manifest walk reads the three dependency kinds and ignores registry dependencies.
     #[test]
     fn path_dependency_dirs_reads_only_path_dependencies() {
@@ -1501,6 +1928,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&crate_dir);
     }
 
+    /// A wrapper crate that compiles another crate's `[lib].path` source is watched too.
+    ///
+    /// Changes to a source reached through `[lib].path` invalidate the wrapper archive
+    /// the same way as changes to a declared path dependency.
+    #[test]
+    fn path_dependency_dirs_follows_an_external_lib_path() {
+        let root = scratch("external_lib_path");
+        std::fs::create_dir_all(root.join("shared/src")).expect("shared src dir");
+        std::fs::write(
+            root.join("shared/Cargo.toml"),
+            "[package]\nname = \"shared\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write shared manifest");
+        std::fs::write(root.join("shared/src/lib.rs"), "").expect("write shared lib");
+        std::fs::create_dir_all(root.join("wrapper")).expect("wrapper dir");
+        std::fs::write(
+            root.join("wrapper/Cargo.toml"),
+            "[package]\nname = \"wrapper\"\nversion = \"0.1.0\"\n\n\
+             [lib]\npath = \"../shared/src/lib.rs\"\n",
+        )
+        .expect("write wrapper manifest");
+
+        let found: Vec<String> = path_dependency_dirs(&root.join("wrapper"))
+            .iter()
+            .filter_map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(found, vec!["shared"]);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Every bridge crate must appear in the lists CI, the Docker scripts and the
     /// release and nightly workflows build.
     ///
@@ -1520,12 +1978,16 @@ mod tests {
     fn every_bridge_crate_is_in_the_build_lists() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let lists = [
-            ".github/workflows/ci.yml",
-            ".github/workflows/release.yml",
-            ".github/workflows/nightly.yml",
+            ".github/workflows/ci-build-host.yml",
+            ".github/actions/build-release-artifacts/action.yml",
             "scripts/test-linux-arm64.sh",
             "scripts/test-linux-x86_64.sh",
         ];
+        for rel in [".github/workflows/release.yml", ".github/workflows/nightly.yml"] {
+            let body = std::fs::read_to_string(root.join(rel)).expect("read publishing workflow");
+            assert!(body.contains("/.github/actions/build-release-artifacts"),
+                "{rel} must use the shared release build producer");
+        }
         for rel in lists {
             let path = root.join(rel);
             let Ok(body) = std::fs::read_to_string(&path) else {
@@ -1627,6 +2089,38 @@ mod tests {
         }
     }
 
+    /// Every bridge cross-built by `ci-build-ios.yml` must also be published in its
+    /// artifact file list; a bridge can compile successfully and still be missing from
+    /// every restored iOS link job.
+    #[test]
+    fn every_ios_bridge_build_is_published_in_the_artifact() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let rel = ".github/workflows/ci-build-ios.yml";
+        let body = std::fs::read_to_string(root.join(rel)).expect("read ci-build-ios workflow");
+        let build_start = body
+            .find("cargo build --locked --target \"$triple\"")
+            .unwrap_or_else(|| panic!("{rel} has no cross-target bridge build"));
+        let build_tail = &body[build_start..];
+        let build_end = build_tail
+            .find("echo \"triple=")
+            .unwrap_or_else(|| panic!("{rel} bridge build has no closing echo"));
+        let build = &build_tail[..build_end];
+        let files_start = body
+            .find("files: |")
+            .unwrap_or_else(|| panic!("{rel} has no iOS artifact file list"));
+        let files = &body[files_start..];
+        for bridge in BRIDGES {
+            if build.contains(&format!("-p {}", bridge.crate_name)) {
+                let archive = format!("lib{}.a", bridge.lib_name);
+                assert!(
+                    files.contains(&archive),
+                    "{rel} builds {} but never publishes `{archive}`",
+                    bridge.crate_name
+                );
+            }
+        }
+    }
+
     /// The workflows that publish an artifact must actually run the packaging probe.
     ///
     /// Every other packaging test here checks one list against the bridge
@@ -1657,24 +2151,39 @@ mod tests {
                  bridge missing from the tarball ships unnoticed again"
             );
             assert!(
-                body.contains("~/.cache/elephc/native"),
+                body.contains("uses: actions/cache@")
+                    && body.contains("path: ${{ runner.temp }}/verify-native"),
                 "{rel} runs {probe} without caching managed native packages, so \
                  a cold native add curl rebuilds openssl/libcurl from source \
                  on every nightly instead of reusing a verified cache"
             );
+            assert!(
+                body.contains("ELEPHC_NATIVE_CACHE=$RUNNER_TEMP/verify-native"),
+                "{rel} caches native packages outside the execution image's shared cache"
+            );
         }
         let script = std::fs::read_to_string(root.join(probe))
             .unwrap_or_else(|_| panic!("cannot read {probe}"));
-        let curl_case = script.find("curl) native_packages=\"curl\" ;;")
-            .unwrap_or_else(|| panic!("{probe} must map curl to its managed native package"));
+        // The packages come from the packaged binary's own `native:` fields
+        // (`crate::linker::native_packages`), never from a list in the script.
+        let native_fields = script.find("native:*) native_packages=")
+            .unwrap_or_else(|| panic!("{probe} must read native packages from --print-capabilities"));
         let native_loop = script.find("for native_package in $native_packages")
-            .unwrap_or_else(|| panic!("{probe} must iterate selected managed native packages"));
+            .unwrap_or_else(|| panic!("{probe} must iterate the reported managed native packages"));
         let native_add = script.find("native add \"$native_package\"")
-            .unwrap_or_else(|| panic!("{probe} must install the selected managed native package"));
+            .unwrap_or_else(|| panic!("{probe} must install each reported managed native package"));
         let bridge_compile = script.find("\"--with-$name\" probe.php")
             .unwrap_or_else(|| panic!("{probe} must compile each packed bridge probe"));
-        assert!(curl_case < native_loop && native_loop < native_add && native_add < bridge_compile,
-            "{probe} must select, install, then compile curl in that order");
+        assert!(native_fields < native_loop && native_loop < native_add && native_add < bridge_compile,
+            "{probe} must read, install, then compile each bridge's packages in that order");
+        for (bridge, package) in [("curl", "curl"), ("xml", "libxml2"), ("openssl", "openssl-crypto")] {
+            assert!(
+                !script.contains(&format!("{bridge}) native_packages="))
+                    && !script.contains(&format!("native add {package}"))
+                    && !script.contains(&format!("[ \"$name\" = \"{bridge}\" ]")),
+                "{probe} hard-codes {bridge}'s native package again; the binary reports it"
+            );
+        }
         assert!(
             !script.contains("missing_native_package")
                 && !script.contains("requires managed native package")
@@ -1684,27 +2193,6 @@ mod tests {
         assert!(
             script.contains("needs no archive from this tarball"),
             "{probe} must keep the empty-archive skip for regex/mysqli"
-        );
-        // xml is the second packed-archive capability that also needs a catalog
-        // package (`libxml2`: the bridge's parser is libxml2 itself, reached through
-        // the package's shim), and gets the identical add-first branch.
-        assert!(
-            script.contains("[ \"$name\" = \"xml\" ]") && script.contains("native add libxml2"),
-            "{probe} must run native add libxml2 before --with-xml; xml is a \
-             packed-archive capability that also needs a catalog package"
-        );
-        assert!(
-            script.contains("adding managed native package libxml2 before --with-xml"),
-            "{probe} must native-add libxml2 first, not after a failed compile"
-        );
-        let after_xml = script
-            .split_once("[ \"$name\" = \"xml\" ]")
-            .map(|(_, rest)| rest)
-            .unwrap_or("");
-        assert!(
-            after_xml.contains("native add libxml2")
-                && !after_xml.contains("needs no archive from this tarball"),
-            "{probe} must not skip xml the way regex is skipped"
         );
     }
 
@@ -1724,8 +2212,11 @@ mod tests {
             .unwrap_or_else(|| panic!("{rel} no longer has an `{marker}` step to split on"));
         let (tarball, formula) = body.split_at(split);
 
+        let producer = std::fs::read_to_string(root.join(".github/actions/build-release-artifacts/action.yml"))
+            .expect("read shared release producer");
         assert!(
-            tarball.contains("-p elephc-magician --features curl")
+            tarball.contains("uses: ./.github/actions/build-release-artifacts")
+                && producer.contains("-p elephc-magician --features curl")
                 && tarball.contains("libelephc_magician_curl.a"),
             "{rel} must build and pack the curl-aware Magician archive"
         );
@@ -1743,6 +2234,9 @@ mod tests {
         }
         assert_eq!(bridge_lib_for_flag("bogus"), None);
         assert_eq!(crate_flag_names().len(), BRIDGES.len());
+        assert_eq!(bridge_lib_for_flag("reference"), Some("elephc_reference"));
+        assert_eq!(archive_filename_for_flag("reference").as_deref(), Some("libelephc_reference.a"));
+        assert!(php_extensions_for_lib("elephc_reference").is_empty());
     }
 
     /// Verifies adding a bridge requires an explicit, machine-audited monitoring decision.
@@ -1812,7 +2306,7 @@ mod tests {
         assert!(!xml.whole_archive);
         assert!(xml.apple_frameworks.is_empty());
         assert_eq!(xml.apple_libraries, &["iconv"]);
-        assert_eq!(xml.php_extensions, &["xml", "xmlwriter"]);
+        assert_eq!(xml.php_extensions, &["xml", "xmlwriter", "SimpleXML"]);
 
         let magician = bridge_for_library("elephc_magician").expect("eval bridge");
         assert_eq!(magician.crate_name, "elephc-magician");
@@ -2001,6 +2495,8 @@ mod tests {
         assert_eq!(php_extensions_for_lib("elephc_crypto"), ["hash"]);
         assert_eq!(php_extensions_for_lib("elephc_bcmath"), ["bcmath"]);
         assert_eq!(php_extensions_for_lib("elephc_gmp"), ["gmp"]);
+        assert_eq!(bridge_lib_for_flag("sysv"), Some("elephc_sysv"));
+        assert_eq!(php_extensions_for_lib("elephc_sysv"), ["sysvmsg", "sysvsem", "sysvshm"]);
         assert_eq!(php_extensions_for_lib("elephc_random"), ["random"]);
         assert_eq!(php_extensions_for_lib("elephc_phar"), ["Phar"]);
         assert_eq!(php_extensions_for_lib("elephc_image"), ["gd"]);
@@ -2063,7 +2559,8 @@ mod tests {
                 LinkItem::StaticArchive { .. }
                 | LinkItem::NamedLibrary { .. }
                 | LinkItem::SearchPath(_)
-                | LinkItem::Framework(_) => None,
+                | LinkItem::Framework(_)
+                | LinkItem::UndefinedSymbol { .. } => None,
             })
             .collect();
 

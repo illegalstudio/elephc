@@ -9,6 +9,99 @@
 
 use super::*;
 
+mod native_xml;
+mod runtime_set_hooks;
+
+/// Routes a runtime-name XML write while preserving the caller's common operand owners.
+pub(crate) fn lower_native_dynamic_property_set(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue,
+    value: LoweredValue, span: Span,
+) -> bool { native_xml::lower_dynamic(ctx, object, property, value, span) }
+
+/// Lowers `$object->property =& $local` as a storage-replacing reference bind.
+///
+/// The property slot is detached from any previous cell and points at the source local's
+/// managed cell, so an earlier `$alias =& $object->property` keeps its own value.
+fn lower_reference_property_bind(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &str,
+    source: &str,
+    span: Span,
+) {
+    // A readonly slot cannot be rebound indirectly. PHP throws before touching the old value,
+    // so this must not run the ordinary unset/write path (which clears the slot or emits
+    // unreachable blocks after its own terminator).
+    if let Some((class_name, property_name)) = ctx.throw_access_site(span).and_then(|info| {
+        if let ThrowAccessKind::ReadonlyProperty { class_name, property, .. } = &info.kind {
+            Some((class_name.clone(), property.clone()))
+        } else {
+            None
+        }
+    }) {
+        let message = format!(
+            "Cannot indirectly modify readonly property {}::${}",
+            class_name, property_name
+        );
+        crate::ir_lower::stmt::lower_throw_access_error_expr(ctx, &message, span);
+        return;
+    }
+    let target = Expr::new(
+        ExprKind::PropertyAccess {
+            object: Box::new(object.clone()),
+            property: property.to_string(),
+        },
+        span,
+    );
+    // A source that is already a reference can only be bound directly when its cell payload
+    // matches the property's representation. A mismatch needs a shared-cell widening this
+    // lowering cannot express safely, so refuse instead of writing a raw scalar through a
+    // property reader that expects a boxed Mixed value.
+    if ctx.is_ref_bound_local(source) {
+        let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
+        let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
+        let property_ty = object_property_type(ctx, receiver.value, property)
+            .unwrap_or(PhpType::Mixed)
+            .codegen_repr();
+        let source_ty = ctx.local_reference_payload_type(source).codegen_repr();
+        if property_ty != source_ty {
+            crate::ir_lower::diagnostics::refuse(
+                span,
+                "Reference assignment to a property from an already-bound reference with a \
+                 different payload type is not supported",
+            );
+            return;
+        }
+        let owner = ctx
+            .ref_cell_owner_slot(source)
+            .or_else(|| ctx.local_slots.get(source).copied())
+            .expect("reference local has a cell owner");
+        let cell = ctx.emit_value(
+            Op::LoadLocalRefCellPtr,
+            Vec::new(),
+            Some(Immediate::LocalSlot(owner)),
+            PhpType::Pointer(None),
+            Op::LoadLocalRefCellPtr.default_effects(),
+            Some(span),
+        );
+        let property = ctx.intern_string(property);
+        ctx.emit_void(
+            Op::BindPropertyRefCell,
+            vec![receiver.value, cell.value],
+            Some(Immediate::Data(property)),
+            Op::BindPropertyRefCell.default_effects(),
+            Some(span),
+        );
+        return;
+    }
+    // Plain source: detach the old cell, let the ordinary typed property write coerce the
+    // value, then bind the local to the fresh property cell.
+    crate::ir_lower::expr::lower_unset_property_access(ctx, object, property, &target);
+    let source_expr = Expr::new(ExprKind::Variable(source.to_string()), span);
+    lower_property_assign(ctx, object, property, &source_expr, span);
+    crate::ir_lower::expr::lower_ref_assign_property(ctx, source, &target, span);
+}
+
 /// Lowers an object property write.
 pub(super) fn lower_property_assign(
     ctx: &mut LoweringContext<'_, '_>,
@@ -17,8 +110,17 @@ pub(super) fn lower_property_assign(
     value: &Expr,
     span: Span,
 ) {
+    if let ExprKind::Reference(source) = &value.kind {
+        if let ExprKind::Variable(name) = &source.kind {
+            lower_reference_property_bind(ctx, object, property, name, span);
+            return;
+        }
+    }
+    if crate::ir_lower::expr::lower_native_xml_property_update(ctx, object, property, value, span) {
+        return;
+    }
     // Readonly errors depend on runtime initialization, after receiver and RHS effects.
-    let readonly_write = ctx.throw_access_sites.get(&span).and_then(|info| {
+    let readonly_write = ctx.throw_access_site(span).and_then(|info| {
         if let ThrowAccessKind::ReadonlyProperty { class_name, property, initialization_error } = &info.kind {
             Some((class_name.clone(), format!("Cannot modify readonly property {}::${}", class_name, property),
                 initialization_error.clone()))
@@ -26,7 +128,7 @@ pub(super) fn lower_property_assign(
             None
         }
     });
-    let reflection_write = ctx.throw_access_sites.get(&span).and_then(|info| {
+    let reflection_write = ctx.throw_access_site(span).and_then(|info| {
         if let ThrowAccessKind::ReflectionReadOnlyProperty { property: blocked } = &info.kind {
             (blocked == property).then(|| blocked.clone())
         } else {
@@ -47,13 +149,34 @@ pub(super) fn lower_property_assign(
             }
         }
     }
+    // A parser-generated ??= must not replay its write or receiver/name conversion on
+    // the keep branch. Explicit `$o->p = $o->p ?? $rhs` has a different RHS span.
+    if value.span.line == span.line && value.span.col == span.col {
+        if let ExprKind::NullCoalesce { value: read, default } = &value.kind {
+            if matches!(&read.kind, ExprKind::PropertyAccess { object: read_object, property: read_property }
+                if read_object.as_ref() == object && read_property == property) {
+                crate::ir_lower::expr::lower_null_coalesce_update_stmt(ctx, read, default, span);
+                return;
+            }
+        }
+    }
+    // `$this->n++` on a FINAL class's plain declared int slot is the parser's capture-once
+    // assignment; its checked producer can stay in a raw frame cell, but only when the
+    // property write sees it directly. Replay the capture's prelude and let the ordinary
+    // typed write consume `$old + 1`, exactly like the explicit `$this->n = $old + 1` form.
+    if let Some(rewritten) = rewrite_plain_int_property_incdec(ctx, object, property, value, span) {
+        return lower_property_assign(ctx, object, property, &rewritten, span);
+    }
     let value_expr = value;
-    let (mut receiver, lowered_value) = if crate::ir_lower::expr::is_static_property_write_chain(object) {
+    let (mut receiver, lowered_value, deferred_value_owner) = if crate::ir_lower::expr::is_static_property_write_chain(object)
+        || (!property.starts_with("__elephc_") && crate::ir_lower::expr::defer_native_property_write_receiver(ctx, object)) {
         let rhs = lower_expr(ctx, value_expr);
+        let (rhs, owner) = root_deferred_property_write_value(ctx, rhs, span);
         let receiver = crate::ir_lower::expr::lower_static_property_write_chain(ctx, object, rhs, span);
-        (receiver, rhs)
+        (receiver, rhs, owner)
     } else {
-        let object = crate::ir_lower::expr::lower_member_receiver_at_span(ctx, object, span);
+        let object = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
+        let object = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, object, span);
         let receiver = property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
         let rhs = match object_property_type(ctx, object.value, property) {
             Some(property_ty) => {
@@ -61,7 +184,7 @@ pub(super) fn lower_property_assign(
             }
             None => lower_expr(ctx, value_expr),
         };
-        (receiver, rhs)
+        (receiver, rhs, None)
     };
     let lowered_value = ctx.borrow_write_operand_if_needed(lowered_value, span);
     // Preserve the original PHP tag until the initialization probe has chosen its branch.
@@ -141,6 +264,33 @@ pub(super) fn lower_property_assign(
         lower_property_assign_value(ctx, object, property, value_expr, lowered_value, false, span);
     }
     receiver.finish(ctx, span);
+    if let Some(owner) = deferred_value_owner {
+        crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
+    }
+}
+
+/// Publishes a deferred RHS below the receiver chain and lends the writer a borrowed view.
+fn root_deferred_property_write_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) -> (LoweredValue, Option<LocalSlotId>) {
+    let (value, owner) = crate::ir_lower::expr::root_owned_call_operand(ctx, value, span);
+    let Some(owner) = owner else {
+        return (value, None);
+    };
+    let ty = ctx.builder.value_php_type(value.value);
+    let borrowed = ctx.emit_value(
+        Op::Borrow,
+        vec![value.value],
+        None,
+        ty,
+        Op::Borrow.default_effects(),
+        Some(span),
+    );
+    ctx.builder
+        .set_value_ownership(borrowed.value, Ownership::Borrowed);
+    (borrowed, Some(owner))
 }
 
 /// Confirms the lowered receiver's single object class owns the recorded Reflection handler.
@@ -311,7 +461,7 @@ pub(super) fn lower_synthetic_readonly_coalesce(
         return false;
     };
     if object_name != name || read_object != object || read_property != property
-        || !ctx.throw_access_sites.get(&write.span).is_some_and(|info| {
+        || !ctx.throw_access_site(write.span).is_some_and(|info| {
             matches!(info.kind, ThrowAccessKind::ReadonlyProperty { .. })
         })
     {
@@ -400,6 +550,75 @@ fn lower_property_assign_guarding_magic_subclasses(
 }
 
 /// Lowers the ordinary object property write, once the receiver and the value are evaluated.
+/// Replays a capture-once property increment as a direct checked update on a plain int slot.
+///
+/// The parser's `IncDec` form captures the place in a generated local and assigns the
+/// incremented value to a second generated local. For a final class's declared, non-reference,
+/// non-readonly `int` property with no hooks, that indirection only boxes the checked result:
+/// the property boundary narrowing can keep an `ICheckedAdd`/`ICheckedSub` producer unboxed when
+/// it reaches the store directly. The prelude is evaluated here (one read, in source order) and
+/// the returned `$old + 1`/`$old - 1` expression is handed to the ordinary write path.
+fn rewrite_plain_int_property_incdec(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &str,
+    value: &Expr,
+    span: Span,
+) -> Option<Expr> {
+    if !matches!(object.kind, ExprKind::This) {
+        return None;
+    }
+    let ExprKind::Assignment { target, value: operation, prelude, .. } = &value.kind else {
+        return None;
+    };
+    let ExprKind::Variable(_) = &target.kind else { return None };
+    let (increment, captured) = match &operation.kind {
+        ExprKind::PreIncrement(captured) => (true, captured),
+        ExprKind::PreDecrement(captured) => (false, captured),
+        _ => return None,
+    };
+    let [Stmt { kind: StmtKind::Assign { name, value: read }, .. }] = prelude.as_slice() else {
+        return None;
+    };
+    if name != captured {
+        return None;
+    }
+    let ExprKind::PropertyAccess { object: read_object, property: read_property } = &read.kind else {
+        return None;
+    };
+    if read_property != property || read_object.as_ref() != object {
+        return None;
+    }
+    let class_name = ctx.current_class.as_deref()?.trim_start_matches('\\');
+    let info = ctx.classes.get(class_name)?;
+    if !info.is_final
+        || info.is_readonly_class
+        || info.readonly_properties.contains(property)
+        || info.methods.contains_key(&crate::names::php_symbol_key("__set"))
+        || info.property_hooks.get(property).is_some_and(|hooks| hooks.any())
+    {
+        return None;
+    }
+    let (index, (slot_name, property_ty)) = info.visible_property(property)?;
+    if *property_ty != PhpType::Int
+        || !info.property_slot_is_declared(index, slot_name)
+        || info.property_slot_is_reference(index, slot_name)
+    {
+        return None;
+    }
+    // Preserve source order: the capture prelude reads the place once before the write.
+    super::lower_stmt(ctx, &prelude[0]);
+    let op = if increment { crate::parser::ast::BinOp::Add } else { crate::parser::ast::BinOp::Sub };
+    Some(Expr::new(
+        ExprKind::BinaryOp {
+            left: Box::new(Expr::new(ExprKind::Variable(captured.clone()), span)),
+            op,
+            right: Box::new(Expr::new(ExprKind::IntLiteral(1), span)),
+        },
+        span,
+    ))
+}
+
 fn lower_property_assign_value(
     ctx: &mut LoweringContext<'_, '_>,
     object: LoweredValue,
@@ -408,6 +627,18 @@ fn lower_property_assign_value(
     lowered_value: LoweredValue,
     preserve_property_operand: bool,
     span: Span,
+) {
+    if native_xml::lower(ctx, object, property, value_expr, lowered_value, preserve_property_operand, span) {
+        return;
+    }
+    lower_property_assign_without_native(ctx, object, property, value_expr, lowered_value,
+        preserve_property_operand, span);
+}
+
+/// Writes an ordinary slot, hook, or magic property after native XML dispatch is excluded.
+pub(super) fn lower_property_assign_without_native(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str,
+    value_expr: &Expr, lowered_value: LoweredValue, preserve_property_operand: bool, span: Span,
 ) {
     let value = contextualize_property_array_assignment(
         ctx,
@@ -457,6 +688,15 @@ fn lower_property_assign_value(
     // Without it the store would write the box POINTER into the field; with a coercion it would
     // silently truncate the overflow promotion an integer box exists to carry.
     let value = narrow_mixed_value_for_fixed_layout_field(ctx, object.value, property, value, span);
+    // A checked integer result headed for a plain declared `int` slot is verified here and stored
+    // as a raw word instead of a heap-boxed Mixed. Accessor routes keep the original PHP tag.
+    let value = if !preserve_property_operand && writes_plain_property_slot(ctx, object.value, property) {
+        crate::ir_lower::expr::narrow_checked_integer_for_int_property(
+            ctx, object.value, property, value, span,
+        )
+    } else {
+        value
+    };
     let retained_abstract_setter = receiver_retains_abstract_setter(ctx, object.value, property);
     let value = box_value_for_runtime_shaped_receiver(ctx, object, value, span);
     // The backing slot may be wider than its inherited setter. Preserve the runtime value's
@@ -480,6 +720,18 @@ fn lower_property_assign_value(
         lower_property_hook_set(ctx, object.value, property, value, span);
         return;
     }
+    if runtime_set_hooks::lower(ctx, object, property, value, preserve_property_operand, span) {
+        return;
+    }
+    lower_property_slot_assign(ctx, object, property, value, preserve_property_operand,
+        retained_abstract_setter, span);
+}
+
+/// Stores an already prepared RHS after native and ordinary property hooks are excluded.
+fn lower_property_slot_assign(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str,
+    value: LoweredValue, preserve_property_operand: bool, retained_abstract_setter: bool, span: Span,
+) {
     let data = ctx.intern_string(property);
     // A declared property store carries MAY_THROW: the weak typed-property guard raises PHP's
     // catchable TypeError, and a Stringable receiver can throw out of its own __toString. Both
@@ -502,7 +754,14 @@ fn lower_property_assign_value(
     } else {
         Vec::new()
     };
-    if preserve_property_operand {
+    // A receiver whose class is known only at run time needs the property name as an operand
+    // even when source syntax used a literal. The complete runtime dispatcher uses that name to
+    // distinguish declared slots, existing dynamic-hash entries, and missing names handled by
+    // `__set`. The immediate-only `PropSet` ladder cannot materialize the guarded magic call.
+    // FFI's by-reference foreach also exposes a CData view whose slot must be addressed by name.
+    let runtime_shaped_receiver = receiver_requires_literal_runtime_dispatch(ctx, object, span)
+        || receiver_member_is_ffi_cdata(ctx, span);
+    if preserve_property_operand || runtime_shaped_receiver {
         let property_name = ctx.emit_value(
             Op::ConstStr,
             Vec::new(),
@@ -546,6 +805,52 @@ fn lower_property_assign_value(
     // twice and leave any freshly published property payload dangling.
 }
 
+/// Returns whether a literal property name must remain a runtime operand for this receiver.
+///
+/// Some statically known object and union receivers use boxed storage after a guarded load. Their
+/// checked source view still selects the ordinary immediate `PropSet` ladder. Only a genuinely
+/// opaque or conflicting `mixed` source needs the full runtime-name dispatcher for `__set` and
+/// existing dynamic-hash precedence.
+fn receiver_requires_literal_runtime_dispatch(
+    ctx: &LoweringContext<'_, '_>,
+    object: LoweredValue,
+    span: Span,
+) -> bool {
+    if !matches!(
+        ctx.builder.value_php_type(object.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    ) {
+        return false;
+    }
+    matches!(
+        ctx.member_receiver_types
+            .get(&(ctx.loop_storage_scope.clone(), span)),
+        None | Some(None) | Some(Some(PhpType::Mixed))
+    )
+}
+
+/// Returns whether the checker's receiver view names FFI\CData, which needs the runtime name ladder.
+///
+/// A CData view's scalar payload and pointer/aggregate view share one boxed storage shape, so a
+/// by-reference foreach temporary is genuinely runtime-shaped even when the checker can name the
+/// class. The immediate-only `PropSet` ladder cannot address its field by name.
+fn receiver_member_is_ffi_cdata(ctx: &LoweringContext<'_, '_>, span: Span) -> bool {
+    let is_cdata = |name: &str| {
+        name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+    };
+    match ctx
+        .member_receiver_types
+        .get(&(ctx.loop_storage_scope.clone(), span))
+        .and_then(|ty| ty.as_ref())
+    {
+        Some(PhpType::Object(name)) => is_cdata(name),
+        Some(PhpType::Union(members)) => members.iter().any(|member| {
+            matches!(member, PhpType::Object(name) if is_cdata(name))
+        }),
+        _ => false,
+    }
+}
+
 /// Returns whether this receiver can dispatch the write through an inherited abstract setter.
 fn receiver_retains_abstract_setter(
     ctx: &LoweringContext<'_, '_>,
@@ -559,6 +864,24 @@ fn receiver_retains_abstract_setter(
             .any(|info| info.retained_abstract_setter(property).is_some()),
         _ => false,
     }
+}
+
+/// Returns whether this write reaches the property slot directly rather than an accessor.
+///
+/// An inherited abstract setter, a `__set` method or a set hook (outside its own accessor) all
+/// observe the original PHP value, so a checked integer must keep its tag for them. A hook on
+/// the same name in ANY class also declines: a subclass can redeclare the property with a hook
+/// that only a runtime-class dispatch reaches, and that hook must receive the PHP value.
+fn writes_plain_property_slot(
+    ctx: &LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+) -> bool {
+    !receiver_retains_abstract_setter(ctx, object, property)
+        && !magic_set_receiver_has_method(ctx, object, property)
+        && !(set_hook_receiver_has_accessor(ctx, object, property)
+            && !ctx.in_own_property_accessor(property))
+        && !ctx.classes.values().any(|info| info.property_hooks.get(property).is_some_and(|hooks| hooks.set))
 }
 
 /// Boxes a concrete value assigned through a receiver whose CLASS is only known at run time.
@@ -894,7 +1217,8 @@ pub(super) fn set_hook_receiver_has_accessor(
     object: crate::ir::ValueId,
     property: &str,
 ) -> bool {
-    let PhpType::Object(class_name) = ctx.builder.value_php_type(object).codegen_repr() else {
+    let object_ty = ctx.builder.value_php_type(object);
+    let Some((class_name, _)) = crate::ir_lower::expr::singular_object_class(&object_ty) else {
         return false;
     };
     let normalized = class_name.trim_start_matches('\\');
@@ -906,6 +1230,10 @@ pub(super) fn set_hook_receiver_has_accessor(
 
 /// Lowers a write to a set-hooked property as a call to its `__propset_<p>($value)` accessor,
 /// passing the assigned value as the single argument and releasing it if it was an owning temporary.
+///
+/// The accessor can throw (its own `throw`, or the typed-property guard on its raw backing
+/// write), so an owning RHS temporary is pinned in the unwind chain for the call; otherwise
+/// the release after the call is skipped and a caught exception strands the temporary.
 pub(super) fn lower_property_hook_set(
     ctx: &mut LoweringContext<'_, '_>,
     object: crate::ir::ValueId,
@@ -914,6 +1242,10 @@ pub(super) fn lower_property_hook_set(
     span: Span,
 ) {
     let method_data = ctx.intern_string(&property_hook_set_method(property));
+    // The caller's `PropertyWriteReceiver` already publishes any independent receiver lease,
+    // so only the value operand needs a record; a second receiver record would release that
+    // lease twice when the accessor throws.
+    let pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value.value], span);
     ctx.emit_void(
         Op::MethodCall,
         vec![object, value.value],
@@ -921,6 +1253,7 @@ pub(super) fn lower_property_hook_set(
         Op::MethodCall.default_effects(),
         Some(span),
     );
+    crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
     release_magic_set_value_after_call(ctx, value, span);
 }
 

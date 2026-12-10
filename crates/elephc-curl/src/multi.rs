@@ -58,6 +58,10 @@ const CURLM_OK: CURLMcode = 0;
 /// `CURLM_BAD_HANDLE` (1): the answer for an id this table does not know, so a
 /// caller can never read "nothing happened" as success.
 const CURLM_BAD_HANDLE: CURLMcode = 1;
+/// `CURLM_UNKNOWN_OPTION` (6): recorded when `curl_multi_setopt()` is handed an option that
+/// is not a cURL multi option at all — php-src leaves it behind for `curl_multi_errno()`
+/// even though the call itself throws.
+const CURLM_UNKNOWN_OPTION: CURLMcode = 6;
 
 extern "C" {
     /// Allocates a new multi handle, or returns null on failure.
@@ -155,6 +159,13 @@ pub(crate) struct MultiEntry {
     last_errno: CURLMcode,
     /// The most recently popped completion message (see this module's header).
     last_message: InfoMessage,
+    /// Whether `CURLMOPT_PUSHFUNCTION` currently carries the bridge trampoline.
+    ///
+    /// php-src installs its push callback only when the user calls
+    /// `curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, ...)`. libcurl advertises
+    /// `SETTINGS_ENABLE_PUSH=1` whenever `multi->push_cb` is set, so installing it on every
+    /// multi would tell servers this client accepts pushes even when PHP has no callable.
+    push_installed: bool,
 }
 
 // SAFETY: identical reasoning to `crate::handles::EasyEntry`'s `Send` impl — the
@@ -195,7 +206,7 @@ fn easy_ptr(id: i64) -> Option<*mut CURL> {
 /// Finds the bridge id of an easy handle from its raw pointer — the reverse
 /// lookup `curl_multi_info_read` needs, since libcurl reports the completed
 /// transfer by `*mut CURL` and PHP addresses handles by id.
-fn easy_id_of(ptr: *mut CURL) -> i64 {
+pub(crate) fn easy_id_of(ptr: *mut CURL) -> i64 {
     let guard = handles::lock_recover(handles::handles());
     guard
         .iter()
@@ -222,13 +233,12 @@ pub(crate) fn multi_option_kind(opt: i64) -> i32 {
     match opt {
         3 | 6 | 7 | 8 | 13 | 16 => MULTI_OPTION_LONG,
         30_009 | 30_010 => MULTI_OPTION_OFF_T,
-        // A callback option php-src really does support, through machinery this
-        // build does not have: it is a CALLBACK on the MULTI handle, and the
-        // callback machinery is easy-handle-only. HTTP/2 itself has been built in
-        // since curl recipe revision 2, so the server-push hook is the only half
-        // that is missing. `false` plus a warning, matching every other
-        // unsupported option here
-        // — never an inert `true` and never a wild function pointer.
+        // 20014 CURLMOPT_PUSHFUNCTION is a CALLBACK, so it never reaches this table:
+        // the prelude handles the option itself (validating the callable, installing it on
+        // the attached handles) and the bridge installs one push trampoline per multi at
+        // `curl_multi_init`. The row stays UNSUPPORTED as the fail-closed answer for a
+        // caller that bypasses the prelude — never an inert `true`, never a wild function
+        // pointer.
         20_014 => MULTI_OPTION_UNSUPPORTED,
         _ => MULTI_OPTION_INVALID,
     }
@@ -264,6 +274,9 @@ pub(crate) const INFO_FIELD_EASY_ID: i64 = 3;
 /// [`elephc_curl_multi_info_read`]'s `field`: how many messages were left queued.
 pub(crate) const INFO_FIELD_QUEUED: i64 = 4;
 
+/// libcurl's `CURLMSG_DONE`, the only `CURLMsg.msg` value it produces.
+const CURLMSG_DONE: i64 = 1;
+
 /// Allocates a libcurl multi handle and registers it under a fresh id, or
 /// returns `0` when libcurl could not allocate.
 #[no_mangle]
@@ -283,6 +296,7 @@ pub extern "C" fn elephc_curl_multi_init() -> i64 {
                 monitored_easy: HashSet::new(),
                 last_errno: CURLM_OK,
                 last_message: InfoMessage::default(),
+                push_installed: false,
             },
         );
         id
@@ -365,7 +379,7 @@ pub extern "C" fn elephc_curl_multi_remove(multi_id: i64, easy_id: i64) -> i32 {
 #[no_mangle]
 pub extern "C" fn elephc_curl_multi_perform(multi_id: i64) -> i64 {
     handles::ffi_guard(pack_perform(0, CURLM_BAD_HANDLE), || {
-        let (multi, new_operations) = {
+        let (multi, new_operations, push_installed, push_changed) = {
             // Lock easy handles before the multi table. This order lets trace headers be
             // refreshed in place without cloning `attached`, and matches every path that
             // needs both tables. Neither guard survives into libcurl, whose callbacks
@@ -385,8 +399,23 @@ pub extern "C" fn elephc_curl_multi_perform(multi_id: i64) -> i64 {
                 .iter()
                 .filter(|easy_id| entry.monitored_easy.insert(**easy_id))
                 .count();
-            (entry.multi, new_operations)
+            let needs_push = entry.attached.iter().any(|easy_id| {
+                easy_guard
+                    .get(easy_id)
+                    .is_some_and(|easy| easy.callbacks[crate::callbacks::SLOT_PUSH].is_set())
+            });
+            let push_changed = needs_push != entry.push_installed;
+            if push_changed {
+                entry.push_installed = needs_push;
+            }
+            (entry.multi, new_operations, needs_push, push_changed)
         };
+        // Match php-src: only an application-provided push callback arms libcurl's
+        // `SETTINGS_ENABLE_PUSH`. The call runs outside the table locks because libcurl
+        // may re-enter this crate while option state changes.
+        if push_changed {
+            crate::callbacks::set_push_trampoline(multi, multi_id, push_installed);
+        }
         let hooks = crate::monitoring::hooks();
         for _ in 0..new_operations {
             hooks.note_operation();
@@ -514,6 +543,28 @@ pub extern "C" fn elephc_curl_multi_info_read(multi_id: i64, field: i64) -> i64 
         // happens BEFORE the multi table is locked again below; taking them in
         // the other order anywhere would invite a lock-order inversion.
         let easy_id = easy_id_of(easy_ptr);
+        // The `CURLMSG_DONE` message carries the transfer's final `CURLcode`, and it is the
+        // only place that code is observable once the multi loop drains. php-src records it on
+        // the easy handle, so `curl_errno()`/`curl_error()` answer the completed transfer
+        // rather than a previous standalone `curl_exec()`. The EASY table is locked and
+        // released here, before the multi table below, so the lock order stays EASY then MULTI.
+        if msg == CURLMSG_DONE && easy_id != 0 {
+            if let Some(easy_entry) = handles::lock_recover(handles::handles()).get_mut(&easy_id) {
+                easy_entry.last_errno = result as i32;
+                // libcurl writes its DETAILED message into the handle's `CURLOPT_ERRORBUFFER`
+                // during the transfer (`curl_error()` reports it, not the terse
+                // `curl_easy_strerror` text); fall back to `strerror` only when the buffer is
+                // empty, which is what php-src's `ch->err.str` does.
+                let detailed = crate::abi::extract_error_message(&easy_entry.error_buf);
+                easy_entry.last_error = if result == 0 {
+                    Vec::new()
+                } else if detailed.is_empty() {
+                    easy::strerror(result as easy::CURLcode)
+                } else {
+                    detailed
+                };
+            }
+        }
         let mut guard = handles::lock_recover(multis());
         let Some(entry) = guard.get_mut(&multi_id) else {
             return 0;
@@ -545,6 +596,10 @@ pub extern "C" fn elephc_curl_multi_setopt(multi_id: i64, opt: i64, value: i64) 
     handles::ffi_guard(MULTI_SETOPT_UNSUPPORTED, || {
         let kind = multi_option_kind(opt);
         if kind == MULTI_OPTION_INVALID {
+            // php-src records CURLM_UNKNOWN_OPTION before raising its ValueError.
+            if let Some(entry) = handles::lock_recover(multis()).get_mut(&multi_id) {
+                entry.last_errno = CURLM_UNKNOWN_OPTION;
+            }
             return MULTI_SETOPT_INVALID;
         }
         if kind == MULTI_OPTION_UNSUPPORTED {

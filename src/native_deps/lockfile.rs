@@ -108,7 +108,10 @@ impl NativeLock {
                 target: version.supported_targets.iter().map(|target| LockedTarget {
                     name: (*target).to_string(),
                     archives: version.ordered_link_outputs.iter().map(|path| (*path).to_string()).collect(),
-                    system_libraries: Vec::new(),
+                    system_libraries: version.system_libraries.iter()
+                        .find(|(name, _)| name == target)
+                        .map(|(_, libraries)| libraries.iter().map(|name| (*name).to_string()).collect())
+                        .unwrap_or_default(),
                     frameworks: Vec::new(),
                 }).collect(),
             });
@@ -281,18 +284,20 @@ mod tests {
         lock.validate_current(&manifest).unwrap();
     }
 
-    /// Verifies the committed xml example lock — the first project declaring libxml2, the
-    /// catalog's first `.tar.xz` source — matches the current catalog for every target.
+    /// Verifies both committed XML example locks match the current catalog for every target.
     #[test]
     fn xml_example_lock_matches_current_catalog() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let manifest = ManifestDocument::load(&root.join("examples/xml/elephc.toml")).unwrap();
-        let lock = NativeLock::load(&root.join("examples/xml/elephc.lock")).unwrap();
-        lock.validate_current(&manifest).unwrap();
-        let package = lock.package("libxml2").expect("libxml2 is locked");
-        assert_eq!(package.version, "2.15.3");
-        assert!(package.source.url.ends_with(".tar.xz"));
-        assert_eq!(package.target[0].archives, ["lib/libelephc_libxml2_shim.a", "lib/libxml2.a"]);
+        for example in ["xml", "simplexml"] {
+            let directory = root.join("examples").join(example);
+            let manifest = ManifestDocument::load(&directory.join("elephc.toml")).unwrap();
+            let lock = NativeLock::load(&directory.join("elephc.lock")).unwrap();
+            lock.validate_current(&manifest).unwrap();
+            let package = lock.package("libxml2").expect("libxml2 is locked");
+            assert_eq!(package.version, "2.15.3");
+            assert!(package.source.url.ends_with(".tar.xz"));
+            assert_eq!(package.target[0].archives, ["lib/libelephc_libxml2_shim.a", "lib/libxml2.a"]);
+        }
     }
 
     /// Verifies every stale catalog dimension and unknown field fails closed.

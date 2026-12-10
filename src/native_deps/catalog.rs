@@ -6,18 +6,25 @@
 //!
 //! Key details:
 //! - Project files select only catalogued names and exact versions; they never supply executable data.
+//! - A source may list extra HTTPS mirrors of the same bytes. The lock keeps the canonical URL and SHA-256.
 
 use crate::codegen_support::platform::Target;
 
 use super::error::{NativeError, NativeErrorKind};
 
 /// Verified upstream source metadata embedded in the compiler.
+///
+/// `mirrors` lists extra HTTPS URLs for the same bytes. The canonical `https_url`,
+/// `sha256`, and `exact_size` stay the lock identity; a mirror is used only after the
+/// canonical host fails with a transport error, and its body is checked against the
+/// same size and SHA-256.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceArchive {
     pub https_url: &'static str,
     pub sha256: &'static str,
     pub exact_size: u64,
     pub body_limit: u64,
+    pub mirrors: &'static [&'static str],
 }
 
 /// Compressed tar flavour of one catalog source, derived from the trusted URL's suffix.
@@ -44,15 +51,29 @@ impl ArchiveFormat {
 
 impl SourceArchive {
     /// Derives the archive format from the catalog URL suffix, failing closed on any other suffix
-    /// so an unrecognised container can never reach the extractor.
+    /// so an unrecognised container can never reach the extractor. Codeload URLs carry the
+    /// compression as a path segment (`/tar.gz/refs/tags/...`) rather than a file suffix.
     pub fn format(&self) -> Result<ArchiveFormat, NativeError> {
         [ArchiveFormat::TarGz, ArchiveFormat::TarXz]
             .into_iter()
-            .find(|format| self.https_url.ends_with(&format!(".{}", format.extension())))
+            .find(|format| {
+                let extension = format.extension();
+                self.https_url.ends_with(&format!(".{extension}"))
+                    || self.https_url.contains(&format!("/{extension}/"))
+                    // `.tgz` is the same gzip-compressed tar container as `.tar.gz`;
+                    // upstream ICU's release assets use that spelling. The cache still
+                    // keys on `tar.gz` so one decompressor describes both spellings.
+                    || (*format == ArchiveFormat::TarGz
+                        && (self.https_url.ends_with(".tgz")
+                            || self.https_url.contains("/tgz/")))
+            })
             .ok_or_else(|| {
                 NativeError::new(
                     NativeErrorKind::Catalog,
-                    format!("catalog source URL '{}' has no supported archive suffix (.tar.gz, .tar.xz)", self.https_url),
+                    format!(
+                        "catalog source URL '{}' has no supported archive suffix (.tar.gz, .tgz, .tar.xz)",
+                        self.https_url
+                    ),
                 )
             })
     }
@@ -69,6 +90,8 @@ pub struct PackageVersion {
     pub ordered_link_outputs: &'static [&'static str],
     pub retained_headers: &'static [&'static str],
     pub provides: &'static [&'static str],
+    /// Target-specific system ABI libraries appended after the managed archives.
+    pub system_libraries: &'static [(&'static str, &'static [&'static str])],
 }
 
 /// A named package and its default exact version.
@@ -107,10 +130,10 @@ const ZLIB_HEADERS: &[&str] = &["include/zlib.h", "include/zconf.h"];
 const GMP_ARCHIVES: &[&str] = &["lib/libgmp.a"];
 const GMP_HEADERS: &[&str] = &["include/gmp.h"];
 const OPENSSL_ARCHIVES: &[&str] = &["lib/libssl.a", "lib/libcrypto.a"];
-/// Every public OpenSSL 3.5.8 header curl's TLS backend transitively includes: the static headers
-/// shipped in the release tarball plus the ones OpenSSL's own `Configure`/`make build_libs`
-/// generates from `.h.in` templates. Verified against a real `no-shared no-legacy` build (see
-/// `openssl_catalog_snapshot_is_exact`).
+/// Every public OpenSSL 3.5.8 header curl's TLS backend and libzip's AES backend transitively
+/// include: the static headers shipped in the release tarball plus the ones OpenSSL's own
+/// `Configure`/`make build_libs` generates from `.h.in` templates. Verified against a real
+/// `no-shared no-legacy` build (see `openssl_catalog_snapshot_is_exact`).
 const OPENSSL_HEADERS: &[&str] = &[
     "include/openssl/aes.h", "include/openssl/asn1.h", "include/openssl/asn1err.h", "include/openssl/asn1t.h",
     "include/openssl/async.h", "include/openssl/asyncerr.h", "include/openssl/bio.h", "include/openssl/bioerr.h",
@@ -206,13 +229,15 @@ const PCRE2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "c08ae2388ef333e8403e670ad70c0a11f1eed021fd88308d7e02f596fcd9dc16",
         exact_size: 2_792_969,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
-    recipe_revision: 7,
+    recipe_revision: 11,
     dependencies: &[],
     supported_targets: TARGETS,
     ordered_link_outputs: PCRE2_ARCHIVES,
     retained_headers: PCRE2_HEADERS,
     provides: &["pcre2"],
+    system_libraries: &[],
 }];
 const ZLIB_VERSIONS: &[PackageVersion] = &[PackageVersion {
     version: "1.3.2",
@@ -222,6 +247,7 @@ const ZLIB_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16",
         exact_size: 1_502_830,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 1,
     dependencies: &[],
@@ -229,6 +255,7 @@ const ZLIB_VERSIONS: &[PackageVersion] = &[PackageVersion {
     ordered_link_outputs: ZLIB_ARCHIVES,
     retained_headers: ZLIB_HEADERS,
     provides: &["zlib"],
+    system_libraries: &[],
 }];
 /// Frozen source identity copied verbatim from `scripts/docs/curl_surface.json`. OpenSSL
 /// is used only as libcurl's TLS backend; `openssl_encrypt`/`hash()` stay on `elephc-crypto`.
@@ -240,13 +267,49 @@ const OPENSSL_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "a8f84a39918ec6415ce765d9b429d313ba97b8143169c172e734b9514464f5b2",
         exact_size: 53_213_818,
         body_limit: 128 * 1024 * 1024,
+        mirrors: &[],
     },
-    recipe_revision: 1,
+    recipe_revision: 2,
     dependencies: &[],
     supported_targets: TARGETS,
     ordered_link_outputs: OPENSSL_ARCHIVES,
     retained_headers: OPENSSL_HEADERS,
     provides: &["openssl"],
+    system_libraries: &[],
+}];
+/// The libcrypto-only OpenSSL build used by the cipher bridge. It is deliberately
+/// separate from curl's 3.5.8 TLS pin: PHP 8.5's 135-cipher default-provider list
+/// gained nine AES-CBC-HMAC-ETM entries in 3.6.4, and curl's TLS link must not be
+/// forced onto that newer ABI by an unrelated cipher feature.
+const OPENSSL_CRYPTO_ARCHIVES: &[&str] = &["lib/libcrypto.a"];
+const OPENSSL_CRYPTO_HEADERS: &[&str] = &[
+    "include/openssl/core_dispatch.h",
+    "include/openssl/core_names.h",
+    "include/openssl/crypto.h",
+    "include/openssl/evp.h",
+    "include/openssl/objects.h",
+    "include/openssl/opensslv.h",
+    "include/openssl/params.h",
+    "include/openssl/provider.h",
+    "include/openssl/types.h",
+];
+const OPENSSL_CRYPTO_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "3.6.4",
+    source: SourceArchive {
+        https_url:
+            "https://github.com/openssl/openssl/releases/download/openssl-3.6.4/openssl-3.6.4.tar.gz",
+        sha256: "9bffaa1ad1e07b354c21bd3324ec02fa15579f45a7d0494b3e74bc449b7333ef",
+        exact_size: 55_003_802,
+        body_limit: 128 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 2,
+    dependencies: &["zlib"],
+    supported_targets: TARGETS,
+    ordered_link_outputs: OPENSSL_CRYPTO_ARCHIVES,
+    retained_headers: OPENSSL_CRYPTO_HEADERS,
+    provides: &["openssl-crypto"],
+    system_libraries: &[],
 }];
 /// libcurl's HTTP/2 framing library. Built `--enable-lib-only`, which is why it has no
 /// dependencies of its own: only nghttp2's *applications* need zlib/OpenSSL/libev/c-ares.
@@ -258,6 +321,7 @@ const NGHTTP2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "aa317e2cf9dca6afa0aed68f8fad6ff303ec6982e25a78c75c0b65e2b9b3ded5",
         exact_size: 3_104_002,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &[],
@@ -265,6 +329,7 @@ const NGHTTP2_VERSIONS: &[PackageVersion] = &[PackageVersion {
     ordered_link_outputs: NGHTTP2_ARCHIVES,
     retained_headers: NGHTTP2_HEADERS,
     provides: &["nghttp2"],
+    system_libraries: &[],
 }];
 /// libcurl's SSH transport, backing the `scp://` and `sftp://` protocol handlers. Built
 /// against the managed `openssl` (crypto backend) and `zlib` (SSH channel compression),
@@ -277,6 +342,7 @@ const LIBSSH2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "d9ec76cbe34db98eec3539fe2c899d26b0c837cb3eb466a56b0f109cabf658f7",
         exact_size: 1_093_012,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 2,
     dependencies: &["openssl", "zlib"],
@@ -284,6 +350,7 @@ const LIBSSH2_VERSIONS: &[PackageVersion] = &[PackageVersion {
     ordered_link_outputs: LIBSSH2_ARCHIVES,
     retained_headers: LIBSSH2_HEADERS,
     provides: &["libssh2"],
+    system_libraries: &[],
 }];
 /// Frozen source identity copied verbatim from `scripts/docs/curl_surface.json`. Statically
 /// linked against the managed `openssl`, `zlib`, `nghttp2` and `libssh2` packages; never a
@@ -303,6 +370,7 @@ const CURL_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "d9b327997999045a24cda50f3983e69e51c516bd8be6ef9842fc7f99135e33bb",
         exact_size: 4_298_225,
         body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 4,
     dependencies: &["libssh2", "nghttp2", "openssl", "zlib"],
@@ -310,6 +378,7 @@ const CURL_VERSIONS: &[PackageVersion] = &[PackageVersion {
     ordered_link_outputs: CURL_ARCHIVES,
     retained_headers: CURL_HEADERS,
     provides: &["curl"],
+    system_libraries: &[],
 }];
 const ONIGURUMA_VERSIONS: &[PackageVersion] = &[PackageVersion {
     version: elephc_builtin_contract::mbstring_abi::regex::ONIGURUMA_VERSION,
@@ -318,6 +387,7 @@ const ONIGURUMA_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "2a5cfc5ae259e4e97f86b68dfffc152cdaffe94e2060b770cb827238d769fc05",
         exact_size: 979_159,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
     recipe_revision: 3,
     dependencies: &[],
@@ -325,6 +395,7 @@ const ONIGURUMA_VERSIONS: &[PackageVersion] = &[PackageVersion {
     ordered_link_outputs: &["lib/libelephc_oniguruma_shim.a", "lib/libonig.a"],
     retained_headers: &["include/oniguruma.h", "include/oniggnu.h", "include/elephc_oniguruma.h"],
     provides: &["oniguruma"],
+    system_libraries: &[],
 }];
 
 /// The XML parser behind the `elephc_xml` bridge (`xml_*` push parser, XMLWriter). The first
@@ -338,13 +409,15 @@ const LIBXML2_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "78262a6e7ac170d6528ebfe2efccdf220191a5af6a6cd61ea4a9a9a5042c7a07",
         exact_size: 3_152_452,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
     },
-    recipe_revision: 1,
+    recipe_revision: 11,
     dependencies: &[],
     supported_targets: TARGETS,
     ordered_link_outputs: LIBXML2_ARCHIVES,
     retained_headers: LIBXML2_HEADERS,
     provides: &["libxml2"],
+    system_libraries: &[],
 }];
 /// GNU MP 6.3.0 is the exact library PHP 8.5's GMP extension is exercised
 /// against in this repository. It has no catalogued dependencies: the bridge
@@ -357,6 +430,7 @@ const GMP_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898",
         exact_size: 2_094_196,
         body_limit: 16 * 1024 * 1024,
+        mirrors: &["https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"],
     },
     recipe_revision: 2,
     dependencies: &[],
@@ -364,7 +438,154 @@ const GMP_VERSIONS: &[PackageVersion] = &[PackageVersion {
     ordered_link_outputs: GMP_ARCHIVES,
     retained_headers: GMP_HEADERS,
     provides: &["gmp"],
+    system_libraries: &[],
 }];
+/// libsodium's single static archive. The bridge calls only libsodium's public C API.
+const SODIUM_ARCHIVES: &[&str] = &["lib/libsodium.a"];
+/// Every public libsodium 1.0.22 header: the pristine source headers plus
+/// `sodium/version.h`, which `configure` generates from `version.h.in`.
+const SODIUM_HEADERS: &[&str] = &[
+    "include/sodium.h",
+    "include/sodium/core.h",
+    "include/sodium/crypto_aead_aegis128l.h",
+    "include/sodium/crypto_aead_aegis256.h",
+    "include/sodium/crypto_aead_aes256gcm.h",
+    "include/sodium/crypto_aead_chacha20poly1305.h",
+    "include/sodium/crypto_aead_xchacha20poly1305.h",
+    "include/sodium/crypto_auth.h",
+    "include/sodium/crypto_auth_hmacsha256.h",
+    "include/sodium/crypto_auth_hmacsha512.h",
+    "include/sodium/crypto_auth_hmacsha512256.h",
+    "include/sodium/crypto_box.h",
+    "include/sodium/crypto_box_curve25519xchacha20poly1305.h",
+    "include/sodium/crypto_box_curve25519xsalsa20poly1305.h",
+    "include/sodium/crypto_core_ed25519.h",
+    "include/sodium/crypto_core_hchacha20.h",
+    "include/sodium/crypto_core_hsalsa20.h",
+    "include/sodium/crypto_core_keccak1600.h",
+    "include/sodium/crypto_core_ristretto255.h",
+    "include/sodium/crypto_core_salsa20.h",
+    "include/sodium/crypto_core_salsa2012.h",
+    "include/sodium/crypto_core_salsa208.h",
+    "include/sodium/crypto_generichash.h",
+    "include/sodium/crypto_generichash_blake2b.h",
+    "include/sodium/crypto_hash.h",
+    "include/sodium/crypto_hash_sha256.h",
+    "include/sodium/crypto_hash_sha3.h",
+    "include/sodium/crypto_hash_sha512.h",
+    "include/sodium/crypto_ipcrypt.h",
+    "include/sodium/crypto_kdf.h",
+    "include/sodium/crypto_kdf_blake2b.h",
+    "include/sodium/crypto_kdf_hkdf_sha256.h",
+    "include/sodium/crypto_kdf_hkdf_sha512.h",
+    "include/sodium/crypto_kem.h",
+    "include/sodium/crypto_kem_mlkem768.h",
+    "include/sodium/crypto_kem_xwing.h",
+    "include/sodium/crypto_kx.h",
+    "include/sodium/crypto_onetimeauth.h",
+    "include/sodium/crypto_onetimeauth_poly1305.h",
+    "include/sodium/crypto_pwhash.h",
+    "include/sodium/crypto_pwhash_argon2i.h",
+    "include/sodium/crypto_pwhash_argon2id.h",
+    "include/sodium/crypto_pwhash_scryptsalsa208sha256.h",
+    "include/sodium/crypto_scalarmult.h",
+    "include/sodium/crypto_scalarmult_curve25519.h",
+    "include/sodium/crypto_scalarmult_ed25519.h",
+    "include/sodium/crypto_scalarmult_ristretto255.h",
+    "include/sodium/crypto_secretbox.h",
+    "include/sodium/crypto_secretbox_xchacha20poly1305.h",
+    "include/sodium/crypto_secretbox_xsalsa20poly1305.h",
+    "include/sodium/crypto_secretstream_xchacha20poly1305.h",
+    "include/sodium/crypto_shorthash.h",
+    "include/sodium/crypto_shorthash_siphash24.h",
+    "include/sodium/crypto_sign.h",
+    "include/sodium/crypto_sign_ed25519.h",
+    "include/sodium/crypto_sign_edwards25519sha512batch.h",
+    "include/sodium/crypto_stream.h",
+    "include/sodium/crypto_stream_chacha20.h",
+    "include/sodium/crypto_stream_salsa20.h",
+    "include/sodium/crypto_stream_salsa2012.h",
+    "include/sodium/crypto_stream_salsa208.h",
+    "include/sodium/crypto_stream_xchacha20.h",
+    "include/sodium/crypto_stream_xsalsa20.h",
+    "include/sodium/crypto_verify_16.h",
+    "include/sodium/crypto_verify_32.h",
+    "include/sodium/crypto_verify_64.h",
+    "include/sodium/crypto_xof_shake128.h",
+    "include/sodium/crypto_xof_shake256.h",
+    "include/sodium/crypto_xof_turboshake128.h",
+    "include/sodium/crypto_xof_turboshake256.h",
+    "include/sodium/export.h",
+    "include/sodium/private/asm_cet.h",
+    "include/sodium/private/chacha20_ietf_ext.h",
+    "include/sodium/private/common.h",
+    "include/sodium/private/ed25519_ref10.h",
+    "include/sodium/private/ed25519_ref10_fe_25_5.h",
+    "include/sodium/private/ed25519_ref10_fe_51.h",
+    "include/sodium/private/implementations.h",
+    "include/sodium/private/mutex.h",
+    "include/sodium/private/quirks.h",
+    "include/sodium/private/softaes.h",
+    "include/sodium/private/sse2_64_32.h",
+    "include/sodium/randombytes.h",
+    "include/sodium/randombytes_internal_random.h",
+    "include/sodium/randombytes_sysrandom.h",
+    "include/sodium/runtime.h",
+    "include/sodium/utils.h",
+    "include/sodium/version.h",
+];
+/// libsodium 1.0.22 is the exact library the PHP 8.5.10 oracle links, so every
+/// `SODIUM_*` constant (including AEGIS availability and the version triple) matches.
+const SODIUM_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "1.0.22",
+    source: SourceArchive {
+        https_url: "https://github.com/jedisct1/libsodium/releases/download/1.0.22-RELEASE/libsodium-1.0.22.tar.gz",
+        sha256: "adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349",
+        exact_size: 2_008_529,
+        body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 1,
+    dependencies: &[],
+    supported_targets: TARGETS,
+    ordered_link_outputs: SODIUM_ARCHIVES,
+    retained_headers: SODIUM_HEADERS,
+    provides: &["libsodium"],
+    system_libraries: &[],
+}];
+
+/// The tidy bridge's parser: HTML Tidy 5.8.0, the last stable libtidy release.
+///
+/// libtidy is a pure-C library with no catalogued dependencies. The bridge reaches it
+/// through its public API only, so `libtidy.a` is the sole link output and the four
+/// public headers are retained for future extensions. Upstream publishes only binary
+/// installers as release assets, so the source comes from GitHub's codeload endpoint
+/// (byte-identical to the tag archive); the release-asset fallback does not apply.
+const LIBTIDY_ARCHIVES: &[&str] = &["lib/libtidy.a"];
+/// Every public libtidy 5.8.0 header installed by the upstream build.
+const LIBTIDY_HEADERS: &[&str] = &[
+    "include/tidy.h",
+    "include/tidybuffio.h",
+    "include/tidyenum.h",
+    "include/tidyplatform.h",
+];
+const LIBTIDY_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "5.8.0",
+    source: SourceArchive {
+        https_url: "https://codeload.github.com/htacg/tidy-html5/tar.gz/refs/tags/5.8.0",
+        sha256: "59c86d5b2e452f63c5cdb29c866a12a4c55b1741d7025cf2f3ce0cde99b0660e",
+        exact_size: 1_015_303,
+        body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 1,
+    dependencies: &[],
+    supported_targets: TARGETS,
+    ordered_link_outputs: LIBTIDY_ARCHIVES,
+    retained_headers: LIBTIDY_HEADERS,
+    provides: &["libtidy"],
+system_libraries: &[],
+    }];
 /// Pinned file/libmagic with a database embedded by the reviewed recipe.
 const LIBMAGIC_VERSIONS: &[PackageVersion] = &[PackageVersion {
     version: "5.46",
@@ -373,14 +594,149 @@ const LIBMAGIC_VERSIONS: &[PackageVersion] = &[PackageVersion {
         sha256: "c9cc77c7c560c543135edc555af609d5619dbef011997e988ce40a3d75d86088",
         exact_size: 1_312_892,
         body_limit: 8 * 1024 * 1024,
+        mirrors: &[],
     },
-    recipe_revision: 1,
-    dependencies: &[],
+    recipe_revision: 13,
+    dependencies: &["pcre2"],
     supported_targets: TARGETS,
     ordered_link_outputs: &["lib/libelephc_magic_database.a", "lib/libmagic.a"],
     retained_headers: &["include/magic.h"],
     provides: &["libmagic"],
+    system_libraries: &[],
 }];
+/// ICU's C ABI calls C++ implementation code; every target records its runtime.
+///
+/// The shim archive precedes the ICU archives because it references their symbols.
+/// ICU ships its own full data archive (`libicudata.a`), so locale, timezone, and
+/// rule-based data are self-contained at run time.
+const ICU_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "78.3",
+    source: SourceArchive {
+        https_url: "https://github.com/unicode-org/icu/releases/download/release-78.3/icu4c-78.3-sources.tgz",
+        mirrors: &[],
+        sha256: "3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0",
+        exact_size: 27_977_255,
+        body_limit: 64 * 1024 * 1024,
+    },
+    recipe_revision: 49,
+    dependencies: &[],
+    supported_targets: TARGETS,
+    ordered_link_outputs: &[
+        "lib/libelephc_icu_intl_shim.a",
+        "lib/libicui18n.a",
+        "lib/libicuuc.a",
+        "lib/libicudata.a",
+    ],
+    retained_headers: &["include/elephc_icu_intl_shim.h"],
+    provides: &["icu"],
+    system_libraries: &[
+        ("macos-aarch64", &["c++"]),
+        ("ios-arm64", &["c++"]),
+        ("ios-sim-arm64", &["c++"]),
+        ("linux-aarch64", &["stdc++", "m", "dl", "pthread"]),
+        ("linux-x86_64", &["stdc++", "m", "dl", "pthread"]),
+    ],
+}];
+/// bzip2's single static archive and public header, used by libzip's `CM_BZIP2` backend.
+const BZIP2_ARCHIVES: &[&str] = &["lib/libbz2.a"];
+const BZIP2_HEADERS: &[&str] = &["include/bzlib.h"];
+/// XZ Utils' single static archive and the complete public `lzma.h` header set.
+const XZ_ARCHIVES: &[&str] = &["lib/liblzma.a"];
+const XZ_HEADERS: &[&str] = &[
+    "include/lzma.h",
+    "include/lzma/base.h",
+    "include/lzma/bcj.h",
+    "include/lzma/block.h",
+    "include/lzma/check.h",
+    "include/lzma/container.h",
+    "include/lzma/delta.h",
+    "include/lzma/filter.h",
+    "include/lzma/hardware.h",
+    "include/lzma/index.h",
+    "include/lzma/index_hash.h",
+    "include/lzma/lzma12.h",
+    "include/lzma/stream_flags.h",
+    "include/lzma/version.h",
+    "include/lzma/vli.h",
+];
+/// libzip's static archive and its two public headers (`zip.h` plus the generated
+/// `zipconf.h`).
+const LIBZIP_ARCHIVES: &[&str] = &["lib/libzip.a"];
+const LIBZIP_HEADERS: &[&str] = &["include/zip.h", "include/zipconf.h"];
+const BZIP2_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "1.0.8",
+    source: SourceArchive {
+        https_url: "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+        sha256: "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+        exact_size: 810_029,
+        body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 1,
+    dependencies: &[],
+    supported_targets: TARGETS,
+    ordered_link_outputs: BZIP2_ARCHIVES,
+    retained_headers: BZIP2_HEADERS,
+    provides: &["bzip2"],
+    system_libraries: &[],
+}];
+const XZ_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "5.8.1",
+    source: SourceArchive {
+        https_url: "https://github.com/tukaani-project/xz/releases/download/v5.8.1/xz-5.8.1.tar.gz",
+        sha256: "507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543",
+        exact_size: 2_587_189,
+        body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 1,
+    dependencies: &[],
+    supported_targets: TARGETS,
+    ordered_link_outputs: XZ_ARCHIVES,
+    retained_headers: XZ_HEADERS,
+    provides: &["xz"],
+    system_libraries: &[],
+}];
+/// libzip is the engine behind PHP's `ext/zip`. DEPENDENCY ORDER IS LINK ORDER: `libzip.a`
+/// references bzip2, LZMA, zlib, and libcrypto, so each dependency's archive follows it in
+/// the resolver's pre-order walk.
+const LIBZIP_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "1.11.4",
+    source: SourceArchive {
+        https_url: "https://github.com/nih-at/libzip/releases/download/v1.11.4/libzip-1.11.4.tar.gz",
+        sha256: "82e9f2f2421f9d7c2466bbc3173cd09595a88ea37db0d559a9d0a2dc60dc722e",
+        exact_size: 1_301_153,
+        body_limit: 16 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 1,
+    dependencies: &["bzip2", "xz", "zlib", "openssl"],
+    supported_targets: TARGETS,
+    ordered_link_outputs: LIBZIP_ARCHIVES,
+    retained_headers: LIBZIP_HEADERS,
+    provides: &["libzip"],
+    system_libraries: &[],
+}];
+
+/// PostgreSQL client and frontend support archives, in final static link order.
+const LIBPQ_VERSIONS: &[PackageVersion] = &[PackageVersion {
+    version: "18.7",
+    source: SourceArchive {
+        https_url: "https://ftp.postgresql.org/pub/source/v18.7/postgresql-18.7.tar.gz",
+        sha256: "19c2dc7d8520e10532d082b43c36c4d2dcc6cd9e40506c6f598e7338f84bbde7",
+        exact_size: 30_399_584,
+        body_limit: 32 * 1024 * 1024,
+        mirrors: &[],
+    },
+    recipe_revision: 2,
+    dependencies: &["openssl"],
+    supported_targets: TARGETS,
+    ordered_link_outputs: &["lib/libpq.a", "lib/libpgcommon_shlib.a", "lib/libpgport_shlib.a"],
+    retained_headers: &["include/libpq-fe.h", "include/libpq-events.h", "include/postgres_ext.h"],
+    provides: &["libpq"],
+    system_libraries: &[],
+}];
+
 const PACKAGES: &[PackageSpec] = &[
     PackageSpec { name: "libmagic", default_version: "5.46", versions: LIBMAGIC_VERSIONS },
     PackageSpec {
@@ -397,6 +753,11 @@ const PACKAGES: &[PackageSpec] = &[
         name: "openssl",
         default_version: "3.5.8",
         versions: OPENSSL_VERSIONS,
+    },
+    PackageSpec {
+        name: "openssl-crypto",
+        default_version: "3.6.4",
+        versions: OPENSSL_CRYPTO_VERSIONS,
     },
     PackageSpec {
         name: "nghttp2",
@@ -428,6 +789,37 @@ const PACKAGES: &[PackageSpec] = &[
         default_version: "6.3.0",
         versions: GMP_VERSIONS,
     },
+    PackageSpec {
+        name: "libsodium",
+        default_version: "1.0.22",
+        versions: SODIUM_VERSIONS,
+    },
+    PackageSpec {
+        name: "icu",
+        default_version: "78.3",
+        versions: ICU_VERSIONS,
+    },
+    PackageSpec {
+        name: "libtidy",
+        default_version: "5.8.0",
+        versions: LIBTIDY_VERSIONS,
+    },
+    PackageSpec {
+        name: "bzip2",
+        default_version: "1.0.8",
+        versions: BZIP2_VERSIONS,
+    },
+    PackageSpec {
+        name: "xz",
+        default_version: "5.8.1",
+        versions: XZ_VERSIONS,
+    },
+    PackageSpec {
+        name: "libzip",
+        default_version: "1.11.4",
+        versions: LIBZIP_VERSIONS,
+    },
+    PackageSpec { name: "libpq", default_version: "18.7", versions: LIBPQ_VERSIONS },
 ];
 
 /// Returns every package in deterministic catalog order.
@@ -498,7 +890,7 @@ mod tests {
     fn pcre2_catalog_snapshot_is_exact() {
         let version = version("pcre2", None).expect("catalogue entry");
         assert_eq!(version.version, "10.47");
-        assert_eq!(version.recipe_revision, 7);
+        assert_eq!(version.recipe_revision, 11);
         assert_eq!(version.source.exact_size, 2_792_969);
         assert_eq!(version.source.sha256, "c08ae2388ef333e8403e670ad70c0a11f1eed021fd88308d7e02f596fcd9dc16");
         assert_eq!(version.ordered_link_outputs, PCRE2_ARCHIVES);
@@ -550,9 +942,20 @@ mod tests {
     fn catalog_rejects_unknown_selection() {
         assert_eq!(
             package("libfoo").unwrap_err().to_string(),
-            "native catalog error: unknown native package 'libfoo'; known packages: libmagic, pcre2, zlib, openssl, nghttp2, libssh2, curl, oniguruma, libxml2, gmp"
+            "native catalog error: unknown native package 'libfoo'; known packages: libmagic, pcre2, zlib, openssl, openssl-crypto, nghttp2, libssh2, curl, oniguruma, libxml2, gmp, libsodium, icu, libtidy, bzip2, xz, libzip, libpq"
         );
         assert!(version("pcre2", Some("10.46")).is_err());
+    }
+
+    /// Keeps all supported targets on the same audited static frontend and TLS package.
+    #[test]
+    fn pgsql_managed_client_catalog() {
+        let client = version("libpq", None).unwrap();
+        assert_eq!(client.version, "18.7");
+        assert_eq!(client.dependencies, &["openssl"]);
+        assert_eq!(client.supported_targets, TARGETS);
+        assert_eq!(client.ordered_link_outputs, &["lib/libpq.a", "lib/libpgcommon_shlib.a", "lib/libpgport_shlib.a"]);
+        assert!(client.retained_headers.contains(&"include/libpq-fe.h"));
     }
 
     /// Verifies the official OpenSSL source identity, TLS-only static archive contract, and the
@@ -572,6 +975,25 @@ mod tests {
         assert!(version.retained_headers.contains(&"include/openssl/ssl.h"));
         assert!(version.retained_headers.contains(&"include/openssl/crypto.h"));
         assert!(version.dependencies.is_empty());
+        assert_eq!(version.supported_targets, TARGETS);
+    }
+
+    /// Verifies the libcrypto-only OpenSSL 3.6.4 source identity and its exact
+    /// `libcrypto.a` contract, including the zlib dependency used by its
+    /// compression BIO paths.
+    #[test]
+    fn openssl_crypto_catalog_snapshot_is_exact() {
+        let version = version("openssl-crypto", None).expect("catalogue entry");
+        assert_eq!(version.version, "3.6.4");
+        assert_eq!(version.recipe_revision, 2);
+        assert_eq!(version.source.exact_size, 55_003_802);
+        assert_eq!(
+            version.source.sha256,
+            "9bffaa1ad1e07b354c21bd3324ec02fa15579f45a7d0494b3e74bc449b7333ef"
+        );
+        assert_eq!(version.ordered_link_outputs, &["lib/libcrypto.a"]);
+        assert_eq!(version.retained_headers, OPENSSL_CRYPTO_HEADERS);
+        assert_eq!(version.dependencies, &["zlib"]);
         assert_eq!(version.supported_targets, TARGETS);
     }
 
@@ -625,7 +1047,29 @@ mod tests {
         assert_eq!(spec.source.sha256, "c9cc77c7c560c543135edc555af609d5619dbef011997e988ce40a3d75d86088");
         assert_eq!(spec.supported_targets, TARGETS);
         assert_eq!(spec.ordered_link_outputs, &["lib/libelephc_magic_database.a", "lib/libmagic.a"]);
-        assert!(spec.dependencies.is_empty());
+        assert_eq!(spec.dependencies, &["pcre2"]);
+    }
+
+    /// Verifies the pinned HTML Tidy 5.8.0 source identity and dependency-free static
+    /// archive contract. libtidy is compiled from `src/*.c` by the reviewed recipe with
+    /// no CMake and no system fallback.
+    #[test]
+    fn libtidy_catalog_snapshot_is_exact() {
+        let version = version("libtidy", None).expect("catalogue entry");
+        assert_eq!(version.version, "5.8.0");
+        assert_eq!(version.source.exact_size, 1_015_303);
+        assert_eq!(
+            version.source.sha256,
+            "59c86d5b2e452f63c5cdb29c866a12a4c55b1741d7025cf2f3ce0cde99b0660e"
+        );
+        assert_eq!(version.source.format().unwrap(), ArchiveFormat::TarGz);
+        assert_eq!(version.ordered_link_outputs, LIBTIDY_ARCHIVES);
+        assert_eq!(version.ordered_link_outputs, &["lib/libtidy.a"]);
+        assert_eq!(version.retained_headers, LIBTIDY_HEADERS);
+        assert_eq!(version.retained_headers.len(), 4);
+        assert_eq!(version.recipe_revision, 1);
+        assert!(version.dependencies.is_empty());
+        assert_eq!(version.supported_targets, TARGETS);
     }
 
     /// Verifies the official libxml2 source identity, the shim-first static archive contract, and
@@ -652,7 +1096,7 @@ mod tests {
         assert!(version.retained_headers.contains(&"include/libxml/xmlversion.h"));
         assert!(version.retained_headers.contains(&"include/libxml/xmlwriter.h"));
         assert!(version.retained_headers.iter().all(|header| header.starts_with("include/libxml/") && header.ends_with(".h")));
-        assert_eq!(version.recipe_revision, 1);
+        assert_eq!(version.recipe_revision, 11);
         assert!(version.dependencies.is_empty());
         assert_eq!(version.supported_targets, TARGETS);
     }
@@ -679,6 +1123,51 @@ mod tests {
         assert_eq!(version.supported_targets, TARGETS);
     }
 
+    /// Verifies libzip's exact source identity, the bzip2/LZMA/zlib/OpenSSL dependency order,
+    /// and the two retained public headers.
+    #[test]
+    fn libzip_catalog_snapshot_is_exact() {
+        let version = version("libzip", None).expect("catalogue entry");
+        assert_eq!(version.version, "1.11.4");
+        assert_eq!(version.source.exact_size, 1_301_153);
+        assert_eq!(
+            version.source.sha256,
+            "82e9f2f2421f9d7c2466bbc3173cd09595a88ea37db0d559a9d0a2dc60dc722e"
+        );
+        assert_eq!(version.ordered_link_outputs, LIBZIP_ARCHIVES);
+        assert_eq!(version.retained_headers, LIBZIP_HEADERS);
+        assert_eq!(version.dependencies, &["bzip2", "xz", "zlib", "openssl"]);
+        assert_eq!(version.recipe_revision, 1);
+        assert_eq!(version.supported_targets, TARGETS);
+    }
+
+    /// Verifies the bzip2 and XZ Utils source identities and their single-archive contracts.
+    #[test]
+    fn libzip_compression_dependency_snapshots_are_exact() {
+        let bzip2 = version("bzip2", None).expect("bzip2 entry");
+        assert_eq!(bzip2.version, "1.0.8");
+        assert_eq!(bzip2.source.exact_size, 810_029);
+        assert_eq!(
+            bzip2.source.sha256,
+            "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+        );
+        assert_eq!(bzip2.ordered_link_outputs, &["lib/libbz2.a"]);
+        assert_eq!(bzip2.retained_headers, &["include/bzlib.h"]);
+        assert!(bzip2.dependencies.is_empty());
+
+        let xz = version("xz", None).expect("xz entry");
+        assert_eq!(xz.version, "5.8.1");
+        assert_eq!(xz.source.exact_size, 2_587_189);
+        assert_eq!(
+            xz.source.sha256,
+            "507825b599356c10dca1cd720c9d0d0c9d5400b9de300af00e4d1ea150795543"
+        );
+        assert_eq!(xz.ordered_link_outputs, &["lib/liblzma.a"]);
+        assert_eq!(xz.retained_headers, XZ_HEADERS);
+        assert!(xz.retained_headers.contains(&"include/lzma.h"));
+        assert!(xz.dependencies.is_empty());
+    }
+
     /// Verifies every catalogued source carries a recognised archive suffix, so the cache name and
     /// the decompressor are always derivable, and that the derivation itself fails closed.
     #[test]
@@ -688,14 +1177,49 @@ mod tests {
                 let format = version.source.format().unwrap_or_else(|error| {
                     panic!("{} {}: {error}", package.name, version.version)
                 });
-                assert!(version.source.https_url.ends_with(format.extension()));
+                assert!(
+                    version.source.https_url.ends_with(format.extension())
+                        || version
+                            .source
+                            .https_url
+                            .contains(&format!("/{}/", format.extension()))
+                        || (format == ArchiveFormat::TarGz
+                            && (version.source.https_url.ends_with(".tgz")
+                                || version.source.https_url.contains("/tgz/")))
+                );
             }
         }
         assert_eq!(version("zlib", None).unwrap().source.format().unwrap(), ArchiveFormat::TarGz);
-        let unknown = SourceArchive { https_url: "https://example.invalid/source.zip", sha256: "", exact_size: 0, body_limit: 0 };
+        let codeload = SourceArchive {
+            https_url: "https://codeload.github.com/htacg/tidy-html5/tar.gz/refs/tags/5.8.0",
+            sha256: "",
+            exact_size: 0,
+            body_limit: 0,
+            mirrors: &[],
+        };
+        assert_eq!(codeload.format().unwrap(), ArchiveFormat::TarGz);
+        let unknown = SourceArchive { https_url: "https://example.invalid/source.zip", sha256: "", exact_size: 0, body_limit: 0, mirrors: &[] };
         let error = unknown.format().unwrap_err();
         assert_eq!(error.kind, NativeErrorKind::Catalog);
         assert!(error.to_string().contains("no supported archive suffix"));
+    }
+
+    /// GMP keeps its canonical GNU URL and SHA-256, and adds only the same-bytes FTP mirror.
+    #[test]
+    fn gmp_source_lists_the_gnu_mirror_without_changing_its_checksum() {
+        let source = version("gmp", None).expect("gmp entry").source;
+        assert_eq!(source.https_url, "https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz");
+        assert_eq!(source.sha256, "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898");
+        assert_eq!(source.exact_size, 2_094_196);
+        assert_eq!(source.mirrors, &["https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz"]);
+        for package in packages() {
+            for package_version in package.versions {
+                if package.name == "gmp" {
+                    continue;
+                }
+                assert!(package_version.source.mirrors.is_empty(), "{}", package.name);
+            }
+        }
     }
 
     /// Verifies the official curl source identity, static archive contract, and the transitive

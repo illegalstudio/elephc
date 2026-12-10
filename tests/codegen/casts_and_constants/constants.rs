@@ -45,6 +45,44 @@ fn test_php_float_max() {
     assert_eq!(out, "1");
 }
 
+/// `constant($name)` resolves a RUNTIME name through the prelude's flat global-constant
+/// inventory, including a leading-backslash form and a name only known inside a loop.
+#[test]
+fn test_dynamic_constant_lookup() {
+    let out = compile_and_run(
+        r#"<?php
+const ELEPHC_DYN_CONST = 41;
+$names = ["ELEPHC_DYN_CONST", "PHP_INT_MAX"];
+foreach ($names as $name) {
+    echo constant($name), ":";
+}
+echo constant("\\ELEPHC_DYN_CONST"), ":";
+function via_param($name) {
+    return constant($name);
+}
+echo via_param("ELEPHC_DYN_CONST");
+"#,
+    );
+    assert_eq!(out, "41:9223372036854775807:41:41");
+}
+
+/// The same runtime-name lookup must survive the REAL CLI pipeline, where the reachability
+/// scan roots `__elephc_dynamic_constant` from the `constant` builtin rather than from the
+/// test harness. This is the production-path regression for the EIR helper edge.
+#[test]
+fn test_dynamic_constant_lookup_through_cli() {
+    let out = compile_cli_file_and_run(
+        r#"<?php
+const ELEPHC_CLI_DYN_CONST = 73;
+$name = "ELEPHC_CLI_" . "DYN_CONST";
+echo via_cli($name);
+function via_cli(string $name): mixed { return constant($name); }
+"#,
+        &[],
+    );
+    assert_eq!(out, "73");
+}
+
 /// A namespaced user constant may be named after a predefined constant the lexer tokenizes
 /// on its own (`NAN`, `PHP_EOL`). The declaration binds `Demo\NAN`, and the global constant
 /// stays reachable through its import. It failed with `Expected constant name after
@@ -75,4 +113,21 @@ var_dump(\constant('Demo\PHP_EOL'));
             "string(5) \"<eol>\"\n",
         )
     );
+}
+
+/// A top-level `define()` after an `if` keeps its value and type in functions declared earlier.
+#[test]
+fn test_define_after_if_keeps_its_type_in_functions() {
+    let out = compile_and_run(
+        r#"<?php
+function plugin_folder(string $folder): string {
+    return ltrim(substr($folder, strlen(PLUGIN_ROOT)), '/') . '|' . gettype(PLUGIN_ROOT);
+}
+if ($argc > 5) { echo "many\n"; }
+define('PLUGIN_ROOT', '/x/plugins');
+const PLUGIN_LABEL = 'plugins';
+echo plugin_folder(PLUGIN_ROOT . '/akismet'), '|', PLUGIN_LABEL, "\n";
+"#,
+    );
+    assert_eq!(out, "akismet|string|plugins\n");
 }

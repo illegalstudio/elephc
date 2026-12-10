@@ -46,9 +46,24 @@ pub(super) fn lower_assoc_array_literal_as(
     if guarded { guard_descriptor_container(ctx, hash, expr.span); }
     for (key, value) in pairs {
         let mut roots = Vec::new();
+        let reference_source = match &value.kind {
+            ExprKind::Reference(inner) => Some(inner.as_ref()),
+            _ => None,
+        };
+        let value_expr = reference_source.unwrap_or(value);
         let key_value = lower_expr(ctx, key);
         let key = root_array_literal_item(ctx, key_value, key.span, &mut roots);
-        let value_operand = lower_expr(ctx, value);
+        let value_operand = if reference_source.is_some() {
+            // A reference bind creates an undefined variable silently in PHP.
+            ctx.begin_quiet_undefined_reads(value_expr);
+            let value = lower_reference_literal_value(ctx, value_expr)
+                .unwrap_or_else(|| lower_expr(ctx, value_expr));
+            ctx.end_quiet_undefined_reads();
+            value
+        } else {
+            lower_reference_literal_value(ctx, value_expr)
+                .unwrap_or_else(|| lower_expr(ctx, value_expr))
+        };
         // A packed record address or `null` stored as a pointer value is the pointer word.
         let value_operand = match &hash_ty {
             PhpType::AssocArray { value: value_ty, .. } => {
@@ -58,13 +73,131 @@ pub(super) fn lower_assoc_array_literal_as(
         };
         let value = root_array_literal_item(ctx, value_operand, value.span, &mut roots);
         let hash = load_published_container(ctx, owner, hash_ty.clone(), expr.span);
-        ctx.emit_void(Op::HashSet, vec![hash.value, key.value, value.value], None, Op::HashSet.default_effects(), Some(expr.span));
+        ctx.emit_void(Op::HashSetValue, vec![hash.value, key.value, value.value], None, Op::HashSetValue.default_effects(), Some(expr.span));
+        if let Some(source) = reference_source {
+            let hash = load_published_container(ctx, owner, hash_ty.clone(), expr.span);
+            bind_reference_literal_entry(ctx, hash.value, key.value, source, value_expr.span);
+        }
         if guarded { ctx.refresh_argument_array_guard(hash, expr.span); }
         for slot in roots.into_iter().rev() {
             retire_owned_call_operand(ctx, slot, expr.span);
         }
     }
     take_published_container(ctx, owner, hash_ty, expr.span)
+}
+
+/// Lowers the value inserted for one `&$name` literal element.
+///
+/// A variable that already owns a reference cell stores the cell's current payload, not the
+/// cell pointer: `lower_expr()` reads the pointer for a Mixed ref-cell local, which would put
+/// an opaque address into the hash.
+pub(super) fn lower_reference_literal_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: &Expr,
+) -> Option<LoweredValue> {
+    let ExprKind::Variable(name) = &source.kind else { return None; };
+    if !ctx.is_ref_bound_local(name) {
+        return None;
+    }
+    let slot = ctx.local_slots.get(name).copied()?;
+    Some(ctx.emit_owned_value(
+        Op::LoadRefCellValue,
+        Vec::new(),
+        Some(Immediate::LocalSlot(slot)),
+        PhpType::Mixed,
+        Op::LoadRefCellValue.default_effects(),
+        Some(source.span),
+    ))
+}
+
+/// Binds one `&$name` literal element to reference storage.
+///
+/// A variable that is already a reference must share its existing cell: creating a fresh
+/// cell and rebinding the variable would leave earlier elements (`$a = [&$x]; $b = [&$x];`)
+/// pointing at the old storage. Only the first element promotes the entry from its value.
+pub(super) fn bind_reference_literal_entry(
+    ctx: &mut LoweringContext<'_, '_>,
+    hash: crate::ir::ValueId,
+    key: crate::ir::ValueId,
+    source: &Expr,
+    span: Span,
+) {
+    if let ExprKind::Variable(name) = &source.kind {
+        if ctx.is_ref_bound_local(name) {
+            // A typed reference can be backed by a borrowed raw frame word (a caller passing a
+            // plain local to `int &$x`), which has no managed cell to share with the array.
+            // Installing that word as a reference entry would later dereference invalid storage,
+            // so refuse the shape until typed references carry managed cells end to end.
+            let local_ty = ctx.local_type(name);
+            if local_ty.codegen_repr() != PhpType::Mixed {
+                crate::ir_lower::diagnostics::refuse(
+                    span,
+                    &format!(
+                        "A typed by-reference variable cannot back an array reference element: \
+                         ${name} is stored as {local_ty}, but the array entry needs a managed \
+                         `mixed` reference cell. Use an untyped (`mixed`) reference for the \
+                         array element."
+                    ),
+                );
+                return;
+            }
+            // The value slot is a dynamic alias (it may hold either a raw value or a cell),
+            // so `LoadLocal` would project the payload. `LoadLocalRefCellPtr` reads the raw
+            // managed-cell pointer without boxing the slot word.
+            let slot = ctx
+                .ref_cell_owner_slot(name)
+                .or_else(|| ctx.local_slots.get(name).copied());
+            if let Some(slot) = slot {
+                let cell = ctx.emit_value(
+                    Op::LoadLocalRefCellPtr,
+                    Vec::new(),
+                    Some(Immediate::LocalSlot(slot)),
+                    PhpType::Pointer(None),
+                    Op::LoadLocalRefCellPtr.default_effects(),
+                    Some(span),
+                );
+                ctx.emit_void(
+                    Op::RuntimeCall,
+                    vec![hash, key, cell.value],
+                    Some(Immediate::RuntimeCall(
+                        crate::ir::RuntimeCallTarget::HashEntryBindReference,
+                    )),
+                    crate::ir_lower::effects_lookup::runtime_effects(),
+                    Some(span),
+                );
+                return;
+            }
+        }
+    }
+    let cell = ctx.emit_value(
+        Op::LoadArrayElemRefCell,
+        vec![hash, key],
+        None,
+        PhpType::Mixed,
+        Op::LoadArrayElemRefCell.default_effects(),
+        Some(span),
+    );
+    bind_reference_literal_source(ctx, source, cell, PhpType::Mixed, span);
+}
+
+/// Binds the variable a `&$name` literal element aliases to the entry's managed reference cell.
+///
+/// The entry was just inserted with the variable's current value and promoted to a reference by
+/// `LoadArrayElemRefCell`. Rebinding the local to that same cell is what makes later writes on
+/// either side visible through both, exactly like PHP's reference set.
+pub(super) fn bind_reference_literal_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: &Expr,
+    cell: LoweredValue,
+    value_type: PhpType,
+    span: Span,
+) {
+    let ExprKind::Variable(name) = &source.kind else {
+        // The parser restricts reference elements to variables, so a non-variable shape cannot
+        // reach this helper; leave the entry as an ordinary value rather than miscompiling.
+        return;
+    };
+    ctx.bind_owned_local_ref_cell_ptr(name, cell, value_type, Some(span));
 }
 
 /// Returns the associative-array type for a literal that contains at least one associative
@@ -198,7 +331,20 @@ pub(super) fn assoc_array_literal_type_for_ir(
 }
 
 /// Returns the best EIR storage value type for one associative-array literal value.
+///
+/// A value whose own storage is the inline tagged scalar (`int|null`) is boxed: a hash entry has
+/// no tagged representation (see `box_tagged_scalar_element`).
 pub(super) fn assoc_array_literal_value_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    value: &Expr,
+) -> PhpType {
+    super::indexed_array_literals::box_tagged_scalar_element(
+        assoc_array_literal_value_type_for_ir_unboxed(ctx, value),
+    )
+}
+
+/// Types one associative literal value by its own storage, before boxing a tagged scalar.
+fn assoc_array_literal_value_type_for_ir_unboxed(
     ctx: &LoweringContext<'_, '_>,
     value: &Expr,
 ) -> PhpType {
@@ -206,6 +352,9 @@ pub(super) fn assoc_array_literal_value_type_for_ir(
         return storage;
     }
     match &value.kind {
+        // A reference entry's payload is a boxed Mixed cell owned by the managed reference, so
+        // the hash storage stays dynamic regardless of the aliased place's declared type.
+        ExprKind::Reference(_) => PhpType::Mixed,
         ExprKind::Null | ExprKind::Throw(_) => PhpType::Mixed,
         ExprKind::Cast {
             target: CastType::Array,
@@ -244,9 +393,9 @@ pub(super) fn assoc_array_literal_value_type_for_ir(
             assoc_array_literal_type_for_ir(ctx, inner_pairs, value)
         }
         ExprKind::Variable(name) => ir_array_storage_type(
-            ctx.local_types
+            local_values::projected_local_value_type(ctx, name, value.span).or_else(|| ctx.local_types
                 .get(name)
-                .cloned()
+                .cloned())
                 .unwrap_or_else(|| infer_expr_type_syntactic(value)),
         ),
         ExprKind::FunctionCall { name, .. } => {
@@ -268,12 +417,12 @@ pub(super) fn assoc_array_literal_value_type_for_ir(
         }
         ExprKind::MethodCall { object, method, .. } => {
             method_call_expr_type_for_ir(ctx, object, method)
-                .and_then(materializable_array_element_type)
+                .map(materializable_array_element_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
         }
         ExprKind::StaticMethodCall { receiver, method, .. } => {
             static_method_call_expr_type_for_ir(ctx, receiver, method)
-                .and_then(materializable_array_element_type)
+                .map(materializable_array_element_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
@@ -290,6 +439,11 @@ pub(super) fn assoc_array_literal_value_type_for_ir(
                 .map(ir_array_storage_type)
                 .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
         }
+        // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
+        // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the
+        // literal with an integer element and cast away (or release) the returned string or
+        // array. Keep the boxed runtime result.
+        ExprKind::ClosureCall { .. } | ExprKind::ExprCall { .. } => PhpType::Mixed,
         _ => ir_array_storage_type(infer_expr_type_syntactic(value)),
     }
 }
@@ -353,9 +507,11 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
-    }?
-    .codegen_repr();
-    match array_ty {
+    }?;
+    if let Some((class_name, _)) = singular_object_class(&array_ty) {
+        return array_access_offset_get_return_type(ctx, class_name);
+    }
+    match array_ty.codegen_repr() {
         // A buffer element reads as its handle word, and a miss as the invalid handle 0 rather
         // than null, so the read keeps the plain buffer type: a nullable union would box the
         // handle in a merge or literal, where an element read of it answered null.
@@ -460,11 +616,26 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         return Some(normalize_value_php_type(property_ty));
     }
     let class_info = ctx.classes.get(normalized)?;
-    class_info
-        .properties
-        .iter()
-        .find(|(name, _)| name == property)
-        .map(|(_, ty)| normalize_value_php_type(ty.codegen_repr()))
+    if !property.starts_with("__elephc_")
+        && crate::types::builtin_classes::has_native_dimensions(normalized, ctx.classes)
+    {
+        // The native property adapter returns a boxed view or null. Literal storage
+        // must match that result rather than stamp a raw object payload over the cell.
+        return Some(PhpType::Mixed);
+    }
+    if let Some((_, ty)) = class_info.properties.iter().find(|(name, _)| name == property) {
+        return Some(normalize_value_php_type(ty.codegen_repr()));
+    }
+    // A magic getter's result is whatever `__get()` returns. Without this fallback a property
+    // read inside a literal fell back to the syntactic `int` stamp, which cast a CData/object
+    // payload to int and truncated it (the `FFI` context's dynamic globals hit this through
+    // magic `__call` argument arrays). Restrict the fallback to the FFI surface: other magic
+    // classes (notably a SimpleXMLElement subclass) must keep their native-dimension result
+    // typing, or a `settype()` on one of their properties takes the generic object conversion.
+    if normalized.eq_ignore_ascii_case("FFI") || normalized.eq_ignore_ascii_case("FFI\\CData") {
+        return magic_get_result_type(ctx, normalized).map(normalize_value_php_type);
+    }
+    None
 }
 
 /// Returns the declared property result type plus `null` when a nullsafe receiver may be null.
@@ -489,11 +660,28 @@ pub(in crate::ir_lower) fn method_call_expr_type_for_ir(
     method: &str,
 ) -> Option<PhpType> {
     let method_key = php_symbol_key(method);
+    if method_key == "__invoke"
+        && super::merge_temps::materialized_expr_type_for_merge(ctx, object).codegen_repr() == PhpType::Callable
+    {
+        return Some(PhpType::Mixed);
+    }
     let Some(class_name) = instance_callable_object_class(ctx, object) else {
         return dynamic_receiver_method_call_type_for_ir(ctx, object, &method_key);
     };
-    class_method_signature(ctx, &class_name, &method_key)
-        .map(|signature| normalize_value_php_type(crate::types::eir_value_php_type(&signature.return_type)))
+    if let Some(signature) = class_method_signature(ctx, &class_name, &method_key) {
+        return Some(normalize_value_php_type(crate::types::eir_value_php_type(
+            &signature.return_type,
+        )));
+    }
+    // A missing method forwarded to `__call` still produces that hook's result.
+    // An undeclared return is not a precise element type: syntactic inference can
+    // answer `int` for a string body, and an int stamp prints the string as `0`.
+    let magic = class_method_signature(ctx, &class_name, &php_symbol_key("__call"))?;
+    Some(if magic.declared_return {
+        normalize_value_php_type(crate::types::eir_value_php_type(&magic.return_type))
+    } else {
+        PhpType::Mixed
+    })
 }
 
 /// Returns the result type of a call on a receiver of no single class (a `foreach` element of

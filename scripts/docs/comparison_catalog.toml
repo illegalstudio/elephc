@@ -157,7 +157,7 @@ status   = "partial"
 php      = "https://www.php.net/manual/en/function.eval.php"
 docs     = "docs/php/eval.md"
 evidence = "tests/codegen/eval.rs"
-notes    = "Experimental; embeds an optional interpreter bridge when runtime parsing is required"
+notes    = "Compiles eligible literal fragments to native code and runs other supported fragments in the embedded Magician interpreter"
 
 [[extensions]]
 feature  = "PDO"
@@ -174,7 +174,7 @@ status   = "partial"
 php      = "https://www.php.net/manual/en/book.mysqli.php"
 docs     = "docs/php/mysqli.md"
 evidence = "tests/codegen/mysqli.rs"
-notes    = "Locked v1 subset over the elephc-pdo bridge; divergences on the mysqli page"
+notes    = "Complete selected-profile function, class, method and constant surface over the elephc-pdo bridge; behavioral divergences remain documented on the mysqli page"
 modules  = ["mysqli"]
 
 [[extensions]]
@@ -258,12 +258,48 @@ modules  = ["xml", "xmlwriter"]
 notes    = "ext/xml SAX parser (22 functions, XMLParser, 28 constants) and ext/xmlwriter (42 functions, XMLWriter) on a pinned static libxml2 2.15.3 from the native catalog (elephc native add libxml2); auto-linked or forced with --with-xml, identical inside eval(); the SURFACE INVENTORY is complete — every function, class and constant exists — which is not behavioural parity: see Differences from PHP in docs/php/xml.md, and Runtime limits there for the per-handler-invocation heap cost"
 
 [[extensions]]
+feature  = "SimpleXML"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.simplexml.php"
+docs     = "docs/php/xml.md"
+evidence = "tests/codegen/simplexml"
+modules  = ["simplexml"]
+notes    = "Three functions and two classes on the managed libxml2 bridge; supports element and attribute selections, mutation, namespace queries, XPath, and recursive iteration. Auto-linked or forced with --with-xml."
+
+[[extensions]]
+feature  = "Tidy"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.tidy.php"
+docs     = "docs/php/tidy.md"
+evidence = "tests/codegen/tidy.rs"
+modules  = ["tidy"]
+notes    = "ext/tidy (24 functions, tidy/tidyNode, 161 TIDY_* constants) on a pinned static libtidy 5.8.0 from the native catalog (elephc native add libtidy); auto-linked or forced with --with-tidy; the full php-src ext/tidy case corpus is migrated into Rust codegen tests"
+
+[[extensions]]
+feature  = "FTP"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.ftp.php"
+docs     = "docs/php/ftp.md"
+evidence = "tests/codegen/ftp.rs"
+modules  = ["ftp"]
+notes    = "ext/ftp (36 functions, FTP\\Connection, 11 FTP_* constants) through a pure-Rust FTP and explicit-FTPS client with no native package: blocking and non-blocking transfers through PHP streams, passive and active mode, IPv6, TLS session reuse on data connections; auto-linked or forced with --with-ftp; the full php-src ext/ftp case corpus is migrated into Rust codegen tests"
+
+[[extensions]]
+feature  = "Readline"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.readline.php"
+docs     = "docs/php/readline.md"
+evidence = "tests/codegen/readline_terminal.rs"
+modules  = ["readline"]
+notes    = "ext/readline as a GNU Readline build exposes it (13 functions, READLINE_LIB) through a pure-Rust line editor with no native package: emacs key bindings, history and history files, completion callbacks, the callback interface and readline_info(); terminal sessions are checked screen by screen against PHP 8.5 with GNU Readline 8.3; redirected input is read without echo; auto-linked or forced with --with-readline"
+
+[[extensions]]
 feature  = "cURL"
 status   = "supported"
 php      = "https://www.php.net/manual/en/book.curl.php"
 docs     = "docs/php/curl.md"
 evidence = "tests/codegen/curl"
-notes    = "All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 260 of 271 CURLOPT_* implemented, the rest rejected with PHP's warning. eval() covers the easy, multi and share interfaces. The coverage row counts the 34 shared-contract functions; curl_file_create() is a plain prelude alias of the CURLFile constructor with no registry binding on either backend, so it carries no shared contract and is the one function the row does not count."
+notes    = "All 35 functions, 6 classes and 689 constants on a pinned static libcurl 8.21.0; declare the managed curl package (elephc native add curl). 261 of 271 CURLOPT_* implemented; uncarryable options warn and return false, while the accepted-but-uninvoked SSH host-key callback is documented. eval() covers the easy, multi and share interfaces."
 modules  = ["curl"]
 
 [[extensions]]
@@ -283,11 +319,11 @@ notes    = "Compiled-script manifest plus a runtime parsed-script cache for dyna
 
 [[limitations]]
 title = "eval() coverage of the prelude-implemented modules"
-notes = "The generated eval() counts are zero for gd, exif, mysqli, PDO, and session because their functions use injected PHP preludes without interpreter bindings. OPcache has a separate supported route through native prelude declarations or dedicated interpreter handlers, including the live script cache and API restrictions. The remaining module gaps are tracked by mysqli #746, PDO #748, session #1211, gd and exif #1212, with #906 as the umbrella; call those functions from compiled code and pass the results into the fragment until their eval() surfaces are implemented."
+notes = "Generated eval() counts track explicit interpreter bindings and supported contract routes; a zero for a prelude module does not by itself mean its linked declarations are unavailable at runtime. In particular, eval() can call the PDO and mysqli surface linked into the compiled program. Use --with-pdo or --with-mysqli when only opaque eval source names that surface. OPcache also has native prelude and dedicated interpreter routes. Consult each module page for its runtime availability, required capabilities and remaining limitations."
 
 [[limitations]]
-title = "Static subset, AOT only"
-notes = "Ordinary source is compiled ahead of time with no opcode fallback; runtime code loading exists only through the experimental eval() interpreter bridge."
+title = "Native compilation and runtime evaluation"
+notes = "Ordinary PHP source and eligible literal eval() fragments compile ahead of time. Magician handles runtime evaluation within the documented eval() subset."
 
 [[limitations]]
 title = "Coverage measured against a pinned baseline"
@@ -309,3 +345,27 @@ docs     = "docs/php/fileinfo.md"
 evidence = "tests/codegen/fileinfo.rs"
 modules  = ["fileinfo"]
 notes    = "Six functions, finfo and eleven constants, backed by pinned static libmagic 5.46 with an embedded database; native and eval use the same declarations. Declare the libmagic native package; --with-fileinfo enables opaque dynamic use."
+
+[[extensions]]
+feature  = "Zip"
+status   = "supported"
+php      = "https://www.php.net/manual/en/book.zip.php"
+docs     = "docs/php/zip.md"
+evidence = "tests/codegen/zip.rs"
+notes    = "ZipArchive and the deprecated procedural zip_* API on libzip 1.11.4, built from the managed `libzip` catalog package (with bzip2, XZ/LZMA, zlib, and OpenSSL): stored/deflate/bzip2/LZMA/XZ reads, PPMd entry metadata, AES and ZipCrypto reads/writes, ZIP64, comments, mtimes, external attributes, glob/pattern adds, extraction, and callbacks. The project declares the package with `elephc native add libzip`; there is no system `-lzip` fallback. --with-zip forces the surface for opaque eval. The zip:// wrapper, PHP-shaped stream metadata, CRC-on-read, stream-context passwords, archive-close invalidation, AES and ZipCrypto writes are implemented. The module coverage table counts the ten procedural zip_* functions as shared `PreludeProvided` contracts (10/10 compiled) and ZipArchive as a prelude class (1/1 compiled); with the prelude injected (`--with-zip` or static zip use), both surfaces are also callable from `eval()`. All php-src ext/zip fixtures are ported; bug51353 is generated as an ignored test because upstream skips its 100,000-entry stress run."
+
+# How php-src builds each baseline extension, exported as `tier` per module in
+# docs/php/compatibility.json. Read from the PHP_ARG_ENABLE/PHP_ARG_WITH defaults in
+# php-src PHP-8.5 ext/*/config*.m4: `always` has no switch to disable it, `default`
+# is enabled by a plain ./configure (--disable-*/--without-* turns it off). Every
+# other baseline extension is opt-in and exported as "optional". Names must be
+# baseline extensions; revisit both lists when the baseline moves to a new minor.
+[build_tiers]
+always = [
+  "core", "date", "hash", "json", "lexbor", "pcre", "random", "reflection", "spl",
+  "standard", "uri", "zend opcache",
+]
+default = [
+  "ctype", "dom", "fileinfo", "filter", "iconv", "libxml", "pdo", "pdo_sqlite", "phar",
+  "posix", "session", "simplexml", "sqlite3", "tokenizer", "xml", "xmlreader", "xmlwriter",
+]

@@ -96,6 +96,42 @@ pub fn compute(
         check_result,
     );
     state.apply_usage(executable_usage, true);
+    // A class or trait statement whose trait binding compares defaults that read a deprecated
+    // constant raises that notice when execution reaches it, used or not.
+    let mut statement_roots = usage::Usage::default();
+    for (name, defaults) in &check_result.trait_collision_defaults {
+        if defaults.iter().any(|collision| {
+            let mut reads = false;
+            crate::ir_lower::visit_constant_reads(&collision.default, &mut |_| reads = true);
+            reads
+        }) {
+            statement_roots.classes.insert(php_symbol_key(name));
+        }
+    }
+    state.apply_usage(statement_roots, true);
+    // Backend-only prelude helpers have no AST reference; their owning prelude recorded them so
+    // the EIR lowering that calls them still finds a declaration.
+    for name in options.inventory.required_functions() {
+        state.reach.functions.insert(name.clone());
+        state.behavioral.functions.insert(name);
+    }
+    // A builtin named as a literal where a declared `callable` keeps the string is invoked
+    // through a wrapper that calls the XML or GMP prelude helpers directly, exactly like a
+    // call to the builtin; root those helpers the way the call's own scan does.
+    for name in &check_result.declared_callable_names {
+        let key = php_symbol_key(name.trim_start_matches('\\'));
+        let helpers = crate::builtins::xml::prelude_helpers_for(&key)
+            .iter()
+            .copied()
+            .chain(crate::builtins::gmp::prelude_helpers_for(&key))
+            .chain(crate::builtins::sodium::prelude_helpers_for(&key))
+            .chain(crate::builtins::system::prelude_helpers_for(&key).iter().copied());
+        for helper in helpers {
+            let helper = php_symbol_key(helper);
+            state.reach.functions.insert(helper.clone());
+            state.behavioral.functions.insert(helper);
+        }
+    }
     // An extern class is C struct layout metadata with no emitted code. Besides `ptr_cast<T>`
     // (recorded by the usage scan) it is named through types the scan does not walk: `ptr<T>`
     // in extern function signatures and in fields of other extern classes. Keeping every
@@ -227,8 +263,10 @@ struct GraphState {
     internal_callable_methods: HashSet<(String, String, bool)>,
     checker_interface_methods: HashMap<String, HashSet<(String, bool)>>,
     checker_method_implementations: HashMap<(String, String, bool), String>,
+    checker_methods_by_class: HashMap<String, HashMap<(String, bool), String>>,
     vtable_slots: HashSet<(String, String, bool)>,
-    /// Every injected prelude group, rooted whole whenever a literal eval fragment runs. The
+    /// Injected prelude groups, rooted whole whenever a literal eval fragment runs except XML,
+    /// whose forwarding builtins and parsed fragment supply explicit declaration edges. The
     /// interpreter conjures core classes without the fragment naming them, and the builtin
     /// method bodies the eval-only lowering surfaces materialize (`DateTimeZone::getLocation`
     /// calling the `elephc_tz_location` extern, `listIdentifiers` calling the list-id prelude
@@ -263,7 +301,7 @@ impl GraphState {
                 (php_symbol_key(name), methods)
             })
             .collect();
-        let checker_method_implementations = check_result
+        let checker_method_implementations: HashMap<(String, String, bool), String> = check_result
             .classes
             .iter()
             .flat_map(|(class, info)| {
@@ -290,6 +328,11 @@ impl GraphState {
                     }))
             })
             .collect();
+        let mut checker_methods_by_class: HashMap<String, HashMap<(String, bool), String>> = HashMap::new();
+        for ((class, method, is_static), owner) in &checker_method_implementations {
+            checker_methods_by_class.entry(class.clone()).or_default()
+                .insert((method.clone(), *is_static), owner.clone());
+        }
         let vtable_slots = check_result
             .classes
             .iter()
@@ -330,6 +373,7 @@ impl GraphState {
             internal_callable_methods,
             checker_interface_methods,
             checker_method_implementations,
+            checker_methods_by_class,
             vtable_slots,
             literal_eval_baseline,
         }
@@ -361,6 +405,16 @@ impl GraphState {
     fn apply_global_hazards(&mut self) {
         if self.reach.hazards.literal_eval {
             for group in &self.literal_eval_baseline {
+                // XML eval calls have explicit fragment or builtin-helper edges. Keeping
+                // its SAX callback bodies unconditionally introduces user-call hazards.
+                // Retain the existing bridge-presence sentinel used by Magician; its
+                // constructor/destructor edges do not pull in parser callback dispatch.
+                if group.id == "xml" {
+                    let sentinel = php_symbol_key("xml_parser_create");
+                    self.reach.functions.insert(sentinel.clone());
+                    self.behavioral.functions.insert(sentinel);
+                    continue;
+                }
                 self.reach.functions.extend(group.functions.iter().cloned());
                 self.reach.classes.extend(group.classes.iter().cloned());
                 self.reach.methods.extend(group.methods.iter().cloned());
@@ -515,8 +569,19 @@ impl GraphState {
                     || operators.is_some_and(|operators| {
                         if *is_static {
                             operators.arithmetic.iter().any(|(_, adapter)| *adapter == method)
+                                || operators.bitwise.iter().any(|(_, adapter)| *adapter == method)
+                                || operators.shift.iter().any(|(_, adapter)| *adapter == method)
                                 || operators.compare == Some(method.as_str())
-                        } else { operators.boolean == Some(method.as_str()) }
+                        } else { operators.boolean == Some(method.as_str()) || operators.json == Some(method.as_str())
+                            || operators.bit_not == Some(method.as_str())
+                            || operators.native_clone == Some(method.as_str())
+                            || operators.properties.iter().any(|(_, adapter)| *adapter == method)
+                            || operators.dimensions.iter().any(|(_, adapter)| *adapter == method)
+                            || operators.native_casts.iter().any(|(_, adapter)| *adapter == method)
+                            || operators.casts.is_some_and(|casts| {
+                                [casts.to_int, casts.to_float, casts.to_number, casts.to_bool]
+                                    .into_iter().flatten().any(|adapter| adapter == method)
+                            }) }
                     })
                     || matches!(method.as_str(), "__call" | "__callstatic")
                     || self.behavioral.referenced_methods.contains(&reference)
@@ -535,26 +600,41 @@ impl GraphState {
 
     /// Keeps shared virtual slots on every live class in a lineage once any occupant survives.
     fn seed_vtable_slot_families(&mut self) {
-        let live_classes: Vec<_> = self.reach.classes.iter().cloned().collect();
-        let kept_methods: Vec<_> = self.reach.methods.iter().cloned().collect();
-        for (class, method, is_static) in kept_methods {
-            if !self.has_vtable_slot(&class, &method, is_static) {
+        // The declaration hierarchy is fixed during this pass. Build each live
+        // class's lineage once instead of walking it for every occupied method.
+        let mut descendants: HashMap<String, Vec<String>> = HashMap::new();
+        for class in &self.reach.classes {
+            let mut current = Some(class.clone());
+            let mut seen = HashSet::new();
+            while let Some(ancestor) = current {
+                if !seen.insert(ancestor.clone()) {
+                    break;
+                }
+                descendants.entry(ancestor.clone()).or_default().push(class.clone());
+                current = self.index.classes.get(&ancestor).and_then(|node| node.parent.clone());
+            }
+        }
+
+        // Every occupant of a shared slot induces the same lineage edges.
+        // A behavioral occupant makes the whole family behavioral.
+        let mut families: HashMap<(String, String, bool), bool> = HashMap::new();
+        for (class, method, is_static) in &self.reach.methods {
+            if !self.has_vtable_slot(class, method, *is_static) {
                 continue;
             }
-            let lineage_root = self.vtable_lineage_root(&class, &method, is_static);
+            let root = self.vtable_lineage_root(class, method, *is_static);
             let behavioral = self.behavioral.methods.contains(&(
-                class.clone(),
-                method.clone(),
-                is_static,
+                class.clone(), method.clone(), *is_static,
             ));
-            for candidate in &live_classes {
-                if !self.class_is_or_descends_from(candidate, &lineage_root) {
-                    continue;
-                }
-                let visible_method = (candidate.clone(), method.clone(), is_static);
+            *families.entry((root, method.clone(), *is_static)).or_default() |= behavioral;
+        }
+
+        for ((root, method, is_static), behavioral) in families {
+            for candidate in descendants.get(&root).into_iter().flatten() {
                 if !self.has_vtable_slot(candidate, &method, is_static) {
                     continue;
                 }
+                let visible_method = (candidate.clone(), method.clone(), is_static);
                 self.reach.methods.insert(visible_method.clone());
                 if behavioral {
                     self.behavioral.methods.insert(visible_method);
@@ -604,18 +684,17 @@ impl GraphState {
         let instantiated: Vec<_> = self.instantiated_classes.iter().cloned().collect();
         for class in instantiated {
             let behavioral = self.behavioral.instantiated_classes.contains(&class);
-            let checker_magic: Vec<_> = self
-                .checker_method_implementations
-                .iter()
-                .filter_map(|((visible_class, method, is_static), owner)| {
-                    (visible_class == &class && is_magic_method(method)).then(|| {
-                        (
-                            (visible_class.clone(), method.clone(), *is_static),
-                            (owner.clone(), method.clone(), *is_static),
-                        )
-                    })
+            let checker_magic: Vec<_> = self.checker_methods_by_class.get(&class)
+                .into_iter().flatten()
+                .filter(|((method, _), owner)| {
+                    !is_synthetic_datetime_debug_info(owner, method)
                 })
-                .collect();
+                .filter_map(|((method, is_static), owner)| {
+                    is_magic_method(method).then(|| (
+                        (class.clone(), method.clone(), *is_static),
+                        (owner.clone(), method.clone(), *is_static),
+                    ))
+                }).collect();
             for (visible_method, owner_method) in checker_magic {
                 self.reach.methods.insert(visible_method.clone());
                 self.reach.methods.insert(owner_method.clone());
@@ -635,7 +714,10 @@ impl GraphState {
                     break;
                 };
                 for (method, is_static) in node.methods.keys() {
-                    if is_magic_method(method) && found_methods.insert(method.clone()) {
+                    if is_magic_method(method)
+                        && !is_synthetic_datetime_debug_info(&owner, method)
+                        && found_methods.insert(method.clone())
+                    {
                         let owner_method = (owner.clone(), method.clone(), *is_static);
                         let visible_method = (class.clone(), method.clone(), *is_static);
                         self.reach.methods.insert(owner_method.clone());
@@ -654,57 +736,36 @@ impl GraphState {
     /// Keeps parent implementations and descendant vtable entries for every referenced method.
     fn seed_inherited_implementations(&mut self) {
         let live_classes: Vec<_> = self.reach.classes.iter().cloned().collect();
-        let referenced: Vec<_> = self
-            .structural_referenced_methods
-            .iter()
-            .cloned()
-            .map(|method| (method, false))
-            .chain(
-                self.behavioral
-                    .referenced_methods
-                    .iter()
-                    .cloned()
-                    .map(|method| (method, true)),
-            )
-            .collect();
         for class in live_classes {
-            for ((method, is_static), behavioral) in &referenced {
-                let visible_method = (class.clone(), method.clone(), *is_static);
-                if let Some(owner) = self
-                    .checker_method_implementations
-                    .get(&visible_method)
-                    .cloned()
-                {
-                    let owner_method = (owner, method.clone(), *is_static);
-                    self.reach.methods.insert(owner_method.clone());
-                    self.reach.methods.insert(visible_method.clone());
-                    if *behavioral {
-                        self.behavioral.methods.insert(owner_method);
-                        self.behavioral.methods.insert(visible_method);
-                    }
+            // Checker-selected owners take priority over source ancestry fallback.
+            let mut implementations = self.checker_methods_by_class.get(&class)
+                .cloned().unwrap_or_default();
+            let mut current = Some(class.clone());
+            let mut seen = HashSet::new();
+            while let Some(owner) = current {
+                if !seen.insert(owner.clone()) { break; }
+                let Some(node) = self.index.classes.get(&owner) else { break; };
+                for (method, is_static) in node.methods.keys() {
+                    implementations.entry((method.clone(), *is_static))
+                        .or_insert_with(|| owner.clone());
+                }
+                current = node.parent.clone();
+            }
+            // Query only methods available on this class, rather than every name
+            // referenced anywhere in the program for every live class.
+            for ((method, is_static), owner) in implementations {
+                let reference = (method.clone(), is_static);
+                let behavioral = self.behavioral.referenced_methods.contains(&reference);
+                if !behavioral && !self.structural_referenced_methods.contains(&reference) {
                     continue;
                 }
-                let mut current = Some(class.clone());
-                let mut seen = HashSet::new();
-                while let Some(owner) = current {
-                    if !seen.insert(owner.clone()) {
-                        break;
-                    }
-                    let Some(node) = self.index.classes.get(&owner) else {
-                        break;
-                    };
-                    if node.methods.contains_key(&(method.clone(), *is_static)) {
-                        let owner_method = (owner.clone(), method.clone(), *is_static);
-                        let visible_method = (class.clone(), method.clone(), *is_static);
-                        self.reach.methods.insert(owner_method.clone());
-                        self.reach.methods.insert(visible_method.clone());
-                        if *behavioral {
-                            self.behavioral.methods.insert(owner_method);
-                            self.behavioral.methods.insert(visible_method);
-                        }
-                        break;
-                    }
-                    current = node.parent.clone();
+                let owner_method = (owner, method.clone(), is_static);
+                let visible_method = (class.clone(), method, is_static);
+                self.reach.methods.insert(owner_method.clone());
+                self.reach.methods.insert(visible_method.clone());
+                if behavioral {
+                    self.behavioral.methods.insert(owner_method);
+                    self.behavioral.methods.insert(visible_method);
                 }
             }
         }
@@ -984,6 +1045,19 @@ impl GraphState {
             + usize::from(self.reach.hazards.dynamic_class)
             + usize::from(self.reach.hazards.literal_eval)
     }
+}
+
+/// Returns whether this is DateTime's compiler-injected `__debugInfo` projection.
+///
+/// The projection is called through `_class_debuginfo_ptrs`, whose EIR lowering is forced
+/// independently of AST reachability. Seeding it as a magic hook here only perturbs the
+/// fixed-point order and pulls unrelated prelude bodies (PDO's iterator graph) into the
+/// behavioral set.
+fn is_synthetic_datetime_debug_info(owner: &str, method: &str) -> bool {
+    matches!(
+        php_symbol_key(owner).as_str(),
+        "datetime" | "datetimeimmutable"
+    ) && php_symbol_key(method) == "__debuginfo"
 }
 
 /// Returns whether an instantiated class must retain the declared PHP magic method.

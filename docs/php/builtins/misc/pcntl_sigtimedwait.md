@@ -1,14 +1,12 @@
 ---
 title: "pcntl_sigtimedwait()"
 description: "Waits up to a timeout for one selected Linux signal and returns its number or false."
-sidebar:
-  order: 735
 ---
 
 ## pcntl_sigtimedwait()
 
 ```php
-function pcntl_sigtimedwait(mixed $signals, mixed $info = [], int $seconds = 0, int $nanoseconds = 0): mixed
+function pcntl_sigtimedwait(mixed $signals, mixed &$info = [], int $seconds = 0, int $nanoseconds = 0): mixed
 ```
 
 Waits up to a timeout for one selected Linux signal and returns its number or false.
@@ -23,8 +21,9 @@ Waits up to a timeout for one selected Linux signal and returns its number or fa
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/pcntl/pcntl_sigtimedwait.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/pcntl/pcntl_sigtimedwait.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

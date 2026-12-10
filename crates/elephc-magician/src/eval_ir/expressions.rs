@@ -116,6 +116,22 @@ pub enum EvalExpr {
         name: String,
         value: Box<EvalExpr>,
     },
+    /// A property read-modify-write yields its computed value without replaying the receiver.
+    PropertyCompoundAssign {
+        object: Box<EvalExpr>,
+        property: Box<EvalExpr>,
+        dynamic: bool,
+        op: EvalBinOp,
+        value: Box<EvalExpr>,
+    },
+    /// A property increment yields the new value for prefix and the old value for postfix.
+    PropertyIncDec {
+        object: Box<EvalExpr>,
+        property: Box<EvalExpr>,
+        dynamic: bool,
+        increment: bool,
+        prefix: bool,
+    },
     Match {
         subject: Box<EvalExpr>,
         arms: Vec<EvalMatchArm>,
@@ -202,6 +218,16 @@ pub enum EvalExpr {
         op: EvalBinOp,
         left: Box<EvalExpr>,
         right: Box<EvalExpr>,
+    },
+    /// PHP's `@` operator: the operand runs with only fatal error levels reported.
+    ErrorSuppress(Box<EvalExpr>),
+    /// `throw` in expression position. It raises its operand and never yields a value.
+    Throw(Box<EvalExpr>),
+    /// The receiver of a property fetch inside a `const` initializer. PHP evaluates the fetch
+    /// only on an enum case, or on `null` behind `?->` when `nullsafe` is set.
+    ConstantPropertyReceiver {
+        object: Box<EvalExpr>,
+        nullsafe: bool,
     },
 }
 
@@ -341,9 +367,10 @@ pub enum EvalBinOp {
     Spaceship,
 }
 
-/// Scalar cast targets supported by runtime eval expressions.
+/// PHP cast targets supported by runtime eval expressions.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvalCastType {
+    Array,
     Int,
     Float,
     String,

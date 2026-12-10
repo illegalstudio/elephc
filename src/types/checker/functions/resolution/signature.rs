@@ -28,13 +28,42 @@ impl Checker {
     ///
     /// Returns the resolved return type, or a `CompileError` if the body fails to type-check
     /// or return types are incompatible with any declared annotation.
+    ///
+    /// The body is walked again while a walk denies a local the promotable `?int` read view
+    /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
+    /// its promotions. Denials only grow, which bounds the repetition.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
         decl: &FnDecl,
         param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        loop {
+            let denials = self.promotable_view_denials_within(name);
+            let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
+            if self.promotable_view_denials_within(name) == denials {
+                return result;
+            }
+        }
+    }
+
+    /// Walks a function body once for `resolve_function_signature`.
+    fn resolve_function_signature_walk(
+        &mut self,
+        name: &str,
+        decl: &FnDecl,
+        mut param_types: Vec<(String, PhpType)>,
+    ) -> Result<PhpType, CompileError> {
         self.completed_function_signatures.remove(name);
+        // This walk replaces whatever a previous failed walk of the body recorded.
+        self.failed_function_body_errors.remove(name);
+        // A first-call resolution builds `param_types` from the declaration or the call site;
+        // normalize it before the body and its callers share one ABI contract. Only the
+        // injected fileinfo prelude widens: a userland function that happens to be named
+        // `finfo_open` keeps its declared ABI.
+        if decl.internal_prelude {
+            crate::fileinfo_prelude::abi::widen_function_params(name, &mut param_types);
+        }
         let mut local_env: TypeEnv = HashMap::new();
         for (pname, pty) in &param_types {
             local_env.insert(pname.clone(), pty.clone());
@@ -51,7 +80,7 @@ impl Checker {
         let callable_param_names: Vec<String> = param_types
             .iter()
             .filter(|(_, pty)| {
-                pty == &PhpType::Callable || is_callable_array_return_type(pty)
+                pty.is_callable_like() || is_callable_array_return_type(pty)
             })
             .map(|(pname, _)| pname.clone())
             .collect();
@@ -59,7 +88,7 @@ impl Checker {
             .iter()
             .enumerate()
             .filter(|(idx, (_, pty))| {
-                pty == &PhpType::Callable
+                pty.is_callable_like()
                     && decl.param_types.get(*idx).is_some_and(|type_ann| type_ann.is_some())
             })
             .map(|(_, (pname, _))| pname.clone())
@@ -113,7 +142,7 @@ impl Checker {
         }
 
         let provisional_sig = self.provisional_function_sig(decl, param_types.clone());
-        self.functions.insert(name.to_string(), provisional_sig);
+        self.publish_function_signature(name.to_string(), provisional_sig);
 
         let mut return_type = PhpType::Void;
         let mut all_return_infos = Vec::new();
@@ -138,7 +167,12 @@ impl Checker {
             .collect();
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return = decl.by_ref_return;
+        let prev_return_declares_callable = std::mem::replace(
+            &mut self.current_return_declares_callable,
+            decl.return_type.as_ref().is_some_and(crate::types::checker::type_expr_declares_callable),
+        );
         self.clear_loop_storage_scope(&function_key);
+        self.begin_promotable_walk(&function_key);
         let previous_loop_storage_scope =
             std::mem::replace(&mut self.current_loop_storage_scope, function_key.clone());
         self.resolving_functions.insert(function_key.clone());
@@ -151,7 +185,9 @@ impl Checker {
         // frame's own storage and are excluded from marking outright, so they are left out.
         let pre_bound_own_storage: std::collections::HashMap<String, PhpType> =
             param_types.iter().cloned().collect();
-        let body_check_result = self.with_local_storage_context(
+        let return_facts = crate::optimize::ReturnBoundaryFacts::new(decl.return_type.as_ref(),
+            decl.params.iter().zip(&decl.param_types).map(|(name, hint)| (name.as_str(), hint.as_ref())), &decl.body);
+        let body_check_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
             ref_param_names,
             param_names,
             pre_bound_own_storage,
@@ -160,6 +196,7 @@ impl Checker {
                 checker.boxed_parameter_locals.extend(decl.params.iter().enumerate()
                     .filter(|(index, _)| decl.param_types.get(*index).is_none_or(Option::is_none))
                     .map(|(_, name)| name.clone()));
+                checker.seed_parameter_value_proofs(&local_env);
                 for stmt in &decl.body {
                     if let Err(error) = checker.check_stmt(stmt, &mut local_env) {
                         errors.extend(error.flatten());
@@ -178,11 +215,13 @@ impl Checker {
                 }
                 Ok(())
             },
-        );
+        ));
+        self.end_promotable_walk(&function_key);
         self.current_function = previous_function;
         self.resolving_functions.remove(&function_key);
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
+        self.current_return_declares_callable = prev_return_declares_callable;
         self.callable_param_names = saved_callable_param_names;
         self.callable_array_targets = saved_callable_array_targets;
         self.callable_array_target_versions = saved_callable_array_target_versions;
@@ -206,6 +245,9 @@ impl Checker {
             }
         }
         if !errors.is_empty() {
+            // Kept so the driver can find the bodies whose errors it may drop as stale initial
+            // top-level errors, and walk them again (`recheck_failed_function_bodies`).
+            self.failed_function_body_errors.insert(name.to_string(), errors.clone());
             return Err(CompileError::from_many(errors));
         }
 
@@ -304,8 +346,8 @@ impl Checker {
             // is PHP's rule, and the thing lowering must not try to re-derive later.
             is_generator: contains_yield,
         };
-        self.functions.insert(name.to_string(), sig);
-        if return_type == PhpType::Callable {
+        self.publish_function_signature(name.to_string(), sig);
+        if return_type.is_callable_like() {
             if let Some(callable_sig) = matching_callable_sig(&callable_return_sigs) {
                 self.callable_return_sigs
                     .insert(name.to_string(), callable_sig);

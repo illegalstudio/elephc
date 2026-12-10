@@ -18,6 +18,12 @@ pub(super) fn lower_union_object_prop_get(
     class_name: &str,
     property: &str,
 ) -> Result<()> {
+    if super::known_property_reads::class_routes_to_magic_get(ctx, class_name, property) {
+        return lower_union_magic_get(ctx, inst, object, class_name, property);
+    }
+    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.visible_property(property).is_none()) {
+        return lower_mixed_prop_get(ctx, inst, object, property);
+    }
     let slot = resolve_property_slot_for_class(ctx, class_name, property, inst)?;
     let object_label = ctx.next_label("union_prop_object");
     let done_label = ctx.next_label("union_prop_done");
@@ -46,6 +52,62 @@ pub(super) fn lower_union_object_prop_get(
     store_if_result(ctx, inst)
 }
 
+/// Lowers a single-object union receiver whose property is answered by `__get`.
+///
+/// The union arm unboxes through the shared Mixed helper, so the accessor receives the
+/// unboxed object pointer rather than the boxed cell the declared-slot reads expect.
+fn lower_union_magic_get(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    class_name: &str,
+    property: &str,
+) -> Result<()> {
+    let object_label = ctx.next_label("union_magic_object");
+    let done_label = ctx.next_label("union_magic_done");
+    ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_branch_if_mixed_unboxed_object(ctx, &object_label);
+    emit_dynamic_property_miss_result(ctx, inst);
+    abi::emit_jump(ctx.emitter, &done_label);
+
+    ctx.emitter.label(&object_label);
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    move_mixed_unboxed_object_payload(ctx, base_reg);
+    super::known_property_reads::lower_magic_get_prop_from_reg(
+        ctx, inst, class_name, property, base_reg,
+    )?;
+    ctx.emitter.label(&done_label);
+    // The miss arm produced a boxed null in the result register; the success arm stored its
+    // call result directly. Publish the merge value so the miss path is observable.
+    store_if_result(ctx, inst)
+}
+
+/// Lowers a nullable receiver whose property is answered by `__get`.
+fn lower_nullable_magic_get(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    class_name: &str,
+    property: &str,
+) -> Result<()> {
+    let null_label = ctx.next_label("nullable_magic_null");
+    let done_label = ctx.next_label("nullable_magic_done");
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    emit_nullable_receiver_object_payload(ctx, object, &null_label, base_reg)?;
+    super::known_property_reads::lower_magic_get_prop_from_reg(
+        ctx, inst, class_name, property, base_reg,
+    )?;
+    abi::emit_jump(ctx.emitter, &done_label);
+
+    ctx.emitter.label(&null_label);
+    emit_property_on_null_warning(ctx, property);
+    emit_boxed_null(ctx);
+
+    ctx.emitter.label(&done_label);
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `$mixed->property` through the shared stdClass-aware runtime helper.
 pub(super) fn lower_mixed_prop_get(
     ctx: &mut FunctionContext<'_>,
@@ -53,6 +115,10 @@ pub(super) fn lower_mixed_prop_get(
     object: ValueId,
     property: &str,
 ) -> Result<()> {
+    if let Some(label) = crate::codegen::shared_literal_property_read::helper_label(ctx, inst, property) {
+        crate::codegen::shared_literal_property_read::emit_call(ctx, object, &label)?;
+        return store_if_result(ctx, inst);
+    }
     let mode = property_fetch_mode(inst);
     let candidates = declared_mixed_property_candidates(ctx, property, mode, inst)?;
     // A user class may answer this name exclusively from its per-instance property hash. Such
@@ -158,11 +224,11 @@ pub(super) fn lower_declared_mixed_prop_get(
                 let property = candidate.candidate.slot.property.clone();
                 let base_reg = abi::int_result_reg(ctx.emitter);
                 // The arm matched a class that resolves the name to a strict ancestor's private
-                // slot, which is the one dynamic shape php DOES warn about on a value read.
+                // slot. An absent entry can still reach this runtime class's magic accessor.
                 let warn_on_miss = mode.is_read();
                 match dynamic_property_hash_offset_for_class(ctx, &class_name, &property)? {
-                    Some(hash_offset) => emit_scope_dynamic_property_hash_probe(
-                        ctx, &class_name, &property, base_reg, hash_offset, warn_on_miss,
+                    Some(hash_offset) => emit_hash_property_read(
+                        ctx, &class_name, &property, base_reg, hash_offset, mode, &done_label,
                     )?,
                     None => {
                         if warn_on_miss {
@@ -205,18 +271,19 @@ pub(super) fn lower_declared_mixed_prop_get(
     }
 
     // The class-only hash arms, in the same order their labels were appended above. Each answers
-    // from THIS class's hash at THIS class's offset, and a miss keeps the shared miss arm's
-    // answer, which is php's `Undefined property` warning on a value read and silence on a probe.
+    // from THIS class's hash at THIS class's offset. A missing entry uses that class's magic
+    // accessors before falling back to an undefined-property warning or a quiet probe.
     for (arm, label) in hash_arms.iter().zip(match_labels.iter().skip(candidates.len())) {
         ctx.emitter.label(label);
         let base_reg = abi::int_result_reg(ctx.emitter);
-        emit_scope_dynamic_property_hash_probe(
+        emit_hash_property_read(
             ctx,
             &arm.class_name,
             property,
             base_reg,
             arm.hash_offset,
-            mode.is_read(),
+            mode,
+            &done_label,
         )?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
@@ -247,19 +314,49 @@ pub(super) fn lower_declared_mixed_prop_get(
     store_if_result(ctx, inst)
 }
 
+/// Reads a real dynamic entry first, then uses magic accessors only when that key is absent.
+pub(super) fn emit_hash_property_read(
+    ctx: &mut FunctionContext<'_>, class: &str, property: &str, object_reg: &str,
+    hash_offset: usize, mode: PropertyFetchMode, done_label: &str,
+) -> Result<()> {
+    let Some(magic) = magic_property_arm(ctx, class, mode)? else {
+        return emit_scope_dynamic_property_hash_probe(
+            ctx, class, property, object_reg, hash_offset, mode.is_read(),
+        );
+    };
+    let target = ctx.emitter.target;
+    let found = ctx.next_label("mixed_prop_hash_found");
+    let (name, len) = ctx.data.add_string(property.as_bytes());
+    abi::emit_push_reg(ctx.emitter, object_reg);
+    abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(target, 0), object_reg, hash_offset);
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 1), &name);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_get");
+    emit_branch_if_hash_entry_found(ctx, &found);
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    emit_magic_property_arm(ctx, &magic, property, done_label)?;
+    abi::emit_jump(ctx.emitter, done_label);
+    ctx.emitter.label(&found);
+    let payload = if target.arch == Arch::AArch64 { "x1" } else { "rdi" };
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload);
+    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    Ok(())
+}
+
 /// One class of a `Mixed` ladder that answers a name from its magic accessors.
 pub(super) struct MixedMagicArm {
     pub(super) class_id: u64,
     pub(super) class_name: String,
     /// `__get`, when the class has one whose result boxes without dropping an owner.
-    get: Option<MethodCallTarget>,
+    pub(super) get: Option<MethodCallTarget>,
     /// `__isset`, consulted first by a probe, when it returns a plain bool.
-    isset: Option<MethodCallTarget>,
+    pub(super) isset: Option<MethodCallTarget>,
     /// An `isset()` probe: `__isset` answers alone.
-    isset_only: bool,
+    pub(super) isset_only: bool,
     /// An `isset()` or `empty()` probe on a class without `__isset`: php reports the name absent
     /// and never calls `__get`.
-    absent_without_isset: bool,
+    pub(super) absent_without_isset: bool,
 }
 
 /// Whether a magic accessor's result can become the ladder's owned Mixed cell: an owned Mixed
@@ -280,14 +377,42 @@ fn magic_result_boxes_cleanly(ty: &PhpType) -> bool {
     )
 }
 
-/// Boxes a magic accessor's owned result into the ladder's Mixed cell.
-fn box_magic_result(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
-    emit_box_current_owned_value_as_mixed(ctx.emitter, &ty.codegen_repr());
+/// Converts the getter's physical return ABI into one owned Mixed value snapshot.
+pub(super) fn box_magic_result(ctx: &mut FunctionContext<'_>, getter: &MethodCallTarget) {
+    if getter.by_ref_return {
+        crate::codegen::runtime_callable_invoker::reference_return::emit_boxed_reference_return(
+            ctx.emitter, &getter.return_ty,
+        );
+        return;
+    }
+    let owned = ctx.next_label("magic_return_owned");
+    let done = ctx.next_label("magic_return_boxed");
+    if matches!(getter.return_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        crate::codegen_support::abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        ctx.emitter.label(&owned);
+    } else {
+        crate::codegen_support::emit_box_current_php_return_as_mixed(
+            ctx.emitter, &getter.return_ty, &owned, &done,
+        );
+    }
+}
+
+/// Leaves `__isset`'s answer as a 0/1 bool in the integer result register.
+///
+/// A `bool` return (or a by-reference bool cell, already unwrapped by the caller) is used as is;
+/// any other boxable return, which an `__isset` without a declared return type may produce, is
+/// boxed and converted with php's truthiness so a `1`, `"x"` or non-empty array still counts.
+pub(super) fn emit_magic_isset_answer(ctx: &mut FunctionContext<'_>, isset: &MethodCallTarget) {
+    if isset.by_ref_return || isset.return_ty.codegen_repr() == PhpType::Bool {
+        return;
+    }
+    super::known_property_reads::emit_magic_isset_result_bool(ctx, isset);
 }
 
 /// The magic accessors class `class_name` answers a `mode` read through, or `None` when it has
 /// none this ladder can call.
-fn magic_property_arm(
+pub(super) fn magic_property_arm(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     mode: PropertyFetchMode,
@@ -305,11 +430,20 @@ fn magic_property_arm(
     } else {
         None
     };
-    let isset = if has_isset && !mode.is_read() {
+    let isset = if has_isset && !mode.uses_magic_get() {
         let target = resolve_method_call_target(ctx, class_name, "__isset", 2)?;
-        // A probe php answers from `__isset` must never call `__get` in its place: a class whose
-        // `__isset` result this arm cannot read (not a `bool`) gets no arm at all.
-        if target.return_ty.codegen_repr() != PhpType::Bool {
+        // A probe php answers from `__isset` must never call `__get` in its place. An undeclared
+        // return type keeps php's truthiness: `emit_magic_isset_answer` coerces any boxable answer
+        // to bool. A by-reference answer is only read as a bool cell, so anything else gets no arm.
+        // An untyped `__isset` that returns null or nothing is inferred `void`: it boxes as null,
+        // which is falsy, so it still answers the probe.
+        let readable = if target.by_ref_return {
+            target.return_ty.codegen_repr() == PhpType::Bool
+        } else {
+            magic_result_boxes_cleanly(&target.return_ty)
+                || target.return_ty.codegen_repr() == PhpType::Void
+        };
+        if !readable {
             return Ok(None);
         }
         Some(target)
@@ -386,7 +520,7 @@ fn emit_magic_accessor_args(ctx: &mut FunctionContext<'_>, property: &str) {
 /// Answers a `Mixed` property read from the receiver's magic accessors, leaving an owned Mixed
 /// cell in the result register: a probe asks `__isset` first and answers null when it says no,
 /// then reads through `__get` (or answers `true` when the class has no `__get`).
-fn emit_magic_property_arm(
+pub(super) fn emit_magic_property_arm(
     ctx: &mut FunctionContext<'_>,
     arm: &MixedMagicArm,
     property: &str,
@@ -401,6 +535,19 @@ fn emit_magic_property_arm(
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         emit_magic_accessor_args(ctx, property);
         super::super::emit_resolved_method_call(ctx, isset)?;
+        if isset.by_ref_return {
+            // Bool has one raw payload word; preserve it while retiring the transferred cell.
+            let result = abi::int_result_reg(ctx.emitter);
+            abi::emit_push_reg(ctx.emitter, result);
+            abi::emit_load_from_address(ctx.emitter, result, result, 0);
+            abi::emit_push_reg(ctx.emitter, result);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
+            abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
+            abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
+            abi::emit_pop_reg(ctx.emitter, result);
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
+        }
+        emit_magic_isset_answer(ctx, isset);
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
                 ctx.emitter.instruction("cmp x0, #0");                          // did __isset() report the name as set?
@@ -421,7 +568,7 @@ fn emit_magic_property_arm(
             Some(get) => {
                 emit_magic_accessor_args(ctx, property);
                 super::super::emit_resolved_method_call(ctx, get)?;
-                box_magic_result(ctx, &get.return_ty);
+                box_magic_result(ctx, get);
             }
             None => {
                 abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
@@ -438,7 +585,7 @@ fn emit_magic_property_arm(
         Some(get) => {
             emit_magic_accessor_args(ctx, property);
             super::super::emit_resolved_method_call(ctx, get)?;
-            box_magic_result(ctx, &get.return_ty);
+            box_magic_result(ctx, get);
         }
         None => emit_boxed_null(ctx),
     }
@@ -817,6 +964,9 @@ pub(super) fn lower_nullable_prop_get_with_warning(
     class_name: &str,
     property: &str,
 ) -> Result<()> {
+    if super::known_property_reads::class_routes_to_magic_get(ctx, class_name, property) {
+        return lower_nullable_magic_get(ctx, inst, object, class_name, property);
+    }
     let slot = resolve_property_slot_for_class(ctx, class_name, property, inst)?;
     let null_label = ctx.next_label("nullable_prop_warning_null");
     let done_label = ctx.next_label("nullable_prop_warning_done");

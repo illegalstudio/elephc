@@ -17,9 +17,9 @@
 //!   not just `CURLINFO_HTTP_CODE`.
 //! - Returns `int|false`: the fetched value on success, or `false` for an unknown handle, a
 //!   non-`long` info type, or a libcurl `getinfo` failure. Declared `Mixed` rather than
-//!   `int|false` for the same checker reason `curl_version()`'s `array|false` was left
-//!   undeclared (`crate::curl_prelude`'s divergence note) — here the return never touches
-//!   an array, so the risk is smaller, but there is no need to invite it.
+//!   `int|false` because the checker does not narrow a `T|false` union after a `=== false`
+//!   guard (`crate::curl_prelude`'s divergence note); the prelude validates the result at
+//!   runtime instead.
 
 builtin! {
     contract: "__elephc_curl_easy_getinfo_long",

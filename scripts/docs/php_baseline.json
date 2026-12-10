@@ -1,6 +1,6 @@
 {
  "php_version": "8.5.10",
- "generated_at": "2026-09-04",
+ "generated_at": "2026-12-02",
  "extensions": [
   "bcmath",
   "bz2",
@@ -1869,6 +1869,12 @@
   "sodium_bin2base64": "sodium",
   "sodium_bin2hex": "sodium",
   "sodium_compare": "sodium",
+  "sodium_crypto_aead_aegis128l_decrypt": "sodium",
+  "sodium_crypto_aead_aegis128l_encrypt": "sodium",
+  "sodium_crypto_aead_aegis128l_keygen": "sodium",
+  "sodium_crypto_aead_aegis256_decrypt": "sodium",
+  "sodium_crypto_aead_aegis256_encrypt": "sodium",
+  "sodium_crypto_aead_aegis256_keygen": "sodium",
   "sodium_crypto_aead_aes256gcm_decrypt": "sodium",
   "sodium_crypto_aead_aes256gcm_encrypt": "sodium",
   "sodium_crypto_aead_aes256gcm_is_available": "sodium",
@@ -9409,6 +9415,10 @@
    "extension": "libxml",
    "value": 2
   },
+  "LIBXML_NO_XXE": {
+   "extension": "libxml",
+   "value": 8388608
+  },
   "LIBXML_NSCLEAN": {
    "extension": "libxml",
    "value": 8192
@@ -12859,6 +12869,38 @@
    "extension": "sodium",
    "value": 7
   },
+  "SODIUM_CRYPTO_AEAD_AEGIS128L_ABYTES": {
+   "extension": "sodium",
+   "value": 32
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS128L_KEYBYTES": {
+   "extension": "sodium",
+   "value": 16
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS128L_NPUBBYTES": {
+   "extension": "sodium",
+   "value": 16
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS128L_NSECBYTES": {
+   "extension": "sodium",
+   "value": 0
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS256_ABYTES": {
+   "extension": "sodium",
+   "value": 32
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS256_KEYBYTES": {
+   "extension": "sodium",
+   "value": 32
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS256_NPUBBYTES": {
+   "extension": "sodium",
+   "value": 32
+  },
+  "SODIUM_CRYPTO_AEAD_AEGIS256_NSECBYTES": {
+   "extension": "sodium",
+   "value": 0
+  },
   "SODIUM_CRYPTO_AEAD_AES256GCM_ABYTES": {
    "extension": "sodium",
    "value": 16
@@ -13209,15 +13251,15 @@
   },
   "SODIUM_LIBRARY_MAJOR_VERSION": {
    "extension": "sodium",
-   "value": 10
+   "value": 26
   },
   "SODIUM_LIBRARY_MINOR_VERSION": {
    "extension": "sodium",
-   "value": 3
+   "value": 4
   },
   "SODIUM_LIBRARY_VERSION": {
    "extension": "sodium",
-   "value": "1.0.18"
+   "value": "1.0.22"
   },
   "SOL_SOCKET": {
    "extension": "sockets",

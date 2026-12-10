@@ -1,0 +1,214 @@
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+string(10) "Deprecated"
+array(2) {
+  ["since"]=>
+  string(3) "8.0"
+  ["message"]=>
+  string(25) "use pg_num_rows() instead"
+}
+PgSql\Connection pgsql final internal 0 0 instantiable uncloneable no constructor
+PgSql\Result pgsql final internal 0 0 instantiable uncloneable no constructor
+PgSql\Lob pgsql final internal 0 0 instantiable uncloneable no constructor
+PGSQL_LIBPQ_VERSION string
+PGSQL_LIBPQ_VERSION_STR string
+PGSQL_CONNECT_FORCE_NEW 2
+PGSQL_CONNECT_ASYNC 4
+PGSQL_ASSOC 1
+PGSQL_NUM 2
+PGSQL_BOTH 3
+PGSQL_NOTICE_LAST 1
+PGSQL_NOTICE_ALL 2
+PGSQL_NOTICE_CLEAR 3
+PGSQL_CONNECTION_BAD 1
+PGSQL_CONNECTION_OK 0
+PGSQL_CONNECTION_STARTED 2
+PGSQL_CONNECTION_MADE 3
+PGSQL_CONNECTION_AWAITING_RESPONSE 4
+PGSQL_CONNECTION_AUTH_OK 5
+PGSQL_CONNECTION_SETENV 6
+PGSQL_POLLING_FAILED 0
+PGSQL_POLLING_READING 1
+PGSQL_POLLING_WRITING 2
+PGSQL_POLLING_OK 3
+PGSQL_POLLING_ACTIVE 4
+PGSQL_TRANSACTION_IDLE 0
+PGSQL_TRANSACTION_ACTIVE 1
+PGSQL_TRANSACTION_INTRANS 2
+PGSQL_TRANSACTION_INERROR 3
+PGSQL_TRANSACTION_UNKNOWN 4
+PGSQL_ERRORS_TERSE 0
+PGSQL_ERRORS_DEFAULT 1
+PGSQL_ERRORS_VERBOSE 2
+PGSQL_ERRORS_SQLSTATE 3
+PGSQL_SEEK_SET 0
+PGSQL_SEEK_CUR 1
+PGSQL_SEEK_END 2
+PGSQL_STATUS_LONG 1
+PGSQL_STATUS_STRING 2
+PGSQL_EMPTY_QUERY 0
+PGSQL_COMMAND_OK 1
+PGSQL_TUPLES_OK 2
+PGSQL_TUPLES_CHUNK 12
+PGSQL_COPY_OUT 3
+PGSQL_COPY_IN 4
+PGSQL_BAD_RESPONSE 5
+PGSQL_NONFATAL_ERROR 6
+PGSQL_FATAL_ERROR 7
+PGSQL_DIAG_SEVERITY 83
+PGSQL_DIAG_SQLSTATE 67
+PGSQL_DIAG_MESSAGE_PRIMARY 77
+PGSQL_DIAG_MESSAGE_DETAIL 68
+PGSQL_DIAG_MESSAGE_HINT 72
+PGSQL_DIAG_STATEMENT_POSITION 80
+PGSQL_DIAG_INTERNAL_POSITION 112
+PGSQL_DIAG_INTERNAL_QUERY 113
+PGSQL_DIAG_CONTEXT 87
+PGSQL_DIAG_SOURCE_FILE 70
+PGSQL_DIAG_SOURCE_LINE 76
+PGSQL_DIAG_SOURCE_FUNCTION 82
+PGSQL_DIAG_SCHEMA_NAME 115
+PGSQL_DIAG_TABLE_NAME 116
+PGSQL_DIAG_COLUMN_NAME 99
+PGSQL_DIAG_DATATYPE_NAME 100
+PGSQL_DIAG_CONSTRAINT_NAME 110
+PGSQL_DIAG_SEVERITY_NONLOCALIZED 86
+PGSQL_CONV_IGNORE_DEFAULT 2
+PGSQL_CONV_FORCE_NULL 4
+PGSQL_CONV_IGNORE_NOT_NULL 8
+PGSQL_DML_ESCAPE 4096
+PGSQL_DML_NO_CONV 256
+PGSQL_DML_EXEC 512
+PGSQL_DML_ASYNC 1024
+PGSQL_DML_STRING 2048
+PGSQL_TRACE_SUPPRESS_TIMESTAMPS 1
+PGSQL_TRACE_REGRESS_MODE 2
+PGSQL_SHOW_CONTEXT_NEVER 0
+PGSQL_SHOW_CONTEXT_ERRORS 1
+PGSQL_SHOW_CONTEXT_ALWAYS 2
+pg_connect pg_pconnect pg_connect_poll pg_close pg_dbname pg_last_error pg_errormessage pg_options pg_port pg_tty pg_host pg_version pg_jit pg_parameter_status pg_ping pg_query pg_exec pg_query_params pg_prepare pg_execute pg_num_rows pg_numrows pg_num_fields pg_numfields pg_affected_rows pg_cmdtuples pg_last_notice pg_field_table pg_field_name pg_fieldname pg_field_size pg_fieldsize pg_field_type pg_fieldtype pg_field_type_oid pg_field_num pg_fieldnum pg_fetch_result pg_result pg_fetch_row pg_fetch_assoc pg_fetch_array pg_fetch_object pg_fetch_all pg_fetch_all_columns pg_result_seek pg_field_prtlen pg_fieldprtlen pg_field_is_null pg_fieldisnull pg_free_result pg_freeresult pg_last_oid pg_getlastoid pg_trace pg_untrace pg_lo_create pg_locreate pg_lo_unlink pg_lounlink pg_lo_open pg_loopen pg_lo_close pg_loclose pg_lo_read pg_loread pg_lo_write pg_lowrite pg_lo_read_all pg_loreadall pg_lo_import pg_loimport pg_lo_export pg_loexport pg_lo_seek pg_lo_tell pg_lo_truncate pg_set_error_verbosity pg_set_client_encoding pg_setclientencoding pg_client_encoding pg_clientencoding pg_end_copy pg_put_line pg_copy_to pg_copy_from pg_escape_string pg_escape_bytea pg_unescape_bytea pg_escape_literal pg_escape_identifier pg_result_error pg_result_error_field pg_connection_status pg_transaction_status pg_connection_reset pg_cancel_query pg_connection_busy pg_send_query pg_send_query_params pg_send_prepare pg_send_execute pg_get_result pg_result_status pg_get_notify pg_get_pid pg_socket pg_consume_input pg_flush pg_meta_data pg_convert pg_insert pg_update pg_delete pg_select pg_set_error_context_visibility pg_result_memory_size pg_change_password pg_put_copy_data pg_put_copy_end pg_socket_poll pg_set_chunked_rows_size pg_close_stmt
+pg_connect pgsql(string $connection_string,int $flags=0,) PgSql\Connection|false
+pg_pconnect pgsql(string $connection_string,int $flags=0,) PgSql\Connection|false
+pg_connect_poll pgsql(PgSql\Connection $connection,) int
+pg_close pgsql(?PgSql\Connection $connection=null,) true
+pg_dbname pgsql(?PgSql\Connection $connection=null,) string
+pg_last_error pgsql(?PgSql\Connection $connection=null,) string
+pg_errormessage pgsql(?PgSql\Connection $connection=null,) string
+pg_options pgsql(?PgSql\Connection $connection=null,) string
+pg_port pgsql(?PgSql\Connection $connection=null,) string
+pg_tty pgsql(?PgSql\Connection $connection=null,) string
+pg_host pgsql(?PgSql\Connection $connection=null,) string
+pg_version pgsql(?PgSql\Connection $connection=null,) array
+pg_jit pgsql(?PgSql\Connection $connection=null,) array
+pg_parameter_status pgsql( $connection,string $name,) string|false
+pg_ping pgsql(?PgSql\Connection $connection=null,) bool
+pg_query pgsql( $connection,string $query,) PgSql\Result|false
+pg_exec pgsql( $connection,string $query,) PgSql\Result|false
+pg_query_params pgsql( $connection, $query,array $params,) PgSql\Result|false
+pg_prepare pgsql( $connection,string $statement_name,string $query,) PgSql\Result|false
+pg_execute pgsql( $connection, $statement_name,array $params,) PgSql\Result|false
+pg_num_rows pgsql(PgSql\Result $result,) int
+pg_numrows pgsql(PgSql\Result $result,) int
+pg_num_fields pgsql(PgSql\Result $result,) int
+pg_numfields pgsql(PgSql\Result $result,) int
+pg_affected_rows pgsql(PgSql\Result $result,) int
+pg_cmdtuples pgsql(PgSql\Result $result,) int
+pg_last_notice pgsql(PgSql\Connection $connection,int $mode=1,) array|string|bool
+pg_field_table pgsql(PgSql\Result $result,int $field,bool $oid_only=false,) string|int|false
+pg_field_name pgsql(PgSql\Result $result,int $field,) string
+pg_fieldname pgsql(PgSql\Result $result,int $field,) string
+pg_field_size pgsql(PgSql\Result $result,int $field,) int
+pg_fieldsize pgsql(PgSql\Result $result,int $field,) int
+pg_field_type pgsql(PgSql\Result $result,int $field,) string
+pg_fieldtype pgsql(PgSql\Result $result,int $field,) string
+pg_field_type_oid pgsql(PgSql\Result $result,int $field,) string|int
+pg_field_num pgsql(PgSql\Result $result,string $field,) int
+pg_fieldnum pgsql(PgSql\Result $result,string $field,) int
+pg_fetch_result pgsql(PgSql\Result $result, $row,string|int $field,) string|false|null
+pg_result pgsql(PgSql\Result $result, $row,string|int $field,) string|false|null
+pg_fetch_row pgsql(PgSql\Result $result,?int $row=null,int $mode=2,) array|false
+pg_fetch_assoc pgsql(PgSql\Result $result,?int $row=null,) array|false
+pg_fetch_array pgsql(PgSql\Result $result,?int $row=null,int $mode=3,) array|false
+pg_fetch_object pgsql(PgSql\Result $result,?int $row=null,string $class="stdClass",array $constructor_args=[],) object|false
+pg_fetch_all pgsql(PgSql\Result $result,int $mode=1,) array
+pg_fetch_all_columns pgsql(PgSql\Result $result,int $field=0,) array
+pg_result_seek pgsql(PgSql\Result $result,int $row,) bool
+pg_field_prtlen pgsql(PgSql\Result $result, $row,string|int $field,) int|false
+pg_fieldprtlen pgsql(PgSql\Result $result, $row,string|int $field,) int|false
+pg_field_is_null pgsql(PgSql\Result $result, $row,string|int $field,) int|false
+pg_fieldisnull pgsql(PgSql\Result $result, $row,string|int $field,) int|false
+pg_free_result pgsql(PgSql\Result $result,) bool
+pg_freeresult pgsql(PgSql\Result $result,) bool
+pg_last_oid pgsql(PgSql\Result $result,) string|int|false
+pg_getlastoid pgsql(PgSql\Result $result,) string|int|false
+pg_trace pgsql(string $filename,string $mode="w",?PgSql\Connection $connection=null,int $trace_mode=0,) bool
+pg_untrace pgsql(?PgSql\Connection $connection=null,) true
+pg_lo_create pgsql( $connection, $oid,) string|int|false
+pg_locreate pgsql( $connection, $oid,) string|int|false
+pg_lo_unlink pgsql( $connection, $oid,) bool
+pg_lounlink pgsql( $connection, $oid,) bool
+pg_lo_open pgsql( $connection, $oid,string $mode,) PgSql\Lob|false
+pg_loopen pgsql( $connection, $oid,string $mode,) PgSql\Lob|false
+pg_lo_close pgsql(PgSql\Lob $lob,) bool
+pg_loclose pgsql(PgSql\Lob $lob,) bool
+pg_lo_read pgsql(PgSql\Lob $lob,int $length=8192,) string|false
+pg_loread pgsql(PgSql\Lob $lob,int $length=8192,) string|false
+pg_lo_write pgsql(PgSql\Lob $lob,string $data,?int $length=null,) int|false
+pg_lowrite pgsql(PgSql\Lob $lob,string $data,?int $length=null,) int|false
+pg_lo_read_all pgsql(PgSql\Lob $lob,) int
+pg_loreadall pgsql(PgSql\Lob $lob,) int
+pg_lo_import pgsql( $connection, $filename, $oid,) string|int|false
+pg_loimport pgsql( $connection, $filename, $oid,) string|int|false
+pg_lo_export pgsql( $connection, $oid, $filename,) bool
+pg_loexport pgsql( $connection, $oid, $filename,) bool
+pg_lo_seek pgsql(PgSql\Lob $lob,int $offset,int $whence=1,) bool
+pg_lo_tell pgsql(PgSql\Lob $lob,) int
+pg_lo_truncate pgsql(PgSql\Lob $lob,int $size,) bool
+pg_set_error_verbosity pgsql( $connection,int $verbosity,) int|false
+pg_set_client_encoding pgsql( $connection,string $encoding,) int
+pg_setclientencoding pgsql( $connection,string $encoding,) int
+pg_client_encoding pgsql(?PgSql\Connection $connection=null,) string
+pg_clientencoding pgsql(?PgSql\Connection $connection=null,) string
+pg_end_copy pgsql(?PgSql\Connection $connection=null,) bool
+pg_put_line pgsql( $connection,string $query,) bool
+pg_copy_to pgsql(PgSql\Connection $connection,string $table_name,string $separator="\t",string $null_as="\\\\N",) array|false
+pg_copy_from pgsql(PgSql\Connection $connection,string $table_name,Traversable|array $rows,string $separator="\t",string $null_as="\\\\N",) bool
+pg_escape_string pgsql( $connection,string $string,) string
+pg_escape_bytea pgsql( $connection,string $string,) string
+pg_unescape_bytea pgsql(string $string,) string
+pg_escape_literal pgsql( $connection,string $string,) string|false
+pg_escape_identifier pgsql( $connection,string $string,) string|false
+pg_result_error pgsql(PgSql\Result $result,) string|false
+pg_result_error_field pgsql(PgSql\Result $result,int $field_code,) string|false|null
+pg_connection_status pgsql(PgSql\Connection $connection,) int
+pg_transaction_status pgsql(PgSql\Connection $connection,) int
+pg_connection_reset pgsql(PgSql\Connection $connection,) bool
+pg_cancel_query pgsql(PgSql\Connection $connection,) bool
+pg_connection_busy pgsql(PgSql\Connection $connection,) bool
+pg_send_query pgsql(PgSql\Connection $connection,string $query,) int|bool
+pg_send_query_params pgsql(PgSql\Connection $connection,string $query,array $params,) int|bool
+pg_send_prepare pgsql(PgSql\Connection $connection,string $statement_name,string $query,) int|bool
+pg_send_execute pgsql(PgSql\Connection $connection,string $statement_name,array $params,) int|bool
+pg_get_result pgsql(PgSql\Connection $connection,) PgSql\Result|false
+pg_result_status pgsql(PgSql\Result $result,int $mode=1,) string|int
+pg_get_notify pgsql(PgSql\Connection $connection,int $mode=1,) array|false
+pg_get_pid pgsql(PgSql\Connection $connection,) int
+pg_socket pgsql(PgSql\Connection $connection,)
+pg_consume_input pgsql(PgSql\Connection $connection,) bool
+pg_flush pgsql(PgSql\Connection $connection,) int|bool
+pg_meta_data pgsql(PgSql\Connection $connection,string $table_name,bool $extended=false,) array|false
+pg_convert pgsql(PgSql\Connection $connection,string $table_name,array $values,int $flags=0,) array|false
+pg_insert pgsql(PgSql\Connection $connection,string $table_name,array $values,int $flags=512,) PgSql\Result|string|bool
+pg_update pgsql(PgSql\Connection $connection,string $table_name,array $values,array $conditions,int $flags=512,) string|bool
+pg_delete pgsql(PgSql\Connection $connection,string $table_name,array $conditions,int $flags=512,) string|bool
+pg_select pgsql(PgSql\Connection $connection,string $table_name,array $conditions=[],int $flags=512,int $mode=1,) array|string|false
+pg_set_error_context_visibility pgsql(PgSql\Connection $connection,int $visibility,) int
+pg_result_memory_size pgsql(PgSql\Result $result,) int
+pg_change_password pgsql(PgSql\Connection $connection,string $user,string $password,) bool
+pg_put_copy_data pgsql(PgSql\Connection $connection,string $cmd,) int
+pg_put_copy_end pgsql(PgSql\Connection $connection,?string $error=null,) int
+pg_socket_poll pgsql( $socket,int $read,int $write,int $timeout=-1,) int
+pg_set_chunked_rows_size pgsql(PgSql\Connection $connection,int $size,) bool
+pg_close_stmt pgsql(Pgsql\Connection $connection,string $statement_name,) PgSql\Result|false

@@ -1,0 +1,33 @@
+bool(true)
+bool(true)
+Error: Cannot directly construct PgSql\Connection, use pg_connect() or pg_pconnect() instead
+Error: Cannot directly construct PgSql\Result, use a dedicated function instead
+Error: Cannot directly construct PgSql\Lob, use pg_lo_open() instead
+PgSql\Connection mutable
+ReflectionException: Class PgSql\Connection is an internal class marked as final that cannot be instantiated without invoking its constructor
+Error: Cannot create dynamic property PgSql\Connection::$extra
+Error: Cannot create dynamic property PgSql\Connection::$items
+Error: Trying to clone an uncloneable object of class PgSql\Connection
+Exception: Serialization of 'PgSql\Connection' is not allowed
+Exception: Unserialization of 'PgSql\Connection' is not allowed
+PgSql\Result mutable
+ReflectionException: Class PgSql\Result is an internal class marked as final that cannot be instantiated without invoking its constructor
+Error: Cannot create dynamic property PgSql\Result::$extra
+Error: Cannot create dynamic property PgSql\Result::$items
+Error: Trying to clone an uncloneable object of class PgSql\Result
+Exception: Serialization of 'PgSql\Result' is not allowed
+Exception: Unserialization of 'PgSql\Result' is not allowed
+PgSql\Lob mutable
+ReflectionException: Class PgSql\Lob is an internal class marked as final that cannot be instantiated without invoking its constructor
+Error: Cannot create dynamic property PgSql\Lob::$extra
+Error: Cannot create dynamic property PgSql\Lob::$items
+Error: Trying to clone an uncloneable object of class PgSql\Lob
+Exception: Serialization of 'PgSql\Lob' is not allowed
+Exception: Unserialization of 'PgSql\Lob' is not allowed
+Exception: Serialization of 'PgSql\Result' is not allowed
+Exception: Unserialization of 'PgSql\Result' is not allowed
+bool(true)
+string(1) "1"
+int(0)
+bool(true)
+bool(true)

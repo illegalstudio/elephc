@@ -12,9 +12,12 @@ use super::super::*;
 use super::support::*;
 
 /// A by-value foreach receiver is retired after every normal or abrupt body exit.
+///
+/// `throw 42;` raises PHP's `Error` for a non-object operand; an unmatched `match` is the
+/// runtime-fatal exit.
 #[test]
 fn foreach_receiver_lease_covers_every_exit() {
-    for body in ["", "break;", "return $value;", "missingForeachBody();", "throw 42;"] {
+    for body in ["", "break;", "return $value;", "missingForeachBody();", "throw 42;", "echo match (1) { 2 => 3 };"] {
         let mut values = FakeOps::default();
         let mut context = ElephcEvalContext::new();
         let mut scope = ElephcEvalScope::new();
@@ -23,10 +26,10 @@ fn foreach_receiver_lease_covers_every_exit() {
         let result = execute_program_outcome_with_context(
             &mut context, &program, &mut scope, &mut values,
         );
-        if body.contains("missingForeachBody") {
+        if body.contains("missingForeachBody") || body.starts_with("throw") {
             assert!(matches!(result, Ok(EvalOutcome::Throwable(_))), "{source}");
         } else {
-            assert_eq!(result.is_err(), body == "throw 42;", "{source}");
+            assert_eq!(result.is_err(), body.starts_with("echo match"), "{source}");
         }
         let arrays = values.values.iter().filter_map(|(id, value)| {
             matches!(value, FakeValue::Array(_)).then_some(*id)
@@ -155,7 +158,7 @@ fn thrown_storage_values_keep_an_independent_control_owner() {
     }
 }
 
-/// Rejecting a non-object throw retires its temporary value before propagating the fatal status.
+/// Rejecting a non-object throw retires its temporary value before raising PHP's `Error`.
 #[test]
 fn rejected_throw_releases_its_temporary_operand() {
     let mut values = FakeOps::default();
@@ -163,9 +166,10 @@ fn rejected_throw_releases_its_temporary_operand() {
     let mut scope = ElephcEvalScope::new();
     let program = parse_fragment(b"throw 42;").unwrap();
     let result = execute_program_outcome_with_context(&mut context, &program, &mut scope, &mut values);
-    assert!(matches!(result, Err(EvalStatus::RuntimeFatal)));
-    assert_eq!(values.releases.len(), 1);
-    assert_eq!(values.cell_owners[&(values.releases[0].as_ptr() as usize)], 0);
+    assert!(matches!(result, Ok(EvalOutcome::Throwable(_))));
+    let operand = values.releases[0];
+    assert_eq!(values.get(operand), FakeValue::Int(42));
+    assert_eq!(values.cell_owners[&(operand.as_ptr() as usize)], 0);
 }
 
 /// Raw staging cleanup releases the current slot, not a stale original address consumed by native code.
@@ -187,13 +191,15 @@ fn native_function_ref_staging_releases_only_its_current_owner() {
                 let slot = if string {
                     BoundNativeFunctionRefSlot::RawString {
                         original: [original_word, 3], slot: Box::new([current_word, 3]), target: None,
+                        force_writeback: false,
                     }
                 } else {
                     BoundNativeFunctionRefSlot::OwnedRawWord {
-                        original: original_word, slot: Box::new(current_word), target: None,
+                        original: original_word, slot: Box::new([current_word, 0]), target: None,
                     }
                 };
                 let bound = BoundNativeFunctionArgs {
+                    evaluation_owners: Vec::new(),
                     ref_slots: vec![slot],
                     ..BoundNativeFunctionArgs::default()
                 };
@@ -217,7 +223,7 @@ fn pending_throwables_own_their_cells_after_function_return_control() {
         let source = values.new_object("Exception").unwrap();
         let operand = if borrowed { source.borrowed() } else { source };
         let result = eval_declared_return_control_value(
-            None, None, None, EvalControl::Throw(operand), &mut context, &mut values,
+            "thrower", None, None, None, EvalControl::Throw(operand), &mut context, &mut values,
         );
         assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
         let thrown = context.take_pending_throw().unwrap();
@@ -665,7 +671,7 @@ fn empty_activation_has_no_synthetic_argument_cells() {
     let mut values = FakeOps::default();
     let mut context = ElephcEvalContext::new();
     let binding = bind_evaluated_function_args_with_ref_mode(
-        "f", &[], &[], &[], &[], &[], Vec::new(), EvalByRefBindingMode::RequireTarget,
+        "f", "f", &[], &[], &[], &[], &[], Vec::new(), EvalByRefBindingMode::RequireTarget,
         &mut context, &mut values,
     ).unwrap();
     assert!(binding.params.is_empty());
@@ -683,7 +689,7 @@ fn activation_surplus_snapshot_releases_its_own_lease() {
     let value = values.string("extra").unwrap();
     let result = values.int(42).unwrap();
     let binding = bind_evaluated_function_args_with_ref_mode(
-        "f", &[], &[], &[], &[], &[], positional_args(vec![value.borrowed()]),
+        "f", "f", &[], &[], &[], &[], &[], positional_args(vec![value.borrowed()]),
         EvalByRefBindingMode::RequireTarget, &mut context, &mut values,
     ).unwrap();
     assert!(binding.params.is_empty());
@@ -806,38 +812,62 @@ fn materialized_value_cleanup_covers_success_and_failure() {
     }
 }
 
-/// A failed compound-assignment RHS releases the prior property read and the receiver lease.
+/// A failed compound RHS releases computed receivers without fetching property storage.
 #[test]
 fn failed_compound_property_rhs_releases_prior_operands() {
-    let mut values = FakeOps::default();
-    let mut context = ElephcEvalContext::new();
-    let mut scope = ElephcEvalScope::new();
-    let cell = values.int(5).unwrap();
-    let object = values.alloc(FakeValue::Object(vec![("n".into(), cell)]));
-    scope.set("box", object, ScopeCellOwnership::Owned);
-    let program = parse_fragment(b"$box->n += missing_compound_operand();").unwrap();
-    assert!(execute_program_with_context(&mut context, &program, &mut scope, &mut values).is_err());
-    assert_eq!(values.retains, vec![object]);
-    let operands = values.releases.iter().copied()
-        .filter(|released| *released == cell || *released == object).collect::<Vec<_>>();
-    assert_eq!(operands, vec![cell, object]);
-    assert_eq!(scope.visible_cell("box"), Some(object));
+    for computed in [false, true] {
+        for dynamic in [false, true] {
+            let mut values = FakeOps::default();
+            let mut context = ElephcEvalContext::new();
+            let mut scope = ElephcEvalScope::new();
+            let cell = values.int(5).unwrap();
+            let object = values.alloc(FakeValue::Object(vec![("n".into(), cell)]));
+            scope.set("box", object, ScopeCellOwnership::Owned);
+            let choose = values.int(1).unwrap();
+            scope.set("choose", choose, ScopeCellOwnership::Owned);
+            let receiver = if computed { "($choose ? $box : $box)" } else { "$box" };
+            let property = if dynamic { "{\"n\"}" } else { "n" };
+            let source = format!("{receiver}->{property} += missing_compound_operand();");
+            let program = parse_fragment(source.as_bytes()).unwrap();
+            assert!(execute_program_with_context(&mut context, &program, &mut scope, &mut values).is_err());
+            assert_eq!(values.releases.iter().filter(|value| **value == cell).count(), 0);
+            assert_eq!(values.retains.iter().filter(|value| **value == object).count(), usize::from(computed));
+            assert_eq!(values.releases.iter().filter(|value| **value == object).count(), usize::from(computed));
+            assert_eq!(values.cell_owners[&(cell.as_ptr() as usize)], 1);
+            assert_eq!(values.cell_owners[&(object.as_ptr() as usize)], 1);
+            let names = values.values.iter().filter(|(_, value)| matches!(value, FakeValue::String(name) if name == "n"))
+                .collect::<Vec<_>>();
+            assert_eq!(names.len(), usize::from(dynamic));
+            for (id, _) in names { assert_eq!(values.cell_owners[id], 0, "retire the staged name"); }
+            assert_eq!(scope.visible_cell("box"), Some(object));
+        }
+    }
 }
 
-/// A failed indexed-property RHS releases the copied array, original read, key, and receiver.
+/// A failed RHS retires its key and computed receiver without fetching property storage.
 #[test]
 fn failed_property_array_rhs_releases_prior_operands() {
-    let mut values = FakeOps::default();
-    let mut context = ElephcEvalContext::new();
-    let mut scope = ElephcEvalScope::new();
-    let array = values.array_new(0).unwrap();
-    let object = values.alloc(FakeValue::Object(vec![("items".into(), array)]));
-    scope.set("box", object, ScopeCellOwnership::Owned);
-    let program = parse_fragment(b"$box->items[0] = missing_array_operand();").unwrap();
-    assert!(execute_program_with_context(&mut context, &program, &mut scope, &mut values).is_err());
-    assert_eq!(values.releases.iter().filter(|cell| **cell == array).count(), 1);
-    assert_eq!(values.releases.iter().filter(|cell| **cell == object).count(), 1);
-    assert_eq!(scope.visible_cell("box"), Some(object));
+    for computed in [false, true] {
+        let mut values = FakeOps::default();
+        let mut context = ElephcEvalContext::new();
+        let mut scope = ElephcEvalScope::new();
+        let array = values.array_new(0).unwrap();
+        let object = values.alloc(FakeValue::Object(vec![("items".into(), array)]));
+        scope.set("box", object, ScopeCellOwnership::Owned);
+        let choose = values.int(1).unwrap();
+        scope.set("choose", choose, ScopeCellOwnership::Owned);
+        let source = if computed { "($choose ? $box : $box)->items[0] = missing_array_operand();" }
+            else { "$box->items[0] = missing_array_operand();" };
+        let program = parse_fragment(source.as_bytes()).unwrap();
+        assert!(execute_program_with_context(&mut context, &program, &mut scope, &mut values).is_err());
+        assert_eq!(values.releases.iter().filter(|cell| **cell == array).count(), 0);
+        assert_eq!(values.retains.iter().filter(|cell| **cell == object).count(), usize::from(computed));
+        assert_eq!(values.releases.iter().filter(|cell| **cell == object).count(), usize::from(computed));
+        let keys = values.values.iter().filter(|(_, value)| matches!(value, FakeValue::Int(0))).collect::<Vec<_>>();
+        assert!(!keys.is_empty(), "the key was evaluated before the failed RHS");
+        for (id, _) in keys { assert_eq!(values.cell_owners[id], 0, "retire the staged key"); }
+        assert_eq!(scope.visible_cell("box"), Some(object));
+    }
 }
 
 /// Shallow copies release iteration cells and abandon partial arrays if insertion fails.
@@ -869,7 +899,9 @@ $second = get_class_vars("OperandDefaults"); unset($second);
 "#).unwrap();
     execute_program_with_context(&mut context, &program, &mut scope, &mut values).unwrap();
     let constant = context.class_constant_cell("OperandDefaults", "TOKEN").unwrap();
-    assert_eq!(values.retains.iter().filter(|cell| **cell == constant).count(), 2);
+    // Each `get_class_vars()` lease is released; the class's evaluated default table, filled
+    // when the class initialized, keeps the one lasting reference.
+    assert_eq!(values.retains.iter().filter(|cell| **cell == constant).count(), 3);
     assert_eq!(values.releases.iter().filter(|cell| **cell == constant).count(), 2);
 }
 
@@ -953,4 +985,84 @@ fn mixed_native_reference_slots_remain_pointer_sized() {
     assert!(!read.is_borrowed());
     assert_eq!(values.releases, vec![old]);
     assert_eq!(values.retains, vec![replacement, replacement]);
+}
+
+/// Eval functions, constructors and methods retire the default Boolean's construction lease.
+#[test]
+fn dynamic_callable_defaults_release_their_binding_owners() {
+    let program = parse_fragment(br#"
+function ownedDefaultFunction(bool $flag = false): bool { return $flag; }
+class OwnedDefaultMethod {
+    public function __construct(bool $flag = false) {}
+    public function value(bool $flag = false): bool { return $flag; }
+    public static function staticValue(bool $flag = false): bool { return $flag; }
+}
+echo (int)ownedDefaultFunction(), "|";
+$probe = new OwnedDefaultMethod();
+echo (int)$probe->value(), "|", (int)OwnedDefaultMethod::staticValue(), "|";
+"#).unwrap();
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program_with_context(&mut context, &program, &mut scope, &mut values).unwrap();
+    values.release(result).unwrap();
+    assert_eq!(values.output, "0|0|0|");
+    let defaults = values.values.iter().filter(|(_, value)| **value == FakeValue::Bool(false))
+        .map(|(cell, _)| *cell).collect::<Vec<_>>();
+    assert_eq!(defaults.len(), 4);
+    for cell in defaults { assert_eq!(values.cell_owners.get(&cell), Some(&0)); }
+}
+
+/// Failure after an omitted default releases that default while preserving caller arguments.
+#[test]
+fn dynamic_callable_binding_failure_releases_prepared_defaults() {
+    let mut context = ElephcEvalContext::new();
+    let mut values = FakeOps::default();
+    let caller = values.int(7).unwrap();
+    let result = bind_evaluated_function_args_with_ref_mode(
+        "ownedDefaultFailure", "ownedDefaultFailure", &["flag".into(), "target".into()],
+        &[Some(EvalParameterType::new(vec![EvalParameterTypeVariant::Bool], false)),
+          Some(EvalParameterType::new(vec![EvalParameterTypeVariant::Class("MissingTarget".into())], true))],
+        &[Some(EvalExpr::Const(EvalConst::Bool(false))), Some(EvalExpr::Const(EvalConst::Null))], &[false, false], &[false, false],
+        vec![EvaluatedCallArg { evaluation_owner: None, name: Some("target".into()), value: caller.borrowed(), ref_target: None }],
+        EvalByRefBindingMode::RequireTarget, &mut context, &mut values,
+    );
+    assert!(matches!(result, Err(EvalStatus::RuntimeFatal)));
+    assert_eq!(values.cell_owners.get(&(caller.as_ptr() as usize)), Some(&1));
+    let defaults = values.values.iter().filter(|(_, value)| **value == FakeValue::Bool(false))
+        .map(|(cell, _)| *cell).collect::<Vec<_>>();
+    assert_eq!(defaults.len(), 1);
+    assert_eq!(values.cell_owners.get(&defaults[0]), Some(&0));
+}
+
+/// Extracting a native reference marker retires its read owner for positional and named dispatch.
+#[test]
+fn call_array_reference_markers_balance_extraction_on_return_and_error() {
+    for named in [false, true] {
+        for fail_dispatch in [false, true] {
+            let mut values = FakeOps::default();
+            let mut context = ElephcEvalContext::new();
+            let original = values.string("value").unwrap();
+            let mut slot = Box::new(original.as_ptr());
+            let marker = values.invoker_ref_cell(slot.as_mut()).unwrap();
+            let array = if named { values.assoc_new(1).unwrap() } else { values.array_new(1).unwrap() };
+            let key = if named { values.string("value").unwrap() } else { values.int(0).unwrap() };
+            let array = values.array_set(array, key, marker).unwrap();
+            values.release(key).unwrap();
+            values.release(marker).unwrap();
+            let result = with_eval_array_call_arguments(array, &mut context, &mut values,
+                |arguments, _, _| {
+                    assert_eq!(arguments[0].name.as_deref(), named.then_some("value"));
+                    assert!(matches!(arguments[0].ref_target, Some(EvalReferenceTarget::InvokerSlot { .. })));
+                    if fail_dispatch { Err(EvalStatus::RuntimeFatal) } else { Ok(arguments[0].value) }
+                });
+            assert_eq!(result.is_err(), fail_dispatch);
+            if let Ok(result) = result { values.release(result).unwrap(); }
+            assert_eq!(values.cell_owners[&(marker.as_ptr() as usize)], 0, "the extracted activation owner was retired");
+            assert_eq!(values.reference_owner_count(marker), 1, "the array still owns its graph edge");
+            values.release(array).unwrap();
+            assert_eq!(values.reference_owner_count(marker), 0);
+            values.release(original).unwrap();
+        }
+    }
 }

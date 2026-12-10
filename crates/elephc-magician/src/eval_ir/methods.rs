@@ -30,10 +30,11 @@ pub struct EvalClassMethod {
     parameter_is_by_ref: Vec<bool>,
     parameter_is_variadic: Vec<bool>,
     return_type: Option<EvalParameterType>,
-    /// Whether the declaration returns by reference. Eval's grammar has no `function &m()`,
-    /// so only an `&get` property hook sets it.
+    /// Whether a method declaration or an `&get` property hook returns by reference.
     returns_by_ref: bool,
     body: Vec<EvalStmt>,
+    /// `declare(strict_types=...)` mode of the fragment that declared this method.
+    strict_types: bool,
 }
 
 impl PartialEq for EvalClassMethod {
@@ -58,6 +59,7 @@ impl PartialEq for EvalClassMethod {
             && self.return_type == other.return_type
             && self.returns_by_ref == other.returns_by_ref
             && self.body == other.body
+            && self.strict_types == other.strict_types
     }
 }
 
@@ -123,7 +125,19 @@ impl EvalClassMethod {
             return_type: None,
             returns_by_ref: false,
             body,
+            strict_types: false,
         }
+    }
+
+    /// Returns this method with the declaring fragment's `declare(strict_types=...)` mode.
+    pub const fn with_strict_types(mut self, strict_types: bool) -> Self {
+        self.strict_types = strict_types;
+        self
+    }
+
+    /// Returns the `declare(strict_types=...)` mode of the fragment that declared this method.
+    pub const fn strict_types(&self) -> bool {
+        self.strict_types
     }
 
     /// Returns a copy of this method with source-location metadata attached.
@@ -263,6 +277,13 @@ impl EvalClassMethod {
     pub fn with_visibility_override(&self, visibility: EvalVisibility) -> Self {
         let mut method = self.clone();
         method.visibility = visibility;
+        method
+    }
+
+    /// Returns a copy of this method declared final, as a trait `as final` adaptation does.
+    pub fn with_final_override(&self) -> Self {
+        let mut method = self.clone();
+        method.is_final = true;
         method
     }
 

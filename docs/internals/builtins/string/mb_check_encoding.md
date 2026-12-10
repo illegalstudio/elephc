@@ -1,8 +1,6 @@
 ---
 title: "mb_check_encoding() - internals"
 description: "Compiler internals for mb_check_encoding(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 904
 ---
 
 ## `mb_check_encoding()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/mb_check_encoding.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/mb_check_encoding.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:714](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L714) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -27,7 +25,7 @@ sidebar:
 - **Result type source**: `checked`
 - **Result ownership**: `non_heap`
 - **Effects**: `static (17 declared effects)`
-- **Requirements**: `static (1 requirements)`
+- **Requirements**: `shared`
 - **Callable policy**: `dynamic_target`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 

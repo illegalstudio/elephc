@@ -775,6 +775,86 @@ fn test_error_appending_a_counter_names_the_int_float_union_and_the_cast() {
     );
 }
 
+/// Integer arithmetic appended to a DECLARED `array<int>` local is stored as its `int` element
+/// (an overflowed float throws at run time), so the declared return is satisfied.
+#[test]
+fn test_declared_int_array_accepts_integer_arithmetic_append() {
+    expect_no_error(
+        "<?php function doubled(int $value): array<int> { \
+         array<int> $values = [0]; $values[] = $value * 2; return $values; }",
+    );
+}
+
+/// A declared `array<int>` built by a counter loop keeps its storage through `++` and an
+/// accumulator, without the cast an inferred array needs.
+#[test]
+fn test_declared_int_array_accepts_counter_and_accumulator_appends() {
+    expect_no_error(
+        "<?php function upTo(int $n): array<int> { array<int> $out = []; $sum = 0; \
+         for ($i = 0; $i < $n; $i++) { $out[] = $i; $sum += $i; $out[] = $sum; } return $out; }",
+    );
+}
+
+/// A `mixed` value is not integer arithmetic: appending it still widens the declared local.
+#[test]
+fn test_error_declared_int_array_append_of_mixed_still_widens() {
+    expect_error(
+        "<?php function f(mixed $v): array<int> { \
+         array<int> $values = [0]; $values[] = $v; return $values; }",
+        "declares array<int> but returns array<mixed>; the element storage differs",
+    );
+}
+
+/// An `int|float` that may hold a real float is not converted: `1.5 + 1` must not become `2`.
+#[test]
+fn test_error_declared_int_array_append_of_possible_float_still_widens() {
+    expect_error(
+        "<?php function f(bool $c): array<int> { array<int> $values = [0]; \
+         $x = $c ? 1 : 1.5; $values[] = $x + 1; return $values; }",
+        "declares array<int> but returns array<mixed>; the element storage differs",
+    );
+}
+
+/// An appended assignment to a local declared `string` appends the converted string, so it
+/// is not integer arithmetic even though the assigned value is.
+#[test]
+fn test_error_declared_int_array_append_of_string_local_assignment_still_widens() {
+    expect_error(
+        "<?php function f(int $k): array<int> { array<int> $v = []; string $s = \"\"; \
+         $v[] = $s = $k + 1; return $v; }",
+        "declares array<int> but returns array<mixed>; the element storage differs",
+    );
+}
+
+/// A local declared `float`, `string` or `bool` holds the value its declaration converted, so
+/// appending it is not integer arithmetic, nor is a second local assigned from an assignment
+/// to it, even in a loop that declares it after the loop contract is computed.
+#[test]
+fn test_error_declared_int_array_append_of_converting_typed_local_still_widens() {
+    for body in [
+        "float $f = $k + 1; $v[] = $f;",
+        "float $f = 0.0; $i = ($f = $k + 1); $v[] = $i;",
+        "string $s = 1; $v[] = $s;",
+        "bool $b = 1; $v[] = $b;",
+        "for ($n = 0; $n < 2; $n++) { string $s = \"\"; $v[] = $s = $k + 1; }",
+    ] {
+        expect_error(
+            &format!("<?php function f(int $k): array<int> {{ array<int> $v = []; {body} return $v; }}"),
+            "declares array<int> but returns array<mixed>; the element storage differs",
+        );
+    }
+}
+
+/// A local that also stores a non-integer value is not integer arithmetic anywhere.
+#[test]
+fn test_error_declared_int_array_append_of_reassigned_local_still_widens() {
+    expect_error(
+        "<?php function f(int $n, string $s): array<int> { array<int> $values = [0]; \
+         $x = $n * 2; if ($n > 3) { $x = $s; } $values[] = $x; return $values; }",
+        "declares array<int> but returns array<mixed>; the element storage differs",
+    );
+}
+
 /// The cast the diagnostic names does satisfy the declared element type.
 #[test]
 fn test_declared_array_return_accepts_a_cast_counter() {
@@ -1167,6 +1247,19 @@ fn test_error_type_arguments_on_a_non_generic_class_annotation() {
     expect_error(
         "<?php class Plain { public int $x = 1; } Plain<int> $p = new Plain();",
         "'Plain' is written with type arguments but declares no type parameters",
+    );
+}
+
+/// Type arguments on an enum the program declares: enums share the class namespace and never
+/// declare type parameters, so the mistake is reported exactly as for a class instead of the
+/// arguments being erased like those on a name declared outside the program.
+#[test]
+fn test_error_type_arguments_on_a_declared_enum_annotation() {
+    expect_error(
+        "<?php enum Suit { case Hearts; } \
+         function f(Suit<int> $s): string { return $s->name; } \
+         echo f(Suit::Hearts);",
+        "'Suit' is written with type arguments but declares no type parameters",
     );
 }
 

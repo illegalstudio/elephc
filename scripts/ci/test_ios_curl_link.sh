@@ -75,15 +75,36 @@ export "ELEPHC_NATIVE_AR_${TARGET_ENV}=$AR_WRAPPER"
 export "ELEPHC_NATIVE_RANLIB_${TARGET_ENV}=$RANLIB_WRAPPER"
 
 echo "==> building compiler and materializing curl for $ELEPHC_TARGET"
-(cd "$PROJECT_DIR" && cargo build --bin elephc)
+if [[ ${ELEPHC_CI_PREBUILT_COMPILER:-0} == 1 ]]; then
+    test -x "$PROJECT_DIR/target/debug/elephc"
+else
+    (cd "$PROJECT_DIR" && cargo build --bin elephc)
+fi
 "$ELEPHC_BIN" native install --locked \
   --target "$ELEPHC_TARGET" \
   --manifest-path "$PROJECT_DIR/examples/curl-get/elephc.toml"
 
 echo "==> cross-building the Rust curl bridge for $RUST_TARGET"
-(cd "$PROJECT_DIR" && cargo build -p elephc-curl --target "$RUST_TARGET")
+# The curl prelude's stream helper reads a dynamic `CURLFile` URL through the ordinary
+# stream layer, which pulls the phar bridge (bzip2/zlib) and the TLS bridge into the link
+# plan. `open_basedir` reads the shared INI store, which lives in the mbstring bridge. The
+# exported staticlib references all of them, so this host link must carry them too.
+if [[ ${ELEPHC_CI_PREBUILT_IOS_BRIDGES:-0} == 1 ]]; then
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_curl.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_mbstring.a"
+else
+    (cd "$PROJECT_DIR" && cargo build -p elephc-curl -p elephc-phar -p elephc-tls -p elephc-mbstring --target "$RUST_TARGET")
+fi
 BRIDGE_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_curl.a"
+PHAR_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+TLS_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
+MBSTRING_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_mbstring.a"
 test -s "$BRIDGE_ARCHIVE"
+test -s "$PHAR_ARCHIVE"
+test -s "$TLS_ARCHIVE"
+test -s "$MBSTRING_ARCHIVE"
 
 # Select an installed archive for this exact package recipe and target. More than one
 # toolchain fingerprint can remain after an Xcode update; every candidate has already
@@ -106,8 +127,8 @@ find_native_archive() {
 
 CURL_ARCHIVE="$(find_native_archive curl 8.21.0 4 libcurl.a)"
 LIBSSH2_ARCHIVE="$(find_native_archive libssh2 1.11.1 2 libssh2.a)"
-LIBSSL_ARCHIVE="$(find_native_archive openssl 3.5.8 1 libssl.a)"
-LIBCRYPTO_ARCHIVE="$(find_native_archive openssl 3.5.8 1 libcrypto.a)"
+LIBSSL_ARCHIVE="$(find_native_archive openssl 3.5.8 2 libssl.a)"
+LIBCRYPTO_ARCHIVE="$(find_native_archive openssl 3.5.8 2 libcrypto.a)"
 ZLIB_ARCHIVE="$(find_native_archive zlib 1.3.2 1 libz.a)"
 NGHTTP2_ARCHIVE="$(find_native_archive nghttp2 1.70.0 2 libnghttp2.a)"
 
@@ -134,7 +155,7 @@ cp "$PROJECT_DIR/examples/curl-get/elephc.toml" "$WORK_DIR/elephc.toml"
 cp "$PROJECT_DIR/examples/curl-get/elephc.lock" "$WORK_DIR/elephc.lock"
 
 echo "==> compiling curl-using PHP as an $ELEPHC_TARGET staticlib"
-"$ELEPHC_BIN" --target "$ELEPHC_TARGET" --emit staticlib "$WORK_DIR/main.php"
+"$ELEPHC_BIN" build --target "$ELEPHC_TARGET" --emit staticlib "$WORK_DIR/main.php"
 test -s "$WORK_DIR/libmain.a"
 test -s "$WORK_DIR/libmain.h"
 
@@ -147,6 +168,9 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$WORK_DIR/host.c" \
   "$WORK_DIR/libmain.a" \
   "-Wl,-force_load,$BRIDGE_ARCHIVE" \
+  "$PHAR_ARCHIVE" \
+  "$TLS_ARCHIVE" \
+  "$MBSTRING_ARCHIVE" \
   "$CURL_ARCHIVE" \
   "$LIBSSH2_ARCHIVE" \
   "$LIBSSL_ARCHIVE" \
@@ -157,6 +181,8 @@ xcrun --sdk "$APPLE_SDK" clang \
   -framework CoreFoundation \
   -framework CoreServices \
   -framework SystemConfiguration \
+  -lz \
+  -lbz2 \
   -o "$WORK_DIR/ios-curl-host"
 
 test -s "$WORK_DIR/ios-curl-host"

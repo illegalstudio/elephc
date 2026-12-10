@@ -126,6 +126,95 @@ TypeError: get_parent_class(): Argument #1 ($object_or_class) must be an object 
     );
 }
 
+/// Verifies PHP's `$object->staticMethod()` shape resolves statically: the receiver is
+/// evaluated for side effects but never passed as `$this`, and the call returns the
+/// static method's value. Regression for the tidy `repairString()` instance-form fixture.
+#[test]
+fn test_static_method_through_an_instance_expression() {
+    let out = compile_and_run(
+        r#"<?php
+class StaticOnly {
+    public static function value(): string { return "ok"; }
+}
+$object = new StaticOnly;
+echo $object->value(), "\n";
+echo (new StaticOnly)->value();
+"#,
+    );
+    assert_eq!(out.trim_end(), "ok\nok");
+}
+
+/// A private/protected static method reached through an object still throws the recorded
+/// access `Error`; the static-only reroute never runs it. The nullsafe form applies the
+/// same check to a non-null receiver and still yields null without evaluating it on null.
+#[test]
+fn test_inaccessible_static_method_through_instance_throws_access_error() {
+    let out = compile_and_run(
+        r#"<?php
+class StaticAccessBox {
+    private function hidden(): string { return "hidden"; }
+    private static function secret(): string { return "secret"; }
+    protected static function guarded(): string { return "guarded"; }
+}
+try {
+    echo (new StaticAccessBox)->secret();
+} catch (Error $error) {
+    echo $error->getMessage(), "\n";
+}
+try {
+    echo (new StaticAccessBox)->guarded();
+} catch (Error $error) {
+    echo $error->getMessage(), "\n";
+}
+try {
+    echo (new StaticAccessBox)?->hidden();
+} catch (Error $error) {
+    echo $error->getMessage(), "\n";
+}
+try {
+    echo (new StaticAccessBox)?->secret();
+} catch (Error $error) {
+    echo $error->getMessage(), "\n";
+}
+$null = null;
+var_dump($null?->secret());
+"#,
+    );
+    assert_eq!(
+        out,
+        "Call to private method StaticAccessBox::secret() from global scope\n\
+Call to protected method StaticAccessBox::guarded() from global scope\n\
+Call to private method StaticAccessBox::hidden() from global scope\n\
+Call to private method StaticAccessBox::secret() from global scope\n\
+NULL\n"
+    );
+}
+
+/// `$object->staticMethod()` binds `static` to the object's runtime class and dispatches
+/// an override declared by a subclass, even when the receiver is a base-typed parameter.
+#[test]
+fn test_static_method_through_instance_binds_runtime_class() {
+    let out = compile_and_run(
+        r#"<?php
+class StaticDispatchBase {
+    public static function value(): string { return "base:" . static::class; }
+}
+class StaticDispatchChild extends StaticDispatchBase {
+    public static function value(): string { return "child:" . static::class; }
+}
+function callStaticThroughBase(StaticDispatchBase $object): string {
+    return $object->value();
+}
+$base = new StaticDispatchBase;
+$child = new StaticDispatchChild;
+echo callStaticThroughBase($base), "\n";
+echo callStaticThroughBase($child), "\n";
+echo $child?->value(), "\n";
+"#,
+    );
+    assert_eq!(out, "base:StaticDispatchBase\nchild:StaticDispatchChild\nchild:StaticDispatchChild\n");
+}
+
 /// Verifies a named class can be instantiated without constructor parentheses.
 #[test]
 fn test_class_instantiation_without_constructor_parentheses() {
@@ -1443,6 +1532,37 @@ echo (new Over())->viaParent(), "\n";
     assert_eq!(out, "base:1|base:2\nhi trait\nover:3\n");
 }
 
+/// PHP resolves `$object->staticMethod()` through the receiver's class, without binding
+/// `$this`; a same-named instance method keeps ordinary instance dispatch, including when
+/// the static method is inherited by a subclass.
+#[test]
+fn test_instance_receiver_can_call_static_methods() {
+    let out = compile_and_run(
+        r#"<?php
+class Factory {
+    public static function make(int $n): string { return "static:" . $n; }
+}
+class ChildFactory extends Factory {}
+class ShadowStatic {
+    public static function shadow(): string { return "static-shadow"; }
+}
+class ShadowInstance {
+    public function shadow(): string { return "instance-shadow"; }
+}
+$factory = new Factory();
+$child = new ChildFactory();
+echo $factory->make(3), "\n";
+echo $child->make(4), "\n";
+echo (new ShadowStatic)->shadow(), "\n";
+echo (new ShadowInstance)->shadow(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "static:3\nstatic:4\nstatic-shadow\ninstance-shadow\n"
+    );
+}
+
 /// `$this(...)` invokes the current object through its `__invoke`, with positional or named
 /// arguments, as a statement or inside an expression. It failed to parse with
 /// `Expected ';'`. Regression for #846.
@@ -1477,4 +1597,251 @@ echo $c->chained(), "\n";
             "4\n",
         )
     );
+}
+
+/// PHP's nullsafe form of `$object->staticMethod()` must take the same static-only reroute as
+/// the ordinary form: `null?->method()` stays null, while a non-null receiver calls the static
+/// method without binding `$this`.
+#[test]
+fn test_nullsafe_instance_receiver_can_call_static_methods() {
+    let out = compile_and_run(
+        r#"<?php
+class NullsafeStaticOnly {
+    public static function value(int $n): string { return "ok:" . $n; }
+}
+$object = new NullsafeStaticOnly;
+echo $object?->value(7), "\n";
+$null = null;
+var_dump($null?->value(8));
+"#,
+    );
+    assert_eq!(out, "ok:7\nNULL\n");
+}
+
+/// An object-based static call must use the object's runtime class, not the eval caller's
+/// active late-static override. A native `Base` object stays on `Base::value()` even after
+/// eval declares a `Child` override.
+#[test]
+fn test_object_static_dispatch_ignores_eval_caller_override() {
+    let out = compile_and_run(
+        r#"<?php
+class NativeEvalBase {
+    public static function value(): string { return "base"; }
+    public static function run(self $object): string { return $object->value(); }
+}
+$base = new NativeEvalBase;
+echo NativeEvalBase::run($base), "\n";
+eval('
+class NativeEvalChild extends NativeEvalBase {
+    public static function value(): string { return "child"; }
+}
+echo NativeEvalChild::run(new NativeEvalBase), "\n";
+echo NativeEvalChild::value(), "\n";
+');
+"#,
+    );
+    assert_eq!(out, "base\nbase\nchild\n");
+}
+
+/// Verifies `ReflectionClass::newInstanceWithoutConstructor()` used as a VALUE lowers past
+/// its fatal branch and yields the constructorless object, instead of ending the block with a
+/// throw and panicking when the surrounding expression continues.
+#[test]
+fn test_new_instance_without_constructor_as_value_keeps_lowering() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectionValueBox { public int $value = 3; function __construct() { $this->value = 9; } }
+$object = (new ReflectionClass(ReflectionValueBox::class))->newInstanceWithoutConstructor();
+var_dump($object instanceof ReflectionValueBox, $object->value);
+"#,
+    );
+    assert_eq!(out, "bool(true)\nint(3)\n");
+}
+
+/// Verifies `$value::class` on a null receiver raises PHP's own TypeError wording instead of
+/// delegating to `get_class(null)`.
+#[test]
+fn test_object_class_name_on_null_uses_the_php_message() {
+    let out = compile_and_run(
+        r#"<?php
+class RefClassNameBox { }
+function ref_class_name(?RefClassNameBox $value) {
+    return $value::class;
+}
+try { ref_class_name(null); } catch (TypeError $error) { echo $error->getMessage(), "\n"; }
+echo ref_class_name(new RefClassNameBox), "\n";
+"#,
+    );
+    assert_eq!(out, "Cannot use \"::class\" on null\nRefClassNameBox\n");
+}
+
+/// Verifies a runtime-named write to a readonly class names the actual property in PHP's
+/// dynamic-creation Error.
+#[test]
+fn test_readonly_runtime_dynamic_write_names_the_property() {
+    let out = compile_and_run(
+        r#"<?php
+readonly class ReadonlyNamedBox { }
+$box = new ReadonlyNamedBox;
+$name = "field";
+try { $box->$name = 1; } catch (Error $error) { echo $error->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(out, "Cannot create dynamic property ReadonlyNamedBox::$field\n");
+}
+
+/// Verifies `empty()` and `??` are silent on a readonly class that can never hold the name,
+/// while still evaluating the receiver expression exactly once, as PHP does.
+#[test]
+fn test_readonly_missing_property_probes_are_silent_and_evaluate_the_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+readonly class ReadonlyProbeBox { }
+function readonly_probe_make(): ReadonlyProbeBox { echo "receiver|"; return new ReadonlyProbeBox; }
+var_dump(empty(readonly_probe_make()->missing));
+var_dump(readonly_probe_make()->missing ?? "default");
+"#,
+    );
+    assert_eq!(
+        out,
+        "receiver|bool(true)\nreceiver|string(7) \"default\"\n"
+    );
+}
+
+/// A subclass override satisfies a method statically missing on the base class, and the
+/// runtime class id picks the correct implementation for each descendant.
+#[test]
+fn test_subclass_override_dispatches_from_base_method() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(); } }
+class Child extends Base { public function hook(): void { echo "child\n"; } }
+class Other extends Base { public function hook(): void { echo "other\n"; } }
+(new Child())->run();
+(new Other())->run();
+try { (new Base())->run(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "child\nother\nCall to undefined method Base::hook()\n"
+    );
+}
+
+/// `instanceof` narrows an interface receiver to the implementing class in the checker, but
+/// lowering still sees the declared interface type. A method missing from the interface must
+/// dispatch on the runtime class instead of raising "undefined method".
+#[test]
+fn test_instanceof_interface_narrowing_dispatches_on_runtime_class() {
+    let out = compile_and_run(
+        r#"<?php
+interface Shape {}
+final class Square implements Shape {
+    public function area(): int { return 16; }
+}
+final class Circle implements Shape {
+    public function area(): int { return 12; }
+}
+function area(Shape $shape): int {
+    if ($shape instanceof Square) { return $shape->area(); }
+    if ($shape instanceof Circle) { return $shape->area(); }
+    return 0;
+}
+echo area(new Square()), "\n", area(new Circle()), "\n";
+"#,
+    );
+    assert_eq!(out, "16\n12\n");
+}
+
+/// A private descendant method is not reachable from an ancestor's scope: PHP routes the
+/// call to `__call` when one exists and raises a catchable `Error` otherwise.
+#[test]
+fn test_private_descendant_method_is_not_dispatched_from_base() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(); } }
+class Child extends Base { private function hook(): void { echo "child-private\n"; } }
+try {
+    (new Child())->run();
+} catch (Error $error) {
+    echo get_class($error), ":", str_contains($error->getMessage(), "hook") ? "hook" : "other", "\n";
+}
+"#,
+    );
+    assert_eq!(out, "Error:hook\n");
+}
+
+/// A private-method `Error` names the calling class in PHP's `from scope` suffix, both for a
+/// hidden descendant method and for a statically recorded inaccessible access.
+#[test]
+fn test_private_method_error_names_the_calling_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(); } }
+class Child extends Base { private function hook(): void {} }
+try { (new Child())->run(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+class A { private function m(): void {} }
+class B extends A { public function call(A $a): void { $a->m(); } }
+try { (new B())->call(new A()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "Call to private method Child::hook() from scope Base\n\
+         Call to private method A::m() from scope B\n"
+    );
+}
+
+/// With two descendants declaring the same hidden method, the compile-time error names the
+/// alphabetically first descendant deterministically; PHP would name the runtime class.
+#[test]
+fn test_hidden_descendant_error_is_deterministic() {
+    let out = compile_and_run(
+        r#"<?php
+class Base {}
+class D2 extends Base { private function hook(): void {} }
+class D1 extends Base { private function hook(): void {} }
+function call_it(Base $b): void { $b->hook(); }
+try { call_it(new D1()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(out, "Call to private method D1::hook() from global scope\n");
+}
+
+/// A descendant `__call` receives the original method name and arguments for a method
+/// statically missing on the base class.
+#[test]
+fn test_descendant_call_dispatches_from_base_method() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { $this->hook(1, "x"); $this->named(a: 2, b: "y"); } }
+class Child extends Base {
+    public function __call(string $name, array $args): mixed {
+        if ($name === "named") {
+            echo $name, ":", $args["a"], $args["b"], "\n";
+        } else {
+            echo $name, ":", count($args), ":", $args[0], $args[1], "\n";
+        }
+        return null;
+    }
+}
+(new Child())->run();
+"#,
+    );
+    assert_eq!(out, "hook:2:1x\nnamed:2y\n");
+}
+
+/// A descendant `__call` does not intercept an inherited method that actually exists.
+#[test]
+fn test_inherited_method_ignores_descendant_call() {
+    let out = compile_and_run(
+        r#"<?php
+class Base { public function run(): void { echo "run\n"; } }
+class Child extends Base {
+    public function __call(string $name, array $args): mixed { echo "call:", $name, "\n"; return null; }
+}
+(new Child())->run();
+"#,
+    );
+    assert_eq!(out, "run\n");
 }

@@ -87,6 +87,7 @@ pub(in crate::codegen) fn runtime_referenced_class_names(module: &Module) -> Has
             names.insert(class_name);
         }
     }
+    names.extend(static_default_enum_class_names(module));
     seed_runtime_throwable_class_names(module, &mut names);
     seed_runtime_stdclass_name(module, &mut names);
     seed_builtin_reflection_class_names(module, &mut names);
@@ -113,6 +114,29 @@ pub(in crate::codegen) fn module_uses_unserialize(module: &Module) -> bool {
         .any(|inst| typed_builtin_target(inst) == Some(crate::ir::RuntimeFnId::Unserialize))
 }
 
+/// Returns enums whose singletons static property defaults materialize outside EIR.
+///
+/// `main`'s prologue stores those defaults directly, so no `ScopedConstantGet` names the enum
+/// and the dense class-name table would otherwise drop it: `var_dump()` of the stored case then
+/// printed an anonymous `object()`. Every singleton the default reads is kept, including
+/// reads behind a folded scalar such as `E::A ? 1 : 2`.
+fn static_default_enum_class_names(module: &Module) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (class_name, class_info) in &module.class_infos {
+        let context = crate::codegen::const_default_values::ConstDefaultContext::for_class(module, class_name);
+        for default in class_info.static_defaults.iter().flatten() {
+            let reads = crate::codegen::const_default_values::resolve_enum_case_default(default, &context)
+                .map(|value| value.evaluated)
+                .or_else(|| crate::codegen::const_default_values::resolve_enum_read_scalar_default(default, &context)
+                    .map(|(_, reads)| reads))
+                .unwrap_or_default();
+            names.extend(reads.into_iter().map(|(enum_name, _)| enum_name)
+                .filter(|enum_name| module.class_infos.contains_key(enum_name)));
+        }
+    }
+    names
+}
+
 // The eager enum-singleton reachability scan that used to live here is gone.
 // It existed only to keep `main`'s prologue from allocating a case object (and
 // burning an object handle) for an enum user code never touched. Cases are now
@@ -137,6 +161,7 @@ pub(in crate::codegen) fn seed_runtime_throwable_class_names(module: &Module, na
         "ArgumentCountError",  // _spl_argument_count_error_class_id, including dynamic mbstring calls
         "ValueError",          // _spl_value_error_class_id
         "ArithmeticError",     // _spl_arithmetic_error_class_id
+        "ReflectionException", // _spl_reflection_exception_class_id
         "DivisionByZeroError", // _spl_division_by_zero_error_class_id
         "JsonException",       // _json_exception_class_id
         // `JsonException extends Exception` DIRECTLY, as in reference PHP, so the ancestor
@@ -325,7 +350,15 @@ pub(in crate::codegen) fn dynamic_instanceof_class_names(module: &Module) -> Has
     module
         .class_infos
         .keys()
-        .filter(|name| class_metadata_supported_for_dynamic_instanceof(name, module))
+        .filter(|name| {
+            // Optional PHAR classes carry method bodies that call the phar bridge. A program
+            // that only performs a dynamic `instanceof`/`is_a()` has not asked for that bridge,
+            // so keep those classes out of the broad metadata set instead of emitting methods
+            // whose bridge symbols will not be linked.
+            (module.required_runtime_features.phar_archive
+                || !crate::codegen_support::is_phar_bridge_backed_class_name(name))
+                && class_metadata_supported_for_dynamic_instanceof(name, module)
+        })
         .cloned()
         .collect()
 }
@@ -417,6 +450,12 @@ pub(in crate::codegen) fn class_method_symbols_supported(
     emitted_methods: &HashSet<(String, String, bool)>,
 ) -> bool {
     methods.iter().all(|method_name| {
+        // A slot retired by a widening override is backed by the adapter EIR always lowers
+        // beside its method, so it is supported exactly when the method's own slot is.
+        let method_name = match class_info.narrowed_vtable_slots.get(method_name) {
+            Some(slot) if !is_static => &slot.method,
+            _ => method_name,
+        };
         let impl_class = impl_classes
             .get(method_name)
             .map(String::as_str)

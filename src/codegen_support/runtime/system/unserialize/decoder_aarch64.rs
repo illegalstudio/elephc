@@ -7,6 +7,7 @@
 //! Key details:
 //! - The entry owns throw-safe cleanup; the decoder assumes the allocation-free preflight succeeded.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::try_handlers::{
     TRY_HANDLER_DIAG_DEPTH_OFFSET, TRY_HANDLER_JMP_BUF_OFFSET, TRY_HANDLER_SLOT_SIZE,
@@ -222,7 +223,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("add x0, x10, x11");                                    // pointer to the type byte
     emitter.instruction("add x0, x0, #2");                                      // strtod source = first byte after "d:"
     emitter.instruction("add x1, sp, #64");                                     // strtod endptr = &scratch
-    emitter.bl_c("strtod"); // parse the float (stops at ';') -> d0, scratch=endptr
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("ldr x10, [sp, #64]");                                  // bounded conversion end pointer
     emitter.instruction("ldr x11, [sp, #0]");                                   // source base
     emitter.instruction("ldr x12, [sp, #8]");                                   // original value position
@@ -338,7 +339,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #24]");                                   // hash pointer
     emitter.instruction("ldr x1, [sp, #48]");                                   // key_lo
     emitter.instruction("ldr x2, [sp, #56]");                                   // key_hi (-1 for int keys)
-    emitter.instruction("bl __rt_unser_store_entry");                          // insert the entry, reusing a duplicate key's box
+    emitter.instruction("bl __rt_unser_store_entry");                           // insert the entry, reusing a duplicate key's box
     emitter.instruction("str x0, [sp, #24]");                                   // save the updated hash pointer
     emitter.instruction("str x0, [sp, #104]");                                  // keep the unfinished array reachable by exception cleanup
     emitter.instruction("ldr x4, [sp, #40]");                                   // reload the entry index
@@ -513,7 +514,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #80]");                                   // $data hash pointer
     emitter.instruction("ldr x1, [sp, #48]");                                   // key_lo
     emitter.instruction("ldr x2, [sp, #56]");                                   // key_hi (-1 for int keys)
-    emitter.instruction("bl __rt_unser_store_entry");                          // insert the entry, reusing a duplicate key's box
+    emitter.instruction("bl __rt_unser_store_entry");                           // insert the entry, reusing a duplicate key's box
     emitter.instruction("str x0, [sp, #80]");                                   // save the updated $data hash pointer
     emitter.instruction("str x0, [sp, #112]");                                  // keep unfinished hydration data reachable by exception cleanup
     emitter.instruction("ldr x4, [sp, #40]");                                   // reload the entry index
@@ -564,7 +565,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x0, #24]");                                   // opaque property hash
     emitter.instruction("ldr x1, [sp, #48]");                                   // serialized property key pointer
     emitter.instruction("ldr x2, [sp, #56]");                                   // serialized property key length
-    emitter.instruction("bl __rt_unser_store_entry");                          // insert the property, reusing a duplicate key's box
+    emitter.instruction("bl __rt_unser_store_entry");                           // insert the property, reusing a duplicate key's box
     emitter.instruction("ldr x9, [sp, #24]");                                   // incomplete-object payload after a possible hash grow
     emitter.instruction("str x0, [x9, #24]");                                   // retain updated property hash pointer
     emitter.label("__rt_unser_obj_skip_prop_store");

@@ -22,17 +22,29 @@ struct CallbackParameters {
 }
 
 const CALLBACK: &[&str] = &["callback"];
+const KEY_COMPARATOR: &[&str] = &["key_compare_func"];
+const VALUE_COMPARATOR: &[&str] = &["value_compare_func"];
+const VALUE_AND_KEY_COMPARATORS: &[&str] = &["value_compare_func", "key_compare_func"];
 const HANDLER: &[&str] = &["handler"];
 
 const CALLBACK_PARAMETERS: &[CallbackParameters] = &[
     callback_parameters("array_all", CALLBACK),
     callback_parameters("array_any", CALLBACK),
+    callback_parameters("array_diff_uassoc", KEY_COMPARATOR),
+    callback_parameters("array_diff_ukey", KEY_COMPARATOR),
     callback_parameters("array_filter", CALLBACK),
     callback_parameters("array_find", CALLBACK),
+    callback_parameters("array_find_key", CALLBACK),
+    callback_parameters("array_intersect_uassoc", KEY_COMPARATOR),
+    callback_parameters("array_intersect_ukey", KEY_COMPARATOR),
     callback_parameters("array_map", CALLBACK),
     callback_parameters("array_reduce", CALLBACK),
     callback_parameters("array_udiff", CALLBACK),
+    callback_parameters("array_udiff_assoc", VALUE_COMPARATOR),
+    callback_parameters("array_udiff_uassoc", VALUE_AND_KEY_COMPARATORS),
     callback_parameters("array_uintersect", CALLBACK),
+    callback_parameters("array_uintersect_assoc", VALUE_COMPARATOR),
+    callback_parameters("array_uintersect_uassoc", VALUE_AND_KEY_COMPARATORS),
     callback_parameters("array_walk", CALLBACK),
     callback_parameters("array_walk_recursive", CALLBACK),
     callback_parameters("call_user_func", CALLBACK),

@@ -11,6 +11,7 @@
 use super::MIN_WRAPPER_SCHEME_LEN;
 use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// The fixed warning text emitted when `fopen()` fails to open a file.
 const FOPEN_FAILED_WARNING: &str = "Warning: fopen(): Failed to open stream\n";
@@ -18,9 +19,9 @@ const FOPEN_FAILED_WARNING: &str = "Warning: fopen(): Failed to open stream\n";
 /// fopen: open a file and return its file descriptor.
 /// Input:  x1/x2=filename string, x3/x4=mode string
 /// Output: x0=file descriptor (or negative on error)
-pub fn emit_fopen(emitter: &mut Emitter) {
+pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_fopen_linux_x86_64(emitter);
+        emit_fopen_linux_x86_64(emitter, user_stream_wrapper);
         return;
     }
 
@@ -75,6 +76,8 @@ pub fn emit_fopen(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_fopen_uw_match");                            // full match — dispatch into the user wrapper class
     emitter.instruction("ldrb w16, [x13, x15]");                                // stored protocol byte
     emitter.instruction("ldrb w17, [x1, x15]");                                 // path scheme byte
+    emitter.instruction("orr w16, w16, #0x20");                                 // lowercase the stored scheme byte
+    emitter.instruction("orr w17, w17, #0x20");                                 // lowercase the path scheme byte
     emitter.instruction("cmp w16, w17");                                        // do the bytes match?
     emitter.instruction("b.ne __rt_fopen_uw_slot_next");                        // protocol byte differs — try the next slot
     emitter.instruction("add x15, x15, #1");                                    // advance the compare index
@@ -172,6 +175,22 @@ pub fn emit_fopen(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_fopen_uw_fail");                          // unknown class → silent fail with -1
     emitter.instruction("str x0, [sp, #32]");                                   // save the wrapper object pointer for later
 
+    // -- php-src assigns the stream context RESOURCE before stream_open; SimpleXML refuses it --
+    emitter.instruction("ldr x9, [x0]");                                        // class id stored at the wrapper object head
+    abi::emit_symbol_address(emitter, "x10", "_class_native_xml");             // per-class native SimpleXML flag table
+    emitter.instruction("ldrb w10, [x10, x9]");                                 // load this class's native-view flag
+    emitter.instruction("cbnz w10, __rt_fopen_uw_xml_fail");                    // XML classes raise the chained context TypeError
+
+    // -- assign the engine-owned `$context` property before stream_open --
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object
+    emitter.instruction("ldr x9, [x0]");                                        // class id stored at the object head
+    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_context_ptrs");     // per-class context initializer table
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // resolve the class's public __set initializer
+    emitter.instruction("cbz x10, __rt_fopen_uw_context_done");                 // no __set → nothing observes the write
+    emitter.instruction("blr x10");                                             // invoke __set("context", null)
+    emitter.label("__rt_fopen_uw_context_done");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object for stream_open dispatch
+
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     emitter.instruction("ldr x9, [x0]");                                        // class_id stored at the head of every wrapper object
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_vtable_ptrs");
@@ -223,11 +242,27 @@ pub fn emit_fopen(emitter: &mut Emitter) {
     emitter.instruction("ldr x13, [sp, #32]");                                  // reload the wrapper object pointer
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
     emitter.instruction("str x13, [x10, x12, lsl #3]");                         // _user_wrapper_handles[slot] = obj
-    emitter.instruction("mov x0, #0x4000");                                     // low 16 bits of USER_WRAPPER_FD_BASE = 0x40000000
-    emitter.instruction("lsl x0, x0, #16");                                     // shift into bits 30..16 to form 0x40000000
-    emitter.instruction("orr x0, x0, x12");                                     // synthetic fd = USER_WRAPPER_FD_BASE | slot index
+    emitter.instruction("ldr x0, [sp, #40]");                                   // handle slot → metadata helper arg0
+    emitter.instruction("ldp x1, x2, [sp, #0]");                                // path ptr/len → metadata helper args
+    emitter.instruction("ldp x3, x4, [sp, #16]");                               // fopen mode ptr/len → metadata helper args
+    if user_stream_wrapper {
+        abi::emit_call_label(emitter, "__rt_zip_register_stream_meta");
+    } else {
+        // No wrapper can be registered in this program, so the metadata helper is not
+        // linked; still return a valid synthetic descriptor for the unreachable path.
+        emitter.instruction("mov x9, #0x4000");                                 // high half of USER_WRAPPER_FD_BASE
+        emitter.instruction("lsl x9, x9, #16");                                 // form 0x40000000
+        emitter.instruction("orr x0, x0, x9");                                  // synthetic fd = base | slot
+    }
     emitter.instruction("add sp, sp, #64");                                     // release the wrapper-dispatch scratch
     emitter.instruction("b __rt_fopen_return");                                 // share the common return path
+
+    emitter.label("__rt_fopen_uw_xml_fail");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the allocated wrapper object
+    emitter.instruction("str xzr, [sp, #32]");                                  // clear the slot so the shared fail path cannot release it twice
+    emitter.instruction("bl __rt_decref_object");                               // release the uninitialized wrapper object
+    emitter.instruction("bl __rt_simplexml_wrapper_failure");                   // raise TypeError(context resource) with the init Error as previous
+    emitter.instruction("b __rt_fopen_uw_fail_release");                        // unreachable when the helper throws; keep a safe fallback
 
     emitter.label("__rt_fopen_uw_fail");
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object pointer (or 0 if instantiation never happened)
@@ -239,8 +274,10 @@ pub fn emit_fopen(emitter: &mut Emitter) {
 
     // -- restore frame and return fd in x0 --
     emitter.label("__rt_fopen_opened");
-    abi::emit_symbol_address(emitter, "x9", "_eof_flags");
-    emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the newly opened descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the newly opened descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // a plain file is never a php:// wrapper stream
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -248,16 +285,16 @@ pub fn emit_fopen(emitter: &mut Emitter) {
 }
 
 /// Emits the x86_64 Linux variant of `__rt_fopen`.
-/// Accepts filename (rdi=ptr, rsi=len) and mode (rax=ptr, rdx=len) as ElephC string registers,
+/// Accepts filename (rax=ptr, rdx=len) and mode (rdi=ptr, rsi=len) as ElephC string registers,
 /// converts both to null-terminated C strings via `__rt_cstr`/`__rt_cstr2`, parses the mode character
 /// to derive Linux `open()` flags, calls libc `open()`, and returns the file descriptor in rax
 /// (or -1 on failure). Clears the EOF flag entry for the newly opened descriptor before returning.
 ///
 /// # Call-ABI
-/// - Filename: rdi=pointer, rsi=length
-/// - Mode: rax=pointer, rdx=length (ElephC string registers, caller-preserved across `__rt_cstr`)
+/// - Filename: rax=pointer, rdx=length
+/// - Mode: rdi=pointer, rsi=length (ElephC string registers, caller-preserved across `__rt_cstr`)
 /// - Returns: rax=fd or -1
-fn emit_fopen_linux_x86_64(emitter: &mut Emitter) {
+fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.blank();
     emitter.comment("--- runtime: fopen ---");
     emitter.label_global("__rt_fopen");
@@ -309,6 +346,8 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_fopen_uw_match_x86");                         // full match — dispatch into the user wrapper class
     emitter.instruction("movzx ecx, BYTE PTR [r13 + r15]");                     // stored protocol byte
     emitter.instruction("movzx r8d, BYTE PTR [rax + r15]");                     // path scheme byte
+    emitter.instruction("or cl, 0x20");                                         // lowercase the stored scheme byte
+    emitter.instruction("or r8b, 0x20");                                        // lowercase the path scheme byte
     emitter.instruction("cmp cl, r8b");                                         // do the bytes match?
     emitter.instruction("jne __rt_fopen_uw_slot_next_x86");                     // protocol byte differs — try the next slot
     emitter.instruction("inc r15");                                             // advance the compare index
@@ -392,6 +431,24 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_fopen_uw_fail_x86");                           // unknown class → silent fail with -1
     emitter.instruction("mov QWORD PTR [rsp + 32], rax");                       // save the wrapper object pointer for later
 
+    // -- php-src assigns the stream context RESOURCE before stream_open; SimpleXML refuses it --
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class id stored at the wrapper object head
+    abi::emit_symbol_address(emitter, "r11", "_class_native_xml");             // per-class native SimpleXML flag table
+    emitter.instruction("movzx r10d, BYTE PTR [r11 + r10]");                    // load this class's native-view flag
+    emitter.instruction("test r10d, r10d");                                     // is this a SimpleXMLElement subclass?
+    emitter.instruction("jnz __rt_fopen_uw_xml_fail_x86");                      // XML classes raise the chained context TypeError
+
+    // -- assign the engine-owned `$context` property before stream_open --
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class id stored at the object head
+    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_context_ptrs");     // per-class context initializer table
+    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // resolve the class's public __set initializer
+    emitter.instruction("test r11, r11");                                       // no __set → nothing observes the write
+    emitter.instruction("jz __rt_fopen_uw_context_done_x86");                   // skip the initializer call
+    emitter.instruction("call r11");                                            // invoke __set("context", null)
+    emitter.label("__rt_fopen_uw_context_done_x86");
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object for stream_open dispatch
+
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // class_id stored at the head of every wrapper object
     abi::emit_symbol_address(emitter, "r11", "_user_wrapper_vtable_ptrs");      // base of the per-class user-wrapper vtable pointer table
@@ -452,10 +509,29 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r13, QWORD PTR [rsp + 32]");                       // reload the wrapper object pointer
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
     emitter.instruction("mov QWORD PTR [r10 + r12 * 8], r13");                  // _user_wrapper_handles[slot] = obj
-    emitter.instruction("mov rax, 0x40000000");                                 // USER_WRAPPER_FD_BASE
-    emitter.instruction("or rax, r12");                                         // synthetic fd = USER_WRAPPER_FD_BASE | slot index
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 40]");                       // handle slot → metadata helper arg0
+    emitter.instruction("mov rsi, QWORD PTR [rsp + 0]");                        // path ptr → metadata helper
+    emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                        // path len → metadata helper
+    emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                       // fopen mode ptr → metadata helper
+    emitter.instruction("mov r8, QWORD PTR [rsp + 24]");                        // fopen mode len → metadata helper
+    if user_stream_wrapper {
+        abi::emit_call_label(emitter, "__rt_zip_register_stream_meta");
+    } else {
+        // No wrapper can be registered in this program, so the metadata helper is not
+        // linked; still return a valid synthetic descriptor for the unreachable path.
+        emitter.instruction("mov rax, rdi");                                    // synthetic slot = wrapper handle slot
+        emitter.instruction("mov r10, 0x40000000");                             // USER_WRAPPER_FD_BASE
+        emitter.instruction("or rax, r10");                                     // synthetic fd = base | slot
+    }
     emitter.instruction("add rsp, 64");                                         // release the wrapper-dispatch scratch
     emitter.instruction("jmp __rt_fopen_return_x86");                           // share the common return path
+
+    emitter.label("__rt_fopen_uw_xml_fail_x86");
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the allocated wrapper object
+    emitter.instruction("mov QWORD PTR [rsp + 32], 0");                         // clear the slot so the shared fail path cannot release it twice
+    emitter.instruction("call __rt_decref_object");                             // release the uninitialized wrapper object
+    emitter.instruction("call __rt_simplexml_wrapper_failure");                 // raise TypeError(context resource) with the init Error as previous
+    emitter.instruction("jmp __rt_fopen_uw_fail_release_x86");                  // unreachable when the helper throws; keep a safe fallback
 
     emitter.label("__rt_fopen_uw_fail_x86");
     emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // pass the owned wrapper through the private object-release convention
@@ -468,8 +544,10 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_fopen_opened_x86");
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
-    abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the newly opened descriptor
-    emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file is never a php:// wrapper stream
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor

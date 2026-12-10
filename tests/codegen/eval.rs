@@ -5,7 +5,7 @@
 //! builtin dispatch through end-to-end codegen.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests eval` through Rust's test harness.
+//! - `cargo test --test codegen_tests_eval eval` through Rust's test harness.
 //!
 //! Key details:
 //! - Fixtures exercise the native/EvalIR boundary rather than the frozen legacy
@@ -14,9 +14,16 @@
 use crate::support::*;
 
 mod buffers;
+mod declaring_class_reflectors;
+mod early_binding;
 mod invoker_sharing;
 mod json_enums;
 mod literal_catalog;
+mod native_false_returns;
+mod reflection_class_members;
+mod reflection_constant_collections;
+mod reflection_default_properties;
+mod reflection_mirror_references;
 
 /// Asserts an eval failure stayed inside the C ABI/error-status contract.
 fn assert_no_rust_panic_leaked(stderr: &str) {
@@ -84,7 +91,7 @@ eval($code);
     );
     assert!(
         compile_stderr.contains("dynamic eval was compiled without optional regex support")
-            && compile_stderr.contains("elephc --with-regex <source-file>"),
+            && compile_stderr.contains("elephc build --with-regex <source-file>"),
         "compile output should contain the regex capability reminder:\n{compile_stderr}"
     );
     assert!(
@@ -8820,7 +8827,7 @@ echo function_exists("glob");
 #[test]
 fn test_eval_dispatches_file_modify_builtin_calls() {
     let out = compile_and_run(
-        r#"<?php
+        r##"<?php
 eval('file_put_contents("eval-mod.txt", "x");
 echo chmod(filename: "eval-mod.txt", permissions: 384) ? "chmod" : "bad"; echo ":";
 echo (fileperms("eval-mod.txt") & 511) === 384 ? "mode" : "bad"; echo ":";
@@ -8829,9 +8836,24 @@ echo chown("eval-missing-owner.txt", 1000) ? "bad" : "chown-false"; echo ":";
 echo chgrp("eval-missing-group.txt", 1000) ? "bad" : "chgrp-false"; echo ":";
 echo lchown("eval-missing-link.txt", 1000) ? "bad" : "lchown-false"; echo ":";
 echo lchgrp("eval-missing-link.txt", 1000) ? "bad" : "lchgrp-false"; echo ":";
-$tmp = tempnam(directory: ".", prefix: "evm");
-echo file_exists($tmp) && str_starts_with(basename($tmp), "evm") ? "tempnam" : "bad"; echo ":";
+$tmp = tempnam(directory: "./.", prefix: "evm");
+echo realpath($tmp) === $tmp && str_starts_with(basename($tmp), "evm") ? "tempnam" : "bad"; echo ":";
 unlink($tmp);
+$fallback = @tempnam("eval-missing-temp-directory", "evf");
+echo dirname($fallback) === realpath(sys_get_temp_dir()) && file_exists($fallback) ? "fallback" : "bad"; echo ":";
+unlink($fallback);
+try {
+    tempnam(".\0ignored", "evbad");
+    echo "bad:";
+} catch (ValueError $error) {
+    echo str_contains($error->getMessage(), "#1") ? "directory-nul:" : "bad:";
+}
+try {
+    call_user_func_array("tempnam", ["directory" => ".", "prefix" => "evbad\0ignored"]);
+    echo "bad:";
+} catch (ValueError $error) {
+    echo str_contains($error->getMessage(), "#2") ? "prefix-nul:" : "bad:";
+}
 $previous = umask(mask: 18);
 $set = umask($previous);
 echo $set === 18 ? "umask" : "bad"; echo ":";
@@ -8843,18 +8865,18 @@ echo call_user_func("chmod", "eval-mod.txt", 420) ? "callchmod" : "bad"; echo ":
 echo call_user_func("chown", "eval-missing-call-owner.txt", 1000) ? "bad" : "callchown-false"; echo ":";
 echo call_user_func_array("chgrp", ["filename" => "eval-missing-call-group.txt", "group" => 1000]) ? "bad" : "callchgrp-false"; echo ":";
 $call_tmp = call_user_func_array("tempnam", ["directory" => ".", "prefix" => "evc"]);
-echo file_exists($call_tmp) && str_starts_with(basename($call_tmp), "evc") ? "calltempnam" : "bad"; echo ":";
+echo realpath($call_tmp) === $call_tmp && str_starts_with(basename($call_tmp), "evc") ? "calltempnam" : "bad"; echo ":";
 unlink($call_tmp);
 echo unlink("eval-mod.txt") ? "cleanup" : "bad"; echo ":";
 echo function_exists("chmod"); echo function_exists("chown"); echo function_exists("chgrp");
 echo function_exists("lchown"); echo function_exists("lchgrp"); echo function_exists("tempnam");
 echo function_exists("umask");
 ');
-"#,
+"##,
     );
     assert_eq!(
         out,
-        "chmod:mode:chmod-false:chown-false:chgrp-false:lchown-false:lchgrp-false:tempnam:umask:probe:callchmod:callchown-false:callchgrp-false:calltempnam:cleanup:1111111"
+        "chmod:mode:chmod-false:chown-false:chgrp-false:lchown-false:lchgrp-false:tempnam:fallback:directory-nul:prefix-nul:umask:probe:callchmod:callchown-false:callchgrp-false:calltempnam:cleanup:1111111"
     );
 }
 
@@ -9345,9 +9367,7 @@ try {
 Error:Object of class EvalBuiltinSprintfPlain could not be converted to string|\
 Error:Object of class Closure could not be converted to string|"
     );
-    assert_eq!(
-        output.stderr,
-        "Warning: Array to string conversion\n\
+    assert_eq!(normalize_diagnostic_text(&output.stderr), "Warning: Array to string conversion\n\
 Warning: Object of class EvalBuiltinSprintfPlain could not be converted to int\n\
 Warning: Object of class EvalBuiltinSprintfPlain could not be converted to float\n\
 Warning: Object of class Closure could not be converted to int\n\
@@ -9367,9 +9387,7 @@ echo sprintf("%d|%f", $box, $box);
     );
     assert!(output.success, "{}", output.stderr);
     assert_eq!(output.stdout, "1|1.000000");
-    assert_eq!(
-        output.stderr,
-        "Warning: Object of class EvalSprintfNumericWarning could not be converted to int\n\
+    assert_eq!(normalize_diagnostic_text(&output.stderr), "Warning: Object of class EvalSprintfNumericWarning could not be converted to int\n\
 Warning: Object of class EvalSprintfNumericWarning could not be converted to float\n"
     );
 }
@@ -10025,23 +10043,24 @@ echo DynEvalNativeFetchConst;
     assert_eq!(out, "dynamic");
 }
 
-/// Verifies native constant fetch misses after eval fail through the eval runtime path.
+/// Verifies a native constant fetch miss after eval throws PHP's uncaught undefined-constant
+/// `Error`.
 #[test]
 fn test_eval_missing_native_dynamic_constant_fetch_fails() {
     let err = compile_and_run_expect_failure("<?php eval(''); echo MissingNativeEvalConst;");
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("Uncaught Error: Undefined constant \"MissingNativeEvalConst\""),
+        "stderr did not contain the undefined-constant Error: {err}"
     );
 }
 
-/// Verifies missing eval dynamic constants fail through the eval runtime path.
+/// Verifies a missing constant read in eval throws PHP's uncaught undefined-constant `Error`.
 #[test]
 fn test_eval_missing_dynamic_constant_fetch_fails() {
     let err = compile_and_run_expect_failure("<?php eval('return MissingEvalConst;');");
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("Uncaught Error: Undefined constant \"MissingEvalConst\""),
+        "stderr did not contain the undefined-constant Error: {err}"
     );
 }
 
@@ -10089,7 +10108,7 @@ fn test_eval_error_contract_reports_unsupported_construct() {
 #[test]
 fn test_eval_error_contract_reports_runtime_failure() {
     let stderr = assert_eval_failure_contains(
-        "<?php eval('return MissingEvalContractConst;');",
+        "<?php eval('class EvalContractTwice {} class EvalContractTwice {}');",
         "Fatal error: eval() runtime failed",
     );
     assert_no_rust_panic_leaked(&stderr);
@@ -11261,6 +11280,7 @@ class NativeEvalRefBox {
         $this->name = $name;
     }
 }
+class NativeEvalRefWrong {}
 
 function native_eval_ref_array_heap(array &$items): string {
     $items = ["A", "B"];
@@ -11286,11 +11306,19 @@ $iter = [0];
 $iterFirst = native_eval_ref_iterable_heap($iter);
 $box = new NativeEvalRefBox("start");
 $objectFirst = native_eval_ref_object_heap($box);
-native_eval_ref_object_heap(box: $box);
-return $first . ":" . $items[0] . ":" . $items[1] . ":" . $iterFirst . ":" . $iter["right"] . ":" . $objectFirst . ":" . $box->name;');
+$objectNamed = native_eval_ref_object_heap(box: $box);
+$objectCallable = native_eval_ref_object_heap(...);
+$objectDynamic = $objectCallable($box);
+$wrong = new NativeEvalRefWrong();
+try { native_eval_ref_object_heap($wrong); }
+catch (TypeError $error) { $wrongMessage = $error->getMessage(); unset($error); }
+return $first . ":" . $items[0] . ":" . $items[1] . ":" . $iterFirst . ":" . $iter["right"] . ":" . $objectFirst . ":" . $objectNamed . ":" . $objectDynamic . ":" . $box->name . "|" . $wrongMessage;');
 "#,
     );
-    assert_eq!(out, "array:A:B:iter:R:start!:start!!");
+    assert_eq!(
+        out,
+        "array:A:B:iter:R:start!:start!!:start!!!:start!!!|native_eval_ref_object_heap(): Argument #1 ($box) must be of type NativeEvalRefBox, NativeEvalRefWrong given",
+    );
 }
 
 /// Eval keeps an object reference alias when an AOT function changes the value type.
@@ -19904,9 +19932,11 @@ fn test_eval_rejects_invalid_magic_unserialize_arity_contract() {
     );
 }
 
-/// Verifies AOT and dynamic eval OpenSSL calls share Magician's embedded crypto objects.
+/// Verifies AOT and dynamic eval OpenSSL calls link and run together. AOT uses
+/// the libcrypto-backed `elephc_openssl` bridge for the full provider catalog;
+/// eval keeps Magician's embedded pure-Rust hash/cipher bridge.
 #[test]
-fn test_eval_and_aot_openssl_share_one_crypto_bridge() {
+fn test_eval_and_aot_openssl_link_and_run() {
     let dir = make_cli_test_dir("elephc_eval_aot_openssl_bridge_dedup");
     fs::write(
         dir.join("main.php"),
@@ -19920,8 +19950,12 @@ eval($code);
     )
     .expect("write AOT and eval OpenSSL fixture");
 
-    let compile = elephc_cli_command(&dir)
-        .args(["--quiet", "main.php"])
+    let Some(mut command) = openssl_cli_command(&dir) else {
+        eprintln!("ELEPHC_OPENSSL_NATIVE_SKIP_GATE skipping test_eval_and_aot_openssl_link_and_run");
+        return;
+    };
+    let compile = command
+        .args(["--php-version", "8.5", "--quiet", "main.php"])
         .output()
         .expect("compile AOT and eval OpenSSL fixture");
     assert!(
@@ -24261,24 +24295,24 @@ return $target->join("1", "2", "3", "4", "5", "6", "7", "8", "9")
     assert_eq!(out, "123456789|abcdefghi|ABCDEFGHI");
 }
 
-/// Verifies generated/AOT variadic bridge rejects named arguments captured by the tail.
+/// Generated user-method variadic tails retain positional and named entries through eval.
 #[test]
-fn test_eval_aot_variadic_method_rejects_named_tail() {
-    let err = compile_and_run_expect_failure(
+fn test_eval_aot_variadic_methods_preserve_named_tail() {
+    let out = compile_and_run(
         r#"<?php
 class EvalAotVariadicNamedTailTarget {
-    public function collect(...$items): int {
-        return count($items);
+    public function collect(...$items): string {
+        return count($items) . ":" . json_encode($items);
+    }
+    public static function collectStatic(...$items): string {
+        return count($items) . ":" . json_encode($items);
     }
 }
-eval('$target = new EvalAotVariadicNamedTailTarget();
-$target->collect(named: "A");');
+echo eval('$target = new EvalAotVariadicNamedTailTarget();
+return $target->collect("head", named: "A") . "|" . EvalAotVariadicNamedTailTarget::collectStatic(named: "B");');
 "#,
     );
-    assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
-    );
+    assert_eq!(out, r#"2:{"0":"head","named":"A"}|1:{"named":"B"}"#);
 }
 
 /// Verifies eval ReflectionMethod exposes generated/AOT declared type metadata.
@@ -25864,7 +25898,7 @@ catch (Error $error) { echo ":typed"; }');
 /// diagnostic reserved for `EvalStatus::RuntimeFatal`.
 #[test]
 fn test_eval_reflection_property_get_value_rejects_uninitialized_aot_storage() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 class EvalAotReflectUninitializedGetTarget {
     public string $name = "Ada";
@@ -26708,10 +26742,9 @@ echo ($static->isStatic() ? "S" : "s");');
 /// Verifies eval ReflectionFunction/Method `returnsReference()` reads the reflected declaration
 /// instead of a baked `false` (#1260).
 ///
-/// Eval cannot declare `function &f()` itself, so its functions, closures, and methods report
-/// `false`; the by-reference declarations it can see are a compiled `function &f()` or
-/// `function &m()`, and an eval-declared `&get` property hook. Expected output measured on
-/// PHP 8.5.10.
+/// Eval functions and closures cannot declare reference returns. Eval methods and `&get` hooks
+/// retain their declaration flags, as do compiled functions and methods. Expected output
+/// cross-checked against PHP 8.5.
 #[test]
 fn test_eval_reflection_returns_reference_reads_declarations() {
     let out = compile_and_run_capture(
@@ -26728,6 +26761,7 @@ eval('class EvalHooked {
     public array $items = [] { &get { return $this->items; } }
     public int $n { get => 1; }
     public function plain() { return 1; }
+    public function &refItems() { return $this->items; }
 }
 function eval_value() { return 1; }
 echo (new ReflectionFunction("aot_ref"))->returnsReference() ? "R" : "r";
@@ -26738,6 +26772,7 @@ echo ":";
 echo (new ReflectionMethod("AotStore", "items"))->returnsReference() ? "R" : "r";
 echo (new ReflectionMethod("AotStore", "count"))->returnsReference() ? "R" : "r";
 echo (new ReflectionMethod("EvalHooked", "plain"))->returnsReference() ? "R" : "r";
+echo (new ReflectionMethod("EvalHooked", "refItems"))->returnsReference() ? "R" : "r";
 echo ":";
 echo (new ReflectionProperty("EvalHooked", "items"))->getHook(PropertyHookType::Get)->returnsReference() ? "R" : "r";
 echo (new ReflectionProperty("EvalHooked", "n"))->getHook(PropertyHookType::Get)->returnsReference() ? "R" : "r";');
@@ -26748,7 +26783,7 @@ echo (new ReflectionProperty("EvalHooked", "n"))->getHook(PropertyHookType::Get)
         "program failed: stdout={:?} stderr={}",
         out.stdout, out.stderr
     );
-    assert_eq!(out.stdout, "Rrrr:Rrr:Rr");
+    assert_eq!(out.stdout, "Rrrr:RrrR:Rr");
 }
 
 /// Verifies eval `returnsReference()` reads an abstract or interface `&get` hook contract, which
@@ -28636,7 +28671,7 @@ echo EvalConstParentIface::BASE . ":";
 echo EvalConstChildIface::BASE . ":";
 echo EvalConstIfaceTraitBox::BASE . ":";
 echo EvalConstIfaceTraitBox::LOCAL . ":";
-echo EvalConstReusableTrait::SEED . ":";
+try { echo EvalConstReusableTrait::SEED . ":"; } catch (Error $e) { echo "direct:"; }
 echo EvalConstIfaceTraitBox::SEED . ":";
 echo EvalConstIfaceTraitBox::readTraitSeed() . ":";
 echo EvalConstDuplicateTraitBox::DUP . ":";
@@ -28648,7 +28683,8 @@ echo EvalConstDuplicateClassBox::DUP;');
         "program failed: stdout={:?} stderr={}",
         out.stdout, out.stderr
     );
-    assert_eq!(out.stdout, "2:2:2:3:6:6:6:9:9");
+    // A trait constant read through the trait throws, as in PHP 8.2+.
+    assert_eq!(out.stdout, "2:2:2:3:direct:6:6:9:9");
 }
 
 /// Verifies eval-declared trait constant conflicts follow PHP compatibility rules.
@@ -29038,7 +29074,7 @@ echo $box instanceof $target ? "bad" : "bad";
 "#,
     );
     assert!(
-        err.contains("Fatal error: Class name must be a valid object or a string"),
+        err.contains("Class name must be a valid object or a string"),
         "{err}"
     );
 }
@@ -29055,7 +29091,7 @@ echo $value instanceof $target ? "bad" : "bad";
 "#,
     );
     assert!(
-        err.contains("Fatal error: Class name must be a valid object or a string"),
+        err.contains("Class name must be a valid object or a string"),
         "{err}"
     );
 }
@@ -31091,4 +31127,179 @@ eval('$x = true and false; var_dump($x); $y = 1 or 0; var_dump($y);');
 "#,
     );
     assert_eq!(out, "bool(true)\nint(1)\n");
+}
+
+/// An eval-declared property default reading `self::` resolves against the declaring class,
+/// including its private constants, for instance and static defaults alike.
+#[test]
+fn test_eval_property_defaults_resolve_self_constants() {
+    let out = compile_and_run(
+        r#"<?php
+eval('class EvalSelfDefaults { private const C = "x"; public $a = self::C; public static $s = self::C . "y"; } $o = new EvalSelfDefaults; echo $o->a, EvalSelfDefaults::$s, "\n";');
+"#,
+    );
+    assert_eq!(out, "xxy\n");
+}
+
+/// Verifies an assignment on the right of a binary operator parses inside eval.
+///
+/// PHP's grammar gives assignment tighter binding than the surrounding binary operator when
+/// it appears on the right: `$a == $b = 1` is `$a == ($b = 1)`. The expression-position path
+/// already did this; the eval parser's binary levels used to leave the `=` unparsed.
+#[test]
+fn test_eval_assignment_on_the_right_of_a_binary_operator() {
+    let out = compile_and_run(
+        r#"<?php
+eval('$a=0;$b=0; $r = $a == $b = 1; echo (int)$r, $b, "\n";
+$a=0;$b=0; $r = $a === $b = 1; echo (int)$r, (int)$b, "\n";
+$a=0;$b=0; $r = $a < $b = 1; echo (int)$r, $b, "\n";
+$a=0;$b=0; $r = $a && $b = 1; echo (int)$r, $b, "\n";
+$a="x";$b="y"; $r = $a . $b = "z"; echo $r, $b, "\n";
+$a=0;$b=0; $r = $a == $b += 2; echo (int)$r, $b, "\n";');
+"#,
+    );
+    assert_eq!(out, "01\n01\n11\n00\nxzz\n02\n");
+}
+
+
+/// Verifies a bridge-run eval fragment's `declare(strict_types=1)` rejects the weak scalar
+/// conversions that the same call applies in a coercive fragment. The runtime-unknown source
+/// keeps the fragment on the interpreter rather than the compile-time literal-eval path.
+#[test]
+fn test_eval_runtime_strict_types_rejects_weak_scalar_function_arguments() {
+    let weak = compile_and_run(
+        r#"<?php
+$code = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+function f(int $x) { echo $x, "\n"; }
+f("42");
+__ELEPHC_EVAL__ : '';
+eval($code);
+"#,
+    );
+    assert_eq!(weak, "42\n");
+    let strict = compile_and_run(
+        r#"<?php
+$code = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+declare(strict_types=1);
+function f(int $x) { echo $x, "\n"; }
+try {
+    f("42");
+} catch (TypeError $error) {
+    echo "caught:", $error->getMessage(), "\n";
+}
+__ELEPHC_EVAL__ : '';
+eval($code);
+"#,
+    );
+    assert_eq!(
+        strict,
+        "caught:f(): Argument #1 ($x) must be of type int, string given\n"
+    );
+}
+
+/// Verifies a saved eval function and closure run their bodies under the strict mode of the
+/// fragment that declared them, while the caller's mode still governs argument binding, and
+/// that strict mode keeps PHP's int-to-float widening.
+#[test]
+fn test_eval_runtime_saved_functions_keep_their_defining_strict_mode() {
+    let out = compile_and_run(
+        r#"<?php
+$weak = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+function inner(int $x) { echo $x, "\n"; }
+function outer() { inner("42"); }
+$closure = function () {
+    $nested = function (int $x) { echo $x, "\n"; };
+    $nested("43");
+};
+__ELEPHC_EVAL__ : '';
+eval($weak);
+$strict = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+declare(strict_types=1);
+outer();
+$closure();
+function widen(float $value) { echo $value, "\n"; }
+widen(44);
+__ELEPHC_EVAL__ : '';
+eval($strict);
+$coercive = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+declare(strict_types=0);
+function coercive(int $x) { echo $x, "\n"; }
+coercive("45");
+__ELEPHC_EVAL__ : '';
+eval($coercive);
+"#,
+    );
+    assert_eq!(out, "42\n43\n44\n45\n");
+}
+
+/// Verifies the strictness of a call site follows the fragment containing the call, not the
+/// fragment that declared the callee.
+#[test]
+fn test_eval_runtime_function_arguments_follow_the_caller_strict_mode() {
+    let out = compile_and_run(
+        r#"<?php
+$weak = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+function inner(int $x) { echo $x, "\n"; }
+__ELEPHC_EVAL__ : '';
+eval($weak);
+$strict = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+declare(strict_types=1);
+try {
+    inner("42");
+} catch (TypeError $error) {
+    echo "caught\n";
+}
+__ELEPHC_EVAL__ : '';
+eval($strict);
+"#,
+    );
+    assert_eq!(out, "caught\n");
+}
+
+/// Verifies `declare(strict_types=...)` accepts exactly `0` or `1` in a bridge-run fragment,
+/// like the main parser.
+#[test]
+fn test_eval_runtime_invalid_strict_types_value_is_a_parse_error() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+$code = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+declare(strict_types=2);
+echo "ran\n";
+__ELEPHC_EVAL__ : '';
+eval($code);
+"#,
+    );
+    assert!(
+        err.contains("Parse error: eval() fragment is invalid"),
+        "invalid strict_types value did not raise an eval parse error: {err}"
+    );
+    assert!(!err.contains("ran"), "invalid strict_types fragment executed: {err}");
+}
+
+/// Verifies a strict bridge-run eval fragment reports a mismatched scalar argument on an AOT
+/// method as PHP's catchable TypeError instead of ending the eval runtime.
+#[test]
+fn test_eval_runtime_strict_types_rejects_aot_method_scalar_argument() {
+    let out = compile_and_run(
+        r#"<?php
+class EvalStrictAotMethodBox {
+    public function read(int $value): int {
+        return $value;
+    }
+}
+$code = $argc > 0 ? <<<'__ELEPHC_EVAL__'
+declare(strict_types=1);
+try {
+    echo (new EvalStrictAotMethodBox())->read("7"), "\n";
+} catch (TypeError $error) {
+    echo "caught:", $error->getMessage(), "\n";
+}
+__ELEPHC_EVAL__ : '';
+eval($code);
+"#,
+    );
+    assert_eq!(
+        out,
+        "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
+    );
 }

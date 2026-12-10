@@ -21,7 +21,7 @@ When examples or internals docs use ARM64 snippets for readability, treat them a
 ```bash
 cargo build              # dev build
 cargo build --release    # optimized build
-cargo run -- file.php    # compile a PHP file
+cargo run -- build file.php    # compile a PHP file
 ```
 
 The compiler outputs a native binary next to the source file (e.g., `file.php` → `file`).
@@ -36,7 +36,7 @@ Local agent runs should stay focused. By default, run only the build checks and 
 
 ```bash
 cargo test test_fizzbuzz                     # run a focused test by name
-cargo test --test codegen_tests test_name    # run a focused end-to-end codegen test
+cargo test --test codegen_tests_core test_name  # run a focused end-to-end codegen test (pick the codegen_tests_<domain> binary)
 cargo nextest run --profile ci test_name     # run a focused nextest test with per-test timeout
 cargo test                                  # full local suite; only when explicitly requested/necessary
 cargo test -- --include-ignored             # ignored tests; only when relevant or requested
@@ -63,7 +63,7 @@ Some tests are marked `#[ignore]` because they require external libraries (e.g.,
 The full test suite is slow because each codegen test spawns `as` + `ld` + runs the binary. CI runs sharded executable codegen tests on `macos-aarch64`, `linux-x86_64`, and `linux-aarch64`, and covers `ios-arm64` and `ios-sim-arm64` through target-specific compile and emitter tests. Pull Requests run the Linux matrix, the core live database suites and the macOS build; the macOS test matrix, the iOS links and the optional-driver live database suites run in the merge queue, or on the PR with the `ci:macos` / `ci:pdo-live` labels (CONTRIBUTING.md § "CI tiers and the merge queue"). Local implementation work should optimize for fast, relevant signal:
 
 1. **While developing a feature**: run only the tests for that feature or regression (`cargo test test_my_feature`).
-2. **Scope to a single test binary**: prefer `cargo test --test codegen_tests <filter>` over a bare `cargo test <filter>`. A bare filter rebuilds and links all six test binaries every cycle (~2.5s of wasted link time); `--test <binary>` links only the one you need. Most codegen work lives in `codegen_tests`.
+2. **Scope to a single test binary**: prefer `cargo test --test codegen_tests_<domain> <filter>` over a bare `cargo test <filter>`. A bare filter rebuilds and links all eight test binaries (plus the library's unit-test harness) every cycle; `--test <binary>` builds only the one you need. Codegen tests live in six `codegen_tests_*` binaries by domain (`core`, `data`, `oop`, `runtime`, `ext`, `eval`); the root file of each (`tests/codegen_tests_<domain>.rs`) lists the `tests/codegen/` modules it mounts.
 3. **For target-sensitive changes**: run the smallest relevant macOS/Linux focused tests locally when they materially reduce risk; otherwise let CI provide complete target coverage.
 4. **For broad infrastructure changes**: validate the edited workflow/config directly (YAML parse, `cargo metadata`, `nextest` config checks, etc.) instead of running unrelated Rust suites.
 5. **PHP cross-check**: opt in narrowly with `ELEPHC_PHP_CHECK=1 cargo test <filter>` when PHP equivalence is the question.
@@ -84,10 +84,13 @@ For docs-only, workflow-only, or configuration-only changes, replace Rust test r
 
 | File | What it tests | How |
 |---|---|---|
-| `tests/lexer_tests.rs` | Tokenization | Asserts token sequences from source strings |
-| `tests/parser_tests.rs` | AST construction | Asserts AST node structure and operator precedence |
-| `tests/codegen_tests.rs`, `tests/codegen/` | Full pipeline (end-to-end) | Compiles PHP → binary, runs it, asserts stdout |
-| `tests/error_tests.rs`, `tests/error_tests/` | Error reporting | Asserts that invalid programs produce the right error messages |
+| `tests/codegen_tests_*.rs`, `tests/codegen/` | Full pipeline (end-to-end), six binaries by domain | Compiles PHP → binary, runs it, asserts stdout |
+| `tests/lexer_tests.rs` (in `integration`) | Tokenization | Asserts token sequences from source strings |
+| `tests/parser_tests.rs` (in `integration`) | AST construction | Asserts AST node structure and operator precedence |
+| `tests/error_tests.rs`, `tests/error_tests/` (in `integration`) | Error reporting | Asserts that invalid programs produce the right error messages |
+| `tests/integration.rs` | Every other `tests/*.rs` suite, one module each | `cargo test --test integration <suite>::` runs one suite |
+
+`Cargo.toml` sets `autotests = false`, so a new `tests/*.rs` file must be registered: add a `#[path]` module to `tests/integration.rs` (the default), or a `[[test]]` target for a large suite that deserves its own binary. Each extra binary is rebuilt and relinked after every library edit. The `every_suite_file_is_registered` test in `tests/integration.rs` fails when a file is in neither place, or is mounted under a name other than its file stem (CI selects suites by that `<stem>::` prefix).
 
 ### Test coverage requirements
 
@@ -95,6 +98,7 @@ For docs-only, workflow-only, or configuration-only changes, replace Rust test r
 - **New operator**: needs a Pratt parser binding power test verifying precedence relative to adjacent operators
 - **New statement type**: needs at least one codegen test showing correct output, one test for edge cases (empty body, nested), and one error test for malformed syntax
 - **New built-in function**: needs codegen tests for normal use and error test for wrong argument count/types
+- **CLI change** (command, flag, help text, exit status, or stdout/stderr routing): needs a parser unit test for every new or changed value and an entry in `tests/cli_tests.rs` for end-to-end behavior. A flag is not complete until it appears in the scoped help, the CLI contract suite, and the authoritative `docs/compiling/cli-reference.md`.
 - **Bug fix**: must include a regression test that would have caught the bug
 - **Every feature also needs an example** in `examples/`. If an existing example can showcase the new feature naturally, update it. Otherwise, create a new `examples/<name>/main.php` with its own `.gitignore` (containing `*.s`, `*.o`, `main`). Examples should be small, readable programs that demonstrate real use cases — not just test cases.
 
@@ -117,7 +121,7 @@ A fixture that contains an `eval()` whose source is known only at runtime (the `
 ## Architecture
 
 ```
-PHP source → Lexer → Parser → Magic constants → Conditional compilation → Resolver
+PHP source → Lexer → Parser → Magic constants → Conditional compilation → goto lowering → Resolver
 → NameResolver → Constant folding → Type Checker / warnings → AST optimizer passes
 → EIR lowering / validation → EIR optimization passes → EIR codegen → runtime cache
 → assembler/linker → binary
@@ -139,10 +143,11 @@ by EIR lowering and `src/codegen/`.
 | Module | Entry point | Responsibility |
 |---|---|---|
 | `src/pipeline.rs` | `compile()` | Orchestrates frontend passes, type checking, optimization, runtime cache, codegen, and linking |
-| `src/lexer/` | `tokenize()` | Source → `Vec<(Token, Span)>` |
-| `src/parser/` | `parse()` | Tokens → `Program` (Vec of Stmt). Pratt parser for expressions |
+| `crates/elephc-chopper/src/syntax/lexer/` | `tokenize()` | Source → `Vec<(Token, Span)>` |
+| `crates/elephc-chopper/src/syntax/parser/` | `parse()` | Tokens → `Program` (Vec of Stmt). Pratt parser for expressions |
 | `src/magic_constants/`, `src/magic_constants.rs` | `substitute_file_and_scope_constants()` | Lowers PHP magic constants before resolver/name-resolver/optimizer passes |
 | `src/conditional.rs` | `apply()` | Applies compiler `ifdef` conditional branches |
+| `src/goto_lowering.rs`, `src/goto_lowering/` | `lower_program()` | Validates each file's `goto` jumps and rewrites them into dispatch loops (`while` + `continue N`) before any pass that reads control flow; no `StmtKind::Goto` survives it |
 | `src/resolver/` | `resolve()` | Resolves `include`/`require`, discovers declarations, and tracks include-loaded function variants. Runs before namespace/name canonicalization |
 | `src/name_resolver/` | `resolve()` | Applies namespace/use rules, rewrites references to canonical fully-qualified names, handles PHP-style builtin fallback, and flattens namespace-only AST nodes before type checking |
 | `src/types/` | `check()` | Type checking, returns `CheckResult` with `TypeEnv`, function/class/interface/enum/FFI metadata, warnings, required libraries, and the internal `Mixed` type for heterogeneous assoc-array values |
@@ -156,7 +161,7 @@ by EIR lowering and `src/codegen/`.
 | `src/codegen/program_usage/` | Program scans | Collects codegen metadata such as required classes and variables before emission |
 | `src/runtime_cache.rs` | `prepare_runtime_object()` | Builds/reuses the target runtime object before final linking |
 | `src/errors/` | `report()` | Error formatting with line:col |
-| `src/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |
+| `crates/elephc-chopper/src/syntax/span.rs` | `Span` | Source position (line, col) attached to all AST nodes |
 
 ### Bridge crates and `--with-<crate>` flags
 
@@ -187,11 +192,11 @@ bridge.
 
 `--with-<crate>` force-enables a bridge regardless of detection. It force-links
 the staticlib (whole-archived so it is not dead-stripped) and, for crates whose
-PHP surface comes from a prelude (`pdo`, `tz`, `image`, `xml`), force-injects that
-prelude so the API is declared even when usage was not detected. The flag name is
+PHP surface comes from a prelude (`pdo`, `tz`, `image`, `xml`, `tidy`, `uri`), force-injects
+that prelude so the API is declared even when usage was not detected. The flag name is
 the bridge's `flag_name` (`crate_name` minus the `elephc-` prefix): `--with-pdo`,
 `--with-tls`, `--with-crypto`, `--with-iconv`, `--with-phar`, `--with-tz`,
-`--with-image`, `--with-curl`, `--with-xml`.
+`--with-image`, `--with-curl`, `--with-xml`, `--with-tidy`, `--with-uri`.
 `--with-web` is an alias for `--web` (the full server mode, which owns the program
 entry point). An unknown `--with-<name>` is a hard CLI error listing the valid
 crates. The end-to-end wiring is CLI (`src/cli.rs`, `with_crates`) → pipeline
@@ -208,7 +213,8 @@ at runtime.
 `curl` is the first ordinary bridge crate that ALSO needs a managed native
 package: `--with-curl` (or ordinary detection
 of a `curl_*` call, via `src/curl_prelude/detect.rs`) force-links `elephc_curl`, and `src/pipeline/backend.rs`
-mirrors that into `NativeRequirement::package("curl")` so the final link also
+mirrors that into `NativeRequirement::package("curl")` (from the
+`BRIDGE_NATIVE_PACKAGES` table in `src/linker/native_packages.rs`) so the final link also
 resolves the managed `curl` package's `libcurl.a`, plus the `openssl`/`zlib`
 archives it declares as dependencies, in the fixed order
 `libcurl.a -> libssl.a -> libcrypto.a -> libz.a`. There is no system fallback:
@@ -230,6 +236,12 @@ for libxml2's encoding handlers through the entry's
 has no catalog dependencies, and a missing package fails closed with the
 `elephc native add libxml2` recovery, never a `-lxml2`.
 
+`gmp`, `fileinfo` (`libmagic`), `openssl` (`openssl-crypto`) and `tidy`
+(`libtidy`) follow the same shape. Every bridge-to-package pairing lives only in
+`BRIDGE_NATIVE_PACKAGES`, whose order is the final link order; `--print-capabilities`
+reports each pairing as a `native:<package>` field, and the release probe adds exactly
+those packages, so a new pairing needs no edit in `scripts/verify-release-artifact.sh`.
+
 ### Codegen layout
 
 - `src/ir_lower/` is the active high-level lowering layer. Add PHP-visible semantics there.
@@ -243,7 +255,7 @@ has no catalog dependencies, and a missing package fails closed with the
 
 Key invariants:
 
-- A new operator touches the whole pipeline: token (`src/lexer/`), Pratt binding power (`infix_bp()` in `src/parser/expr/pratt.rs`), `BinOp` variant (`src/parser/ast.rs`), type inference (`src/types/checker/`, usually `inference/ops.rs`), optimizer folding/effects (`src/optimize/`), and EIR lowering (`src/ir_lower/expr/` + `src/codegen/lower_inst/`).
+- A new operator touches the whole pipeline: token (`crates/elephc-chopper/src/syntax/lexer/`), Pratt binding power (`infix_bp()` in `crates/elephc-chopper/src/syntax/parser/expr/pratt.rs`), `BinOp` variant (`crates/elephc-chopper/src/syntax/parser/ast/`), type inference (`src/types/checker/`, usually `inference/ops.rs`), optimizer folding/effects (`src/optimize/`), and EIR lowering (`src/ir_lower/expr/` + `src/codegen/lower_inst/`).
 - Precedence and associativity must match PHP; keep folds PHP-equivalent and cross-check edge cases with `php -r`.
 - Needs a Pratt binding-power test asserting precedence relative to adjacent operators, plus tests in all 4 test files (lexer, parser, codegen, error).
 
@@ -251,7 +263,7 @@ Key invariants:
 
 Key invariants:
 
-- A new statement touches parser (`StmtKind` in `src/parser/ast.rs` + `src/parser/stmt.rs`), resolver/name-resolver (if it holds names, declarations, includes, function variants, or expressions), type checker (`src/types/checker/`), optimizer/effects/warnings (`src/optimize/`), and EIR lowering (`src/ir_lower/stmt/` + `src/codegen/`).
+- A new statement touches parser (`StmtKind` in `crates/elephc-chopper/src/syntax/parser/ast/` + `crates/elephc-chopper/src/syntax/parser/stmt/mod.rs`), resolver/name-resolver (if it holds names, declarations, includes, function variants, or expressions), type checker (`src/types/checker/`), optimizer/effects/warnings (`src/optimize/`), and EIR lowering (`src/ir_lower/stmt/` + `src/codegen/`).
 - If it introduces variables or hidden temporaries, update EIR local/temp declaration in `src/ir_lower/context.rs` and frame-layout allocation before frame sizing.
 - Also audit every AST-walking pass (see "Adding or changing an AST node") — a missed pass usually causes silent miscompilation rather than a compile error.
 
@@ -261,7 +273,7 @@ When adding a new `ExprKind` or `StmtKind`, check every AST-walking pass. The co
 
 Common places to audit:
 
-- Parser construction and lowering in `src/parser/`
+- Parser construction and lowering in `crates/elephc-chopper/src/syntax/parser/`
 - Resolver/include discovery and function-variant handling in `src/resolver/`
 - Namespace/use/FQN rewriting in `src/name_resolver/`
 - Type checking, inference, return analysis, warnings, and type compatibility in `src/types/`
@@ -325,7 +337,7 @@ Key invariants:
   callable, reflection, resource, eval-declaration, or strict signature-subset behavior.
 - Before opening a PR that adds, removes, or changes PHP-visible builtins, run the
   `update-builtin-docs` skill or the equivalent CI sequence:
-  `cargo build --example gen_builtins`,
+  `cargo build --example gen_builtins --features curl`,
   `python3 scripts/docs/extract_builtins.py --render --force`,
   `python3 scripts/docs/audit_builtins.py`, and
   `python3 scripts/docs/elephc_builtins/validate_site_compat.py`, plus
@@ -489,7 +501,7 @@ column 81, with `// -- description --` block comments before related groups.
 Each example lives in `examples/<name>/main.php` with its own `.gitignore`. To run:
 
 ```bash
-cargo run -- examples/fizzbuzz/main.php
+cargo run -- build examples/fizzbuzz/main.php
 ./examples/fizzbuzz/main
 ```
 
@@ -560,7 +572,7 @@ docs/
 
 ### Astro compatibility
 
-All docs files are Markdown with YAML frontmatter compatible with Astro content collections. Every `.md` file **must** have this frontmatter format:
+All docs files are Markdown with YAML frontmatter compatible with Astro content collections. Every `.md` file **must** have `title` and `description`. Handwritten pages and generated area indexes also require `sidebar.order`, following this format:
 
 ```yaml
 ---
@@ -572,7 +584,7 @@ sidebar:
 ```
 
 - `title` replaces the `# Heading` — do **not** add a top-level `# Title` in the body (Astro renders it from frontmatter)
-- `sidebar.order` controls page ordering within its section
+- `sidebar.order` controls page ordering within its section. Generated per-builtin pages omit it and use the site's alphabetical ordering, so adding a builtin does not renumber unrelated pages.
 - No navigation links (`[← Back]`, `Next:`, etc.) — Astro handles navigation
 - Use standard Markdown (CommonMark). No custom shortcodes or Astro components inside docs
 
@@ -660,5 +672,5 @@ compiled programs. Standard build/test/run commands are documented above and in
   `scripts/test-linux-x86_64.sh` / `-arm64.sh` require Docker, which is not set
   up here. Rely on host `cargo test`/`cargo nextest` (this VM is `linux-x86_64`)
   and CI for the full target matrix.
-- **Quick end-to-end sanity check:** `cargo run -- examples/fizzbuzz/main.php`
+- **Quick end-to-end sanity check:** `cargo run -- build examples/fizzbuzz/main.php`
   then `./examples/fizzbuzz/main`.

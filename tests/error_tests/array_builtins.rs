@@ -1007,6 +1007,42 @@ fn test_error_array_find_wrong_args() {
     );
 }
 
+/// Verifies that array_find_key() with a single argument reports an arity error.
+#[test]
+fn test_error_array_find_key_wrong_args() {
+    expect_error(
+        "<?php array_find_key([1, 2]);",
+        "array_find_key() takes exactly 2 arguments",
+    );
+}
+
+/// Verifies that array_find_key() rejects a non-array first argument, naming itself.
+#[test]
+fn test_error_array_find_key_first_argument_must_be_array() {
+    expect_error(
+        "<?php array_find_key(5, fn($v) => true);",
+        "array_find_key() first argument must be array",
+    );
+}
+
+/// Verifies that array_change_key_case() and http_build_query() reject an argument whose
+/// static type can hold neither an array nor (for the second) an object.
+#[test]
+fn test_error_standard_container_arguments_must_be_containers() {
+    expect_error(
+        "<?php array_change_key_case(\"x\");",
+        "array_change_key_case() argument #1 must be array",
+    );
+    expect_error(
+        "<?php http_build_query(5);",
+        "http_build_query() argument #1 ($data) must be an array or an object",
+    );
+    expect_error(
+        "<?php http_build_query(data: \"a=1\");",
+        "http_build_query() argument #1 ($data) must be an array or an object",
+    );
+}
+
 /// Verifies that array_any() with a single argument reports an arity error.
 #[test]
 fn test_error_array_any_wrong_args() {
@@ -1191,15 +1227,16 @@ array_walk($w, function ($v) { echo strlen($v); });
 }
 
 /// Verifies contextual callback typing does not silence real errors: an integer element type
-/// still rejects a string-only builtin applied to the inherited parameter.
+/// still rejects an array-only builtin applied to the inherited parameter. `strlen` is not used
+/// here because PHP coerces an int argument to string, so `strlen($intElement)` is valid.
 #[test]
 fn test_array_callback_contextual_typing_still_rejects_wrong_element_use() {
     expect_error(
         r#"<?php
 $w = [3, 1, 2];
-usort($w, fn($a, $b) => strlen($a) <=> strlen($b));
+usort($w, fn($a, $b) => array_sum($a) <=> array_sum($b));
 "#,
-        "strlen() argument must be string",
+        "array_sum() argument must be array",
     );
 }
 
@@ -1286,14 +1323,11 @@ fn test_error_array_pointer_element_receiver() {
     );
 }
 
-/// Verifies a call-result receiver is a named compile error for the same reason.
+/// Verifies a call-result receiver is accepted: its temporary owns no caller-visible pointer.
 /// Fixture: `current(f())` where `f()` returns a fresh array.
 #[test]
-fn test_error_array_pointer_call_result_receiver() {
-    expect_error(
-        r#"<?php function f(): array { return [1, 2]; } echo current(f());"#,
-        "current() argument must be an array variable",
-    );
+fn test_array_pointer_call_result_receiver_is_accepted() {
+    expect_no_error(r#"<?php function f(): array { return [1, 2]; } echo current(f());"#);
 }
 
 /// Verifies an array literal receiver is a named compile error for the same reason.

@@ -5,7 +5,7 @@
 //! program does about CA configuration still outranks it.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
 //!
 //! Key details:
 //! - `CURLINFO_CAINFO` CANNOT BE USED AS THE OBSERVABLE, and finding that out is what
@@ -132,6 +132,7 @@ fn the_curl_ca_bundle_environment_variable_is_honored() {
         ),
         &[("CURL_CA_BUNDLE", OsStr::new(MISSING_BUNDLE))],
     );
+    let out = split_display_diagnostics(out, String::new()).0;
     assert_eq!(out, "F77\n");
 }
 
@@ -324,6 +325,7 @@ fn eval_handles_get_the_same_discovered_bundle() {
         ),
         &[("CURL_CA_BUNDLE", OsStr::new(MISSING_BUNDLE))],
     );
+    let out = split_display_diagnostics(out, String::new()).0;
     assert_eq!(out, "F77\n");
 }
 
@@ -354,6 +356,7 @@ fn discovery_reaches_the_https_proxy_hop() {
         $ch = curl_init("http://127.0.0.1:1/nope");
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_PROXY, "{proxy}");
+        curl_setopt($ch, CURLOPT_NOPROXY, ""); // an inherited NO_PROXY must not bypass the proxy
         {REPORT_ERRNO}"#
         ),
         &[("CURL_CA_BUNDLE", OsStr::new(MISSING_BUNDLE))],
@@ -380,6 +383,7 @@ fn an_explicit_proxy_cainfo_overrides_discovery() {
         $ch = curl_init("http://127.0.0.1:1/nope");
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_PROXY, "{proxy}");
+        curl_setopt($ch, CURLOPT_NOPROXY, ""); // an inherited NO_PROXY must not bypass the proxy
         curl_setopt($ch, CURLOPT_PROXY_CAINFO, "{bundle_path}");
         {REPORT_ERRNO}"#
         ),
@@ -414,6 +418,7 @@ fn setting_proxy_capath_keeps_the_discovered_bundle() {
         $ch = curl_init("http://127.0.0.1:1/nope");
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_PROXY, "{proxy}");
+        curl_setopt($ch, CURLOPT_NOPROXY, ""); // an inherited NO_PROXY must not bypass the proxy
         curl_setopt($ch, CURLOPT_PROXY_CAPATH, "{capath_path}");
         {REPORT_ERRNO}"#
         ),

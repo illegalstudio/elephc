@@ -25,7 +25,7 @@ builtin! {
 ///
 /// Arguments are pre-inferred by the registry; this hook validates the class
 /// registration using the shared `validate_registered_stream_class` helper.
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     crate::builtins::io::stream_support::validate_registered_stream_class(
         cx.checker,
         cx.name,

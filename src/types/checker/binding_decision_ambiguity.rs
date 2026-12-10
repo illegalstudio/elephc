@@ -144,6 +144,12 @@ pub(super) fn reject_ambiguous_local_binding_decisions(
                 .map(|(span, name)| (span, name, &tally.unset_args)),
         );
     for (span, name, sites) in decisions {
+        // Parser-generated incdec captures are statement-local temporaries. The same
+        // include spliced twice clones the node and repeats its assignment, but the two
+        // captures never interact, so the position-ambiguity refusal does not apply.
+        if name.starts_with("__elephc_element_incdec_") {
+            continue;
+        }
         let count = sites.get(&(*span, name.clone())).copied().unwrap_or(0);
         if count > 1 {
             // ONE message for both shapes, deliberately. Structural equality of the sites would
@@ -330,6 +336,8 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
         | StmtKind::ExternGlobalDecl { .. }
         // Leaves: no sub-statements and no sub-expressions.
         | StmtKind::Break(_)
+        | StmtKind::Goto(_)
+        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::Global { vars: _ }
         | StmtKind::IncludeOnceMark { label: _ }
@@ -393,6 +401,12 @@ fn count_expr(expr: &Expr, tally: &mut Tally) {
         }
     }
     match &expr.kind {
+        ExprKind::Runtime(runtime) => {
+            for value in runtime.exprs() {
+                count_expr(value, tally);
+            }
+        },
+        ExprKind::Reference(inner) => count_expr(inner, tally),
         ExprKind::Assignment { target, value, result_target, prelude, conditional_value_temp: _ } => {
             count_expr(target, tally);
             count_expr(value, tally);

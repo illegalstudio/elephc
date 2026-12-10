@@ -2,7 +2,7 @@
 //! End-to-end AOT tests for Core declaration, extension, and include introspection.
 //!
 //! Called from:
-//! - `cargo test` through the `codegen_tests` integration harness.
+//! - `cargo test` through the `codegen_tests_core` integration harness.
 //!
 //! Key details:
 //! - Multi-file fixtures verify canonical include order and the required-files alias.
@@ -200,6 +200,25 @@ fn test_core_debug_backtrace_aot_optional_and_variadic_arguments() {
         out,
         "0|1:3|4:3:4:5:6|2:left:right|3:7:value:1.5|2:8:extra|"
     );
+}
+
+/// INI reads retain the configured spelling while diagnostics consult the numeric mask.
+#[test]
+fn test_core_error_reporting_ini_shares_the_diagnostic_mask() {
+    let out = compile_and_run(r#"<?php
+        var_dump(ini_set("error_reporting", "040"));
+        var_dump(ini_get("error_reporting"), error_reporting());
+        error_reporting(40);
+        var_dump(ini_get("error_reporting"));
+        error_reporting(7);
+        error_reporting(40);
+        var_dump(ini_get("error_reporting"));
+        error_reporting(E_ALL);
+        var_dump(ini_get("error_reporting") === strval(E_ALL));
+        ini_restore("error_reporting");
+        var_dump(ini_get("error_reporting"), error_reporting() === E_ALL);
+    "#);
+    assert_eq!(out, "string(0) \"\"\nstring(3) \"040\"\nint(40)\nstring(3) \"040\"\nstring(2) \"40\"\nbool(true)\nstring(0) \"\"\nbool(true)\n");
 }
 
 /// Verifies the process-local reporting mask returns its previous value and accepts null as a query.
@@ -786,4 +805,24 @@ fn test_core_get_resources_aot_inventory_and_filters() {
         out,
         "3:5:4:O:1:5:Unknown:get_resources(): Argument #1 ($type) must be a valid resource type:6:N"
     );
+}
+
+/// Initialized null locals are visible, while an unset local remains absent.
+#[test]
+fn test_core_get_defined_vars_keeps_initialized_null() {
+    let out = compile_and_run(r#"<?php
+function null_scope(?string $parameter = null): void {
+    $first = null;
+    $gone = null;
+    unset($gone);
+    $alias =& $first;
+    $variables = get_defined_vars();
+    echo implode(',', array_keys($variables)), ':',
+        array_key_exists('first', $variables) ? 'set' : 'missing', ':',
+        $variables['first'] === null ? 'null' : 'wrong', ':',
+        array_key_exists('gone', $variables) ? 'wrong' : 'unset';
+}
+null_scope();
+"#);
+    assert_eq!(out, "parameter,first,alias:set:null:unset");
 }

@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Submodules group focused fixtures for branches and loops, alternative (`:` … `endif;`)
-//!   syntax, functions, booleans, assignments, nulls, guarded reassignment, and related suites.
+//!   syntax, `goto`, functions, booleans, assignments, nulls, guarded reassignment, and related
+//!   suites.
 
 use crate::support::*;
 
@@ -16,6 +17,8 @@ mod alternative_syntax;
 mod branches_and_loops;
 #[path = "control_flow/functions.rs"]
 mod functions;
+#[path = "control_flow/goto.rs"]
+mod goto;
 #[path = "control_flow/booleans.rs"]
 mod booleans;
 #[path = "control_flow/assignments/mod.rs"]
@@ -30,3 +33,55 @@ mod match_expressions;
 mod closures;
 #[path = "control_flow/guarded_reassignment.rs"]
 mod guarded_reassignment;
+#[path = "control_flow/branch_join_locals.rs"]
+mod branch_join_locals;
+#[path = "control_flow/switch_initialization.rs"]
+mod switch_initialization;
+
+
+/// Discarded `static function`/`static fn` statements are valid PHP no-ops.
+#[test]
+fn test_discarded_static_closure_and_arrow_statements() {
+    let out = compile_and_run(r#"<?php
+static function () { echo "bad"; };
+static fn($x) => $x;
+echo "ok";
+"#);
+    assert_eq!(out, "ok");
+}
+
+/// A global constant accepts an attribute group, as PHP 8.5 allows.
+#[test]
+fn test_top_level_const_attribute_compiles() {
+    let out = compile_and_run(r#"<?php
+#[Attribute] class Marker {}
+#[Marker] const X = 2;
+echo X;
+"#);
+    assert_eq!(out, "2");
+}
+
+/// A bare braced block is a valid PHP statement and keeps its enclosed statements.
+#[test]
+fn test_bare_braced_block_runs() {
+    let out = compile_and_run(r#"<?php
+{ echo 'a'; { echo 'b'; } }
+"#);
+    assert_eq!(out, "ab");
+}
+
+/// PHP expression statements whose result is discarded still compile and run as no-ops.
+#[test]
+fn test_discarded_literal_and_unary_expression_statements() {
+    let out = compile_and_run(r#"<?php
+1;
+"text";
+true;
+null;
+-1;
+!false;
+1 + 2;
+echo 'ok';
+"#);
+    assert_eq!(out, "ok");
+}

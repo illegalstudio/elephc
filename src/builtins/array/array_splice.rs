@@ -31,7 +31,8 @@ builtin! {
 /// Arity (2 to 4 args) is pre-validated by the registry. The first argument is re-inferred
 /// to drive the return type; remaining arguments are inferred for side effects. Declared PHP
 /// arrays retain their boxed array contract. Other `Mixed`/`Union` arguments yield `Mixed`;
-/// concrete arrays retain their type, and non-array arguments are rejected.
+/// an int-keyed hash yields a list of its values, other concrete arrays retain their type,
+/// and non-array arguments are rejected.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     for arg in &cx.args[1..] {
@@ -48,6 +49,12 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             cx.span,
             &format!("{}() first argument must be array", cx.name),
         ));
+    }
+    // The removed entries of an int-keyed hash come back renumbered, as a list.
+    if let PhpType::AssocArray { key, value } = &ty {
+        if **key == PhpType::Int {
+            return Ok(PhpType::Array(value.clone()));
+        }
     }
     Ok(ty)
 }

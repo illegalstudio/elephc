@@ -14,7 +14,7 @@
 //!   capped away by `max_args: 2`.
 //!
 //! Called from:
-//! - `cargo test --test var_export_and_strstr_result_tests` through Rust's test harness.
+//! - `cargo test --test integration var_export_and_strstr_result_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an isolated temp dir,
@@ -43,10 +43,11 @@
 //! - NEGATIVE CONTROL for the `wider_type` change this regression came from:
 //!   `unhinted_function_returning_null_still_infers_nullable` pins that an unhinted function that
 //!   can return null STILL yields `NULL` (not `""`). Fixing BUG 1 must not undo that.
-//! - NOT-IMPLEMENTED PIN: `strstr`'s PHP siblings (`stristr`, `strrchr`, `strpbrk`, `strchr`)
-//!   do not exist in elephc at all, so they never shared BUG 2 — they are hard compile errors,
-//!   not silently wrong values. `strstr_siblings_are_rejected_rather_than_silently_wrong` pins
+//! - NOT-IMPLEMENTED PIN: `strstr`'s remaining PHP siblings (`stristr`, `strpbrk`) do not
+//!   exist in elephc at all, so they never shared BUG 2 — they are hard compile errors, not
+//!   silently wrong values. `strstr_siblings_are_rejected_rather_than_silently_wrong` pins
 //!   that, so whoever adds one has to come here and give it the `string|false` treatment.
+//!   `strrchr` and its alias `strchr` got it: `strrchr_and_strchr_return_string_or_false`.
 //! - Compile-failure assertions filter stderr through `elephc_diagnostics` because the system
 //!   linker (GNU `ld` on Linux) emits warnings macOS does not.
 
@@ -84,7 +85,9 @@ fn compile_raw(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> std::pro
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.args(flags).arg(&php);
     cmd.output().expect("failed to spawn elephc")
@@ -575,18 +578,38 @@ fn strstr_accepts_two_or_three_arguments() {
     );
 }
 
-/// NOT-IMPLEMENTED PIN: `strstr`'s PHP siblings never shared BUG 2 because elephc does not
-/// implement them at all — each is a hard "Undefined function" compile error rather than a
-/// silently wrong value.
+/// `strrchr()` and its alias `strchr()` (which PHP maps to `strstr()`) return `false` on a
+/// miss, in both modes, and the `!== false` guard discriminates.
 ///
-/// Reference PHP 8.5.6 for a miss on each: `stristr("hello","ZZZ")`, `strrchr("hello","z")`,
-/// `strpbrk("hello","zq")` and `strchr("hello","zzz")` all return `bool(false)`, exactly like
-/// `strstr`. Whoever implements one must give it the same `string|false` treatment — this test
-/// failing is the reminder to come back here.
+/// Reference PHP 8.5.10 prints the rows asserted below.
+#[test]
+fn strrchr_and_strchr_return_string_or_false() {
+    let dir = make_test_dir("strrchr_strchr");
+    let src = "<?php \
+        var_dump(strrchr(\"hello\", \"z\"), strchr(\"hello\", \"zzz\"), strrchr(\"a/b/c\", \"/\")); \
+        var_dump(strchr(\"user@example.com\", \"@\"), strchr(\"user@example.com\", \"@\", true)); \
+        var_dump(strrchr(\"a/b/c\", \"/\", true), strrchr(\"hello\", \"z\", true)); \
+        echo strrchr(\"hello\", \"z\") !== false ? \"T\" : \"F\", strchr(\"hello\", \"ll\") !== false ? \"T\" : \"F\", \"\\n\";";
+    let bin = compile(&dir, src, "strrchr_strchr");
+    assert_eq!(
+        run_binary(&bin),
+        "bool(false)\nbool(false)\nstring(2) \"/c\"\nstring(12) \"@example.com\"\nstring(4) \"user\"\n\
+         string(3) \"a/b\"\nbool(false)\nFT\n"
+    );
+}
+
+/// NOT-IMPLEMENTED PIN: `strstr`'s remaining PHP siblings never shared BUG 2 because elephc
+/// does not implement them at all — each is a hard "Undefined function" compile error rather
+/// than a silently wrong value.
+///
+/// Reference PHP 8.5.6 for a miss on each: `stristr("hello","ZZZ")` and
+/// `strpbrk("hello","zq")` return `bool(false)`, exactly like `strstr`. Whoever implements one
+/// must give it the same `string|false` treatment — this test failing is the reminder to come
+/// back here.
 #[test]
 fn strstr_siblings_are_rejected_rather_than_silently_wrong() {
     let dir = make_test_dir("strstr_siblings");
-    for sibling in ["stristr", "strrchr", "strpbrk", "strchr"] {
+    for sibling in ["stristr", "strpbrk"] {
         let src = format!("<?php var_dump({sibling}(\"hello\", \"z\"));");
         let diagnostics = compile_expecting_failure(&dir, &src, sibling);
         assert!(

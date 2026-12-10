@@ -22,7 +22,7 @@
 use super::program::instruction_uses_eval;
 use std::collections::HashSet;
 
-use crate::ir::{Function, Immediate, Module, Op};
+use crate::ir::{Function, Immediate, Module, Op, RuntimeCallTarget, RuntimeFnId};
 use crate::ir_lower::function;
 use crate::parser::ast::ExprKind;
 use crate::types::{CheckResult, PhpType};
@@ -117,6 +117,29 @@ pub(crate) fn lower_referenced_builtin_datetime_methods(
     fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
 ) {
     lower_eval_date_alias_methods_if_needed(module, check_result, constants, fiber_return_sigs);
+    lower_unserialize_date_methods_if_needed(module, check_result, constants, fiber_return_sigs);
+    // var_dump/print_r reach the synthetic `__debugInfo()` through the runtime
+    // `_class_debuginfo_ptrs` table, which has no EIR call site for the demand scan to
+    // discover. The runtime table carries an entry for every injected date class, so
+    // both projections must be lowered whenever their classes are present even if only
+    // one of DateTime/DateTimeImmutable is instantiated.
+    let debug_key = php_method_key("__debugInfo");
+    let before_debug = module.class_methods.len();
+    for class_name in ["DateTime", "DateTimeImmutable"] {
+        if check_result.classes.contains_key(class_name) {
+            lower_builtin_datetime_method(
+                class_name,
+                &debug_key,
+                module,
+                check_result,
+                constants,
+                fiber_return_sigs,
+            );
+        }
+    }
+    for method in module.class_methods.iter_mut().skip(before_debug) {
+        method.flags.is_synthetic = true;
+    }
     loop {
         let mut methods = referenced_builtin_datetime_methods(module);
         methods.sort();
@@ -171,6 +194,79 @@ fn lower_eval_date_alias_methods_if_needed(
             fiber_return_sigs,
         );
     }
+}
+
+/// Lowers the DateTime instance surface when `unserialize()` can hydrate one.
+///
+/// The receiver's runtime class is unknown at the call site, so mixed dispatch uses the
+/// native vtable. Emitting every concrete instance method gives those slots real bodies;
+/// without them the vtable stays empty and dynamic dispatch either crashes or reports a
+/// spurious undefined-method Error for valid calls such as `modify()` or `setDate()`.
+fn lower_unserialize_date_methods_if_needed(
+    module: &mut Module,
+    check_result: &CheckResult,
+    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+) {
+    if !module_uses_unserialize(module) {
+        return;
+    }
+    let mut methods = Vec::new();
+    for class_name in ["DateTime", "DateTimeImmutable"] {
+        push_constructor_and_interface_methods(&mut methods, module, class_name);
+        // Mixed dispatch can select any concrete instance method on the hydrated
+        // receiver, not only DateTimeInterface. Emit the whole surface so the guard
+        // never reports a defined method as undefined.
+        if let Some(class_info) = check_result.classes.get(class_name) {
+            for method in &class_info.method_decls {
+                if method.has_body && !method.is_static {
+                    methods.push((class_name.to_string(), php_method_key(&method.name)));
+                }
+            }
+        }
+        // The hydration hook is not part of DateTimeInterface, but the runtime
+        // _class_unserialize_ptrs table dispatches to its symbol.
+        methods.push((class_name.to_string(), php_method_key("__unserialize")));
+    }
+    methods.sort();
+    methods.dedup();
+    let before = module.class_methods.len();
+    for (class_name, method_key) in methods {
+        lower_builtin_datetime_method(
+            &class_name,
+            &method_key,
+            module,
+            check_result,
+            constants,
+            fiber_return_sigs,
+        );
+    }
+    for method in module.class_methods.iter_mut().skip(before) {
+        method.flags.is_synthetic = true;
+    }
+}
+
+/// Returns whether any lowered function calls the runtime unserializer.
+fn module_uses_unserialize(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .chain(module.class_methods.iter())
+        .chain(module.closures.iter())
+        .chain(module.fiber_wrappers.iter())
+        .chain(module.callback_wrappers.iter())
+        .chain(module.extern_callback_trampolines.iter())
+        .chain(module.runtime_callable_invokers.iter())
+        .any(|function| {
+            function.instructions.iter().any(|inst| {
+                matches!(
+                    inst.immediate,
+                    Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
+                        RuntimeFnId::Unserialize
+                    )))
+                )
+            })
+        })
 }
 
 /// Returns the builtin DateTime-family methods reachable from eval alias dispatch.
@@ -409,6 +505,16 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
                             let normalized = class_name.trim_start_matches('\\');
                             if is_builtin_datetime_class(normalized) {
                                 methods.push((normalized.to_string(), php_method_key(method_name)));
+                            } else if let Some(target) =
+                                lexical_static_call_class(module, function, normalized)
+                            {
+                                // `parent::modify()` in a user subclass reaches the synthetic
+                                // body, which nothing else may reference.
+                                let method_key = php_method_key(method_name);
+                                let impl_class = method_impl_class(module, &target, &method_key);
+                                if is_builtin_datetime_class(&impl_class) {
+                                    methods.push((impl_class, method_key));
+                                }
                             }
                         }
                     }
@@ -418,6 +524,18 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
         }
     }
     methods
+}
+
+/// Resolves the class a `parent::` / `self::` / `static::` call names from inside `function`,
+/// when that class is (or descends from) a synthetic date/time class.
+fn lexical_static_call_class(module: &Module, function: &Function, receiver: &str) -> Option<String> {
+    let lexical = function.lexical_class.as_deref()?;
+    let target = match crate::names::php_symbol_key(receiver).as_str() {
+        "parent" => class_info_by_php_name(module, lexical)?.parent.clone()?,
+        "self" | "static" => lexical.to_string(),
+        _ => return None,
+    };
+    class_is_or_descends_from_builtin_datetime(module, &target).then_some(target)
 }
 
 /// Enqueues a date/time class constructor plus every method its interfaces expose.

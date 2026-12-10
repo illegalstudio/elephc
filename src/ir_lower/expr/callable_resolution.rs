@@ -32,10 +32,210 @@ pub(super) fn static_callable_call_lowers_directly(
     match target {
         StaticCallableBinding::InstanceMethod { direct_call, .. } => *direct_call,
         StaticCallableBinding::Closure { captures, .. } => !captures.iter().any(|capture| {
-            ctx.builder.value_defining_op(capture.value) == Some(Op::LoadRefCell)
+            capture.by_ref_local.is_some()
+                || ctx.builder.value_defining_op(capture.value) == Some(Op::LoadRefCell)
         }),
         _ => true,
     }
+}
+
+/// Returns the static PHP type of one callable argument at this lowering point.
+///
+/// The checker does not validate the arguments of a `$callable(...)` site; it only knows the
+/// callback variable's type. Direct-call lowering therefore has to recover the obvious local
+/// types itself, or it hands an object to a string parameter and the callee crashes.
+/// Returns the static PHP type of one callable argument at this lowering point.
+fn callable_argument_static_type(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> PhpType {
+    match &arg.kind {
+        ExprKind::Variable(name) => ctx.local_type(name),
+        ExprKind::This => ctx
+            .current_class
+            .as_ref()
+            .map(|class| PhpType::Object(class.trim_start_matches('\\').to_string()))
+            .unwrap_or(PhpType::Object(String::new())),
+        ExprKind::StringLiteral(_) => PhpType::Str,
+        ExprKind::IntLiteral(_) => PhpType::Int,
+        ExprKind::FloatLiteral(_) => PhpType::Float,
+        ExprKind::BoolLiteral(_) => PhpType::Bool,
+        ExprKind::Null => PhpType::Void,
+        ExprKind::NewObject { class_name, .. } => PhpType::Object(
+            class_name.as_canonical().trim_start_matches('\\').to_string(),
+        ),
+        ExprKind::ArrayLiteral(_) => PhpType::Array(Box::new(PhpType::Mixed)),
+        ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_) => {
+            PhpType::AssocArray {
+                key: Box::new(PhpType::Mixed),
+                value: Box::new(PhpType::Mixed),
+            }
+        }
+        _ => super::merge_temps::fallback_expr_type(arg),
+    }
+}
+
+/// Returns whether an argument is clearly outside a parameter's declared PHP type.
+///
+/// Only clear storage mismatches are rejected here. Scalar-to-scalar coercions stay on the
+/// callee's ordinary conversion path, and `Mixed`/union arguments are left alone because this
+/// pre-check is intentionally narrower than the checker.
+fn callable_argument_is_clearly_incompatible(
+    ctx: &LoweringContext<'_, '_>,
+    expected: &PhpType,
+    actual: &PhpType,
+) -> bool {
+    if matches!(actual, PhpType::Mixed | PhpType::Union(_)) {
+        return false;
+    }
+    match expected.codegen_repr() {
+        PhpType::Mixed => false,
+        PhpType::Union(members) => members
+            .iter()
+            .all(|member| callable_argument_is_clearly_incompatible(ctx, member, actual)),
+        PhpType::Object(target) => match actual.codegen_repr() {
+            // A non-nullable object parameter rejects null before any callee runs. Intl's
+            // synthetic functions cross the bridge without a PHP entry guard, so leaving this
+            // to the callee handed null to code expecting an object.
+            PhpType::Void => true,
+            PhpType::Object(actual) => {
+                let target = target.trim_start_matches('\\');
+                let actual = actual.trim_start_matches('\\');
+                if target.is_empty() {
+                    // A bare `object` parameter accepts every object; this arm already
+                    // established that the actual storage is an object.
+                    return false;
+                }
+                if actual.is_empty() {
+                    // The checker could not name the receiver's class here. That is an unknown,
+                    // not a proof of incompatibility; the callee still guards its own boundary.
+                    return false;
+                }
+                if actual.eq_ignore_ascii_case(target)
+                    || crate::ir_lower::expr::class_extends_class(ctx, actual, target)
+                {
+                    return false;
+                }
+                !ctx.classes
+                    .get(actual)
+                    .is_some_and(|info| {
+                        info.interfaces
+                            .iter()
+                            .any(|interface| interface.eq_ignore_ascii_case(target))
+                    })
+            }
+            _ => true,
+        },
+        PhpType::Str | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False => {
+            matches!(
+                actual.codegen_repr(),
+                PhpType::Object(_)
+                    | PhpType::Array(_)
+                    | PhpType::AssocArray { .. }
+                    | PhpType::Iterable
+            )
+        }
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
+            matches!(
+                actual.codegen_repr(),
+                PhpType::Object(_)
+                    | PhpType::Str
+                    | PhpType::Int
+                    | PhpType::Float
+                    | PhpType::Bool
+                    | PhpType::False
+                    | PhpType::Void
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether an object argument has a PHP string conversion.
+///
+/// Weak-mode string parameters accept any `Stringable` object. The dynamic Intl callable fast
+/// path must cast it before lowering, because the callee signature only carries the string
+/// storage ABI.
+fn callable_argument_is_stringable(ctx: &LoweringContext<'_, '_>, actual: &PhpType) -> bool {
+    let PhpType::Object(class_name) = actual.codegen_repr() else {
+        return false;
+    };
+    let class_name = class_name.trim_start_matches('\\');
+    !class_name.is_empty()
+        && ctx.classes.get(class_name).is_some_and(|info| {
+            info.methods.contains_key(&php_symbol_key("__toString"))
+                || info.interfaces.iter().any(|interface| {
+                    interface.eq_ignore_ascii_case("Stringable")
+                })
+        })
+}
+
+/// Evaluates every supplied argument for PHP-visible side effects before a guard throws.
+///
+/// PHP evaluates the argument list before it validates an internal function's arity or types,
+/// so `$f(side_effect(), ...)` runs the side effect even when the call is rejected. A value that
+/// terminates the block (`throw`, `exit`) stops the remaining arguments, matching PHP.
+fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
+    for arg in args {
+        if ctx.builder.insertion_block_is_terminated() {
+            return;
+        }
+        let value = lower_expr(ctx, arg);
+        release_discarded_branch_value(ctx, value, arg.span);
+    }
+}
+
+/// Builds PHP's argument-count message for a dynamic callable guard.
+///
+/// php-src distinguishes a fixed arity (`expects exactly N arguments`) from a range
+/// (`expects at least N arguments` / `expects at most N arguments`).
+fn callable_arity_message(function_name: &str, required: usize, maximum: usize, given: usize) -> String {
+    let (bound, relation) = if required == maximum {
+        (required, "exactly")
+    } else if given < required {
+        (required, "at least")
+    } else {
+        (maximum, "at most")
+    };
+    let noun = if bound == 1 { "argument" } else { "arguments" };
+    format!("{function_name}() expects {relation} {bound} {noun}, {given} given")
+}
+
+/// Builds php-src's argument-count message for a user function reached through a callable.
+///
+/// User functions do not use an internal function's `expects ... arguments, N given` wording.
+/// PHP names the call site instead: `Too few arguments to function f(), 0 passed in <file> on
+/// line <n> and exactly 1 expected`. `at least` replaces `exactly` when a required parameter is
+/// followed by optional ones.
+fn callable_user_function_arity_message(
+    ctx: &LoweringContext<'_, '_>,
+    function_name: &str,
+    sig: &FunctionSig,
+    required: usize,
+    given: usize,
+    span: Span,
+) -> String {
+    let regular = crate::types::call_args::regular_param_count(sig);
+    let bound = if required < regular { "at least" } else { "exactly" };
+    format!(
+        "Too few arguments to function {}(), {given} passed in {} on line {} and {bound} {required} expected",
+        function_name.trim_start_matches('\\'),
+        ctx.source_path().unwrap_or("unknown"),
+        span.line,
+    )
+}
+
+/// Builds PHP's standard parameter type message for a dynamic callable guard.
+fn callable_type_message(
+    function_name: &str,
+    index: usize,
+    parameter: &str,
+    expected: &PhpType,
+    actual: &PhpType,
+) -> String {
+    format!(
+        "{function_name}(): Argument #{} (${parameter}) must be of type {}, {} given",
+        index + 1,
+        crate::types::diagnostic_names::php_type_name(expected),
+        crate::types::diagnostic_names::php_type_name(actual),
+    )
 }
 
 /// Lowers one resolved static callable target to the corresponding EIR call opcode.
@@ -54,6 +254,121 @@ pub(super) fn lower_static_callable_call(
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
             let sig = ctx.functions.get(&function_name).cloned();
+            // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
+            // cross the bridge without a PHP entry guard. Ordinary user functions already carry
+            // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
+            // type ..." TypeError and must see the argument side effects first.
+            let intl_surface = elephc_builtin_contract::lookup(
+                function_name.trim_start_matches('\\'),
+            )
+            .is_some_and(|contract| {
+                contract.module == elephc_builtin_contract::PhpModule::Intl
+            });
+            // A callable string reaches this path without the checker's arity validation. A
+            // hidden argument collector also changes the physical parameter list, so the
+            // direct opcode cannot materialize this call; the descriptor path builds the
+            // collector and lets the callee raise its own ArgumentCountError.
+            let statically_positional = !crate::types::call_args::has_named_args(callback_args)
+                && !callback_args.iter().any(is_spread_arg);
+            if statically_positional {
+                if let Some(sig) = sig.as_ref() {
+                    let regular = crate::types::call_args::regular_param_count(sig);
+                    // Unlike an internal function, a user function accepts surplus positional
+                    // arguments; PHP evaluates them and ignores them unless the callee reads
+                    // them through `func_get_args()`. The direct opcode requires one operand per
+                    // declared parameter, so a fixed signature with no variadic tail cannot
+                    // materialize the extras. Hand those calls to the dynamic descriptor path,
+                    // which builds the argument container at runtime. A source variadic — or the
+                    // hidden `func_get_args` collector, which is a variadic too — already owns a
+                    // tail and keeps the direct call.
+                    if sig.variadic.is_none() && callback_args.len() > regular {
+                        return None;
+                    }
+                    let required = crate::types::call_args::required_param_count(sig);
+                    if callback_args.len() < required {
+                        lower_callable_guard_arguments(ctx, callback_args);
+                        let message = if intl_surface {
+                            // Intl synthetic functions cross the bridge as PHP internal
+                            // functions; php-src uses the "expects at least N arguments"
+                            // wording, not the user-function call-site form.
+                            callable_arity_message(
+                                function_name.trim_start_matches('\\'),
+                                required,
+                                regular,
+                                callback_args.len(),
+                            )
+                        } else {
+                            callable_user_function_arity_message(
+                                ctx,
+                                &function_name,
+                                sig,
+                                required,
+                                callback_args.len(),
+                                expr.span,
+                            )
+                        };
+                        return Some(crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                            ctx,
+                            "ArgumentCountError",
+                            &message,
+                            expr.span,
+                            PhpType::Mixed,
+                        ));
+                    }
+                }
+            }
+            // A Stringable object is valid for a weak-mode string parameter. Cast it here so
+            // the Intl bridge receives the string storage its signature declares; the guard
+            // below must see the cast, not the object.
+            let mut normalized_args = callback_args.to_vec();
+            if intl_surface && statically_positional {
+                if let Some(sig) = sig.as_ref() {
+                    let regular = crate::types::call_args::regular_param_count(sig);
+                    for (index, arg) in normalized_args.iter_mut().enumerate() {
+                        if index >= regular { break; }
+                        let Some((_, expected)) = sig.params.get(index) else { continue; };
+                        if expected.codegen_repr() != PhpType::Str { continue; }
+                        let actual = callable_argument_static_type(ctx, arg);
+                        if callable_argument_is_stringable(ctx, &actual) {
+                            let span = arg.span;
+                            *arg = Expr::new(
+                                ExprKind::Cast {
+                                    target: CastType::String,
+                                    expr: Box::new(arg.clone()),
+                                },
+                                span,
+                            );
+                        }
+                    }
+                }
+            }
+            let callback_args: &[Expr] = &normalized_args;
+            let intl_mismatch = if intl_surface && statically_positional {
+                sig.as_ref().and_then(|sig| {
+                    let regular = crate::types::call_args::regular_param_count(sig);
+                    callback_args.iter().enumerate().find_map(|(index, arg)| {
+                        if index >= regular {
+                            return None;
+                        }
+                        let (parameter, expected) = sig.params.get(index)?;
+                        let actual = callable_argument_static_type(ctx, arg);
+                        callable_argument_is_clearly_incompatible(ctx, expected, &actual)
+                            .then(|| (index, parameter.clone(), expected.clone(), actual))
+                    })
+                })
+            } else {
+                None
+            };
+            if let Some((index, parameter, expected, actual)) = intl_mismatch {
+                lower_callable_guard_arguments(ctx, callback_args);
+                return Some(crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                    ctx,
+                    "TypeError",
+                    &callable_type_message(&function_name, index, &parameter, &expected, &actual),
+                    expr.span,
+                    PhpType::Mixed,
+                ));
+            }
             let php_type = call_return_type(ctx, &function_name, &[]);
             let return_alias = ctx.return_alias_summaries.function(&function_name)
                 .cloned().unwrap_or(ReturnArgAlias::Unknown);
@@ -64,8 +379,13 @@ pub(super) fn lower_static_callable_call(
             let result_staging = prepublish_user_call_result(
                 ctx, sig.as_ref(), &return_alias, &php_type, expr.span,
             );
+            let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
-            let mut operands = lower_args_with_signature(ctx, sig.as_ref(), callback_args);
+            let previous_description = ctx.call_description.replace(function_name.clone());
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
+            let mut operands = lower_callable_value_args(ctx, sig.as_ref(), callback_args);
+            ctx.call_description = previous_description;
+            ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
             let roots = root_user_call_operands(
                 ctx, &mut operands, sig.as_ref(), &return_alias, &php_type, expr.span,
@@ -84,6 +404,11 @@ pub(super) fn lower_static_callable_call(
                 ctx, call, sig.as_ref(), reference_staging.as_ref(), expr.span,
             );
             stage_call_result(ctx, result_staging.as_ref(), call, expr.span);
+            super::enum_argument_guards::drain_reference_property_guards(
+                ctx,
+                reference_property_guard_mark,
+                expr.span,
+            );
             release_owned_call_arg_temporaries_with_roots(
                 ctx, &operands, Some(call.value), &return_alias, sig.as_ref(), &roots, expr.span,
             );
@@ -122,6 +447,74 @@ pub(super) fn lower_static_callable_call(
             Some(call)
         }
         StaticCallableBinding::Builtin(function_name) => {
+            let sig = call_signature(
+                ctx,
+                &function_name,
+                source_prefers_extension_builtin(&function_name),
+            );
+            // A dynamic call site reaches this path with arguments the checker never validated
+            // against the builtin's signature (for example a literal-foreach callable). If the
+            // count cannot bind, leave the call to the runtime descriptor path so PHP's
+            // ArgumentCountError is raised at execution time instead of failing codegen. Named
+            // and spread calls keep the direct planner, which owns their binding rules.
+            //
+            // `clone` is a language-construct builtin: its runtime op validates both operands and
+            // must observe argument side effects before raising TypeError, so it stays on the
+            // descriptor path instead of the direct-call guard.
+            let enforce_signature = function_name != "clone";
+            let statically_positional = !crate::types::call_args::has_named_args(callback_args)
+                && !callback_args.iter().any(is_spread_arg);
+            if enforce_signature && statically_positional {
+                if let Some(sig) = sig.as_ref() {
+                    let required = crate::types::call_args::required_param_count(sig);
+                    let maximum = sig
+                        .variadic
+                        .is_some()
+                        .then_some(usize::MAX)
+                        .unwrap_or(sig.params.len());
+                    if callback_args.len() < required || callback_args.len() > maximum {
+                        lower_callable_guard_arguments(ctx, callback_args);
+                        return Some(crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                            ctx,
+                            "ArgumentCountError",
+                            &callable_arity_message(
+                                &function_name,
+                                required,
+                                maximum,
+                                callback_args.len(),
+                            ),
+                            expr.span,
+                            PhpType::Mixed,
+                        ));
+                    }
+                }
+            }
+            let builtin_mismatch = if enforce_signature && statically_positional {
+                sig.as_ref().and_then(|sig| {
+                    let regular = crate::types::call_args::regular_param_count(sig);
+                    callback_args.iter().enumerate().find_map(|(index, arg)| {
+                        if index >= regular {
+                            return None;
+                        }
+                        let (parameter, expected) = sig.params.get(index)?;
+                        let actual = callable_argument_static_type(ctx, arg);
+                        callable_argument_is_clearly_incompatible(ctx, expected, &actual)
+                            .then(|| (index, parameter.clone(), expected.clone(), actual))
+                    })
+                })
+            } else {
+                None
+            };
+            if let Some((index, parameter, expected, actual)) = builtin_mismatch {
+                lower_callable_guard_arguments(ctx, callback_args);
+                return Some(crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+                    ctx,
+                    "TypeError",
+                    &callable_type_message(&function_name, index, &parameter, &expected, &actual),
+                    expr.span,
+                    PhpType::Mixed,
+                ));
+            }
             if let Some(value) =
                 lower_class_introspection(ctx, &function_name, callback_args, expr)
             {
@@ -132,11 +525,6 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
-            let sig = call_signature(
-                ctx,
-                &function_name,
-                source_prefers_extension_builtin(&function_name),
-            );
             if let Some(call) = lower_packed_builtin_call(
                 ctx, &function_name, sig.as_ref(), callback_args, expr,
             ) {
@@ -148,8 +536,10 @@ pub(super) fn lower_static_callable_call(
             // final operands after a successful call, and only the intermediates it did not
             // consume are retired here.
             begin_call_argument_evaluation(ctx);
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands =
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
+            ctx.call_site_span = previous_call_site;
             box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
             let php_type = static_callable_builtin_result_type(
                 ctx,
@@ -169,6 +559,7 @@ pub(super) fn lower_static_callable_call(
                 eval_literal,
             );
             retire_call_argument_intermediates(ctx, &evaluation_intermediates);
+            super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
             Some(call)
         }
         StaticCallableBinding::Closure {
@@ -189,8 +580,17 @@ pub(super) fn lower_static_callable_call(
                 &php_type,
                 expr.span,
             );
+            let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
-            let mut arg_values = lower_args_with_signature(ctx, Some(&signature), callback_args);
+            let label = ctx.closure_function(&name).and_then(|function| function.display_name.clone())
+                .or_else(|| (ctx.builder.function().name == name)
+                    .then(|| ctx.builder.function().display_name.clone()).flatten())
+                .unwrap_or_else(|| "{closure}".to_string());
+            let previous_description = ctx.call_description.replace(label);
+            let previous_call_site = ctx.call_site_span.replace(expr.span);
+            let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
+            ctx.call_description = previous_description;
+            ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
             let roots = root_user_call_operands(
                 ctx, &mut arg_values, Some(&signature), &return_alias, &php_type, expr.span,
@@ -212,6 +612,11 @@ pub(super) fn lower_static_callable_call(
                 ctx, call, Some(&signature), reference_staging.as_ref(), expr.span,
             );
             stage_call_result(ctx, result_staging.as_ref(), call, expr.span);
+            super::enum_argument_guards::drain_reference_property_guards(
+                ctx,
+                reference_property_guard_mark,
+                expr.span,
+            );
             release_owned_call_arg_temporaries_with_roots(
                 ctx, &arg_values, Some(call.value), &return_alias,
                 Some(&signature), &roots, expr.span,
@@ -221,7 +626,11 @@ pub(super) fn lower_static_callable_call(
             Some(finish_reference_return_value(ctx, call, reference_staging, expr.span))
         }
         StaticCallableBinding::StaticMethod { receiver, method } => {
-            Some(lower_static_method_call(ctx, &receiver, &method, callback_args, expr))
+            // `$f = 'K::m'; $f($v)`: no recorded argument sites, as for a function alias.
+            ctx.scalar_guards_unrecorded = true;
+            let call = lower_static_method_call(ctx, &receiver, &method, callback_args, expr);
+            ctx.scalar_guards_unrecorded = false;
+            Some(call)
         }
         StaticCallableBinding::StaticMethodDescriptor { receiver, method } => {
             Some(lower_static_method_descriptor_call(
@@ -237,7 +646,13 @@ pub(super) fn lower_static_callable_call(
             method,
             direct_call: true,
             ..
-        } => Some(lower_method_call(ctx, &object, &method, callback_args, Op::MethodCall, expr)),
+        } => {
+            // `$f = $o->m(...); $f($v)`: no recorded argument sites, as for a static method.
+            ctx.scalar_guards_unrecorded = true;
+            let call = lower_method_call(ctx, &object, &method, callback_args, Op::MethodCall, expr, false);
+            ctx.scalar_guards_unrecorded = false;
+            Some(call)
+        }
         StaticCallableBinding::InstanceMethod { .. } => None,
     }
 }
@@ -258,8 +673,11 @@ pub(super) fn resolve_static_string_callable(
     callback: &str,
 ) -> Option<StaticCallableBinding> {
     let callback = callback.trim_start_matches('\\');
+    if crate::ftp_prelude::hides_function(ctx.classes, callback) {
+        return None;
+    }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
-        let class_name = lookup_folded_name(ctx.classes.keys(), class_name.trim_start_matches('\\'))?;
+        let class_name = lookup_class_name(ctx, class_name.trim_start_matches('\\'))?;
         return resolve_static_method_callable(
             ctx,
             StaticReceiver::Named(Name::from(class_name)),
@@ -705,6 +1123,10 @@ pub(super) fn instance_callable_object_class_and_nullability(
             let result = assignment_result_expr(value, result_target.as_deref(), prelude);
             return instance_callable_object_class_and_nullability(ctx, result);
         }
+        // `(clone $block)->component()` has the same receiver class as `$block`.
+        ExprKind::Clone(inner) => {
+            return instance_callable_object_class_and_nullability(ctx, inner);
+        }
         _ => infer_expr_type_syntactic(object),
     };
     let (class_name, nullable) = singular_object_class(&object_type)?;
@@ -719,6 +1141,23 @@ pub(super) fn normalized_class_name(class_name: &str) -> Option<String> {
     } else {
         Some(class_name.to_string())
     }
+}
+
+/// Looks up a class name case-insensitively and returns the compiled class it names.
+///
+/// The written name of a PHPDoc template resolves to the instantiation that owns it
+/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
+pub(super) fn lookup_class_name(ctx: &LoweringContext<'_, '_>, requested: &str) -> Option<String> {
+    lookup_folded_name(ctx.classes.keys(), requested).or_else(|| {
+        let requested = php_symbol_key(requested);
+        ctx.classes
+            .iter()
+            .find(|(_, info)| {
+                info.owns_php_name
+                    && info.php_name.as_deref().is_some_and(|name| php_symbol_key(name) == requested)
+            })
+            .map(|(name, _)| name.clone())
+    })
 }
 
 /// Looks up a PHP function name case-insensitively and returns the canonical candidate.
@@ -768,4 +1207,17 @@ pub(super) fn builtin_call_signature(name: &str) -> Option<FunctionSig> {
 /// Looks up precise first-class builtin metadata using the normalized global builtin name.
 pub(super) fn first_class_builtin_signature(name: &str) -> Option<FunctionSig> {
     crate::types::first_class_callable_builtin_sig(&php_symbol_key(name.trim_start_matches('\\')))
+}
+
+/// Lowers the arguments of a call through a statically resolved callable value: the checker
+/// recorded no argument sites for it, so the scalar-parameter checks decide from the values.
+fn lower_callable_value_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+) -> Vec<crate::ir::ValueId> {
+    ctx.scalar_guards_unrecorded = true;
+    let operands = lower_args_with_signature(ctx, sig, args);
+    ctx.scalar_guards_unrecorded = false;
+    operands
 }

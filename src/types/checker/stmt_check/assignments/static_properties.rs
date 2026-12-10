@@ -42,6 +42,25 @@ pub(super) fn promote_static_nested_write_root(
     Ok(())
 }
 
+/// Returns the canonical storage key for a static property reference target.
+pub(super) fn static_reference_key(
+    checker: &Checker,
+    receiver: &StaticReceiver,
+    property: &str,
+) -> Option<String> {
+    let class = match receiver {
+        StaticReceiver::Named(name) => name.as_str().trim_start_matches('\\').to_string(),
+        StaticReceiver::Self_ | StaticReceiver::Static => checker.current_class.clone()?,
+        StaticReceiver::Parent => checker
+            .current_class
+            .as_ref()
+            .and_then(|class| checker.classes.get(class))
+            .and_then(|info| info.parent.clone())?,
+        StaticReceiver::Dynamic(_) | StaticReceiver::Generic(_) => return None,
+    };
+    Some(format!("{class}::{property}"))
+}
+
 /// Type-checks a direct static property assignment `Class::$prop = value`.
 ///
 /// Infers the value type, resolves the property target via `resolve_static_property_assignment_target`,
@@ -55,6 +74,50 @@ pub(super) fn check_static_property_assign(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
+    if let ExprKind::Reference(source) = &value.kind {
+        let ExprKind::Variable(_) = &source.kind else {
+            return Err(CompileError::new(
+                source.span,
+                "Reference assignment source must be a local variable",
+            ));
+        };
+        let key = static_reference_key(checker, receiver, property);
+        if key.as_ref().is_some_and(|key| {
+            checker
+                .static_reference_sources
+                .get(key)
+                .is_some_and(|existing| *existing != span)
+        }) {
+            return Err(CompileError::new(
+                span,
+                "Reference assignment to a static property that already has an alias is not supported; use `$alias =& Class::$property` instead",
+            ));
+        }
+        let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
+        let target =
+            resolve_static_property_assignment_target(checker, receiver, property, span)?;
+        if target.property_has_declared_type {
+            checker.require_compatible_arg_type(
+                &target.prop_ty,
+                &source_ty,
+                span,
+                &format!("Static property {}::${}", target.class_name, property),
+            )?;
+        } else {
+            // The static slot becomes a reference cell; an untyped declaration can hold any
+            // value through it, so widen it instead of comparing against its initial null type.
+            update_static_property_type(
+                checker,
+                property,
+                &target.declaring_class,
+                PhpType::Mixed,
+            );
+        }
+        if let Some(key) = key {
+            checker.static_reference_sources.insert(key, span);
+        }
+        return Ok(());
+    }
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
 
@@ -94,7 +157,9 @@ pub(super) fn check_static_property_array_push(
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
     if target.dynamic_eval_target || target.prop_ty.is_php_array()
-        || matches!(&target.prop_ty, PhpType::Object(name) if name.eq_ignore_ascii_case("WeakMap"))
+        || target.prop_ty == PhpType::Mixed
+        || matches!(&target.prop_ty, PhpType::Object(name) if name.eq_ignore_ascii_case("WeakMap")
+            || crate::types::builtin_classes::has_native_dimensions(name, &checker.classes))
     {
         return Ok(());
     }
@@ -147,9 +212,10 @@ pub(super) fn check_static_property_array_push(
 
 /// Type-checks an indexed array assignment `Class::$prop[index] = value`.
 ///
-/// Infers the index and value types, resolves the property target, validates integer index,
-/// validates element-type compatibility against declared types, merges element types when the
-/// property is untyped, and updates the property type. Short-circuits for `ArrayAccess` objects.
+/// Infers the index and value types, resolves the property target, validates the key type,
+/// validates element-type compatibility against declared types, promotes the slot to hash
+/// storage for a string key, merges element types when the property is untyped, and updates
+/// the property type. Short-circuits for `ArrayAccess` objects.
 /// A `buffer<T>` property takes the whole-element write rules of a local or instance-property
 /// buffer and keeps its type.
 pub(super) fn check_static_property_array_assign(
@@ -162,7 +228,8 @@ pub(super) fn check_static_property_array_assign(
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
-    let normalized_idx_ty = normalized_array_key_type(index, idx_ty.clone());
+    let normalized_idx_ty =
+        super::properties::property_write_key_type(normalized_array_key_type(index, idx_ty.clone()));
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
     let mixed_elements = match target.prop_ty.codegen_repr() {
@@ -170,14 +237,16 @@ pub(super) fn check_static_property_array_assign(
         PhpType::AssocArray { value, .. } => value.codegen_repr() == PhpType::Mixed,
         _ => false,
     };
-    if target.dynamic_eval_target || target.prop_ty.is_php_array() || mixed_elements {
+    if target.dynamic_eval_target || target.prop_ty.is_php_array() || mixed_elements
+        || target.prop_ty == PhpType::Mixed
+    {
         if !is_dynamic_eval_static_property_array_key_type(&normalized_idx_ty) {
             return Err(CompileError::new(span, "Array index must be integer"));
         }
         return Ok(());
     }
     if let PhpType::Object(class_name) = &target.prop_ty {
-        if checker.object_type_implements_interface(class_name, "ArrayAccess") {
+        if checker.object_type_supports_dimensions(class_name) {
             return Ok(());
         }
     }
@@ -185,35 +254,40 @@ pub(super) fn check_static_property_array_assign(
         super::arrays::validate_buffer_element_write(elem_ty, &idx_ty, &val_ty, span)?;
         return Ok(());
     }
-    // See `is_php_array_key_type` in the property path: a boxed index has no `array_set`
-    // lowering — `array_set index PHP type Mixed`, which is what a genuinely `mixed` index gets
-    // here too — so accepting `int|float` would only move the refusal into the backend and lose
-    // the clearer message.
-    if normalized_idx_ty != PhpType::Int && normalized_idx_ty != PhpType::Mixed {
+    // A boxed `int|float` index has no element-write lowering (`array_set index PHP type
+    // Mixed`), so the shared key rule refuses it here with the clearer message.
+    if !super::properties::is_php_array_key_type(&normalized_idx_ty) {
         return Err(CompileError::new(span, "Array index must be integer"));
     }
 
-    let updated_prop_ty = match target.prop_ty {
-        PhpType::Array(elem_ty) => {
-            if target.property_has_declared_type {
-                checker.require_compatible_arg_type(
-                    elem_ty.as_ref(),
-                    &val_ty,
-                    span,
-                    &format!("Static property {}::${}[]", target.class_name, property),
-                )?;
-                PhpType::Array(elem_ty)
-            } else if *elem_ty == val_ty {
-                PhpType::Array(elem_ty)
-            } else {
-                let merged_ty = checker
-                    .merge_array_element_type(&elem_ty, &val_ty)
-                    .unwrap_or(PhpType::Mixed);
-                PhpType::Array(Box::new(merged_ty))
-            }
+    // A string key (or a non-sequential literal key on `[]`) promotes the slot to hash storage
+    // exactly as an instance property does; keeping the indexed slot lowered the write as an
+    // `ArraySet` that dropped the key, so `C::$map['k'] = 6` printed `[6]`.
+    let updated_prop_ty = match &target.prop_ty {
+        // A declared packed `array<T>` slot refuses a key that is not provably an integer
+        // inside the shared helper, instead of coercing it into an index.
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            super::properties::updated_array_property_assign_type(
+                checker,
+                &target.prop_ty,
+                target.property_has_declared_type,
+                false,
+                &format!("Static property {}::${}[]", target.class_name, property),
+                index,
+                &normalized_idx_ty,
+                &val_ty,
+                span,
+            )?
         }
         PhpType::Int | PhpType::Void if !target.property_has_declared_type => {
-            PhpType::Array(Box::new(val_ty.clone()))
+            if normalized_idx_ty == PhpType::Int {
+                PhpType::Array(Box::new(val_ty.clone()))
+            } else {
+                PhpType::AssocArray {
+                    key: Box::new(normalized_idx_ty.clone()),
+                    value: Box::new(val_ty.clone()),
+                }
+            }
         }
         other => {
             return Err(CompileError::new(
@@ -259,6 +333,12 @@ fn resolve_static_property_assignment_target(
             "StaticReceiver::Generic must be instantiated by generics::classes"
         ),
         StaticReceiver::Named(class_name) => class_name.as_str().to_string(),
+        StaticReceiver::Dynamic(_) => {
+            return Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a static property",
+            ));
+        }
         StaticReceiver::Self_ => checker
             .current_class
             .as_ref()
@@ -352,9 +432,28 @@ fn resolve_static_property_assignment_target(
     })
 }
 
-/// Returns true when a dynamic eval static-property key can be handled by runtime array writes.
+/// Returns true when a static-property key can be handled by the boxed runtime array write.
+///
+/// That write converts the key with PHP's rules, so a scalar union such as `?int` or `?bool`
+/// (null becomes `""`, a bool its integer) is accepted beside `int`, `string` and `mixed`; its
+/// refusal used to be dropped as a stale initial error inside function bodies, and the
+/// runtime write handled the key correctly.
 fn is_dynamic_eval_static_property_array_key_type(ty: &PhpType) -> bool {
-    matches!(ty, PhpType::Int | PhpType::Str | PhpType::Mixed)
+    match ty {
+        PhpType::Int | PhpType::Str | PhpType::Mixed => true,
+        PhpType::Union(members) => members.iter().all(|member| {
+            matches!(
+                member,
+                PhpType::Int
+                    | PhpType::Str
+                    | PhpType::Bool
+                    | PhpType::False
+                    | PhpType::Float
+                    | PhpType::Void
+            )
+        }),
+        _ => false,
+    }
 }
 
 /// Updates the type of a static property in all classes that declare it.
@@ -368,6 +467,8 @@ fn update_static_property_type(
     declaring_class: &str,
     updated_ty: PhpType,
 ) {
+    // A tagged-scalar element is stored boxed, as the instance slot update does.
+    let updated_ty = crate::types::box_tagged_scalar_array_elements(updated_ty);
     for class_info in checker.classes.values_mut() {
         if class_info
             .static_property_declaring_classes
@@ -419,12 +520,14 @@ fn refine_static_property_assignment_type(
             return;
         };
         let Some(refined_ty) = super::properties::refined_untyped_property_assignment_type(
-            checker, &current, val_ty, false,
+            checker, &current, val_ty, false, true,
         ) else {
             return;
         };
         refined_ty
     };
+    // A tagged-scalar element is stored boxed, as the instance slot update does.
+    let refined_ty = crate::types::box_tagged_scalar_array_elements(refined_ty);
     for class_info in checker.classes.values_mut() {
         if class_info
             .static_property_declaring_classes

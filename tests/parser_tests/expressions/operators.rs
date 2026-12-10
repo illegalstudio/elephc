@@ -35,6 +35,18 @@ fn test_arithmetic_precedence() {
     assert_eq!(stmts, vec![expected]);
 }
 
+/// `<=>` groups with equality, below ordering: `1 <=> 2 < 3` is `1 <=> (2 < 3)`.
+#[test]
+fn test_spaceship_groups_with_equality() {
+    let stmts = parse_source("<?php echo 1 <=> 2 < 3;");
+    let expected = Stmt::echo(Expr::binop(
+        Expr::int_lit(1),
+        BinOp::Spaceship,
+        Expr::binop(Expr::int_lit(2), BinOp::Lt, Expr::int_lit(3)),
+    ));
+    assert_eq!(stmts, vec![expected]);
+}
+
 /// Verifies that `<?php echo "a" . "b";` parses as a binary concat operation.
 /// The `.` operator concatenates two string literals.
 #[test]
@@ -301,11 +313,19 @@ fn test_prefix_incdec_declines_a_variable_with_a_place_suffix() {
         );
     }
 
-    // `?->` and `$o::$n` are places the desugar does not support either, so they end at the
-    // fallback error. What matters is the same thing: NEITHER silently becomes `++$o`.
-    for source in ["<?php echo ++$o?->n;", "<?php echo ++$o::$n;"] {
-        assert!(parse_fails(source), "{source} must not parse as ++$o");
-    }
+    // `?->` is a place the desugar does not support, so it ends at the fallback error. What
+    // matters is that it does not silently become `++$o`.
+    assert!(parse_fails("<?php echo ++$o?->n;"), "?-> must not parse as ++$o");
+
+    // `$o::$n` IS a static-property place now: the parser accepts a runtime class receiver
+    // and the optimizer folds a literal class string before type checking. The increment has
+    // to desugar the place rather than land on `$o`.
+    let dynamic_static = parse_source("<?php echo ++$o::$n;");
+    let parsed = echoed_expr(&dynamic_static);
+    assert!(
+        matches!(parsed, ExprKind::Assignment { prelude, .. } if !prelude.is_empty()),
+        "$o::$n must desugar the static-property place, got {parsed:?}"
+    );
 
     // The bare variable still takes the dedicated node: the guard narrows the fast path, it
     // does not remove it.
@@ -335,6 +355,23 @@ fn test_postfix_incdec_desugar_evaluates_a_computed_index_once() {
         rendered.contains("__elephc_assign_expr"),
         "the index must be stabilized into a temporary: {prelude:?}"
     );
+}
+
+/// Computed instance element value updates retain one scoped write and two result captures.
+#[test]
+fn test_computed_instance_incdec_values_share_scoped_update_kernel() {
+    for expression in ["root()->{name()}[key()]++", "++root()->{name()}[key()]",
+        "root()->node[0][0]--", "--root()->node[0][0]"] {
+        let statements = parse_source(&format!("<?php echo {expression};"));
+        let ExprKind::Assignment { prelude, .. } = echoed_expr(&statements) else {
+            panic!("{expression}: expected scoped expression");
+        };
+        assert_eq!(prelude.len(), 1, "{expression}: no separate read traversal");
+        let rendered = format!("{prelude:?}");
+        assert_eq!(rendered.matches("text: \"root\"").count(), 1, "{expression}: {rendered}");
+        assert!(rendered.contains("__elephc_incdec_work_"), "{expression}: {rendered}");
+        assert!(!rendered.contains("BinaryOp"), "{expression}: preserve the PHP incdec kernel");
+    }
 }
 
 /// Verifies the statement-level postfix scan declines when a top-level assignment comes first.
@@ -409,6 +446,16 @@ fn test_bitwise_not_parses() {
         echoed_expr(&stmts),
         &ExprKind::BitNot(Box::new(Expr::var("x")))
     );
+}
+
+/// A discarded complement still reaches unary lowering and its runtime TypeError checks.
+#[test]
+fn test_bitwise_not_expression_statement_parses() {
+    let statements = parse_source("<?php ~$x;");
+    assert!(matches!(&statements[0].kind, StmtKind::ExprStmt(Expr {
+        kind: ExprKind::BitNot(operand), ..
+    }) if matches!(&operand.kind, ExprKind::Variable(name) if name == "x")));
+    assert!(parse_fails("<?php ~;"));
 }
 
 /// Verifies that `<?php echo $arr[0]();` parses as an ExprCall node whose callee is an

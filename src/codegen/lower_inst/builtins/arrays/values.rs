@@ -8,6 +8,11 @@
 //! Key details:
 //! - Associative arrays are copied in insertion order using `__rt_hash_iter_next_value`, so a
 //!   reference entry contributes the value it references rather than its reference cell.
+//! - A scalar result layout (int, float, bool, string) checks each entry's runtime tag. An entry
+//!   stored with another tag, such as the boxed cell a reference bind leaves in a hash whose
+//!   static value type is still `int`, is converted through the matching `__rt_mixed_cast_*`
+//!   helper instead of being copied as a raw payload word. The same path lets a `mixed`-valued
+//!   hash produce a scalar list when lowering asks for one (a spread into a typed variadic).
 //! - Refcounted payloads are retained before storing them in the result array.
 //! - Boxed PHP arrays inspect their payload shape and preserve the source during normalization.
 
@@ -35,7 +40,10 @@ pub(super) fn lower_array_values(ctx: &mut FunctionContext<'_>, inst: &Instructi
             abi::emit_incref_if_refcounted(ctx.emitter, &array_ty);
             store_if_result(ctx, inst)
         }
-        PhpType::AssocArray { value, .. } => lower_assoc_array_values(ctx, inst, array, &value.codegen_repr()),
+        PhpType::AssocArray { value, .. } => {
+            let target = assoc_array_values_target(inst, &value.codegen_repr());
+            lower_assoc_array_values(ctx, inst, array, &target)
+        }
         PhpType::Mixed => lower_boxed_array_values(ctx, inst, array),
         other => Err(CodegenIrError::unsupported(format!(
             "array_values for PHP type {:?}",
@@ -184,6 +192,30 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_loaded_dynamic_mixed_array_
     Ok(())
 }
 
+/// Returns the element layout an associative `array_values()` builds.
+///
+/// A scalar result element is honoured even when the hash stores another layout, because the
+/// append converts each entry by its runtime tag. A `mixed` result boxes each entry by its
+/// runtime tag, whatever the hash's static value type says. Any other result keeps the source
+/// layout.
+fn assoc_array_values_target(inst: &Instruction, source_value: &PhpType) -> PhpType {
+    match inst.result_php_type.codegen_repr() {
+        PhpType::Array(element)
+            if converted_scalar_tag(&element.codegen_repr()).is_some()
+                || element.codegen_repr() == PhpType::Mixed =>
+        {
+            element.codegen_repr()
+        }
+        _ => source_value.clone(),
+    }
+}
+
+/// Returns the runtime tag a converted scalar entry must carry to be copied as it is.
+fn converted_scalar_tag(target: &PhpType) -> Option<u8> {
+    matches!(target, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+        .then(|| crate::codegen::runtime_value_tag(target))
+}
+
 /// Lowers associative-array `array_values()` by copying values into a new indexed array.
 fn lower_assoc_array_values(
     ctx: &mut FunctionContext<'_>,
@@ -269,8 +301,86 @@ fn lower_assoc_array_values_x86_64(ctx: &mut FunctionContext<'_>, value_ty: &Php
     Ok(())
 }
 
-/// Appends the current AArch64 hash iterator value payload into the result values array.
+/// Appends the current AArch64 hash iterator value into the result values array.
+///
+/// A scalar target copies an entry whose tag matches it and converts any other entry.
 fn emit_assoc_array_value_append_aarch64(ctx: &mut FunctionContext<'_>, value_ty: &PhpType) -> Result<()> {
+    let Some(tag) = converted_scalar_tag(value_ty) else {
+        return emit_assoc_array_native_append_aarch64(ctx, value_ty);
+    };
+    let native = ctx.next_label("avals_assoc_native");
+    let appended = ctx.next_label("avals_assoc_appended");
+    ctx.emitter.instruction(&format!("cmp x5, #{tag}"));                        // does the entry already carry the result element tag?
+    ctx.emitter.instruction(&format!("b.eq {native}"));                         // copy a matching entry without converting it
+    emit_assoc_array_converted_append_aarch64(ctx, value_ty);
+    ctx.emitter.instruction(&format!("b {appended}"));                          // skip the raw copy once the converted value is stored
+    ctx.emitter.label(&native);
+    emit_assoc_array_native_append_aarch64(ctx, value_ty)?;
+    ctx.emitter.label(&appended);
+    Ok(())
+}
+
+/// Converts the current AArch64 hash entry to a scalar target and appends it.
+///
+/// The entry is held as an owned Mixed cell for the cast: a boxed entry gains a reference and
+/// any other payload is boxed. The cast result is saved before that cell is released, so the
+/// result array never sees the cell. A string cast is persisted, and the cast's own block is
+/// freed when the persisted copy is a different one (`__rt_heap_free` ignores scratch).
+fn emit_assoc_array_converted_append_aarch64(ctx: &mut FunctionContext<'_>, target: &PhpType) {
+    let boxed = ctx.next_label("avals_assoc_boxed_entry");
+    let have_box = ctx.next_label("avals_assoc_have_box");
+    ctx.emitter.instruction("cmp x5, #7");                                      // is the entry already a boxed mixed cell?
+    ctx.emitter.instruction(&format!("b.eq {boxed}"));                          // retain that cell instead of boxing it again
+    crate::codegen::emit_box_runtime_payload_as_mixed(ctx.emitter, "x5", "x3", "x4");
+    ctx.emitter.instruction(&format!("b {have_box}"));                          // continue with the freshly boxed temporary cell
+    ctx.emitter.label(&boxed);
+    ctx.emitter.instruction("mov x0, x3");                                      // move the borrowed mixed cell into the incref input register
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    ctx.emitter.label(&have_box);
+    ctx.emitter.instruction("sub sp, sp, #32");                                 // reserve slots for the temporary cell and the converted value
+    ctx.emitter.instruction("str x0, [sp]");                                    // keep the owned temporary cell until the cast is done
+    match target {
+        PhpType::Str => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
+            ctx.emitter.instruction("str x1, [sp, #8]");                        // remember the cast string block to release it after persisting
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            ctx.emitter.instruction("stp x1, x2, [sp, #16]");                   // save the owned persisted string for the append
+            let keep = ctx.next_label("avals_assoc_keep_cast");
+            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // reload the cast string block
+            ctx.emitter.instruction("cmp x0, x1");                              // did persisting hand back the same block?
+            ctx.emitter.instruction(&format!("b.eq {keep}"));                   // never free the block the result now owns
+            abi::emit_call_label(ctx.emitter, "__rt_heap_free");
+            ctx.emitter.label(&keep);
+        }
+        PhpType::Float => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
+            ctx.emitter.instruction("fmov x0, d0");                             // move the float bits into the word stored in the result slot
+            ctx.emitter.instruction("str x0, [sp, #16]");                       // save the converted float bits across the cell release
+        }
+        PhpType::Bool => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
+            ctx.emitter.instruction("str x0, [sp, #16]");                       // save the converted bool across the cell release
+        }
+        _ => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+            ctx.emitter.instruction("str x0, [sp, #16]");                       // save the converted int across the cell release
+        }
+    }
+    ctx.emitter.instruction("ldr x0, [sp]");                                    // reload the temporary mixed cell
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    if matches!(target, PhpType::Str) {
+        ctx.emitter.instruction("ldp x1, x2, [sp, #16]");                       // reload the owned persisted string
+        ctx.emitter.instruction("add sp, sp, #32");                             // drop the conversion slots before the fixed-layout append
+        emit_append_string_value_aarch64(ctx, "x1", "x2");
+    } else {
+        ctx.emitter.instruction("ldr x0, [sp, #16]");                           // reload the converted scalar word
+        ctx.emitter.instruction("add sp, sp, #32");                             // drop the conversion slots before the fixed-layout append
+        emit_append_word_value_aarch64(ctx, "x0");
+    }
+}
+
+/// Appends the current AArch64 hash iterator value payload as it is stored.
+fn emit_assoc_array_native_append_aarch64(ctx: &mut FunctionContext<'_>, value_ty: &PhpType) -> Result<()> {
     match value_ty {
         PhpType::Str => {
             ctx.emitter.instruction("mov x1, x3");                              // move the associative-array string pointer into the string-persist input register
@@ -309,8 +419,88 @@ fn emit_assoc_array_value_append_aarch64(ctx: &mut FunctionContext<'_>, value_ty
     Ok(())
 }
 
-/// Appends the current x86_64 hash iterator value payload into the result values array.
+/// Appends the current x86_64 hash iterator value into the result values array.
+///
+/// A scalar target copies an entry whose tag matches it and converts any other entry.
 fn emit_assoc_array_value_append_x86_64(ctx: &mut FunctionContext<'_>, value_ty: &PhpType) -> Result<()> {
+    let Some(tag) = converted_scalar_tag(value_ty) else {
+        return emit_assoc_array_native_append_x86_64(ctx, value_ty);
+    };
+    let native = ctx.next_label("avals_assoc_native");
+    let appended = ctx.next_label("avals_assoc_appended");
+    ctx.emitter.instruction(&format!("cmp r9, {tag}"));                         // does the entry already carry the result element tag?
+    ctx.emitter.instruction(&format!("je {native}"));                           // copy a matching entry without converting it
+    emit_assoc_array_converted_append_x86_64(ctx, value_ty);
+    ctx.emitter.instruction(&format!("jmp {appended}"));                        // skip the raw copy once the converted value is stored
+    ctx.emitter.label(&native);
+    emit_assoc_array_native_append_x86_64(ctx, value_ty)?;
+    ctx.emitter.label(&appended);
+    Ok(())
+}
+
+/// Converts the current x86_64 hash entry to a scalar target and appends it.
+///
+/// Mirrors the AArch64 conversion: an owned Mixed cell feeds the cast, the result is saved
+/// before the cell is released, and a persisted string frees the cast's own block when it
+/// differs.
+fn emit_assoc_array_converted_append_x86_64(ctx: &mut FunctionContext<'_>, target: &PhpType) {
+    let boxed = ctx.next_label("avals_assoc_boxed_entry");
+    let have_box = ctx.next_label("avals_assoc_have_box");
+    ctx.emitter.instruction("cmp r9, 7");                                       // is the entry already a boxed mixed cell?
+    ctx.emitter.instruction(&format!("je {boxed}"));                            // retain that cell instead of boxing it again
+    crate::codegen::emit_box_runtime_payload_as_mixed(ctx.emitter, "r9", "rcx", "r8");
+    ctx.emitter.instruction(&format!("jmp {have_box}"));                        // continue with the freshly boxed temporary cell
+    ctx.emitter.label(&boxed);
+    ctx.emitter.instruction("mov rax, rcx");                                    // move the borrowed mixed cell into the incref input register
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    ctx.emitter.label(&have_box);
+    ctx.emitter.instruction("sub rsp, 32");                                     // reserve slots for the temporary cell and the converted value
+    ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                        // keep the owned temporary cell until the cast is done
+    ctx.emitter.instruction("mov rdi, rax");                                    // also pass the cell in the first argument register
+    match target {
+        PhpType::Str => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // remember the cast string block to release it after persisting
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the owned persisted string pointer for the append
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 24], rdx");           // save the persisted string length for the append
+            let keep = ctx.next_label("avals_assoc_keep_cast");
+            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // reload the cast string block
+            ctx.emitter.instruction("cmp rax, QWORD PTR [rsp + 16]");           // did persisting hand back the same block?
+            ctx.emitter.instruction(&format!("je {keep}"));                     // never free the block the result now owns
+            abi::emit_call_label(ctx.emitter, "__rt_heap_free");
+            ctx.emitter.label(&keep);
+        }
+        PhpType::Float => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
+            ctx.emitter.instruction("movq rax, xmm0");                          // move the float bits into the word stored in the result slot
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the converted float bits across the cell release
+        }
+        PhpType::Bool => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the converted bool across the cell release
+        }
+        _ => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the converted int across the cell release
+        }
+    }
+    ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                        // reload the temporary mixed cell
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    if matches!(target, PhpType::Str) {
+        ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");               // reload the owned persisted string pointer
+        ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 24]");               // reload the persisted string length
+        ctx.emitter.instruction("add rsp, 32");                                 // drop the conversion slots before the fixed-layout append
+        emit_append_string_value_x86_64(ctx, "rax", "rdx");
+    } else {
+        ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");               // reload the converted scalar word
+        ctx.emitter.instruction("add rsp, 32");                                 // drop the conversion slots before the fixed-layout append
+        emit_append_word_value_x86_64(ctx, "rax");
+    }
+}
+
+/// Appends the current x86_64 hash iterator value payload as it is stored.
+fn emit_assoc_array_native_append_x86_64(ctx: &mut FunctionContext<'_>, value_ty: &PhpType) -> Result<()> {
     match value_ty {
         PhpType::Str => {
             ctx.emitter.instruction("mov rax, rcx");                            // move the associative-array string pointer into the string-persist input register

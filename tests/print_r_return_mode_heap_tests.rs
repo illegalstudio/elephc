@@ -2,7 +2,7 @@
 //! End-to-end heap-ownership tests for `print_r`'s two capture-buffer modes, both of which
 //! leaked exactly one heap block per call.
 //!
-//! `print_r` renders into the static `_print_r_buf` capture buffer and `__rt_pr_finish` copies
+//! `print_r` renders into a growable raw capture buffer and `__rt_pr_finish` copies
 //! those bytes out through `__rt_str_persist`, so EVERY capture mode hands back a freshly
 //! allocated heap block. Two independent defects dropped that block on the floor:
 //!
@@ -21,7 +21,7 @@
 //!   box owns its copy.
 //!
 //! Called from:
-//! - `cargo test --test print_r_return_mode_heap_tests` through Rust's test harness.
+//! - `cargo test --test integration print_r_return_mode_heap_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/null_coalesce_merge_tests.rs`: the elephc CLI
@@ -100,7 +100,9 @@ fn compile_with_heap_debug(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     cmd.arg("--heap-debug");

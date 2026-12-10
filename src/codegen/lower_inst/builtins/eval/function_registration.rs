@@ -50,19 +50,31 @@ pub(super) fn register_eval_native_function(
     context_source: EvalContextSource,
     registration: &EvalNativeFunctionRegistration,
 ) -> Result<()> {
-    let invoker_label = emit_eval_native_function_invoker_inline(ctx, &registration.signature, &registration.name);
+    let (entry_label, invoker_label, kind, shape) = if registration.runtime_builtin {
+        let (entry_label, invoker_label) = emit_eval_runtime_bridge_entry(ctx, registration)?;
+        (
+            entry_label,
+            invoker_label,
+            callable_descriptor::CALLABLE_DESC_KIND_BUILTIN,
+            callable_descriptor::CallableDescriptorShape::Builtin,
+        )
+    } else {
+        (
+            function_symbol(&registration.name),
+            emit_eval_native_function_invoker_inline(ctx, &registration.signature, &registration.name),
+            callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
+            callable_descriptor::CallableDescriptorShape::Function,
+        )
+    };
     let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
         ctx.data,
-        &function_symbol(&registration.name),
+        &entry_label,
         Some(&registration.name),
-        callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
+        kind,
         Some(&registration.signature),
         &[],
         &[],
-        callable_descriptor::CallableDescriptorInvocation::named(
-            callable_descriptor::CallableDescriptorShape::Function,
-            registration.name.clone(),
-        ),
+        callable_descriptor::CallableDescriptorInvocation::named(shape, registration.name.clone()),
         Some(&invoker_label),
     );
     load_eval_context_source_to_arg(ctx, context_source, 0);
@@ -125,7 +137,7 @@ pub(super) fn register_eval_native_function(
     for (registered_index, physical_index) in visible_indexes.into_iter().enumerate() {
         // `source_declared_param_indexes` only yields in-range indexes, so this loop registers exactly
         // the parameter count emitted above even for a malformed signature.
-        let Some((param_name, _)) = registration.signature.params.get(physical_index) else {
+        let Some((param_name, param_type)) = registration.signature.params.get(physical_index) else {
             debug_assert!(false, "visible parameter indexes must address a declared parameter");
             continue;
         };
@@ -151,6 +163,12 @@ pub(super) fn register_eval_native_function(
                 .get(physical_index)
                 .copied()
                 .unwrap_or(false),
+            matches!(if is_variadic {
+                match param_type { PhpType::Array(element) => element.codegen_repr(), _ => param_type.codegen_repr() }
+            } else { param_type.codegen_repr() }, PhpType::TaggedScalar),
+            matches!(if is_variadic {
+                match param_type { PhpType::Array(element) => element.codegen_repr(), _ => param_type.codegen_repr() }
+            } else { param_type.codegen_repr() }, PhpType::Mixed | PhpType::Union(_)),
             is_variadic,
         );
         if let Some(type_spec) = param_type_specs
@@ -201,7 +219,10 @@ pub(super) fn register_eval_native_function(
             (&name_label, name_len), registered_index,
             source_constant_names.get(physical_index).and_then(Option::as_deref));
     }
-    if let Some(type_spec) = eval_native_callable_return_type_spec(&registration.signature) {
+    let return_type_spec = crate::fileinfo_prelude::abi::reflection_return_type(&registration.name)
+        .map(str::to_string)
+        .or_else(|| eval_native_callable_return_type_spec(&registration.signature));
+    if let Some(type_spec) = return_type_spec {
         register_eval_native_function_return_type(
             ctx,
             context_source,
@@ -278,6 +299,7 @@ pub(super) fn emit_eval_native_function_invoker_inline(
             .is_some_and(crate::codegen::runtime_callable_invoker::function_returns_owned_string),
         php_return_status: true,
         defaults: &defaults,
+        scalar_guards: None,
     };
     // See `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
     let scope = ctx.emitter.begin_out_of_line();

@@ -30,7 +30,7 @@ use crate::codegen_support::runtime::data::{
     POSITIONAL_AFTER_NAMED_MSG, UNKNOWN_NAMED_PARAMETER_PREFIX,
 };
 use crate::codegen_support::sentinels::{
-    emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
+    emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word,
 };
 
 /// How one named-argument `Error` builds its message.
@@ -179,7 +179,7 @@ fn emit_named_parameter_error_aarch64(
     emitter.instruction("str x11, [x0, #16]");                                  // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
-    emit_throwable_creation_line_unknown(emitter, "x0");
+    emit_throwable_creation_line_from_call_site(emitter, "x0");
     emitter.instruction("str xzr, [x0, #40]");                                  // previous = null
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -249,7 +249,7 @@ fn emit_named_parameter_error_x86_64(
     emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
     // __rt_heap_alloc recycles blocks without zeroing, so every remaining slot is written here.
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
-    emit_throwable_creation_line_unknown(emitter, "rax");
+    emit_throwable_creation_line_from_call_site(emitter, "rax");
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous = null
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder
     emitter.instruction("mov rsp, rbp");                                        // release the local frame

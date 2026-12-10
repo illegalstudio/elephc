@@ -144,6 +144,19 @@ fn lower_cast_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
             predicates::emit_array_truthiness(ctx, value)?;
         }
+        // php WARNS and answers 1 for an ordinary object (enums included), but its
+        // `CurlHandle` and `CurlMultiHandle` install a cast handler that answers the OBJECT
+        // HANDLE with no warning (php-src's `curl_int_cast.phpt` pins it; measured on
+        // 8.5.10). `CurlShareHandle` does not — it warns and answers 1 like any other.
+        PhpType::Object(class) => {
+            if int_cast_yields_the_object_handle(&class) {
+                ctx.load_value_to_result(value)?;
+                abi::emit_call_label(ctx.emitter, "__rt_object_handle_of");
+            } else {
+                emit_object_to_number_warning(ctx, value, 0)?;
+                abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
+            }
+        }
         other => {
             return Err(CodegenIrError::unsupported(format!(
                 "int cast for PHP type {:?}",
@@ -199,6 +212,17 @@ fn lower_cast_to_float(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Res
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
             predicates::emit_array_truthiness(ctx, value)?;
             abi::emit_int_result_to_float_result(ctx.emitter);
+        }
+        // See the int arm: php warns and answers 1.0 for every ordinary object.
+        PhpType::Object(_) => {
+            emit_object_to_number_warning(ctx, value, 1)?;
+            let one = ctx.data.add_float(1.0);
+            abi::emit_load_symbol_to_reg(
+                ctx.emitter,
+                abi::float_result_reg(ctx.emitter),
+                &one,
+                0,
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -369,14 +393,42 @@ pub(in crate::codegen) fn emit_mixed_string_dispatch_from_result(
         let return_ty = emit_mixed_tostring_candidate_call(ctx, value, receiver_reg, candidate)?;
         coerce_tostring_return_to_string_result(ctx, &return_ty)?;
         if matches!(mode, MixedStringContextMode::Stdout) {
-            abi::emit_write_stdout(ctx.emitter, &PhpType::Str);
+            super::output_values::emit_owned_tostring_result_to_stdout(ctx, &PhpType::Str)?;
         }
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
     ctx.emitter.label(&no_match_label);
-    emit_mixed_missing_tostring_error(ctx, receiver_reg);
+    if ctx.module.required_runtime_features.eval_bridge {
+        // Eval-declared classes have no static candidate arm. Reuse the existing
+        // bounded string-context bridge, which recovers an escaped object's context.
+        emit_erased_object_string(ctx, receiver_reg, &mode)?;
+    } else { emit_mixed_missing_tostring_error(ctx, receiver_reg); }
     ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Converts an erased object through the shared formatter's owned, exception-safe string ABI.
+fn emit_erased_object_string(
+    ctx: &mut FunctionContext<'_>, receiver: &str, mode: &MixedStringContextMode,
+) -> Result<()> {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("mov x1, {receiver}"));            // pass the borrowed raw object payload
+            ctx.emitter.instruction("mov x0, #6");                              // select the formatter's raw object record
+            ctx.emitter.instruction("mov x2, #0");                              // recover an escaped eval object's owning context when necessary
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("mov rsi, {receiver}"));           // pass the borrowed raw object payload
+            ctx.emitter.instruction("mov edi, 6");                              // select the formatter's raw object record
+            ctx.emitter.instruction("xor edx, edx");                            // recover an escaped eval object's owning context when necessary
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_sprintf_mixed_to_string");
+    crate::codegen::return_ownership::emit_status(ctx.emitter, true);
+    if matches!(mode, MixedStringContextMode::Stdout) {
+        super::output_values::emit_owned_tostring_result_to_stdout(ctx, &PhpType::Str)?;
+    }
     Ok(())
 }
 
@@ -477,6 +529,58 @@ fn coerce_tostring_return_to_string_result(
     }
 }
 
+/// Writes a raw object payload through its `__toString()`, or raises `exit()`'s TypeError.
+///
+/// The caller reaches this from the weak-mode object branch of `exit()`/`die()`: a stringable
+/// object prints and exits, while a class without `__toString()` keeps PHP's `string|int`
+/// argument type error.
+pub(in crate::codegen) fn emit_object_tostring_or_exit_error(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    receiver_reg: &str,
+) -> Result<()> {
+    let candidates = mixed_method_candidates(ctx, "__toString", 1)?;
+    let no_match_label = ctx.next_label("exit_object_no_tostring");
+    let done_label = ctx.next_label("exit_object_done");
+    let match_labels = candidates
+        .iter()
+        .map(|candidate| {
+            ctx.next_label(&format!(
+                "exit_object_{}",
+                label_fragment(&candidate.class_name)
+            ))
+        })
+        .collect::<Vec<_>>();
+    emit_mixed_method_class_dispatch(
+        ctx,
+        receiver_reg,
+        &candidates,
+        &match_labels,
+        &no_match_label,
+    );
+    for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
+        ctx.emitter.label(label);
+        let return_ty = emit_mixed_tostring_candidate_call(ctx, value, receiver_reg, candidate)?;
+        coerce_tostring_return_to_string_result(ctx, &return_ty)?;
+        super::output_values::emit_owned_tostring_result_to_stdout(ctx, &PhpType::Str)?;
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+    ctx.emitter.label(&no_match_label);
+    crate::codegen::lower_inst::runtime_class_messages::emit_runtime_class_name_to_string_result(
+        ctx,
+        receiver_reg,
+        "object",
+    );
+    crate::codegen::lower_inst::runtime_class_messages::emit_concat_static_prefix(
+        ctx,
+        "exit(): Argument #1 ($status) must be of type string|int, ",
+    );
+    crate::codegen::lower_inst::runtime_class_messages::emit_concat_static_suffix(ctx, " given");
+    super::exceptions::emit_type_error_from_string_result(ctx);
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
 /// Throws PHP's catchable object-to-string `Error`, including the runtime class name.
 fn emit_mixed_missing_tostring_error(ctx: &mut FunctionContext<'_>, receiver_reg: &str) {
     let (message_ptr, message_len) = abi::string_result_regs(ctx.emitter);
@@ -538,10 +642,52 @@ fn lower_object_to_string(
     class_name: &str,
 ) -> Result<()> {
     let normalized = class_name.trim_start_matches('\\');
+    if normalized.is_empty() {
+        ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+        let receiver = abi::int_result_reg(ctx.emitter);
+        emit_erased_object_string(ctx, receiver, &MixedStringContextMode::Result)?;
+        if let Some(result) = inst.result {
+            ctx.store_runtime_return_ownership(result);
+        }
+        return store_if_result(ctx, inst);
+    }
     if object_class_has_tostring(ctx, normalized) {
         return lower_runtime_object_method_call(ctx, inst, normalized, "__toString");
     }
     emit_missing_tostring_fatal(ctx, normalized);
+    Ok(())
+}
+
+/// Returns whether `(int)` on this class answers the object handle instead of warning.
+///
+/// Only php's two curl handle classes install a `cast_object` handler for the integer cast;
+/// `CurlShareHandle` and every userland object warn and answer 1.
+fn int_cast_yields_the_object_handle(class_name: &str) -> bool {
+    let name = class_name.trim_start_matches('\\');
+    name.eq_ignore_ascii_case("CurlHandle") || name.eq_ignore_ascii_case("CurlMultiHandle")
+}
+
+/// Emits php's "Object of class X could not be converted to int|float" warning for a cast.
+///
+/// Reuses the runtime warning the printf family already emits: it resolves the object's
+/// RUNTIME class name (so a subclass is named correctly) and formats it between the shared
+/// prefix and the int/float suffix. `kind` is 0 for int and non-zero for float.
+fn emit_object_to_number_warning(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    kind: i64,
+) -> Result<()> {
+    ctx.load_value_to_result(value)?;
+    let target = ctx.emitter.target;
+    let object = abi::int_arg_reg_name(target, 0);
+    let result = abi::int_result_reg(ctx.emitter);
+    if object != result {
+        abi::emit_reg_move(ctx.emitter, object, result);
+    }
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 1), kind);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), 0);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 3), 0);
+    abi::emit_call_label(ctx.emitter, "__rt_sprintf_warn_object_numeric");
     Ok(())
 }
 

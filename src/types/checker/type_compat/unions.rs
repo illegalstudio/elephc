@@ -69,11 +69,47 @@ impl Checker {
         if expected == actual {
             return true;
         }
+        // `int|callable` and other unions with a coercible scalar keep the descriptor-typed
+        // callable member, exactly as `Checker::types_compatible` judges them.
+        if let PhpType::Union(members) = expected {
+            if PhpType::callable_union_needs_descriptor(members) {
+                let members = members
+                    .iter()
+                    .map(|member| match member {
+                        PhpType::DeclaredCallable => PhpType::Callable,
+                        other => other.clone(),
+                    })
+                    .collect();
+                return self.type_accepts(&PhpType::Union(members), actual);
+            }
+        }
+        // A declared `callable` keeps any value PHP could call, and a descriptor-typed slot
+        // takes one by materializing its descriptor (see `Checker::types_compatible`).
+        if matches!(expected, PhpType::DeclaredCallable | PhpType::Callable)
+            && (actual.is_callable_like() || *expected == PhpType::DeclaredCallable)
+            && Self::types_compatible(expected, actual)
+        {
+            return true;
+        }
         // The arithmetic union is decided by the arms below, not here: this per-member rule asks
         // whether `int` accepts `float`, which is false, so it would refuse `int|float` at every
         // position — including the `int` parameters the preludes pass a loop counter to.
         if let PhpType::Union(members) = actual {
             if !actual.is_int_float_union() {
+                // A factory-style `Object|false` actual reaches an object-only parameter after
+                // an unchecked failure sentinel. PHP accepts the object branch and throws on
+                // `false`, so only the object members must satisfy the expected type.
+                if matches!(expected, PhpType::Object(_))
+                    && members.iter().all(|member| matches!(
+                        member,
+                        PhpType::Object(_) | PhpType::False | PhpType::Void
+                    ))
+                {
+                    return members
+                        .iter()
+                        .filter(|member| matches!(member, PhpType::Object(_)))
+                        .all(|member| self.type_accepts(expected, member));
+                }
                 // Inside a WIDER union the arithmetic pair is still judged as the unit it is:
                 // `$last ? null : -$i` is `int|float|null`, and splitting it asked whether `int`
                 // accepts `float`, so `?int $d` refused what it takes as `int|float` alone and as
@@ -190,6 +226,22 @@ impl Checker {
                         // through an inheritance edge — see `generic_variance`.
                         || self.variance_permits(expected_name, actual_name)
                 }
+                // Factory returns such as `simplexml_load_string(): SimpleXMLElement|false`
+                // reach object-only parameters after an unchecked failure sentinel. PHP's
+                // runtime parameter check accepts the object branch and throws on `false`, so
+                // the static check accepts the object members here; scalar `T|false` unions
+                // stay refused because their unchecked sentinel is a real static bug.
+                PhpType::Union(members)
+                    if members.iter().all(|member| matches!(
+                        member,
+                        PhpType::Object(_) | PhpType::False | PhpType::Void
+                    )) =>
+                {
+                    members
+                        .iter()
+                        .filter(|member| matches!(member, PhpType::Object(_)))
+                        .all(|member| self.type_accepts(expected, member))
+                }
                 _ => false,
             },
             PhpType::Iterable => match actual {
@@ -262,9 +314,6 @@ impl Checker {
         matches!(ty, PhpType::Union(_)) && self.type_supports_mixed_numeric_dispatch(ty)
     }
 
-    /// Computes the merged type when assigning `new_ty` to a variable that already has
-    /// `existing` type. Returns `Some(merged)` when types are compatible for compound assignment
-    /// (e.g., `+=`), or `None` when the types cannot be merged (e.g., two incompatible scalars).
     /// Returns whether every runtime value of `actual` is representable in `expected`
     /// WITHOUT a runtime narrowing.
     ///
@@ -281,7 +330,7 @@ impl Checker {
     /// array arms, so an `array<int>` still "contains" an `array<mixed>` — the element-level
     /// instance of the same lie. That family has its own storage-contract machinery
     /// (`loop_carried_storage_types`) and is left for a separate audit.
-    fn type_contains_values(&self, expected: &PhpType, actual: &PhpType) -> bool {
+    pub(in crate::types::checker) fn type_contains_values(&self, expected: &PhpType, actual: &PhpType) -> bool {
         match actual {
             PhpType::Mixed => matches!(expected, PhpType::Mixed),
             PhpType::Union(members) => members
@@ -318,6 +367,47 @@ impl Checker {
             return Some(PhpType::Union(vec![PhpType::Int, PhpType::Float]));
         }
         if matches!(existing, PhpType::Union(_)) {
+            // Two SCALAR-ONLY boxed unions merge into the union of their members: both sides
+            // are stored as the same `Heap(Mixed)` cell, so the reassignment does not change
+            // the representation, and PHP accepts it. Refusing it turned a loop reassignment
+            // such as `$r = curl_exec(...)` (`string|bool`) then
+            // `$r = curl_multi_getcontent(...)` (`string|null`) into a hard `cannot
+            // reassign`, because a retype inside a loop body is not kill-eligible.
+            //
+            // The members must all be scalars. A declared `array` parameter is itself a
+            // union (`array<mixed>|array<mixed,mixed>`), and merging it with `array|false`
+            // would dissolve the declared contract the checker is there to enforce; a
+            // `TaggedScalar` `int|null` keeps its dedicated storage and the retype path.
+            if let (PhpType::Union(existing_members), PhpType::Union(new_members)) =
+                (existing, new_ty)
+            {
+                let scalar_only = |members: &[PhpType]| {
+                    members.iter().all(|member| {
+                        matches!(
+                            member.codegen_repr(),
+                            PhpType::Int
+                                | PhpType::Float
+                                | PhpType::Str
+                                | PhpType::Bool
+                                | PhpType::Void
+                                | PhpType::Never
+                        )
+                    })
+                };
+                if existing.codegen_repr() == PhpType::Mixed
+                    && new_ty.codegen_repr() == PhpType::Mixed
+                    && scalar_only(existing_members)
+                    && scalar_only(new_members)
+                {
+                    let mut members = existing_members.clone();
+                    for member in new_members {
+                        if !members.contains(member) {
+                            members.push(member.clone());
+                        }
+                    }
+                    return Some(PhpType::Union(members));
+                }
+            }
             return None;
         }
         if existing == new_ty {
@@ -432,6 +522,24 @@ impl Checker {
                         | crate::parser::ast::TypeExpr::AssocArray { .. }
                 ))
             )
+    }
+
+    /// Whether parameter `index` is passed by reference and carries a WRITTEN array type
+    /// (`array<T>` or `array<K, V>`).
+    ///
+    /// Such a parameter is a storage contract in both directions: the callee reads and writes
+    /// the caller's variable with exactly that layout. Call-site specialization must leave it
+    /// alone. Sharpening `array<mixed> &$a` to the first caller's `array<int>` compiled a callee
+    /// that widened the caller's list behind its back, and joining `array<int, int> &$m` with a
+    /// list argument widened the parameter to `mixed`, which then refused the very call that
+    /// caused it. By-value parameters keep the join: it is what protects a body compiled for
+    /// raw slots from a later boxed argument.
+    pub(crate) fn is_written_reference_array_param(
+        ref_params: &[bool],
+        param_type_exprs: &[Option<crate::parser::ast::TypeExpr>],
+        index: usize,
+    ) -> bool {
+        crate::types::is_written_reference_array_param(ref_params, param_type_exprs, index)
     }
 
     /// If `declared_ty` is a generic array hint and `actual_ty` is a concrete array or

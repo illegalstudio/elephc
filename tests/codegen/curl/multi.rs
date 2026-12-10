@@ -6,7 +6,7 @@
 //! and the multi error surface (`curl_multi_errno()`/`curl_multi_strerror()`).
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
 //!
 //! Key details:
 //! - THE IDENTITY FIXTURE IS THE LOAD-BEARING ONE. `curl_multi_info_read()`'s `handle`
@@ -22,6 +22,7 @@
 //!   immediately when no descriptor is waitable, so the loop cannot hang on a fixture that
 //!   finished early.
 
+use super::h2_push_fixture::LocalH2PushServer;
 use super::http_fixture::LocalHttpServer;
 use crate::support::*;
 
@@ -173,6 +174,35 @@ fn multi_info_read_without_the_optional_by_reference_argument() {
         "#
     ));
     assert_eq!(out, "msg\nnone 7\n");
+}
+
+/// A `CURLMSG_DONE` message carries the transfer's own `CURLcode`, and `curl_multi_info_read()`
+/// records it on the easy handle so `curl_errno()`/`curl_error()` answer the completed transfer.
+/// The detailed message comes from the handle's `CURLOPT_ERRORBUFFER`, not the terse
+/// `curl_easy_strerror` text. This is php-src's `bug77946`.
+#[test]
+fn multi_info_read_records_the_transfer_error_on_the_handle() {
+    if skip_without_curl_native("multi_info_read_records_the_transfer_error_on_the_handle") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+        $mh = curl_multi_init();
+        $ch = curl_init("unknown://scheme.tld");
+        curl_multi_add_handle($mh, $ch);
+        $running = 0;
+        do {
+            $status = curl_multi_exec($mh, $running);
+            $info = curl_multi_info_read($mh);
+            if ($info !== false) {
+                echo $info["result"], "|", curl_errno($info["handle"]), "|";
+                echo str_contains(curl_error($info["handle"]), "Protocol") ? "protocol" : "other", "\n";
+            }
+        } while ($status === CURLM_CALL_MULTI_PERFORM || $running > 0);
+        curl_multi_close($mh);
+        "#
+    );
+    assert_eq!(out, "1|1|protocol\n");
 }
 
 /// `curl_multi_getcontent()` does NOT consume the captured body — php-src's
@@ -375,39 +405,34 @@ fn multi_setopt_applies_longs_and_refuses_the_rest() {
     assert_eq!(out, "TTT\nValueError\n");
 }
 
-/// The `CURLMOPT_PUSHFUNCTION` refusal is its own fixture because it must ALSO print PHP's
-/// warning, not merely answer `false` — an inert `true` (or a silent `false`) is exactly
-/// what this build's unsupported-option contract forbids.
+/// `CURLMOPT_PUSHFUNCTION` IS A SUPPORTED OPTION. The bridge installs one push trampoline
+/// per multi handle and reads the callable off each attached easy handle's push slot, so
+/// `curl_multi_setopt()` must accept a callable and answer `true` — an inert `false` plus
+/// an "unsupported" warning was the pre-push contract this fixture pins the end of.
 #[test]
-fn multi_setopt_pushfunction_warns_and_returns_false() {
-    if skip_without_curl_native("multi_setopt_pushfunction_warns_and_returns_false") {
+fn multi_setopt_pushfunction_installs_the_callable() {
+    if skip_without_curl_native("multi_setopt_pushfunction_installs_the_callable") {
         return;
     }
     let output = compile_and_run_capture(
         r#"<?php
         $mh = curl_multi_init();
-        echo curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, 1) ? "T" : "F", "\n";
+        echo curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, function () { return 0; }) ? "T" : "F", "\n";
         "#,
     );
-    assert_eq!(output.stdout, "F\n");
+    assert_eq!(output.stdout, "T\n");
     assert!(
-        output.stderr.contains(
-            "Warning: curl_multi_setopt(): Option 20014 is not supported by this build"
-        ),
-        "the refusal must say so through PHP's warning channel; stderr was: {}",
+        !output.stderr.contains("is not supported by this build"),
+        "the push option must not report itself unsupported; stderr was: {}",
         output.stderr
     );
 }
 
 /// PUNCH-LIST ITEM 7: `curl_multi_setopt()` CLASSIFIES THE OPTION BEFORE IT TYPE-CHECKS
-/// THE VALUE, the order php-src uses (one `switch (option)`) and the order `curl_setopt()`
-/// already used. A closure on `CURLMOPT_PUSHFUNCTION` is therefore the ordinary
-/// "unsupported by this build" answer — `false` plus PHP's warning —
-/// not a `TypeError` about scalar types, and a closure on an option number that is not a
-/// multi option at all is php-src's `ValueError`. Measured on PHP 8.4.20:
-/// `curl_multi_setopt($mh, 999999, function () {})` raises `ValueError`, and a non-callable
-/// array on `CURLMOPT_PUSHFUNCTION` raises a TypeError about a CALLBACK — never the
-/// `string|int|float|bool` complaint the value-first order produced here.
+/// THE VALUE, the order php-src uses (one `switch (option)`). A closure on
+/// `CURLMOPT_PUSHFUNCTION` is now a real installation, and a number that is not a multi
+/// option at all is php-src's `ValueError` — measured on PHP 8.4.20:
+/// `curl_multi_setopt($mh, 999999, function () {})` raises `ValueError`.
 #[test]
 fn multi_setopt_classifies_the_option_before_type_checking_the_value() {
     if skip_without_curl_native("multi_setopt_classifies_the_option_before_type_checking_the_value")
@@ -437,16 +462,48 @@ fn multi_setopt_classifies_the_option_before_type_checking_the_value() {
         } catch (TypeError $e) {
             echo "TypeError\n";
         }
+        // A value that is not a callable is php-src's callback TypeError.
+        try {
+            curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, "no_such_push_function");
+            echo "no-throw\n";
+        } catch (TypeError $e) {
+            echo "callback-TypeError\n";
+        }
         "#,
     );
-    assert_eq!(output.stdout, "F\nValueError\nTypeError\n");
+    assert_eq!(output.stdout, "T\nValueError\nTypeError\ncallback-TypeError\n");
     assert!(
-        output.stderr.contains(
-            "Warning: curl_multi_setopt(): Option 20014 is not supported by this build"
-        ),
-        "the closure must reach the unsupported-option warning, not a type error; stderr was: {}",
+        !output.stderr.contains("is not supported by this build"),
+        "no option here is unsupported; stderr was: {}",
         output.stderr
     );
+}
+
+/// A `mixed`-typed INTEGER OPERAND MUST REACH LIBCURL AS AN INTEGER. `curl_setopt()`'s
+/// long setter used to load its operand as a plain register, so a value the checker had
+/// widened to `mixed` arrived at the bridge as the ADDRESS of its box: libcurl answered
+/// `CURLE_OK` for a wild option value and applied nothing. `CURLOPT_PROTOCOLS` makes that
+/// observable without a network — a protocol mask that excludes FILE must make a
+/// `file://` transfer fail with `CURLE_UNSUPPORTED_PROTOCOL`.
+#[test]
+fn mixed_long_option_operands_reach_libcurl_as_integers() {
+    if skip_without_curl_native("mixed_long_option_operands_reach_libcurl_as_integers") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+        function widen(mixed $value): mixed {
+            return $value;
+        }
+        $ch = curl_init();
+        echo curl_setopt($ch, CURLOPT_PROTOCOLS, widen(CURLPROTO_HTTP)) ? "T" : "F";
+        echo curl_setopt($ch, CURLOPT_URL, "file://" . __FILE__) ? "T" : "F";
+        echo "\n";
+        var_dump(curl_exec($ch));
+        echo curl_errno($ch), "\n";
+        "#,
+    );
+    assert_eq!(out, "TT\nbool(false)\n1\n");
 }
 
 /// THE DRIFT RATCHET FOR `curl_multi_setopt()`'s PRELUDE-SIDE OPTION TABLE. The prelude
@@ -508,10 +565,11 @@ fn every_registered_multi_option_is_classified_by_the_prelude() {
     ));
     assert_eq!(
         output.stdout,
-        format!("{}\nclassified\n", names.len()),
+        format!("{}\nTYPEERROR CURLMOPT_PUSHFUNCTION\nclassified\n", names.len()),
         "every frozen CURLMOPT_* must be classified by the prelude, never rejected as \
          'not a valid cURL multi option': the prelude's table (src/curl_prelude.rs, \
-         curl_multi_setopt) has drifted from multi_option_kind's"
+         curl_multi_setopt) has drifted from multi_option_kind's. The callback option is \
+         classified by validating its (here invalid) value, hence the TypeError."
     );
 }
 
@@ -706,4 +764,423 @@ fn multi_info_read_php_documented_loop_shape() {
         out == "0A0B\n" || out == "0B0A\n",
         "both transfers must be reported, each naming its own handle; got {out:?}"
     );
+}
+
+/// php-src's push-callback TypeError names argument #3, the `$value` parameter.
+#[test]
+fn multi_setopt_push_callback_error_names_argument_three() {
+    if skip_without_curl_native("multi_setopt_push_callback_error_names_argument_three") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+        $mh = curl_multi_init();
+        try {
+            curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, "undefined");
+        } catch (TypeError $e) {
+            echo $e->getMessage(), "\n";
+        }
+        "#,
+    );
+    assert_eq!(
+        out,
+        "curl_multi_setopt(): Argument #3 ($value) must be a valid callback for option CURLMOPT_PUSHFUNCTION, function \"undefined\" not found or invalid function name\n"
+    );
+}
+
+/// The canonical `curl_multi_info_read()` loop feeds `$info['handle']` to
+/// `curl_getinfo()`; the handle's mixed-array slot must reach the typed builtin.
+#[test]
+fn multi_info_handle_feeds_curl_getinfo() {
+    if skip_without_curl_native("multi_info_handle_feeds_curl_getinfo") {
+        return;
+    }
+    let server = LocalHttpServer::spawn_hello();
+    let url = server.url("/hello");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_multi_add_handle($mh, $ch);
+        do {{
+            $code = curl_multi_exec($mh, $still);
+            if ($still > 0) {{
+                curl_multi_select($mh, 1.0);
+            }}
+        }} while ($still > 0 && $code === CURLM_OK);
+        $info = curl_multi_info_read($mh);
+        echo is_array($info) ? curl_getinfo($info['handle'], CURLINFO_HTTP_CODE) : 0;
+        "#,
+    ));
+    assert_eq!(out, "200");
+}
+
+/// End-to-end HTTP/2 server push over a loopback prior-knowledge connection.
+///
+/// This is the CI-covered counterpart of the ignored HTTPS fixture below: the local
+/// `LocalH2PushServer` answers the parent request with a `PUSH_PROMISE` for `pushed response`,
+/// so `CURLMOPT_PUSHFUNCTION`, the bridge trampoline, the pushed-handle teardown, and the
+/// prelude's parked `CurlHandle` all run in the ordinary curl shard.
+#[test]
+fn curl_pushfunction_accepts_loopback_h2_push() {
+    if skip_without_curl_native("curl_pushfunction_accepts_loopback_h2_push") {
+        return;
+    }
+    let server = LocalH2PushServer::spawn();
+    let url = server.url("/serverpush");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $pushes = 0;
+        $callback = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$pushes): int {{
+            $pushes = $pushes + 1;
+            return CURL_PUSH_OK;
+        }};
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $callback);
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        $iterations = 0;
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+            if ($active > 0) {{
+                curl_multi_select($mh, 0.1);
+            }}
+            $iterations = $iterations + 1;
+        }} while ($active > 0 && $iterations < 500);
+        sort($bodies);
+        echo $pushes, "|", count($bodies), "|";
+        echo $bodies[0] ?? "none", "|", $bodies[1] ?? "none", "\n";
+        "#,
+    ));
+    assert_eq!(out, "1|2|main response|pushed response
+");
+}
+
+/// Without `CURLMOPT_PUSHFUNCTION`, libcurl must not accept the server's offer. The parent
+/// transfer still completes and no pushed handle reaches `curl_multi_info_read()`.
+#[test]
+fn curl_multi_without_push_callback_ignores_loopback_h2_push() {
+    if skip_without_curl_native("curl_multi_without_push_callback_ignores_loopback_h2_push") {
+        return;
+    }
+    let server = LocalH2PushServer::spawn();
+    let url = server.url("/serverpush");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        $iterations = 0;
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+            if ($active > 0) {{
+                curl_multi_select($mh, 0.1);
+            }}
+            $iterations = $iterations + 1;
+        }} while ($active > 0 && $iterations < 500);
+        echo count($bodies), "|", $bodies[0] ?? "none", "\n";
+        "#,
+    ));
+    assert_eq!(out, "1|main response
+");
+}
+
+/// Detaching an easy handle drops the push binding it inherited from the multi, matching
+/// php-src's `_php_curl_cleanup_handle()`. A stale binding would route a later push on a
+/// different multi through the old callable.
+#[test]
+fn curl_multi_remove_handle_clears_the_easy_push_binding() {
+    if skip_without_curl_native("curl_multi_remove_handle_clears_the_easy_push_binding") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+        $mh = curl_multi_init();
+        $ch = curl_init();
+        $pushes = 0;
+        $callback = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$pushes): int {
+            $pushes = $pushes + 1;
+            return CURL_PUSH_OK;
+        };
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $callback);
+        echo curl_multi_add_handle($mh, $ch), "\n";
+        echo $ch->__elephc_push_user === null ? "missing\n" : "bound\n";
+        echo curl_multi_remove_handle($mh, $ch), "\n";
+        echo $ch->__elephc_push_user === null ? "cleared\n" : "stale\n";
+        "#,
+    );
+    assert_eq!(out, "0\nbound\n0\ncleared\n");
+}
+
+/// php-src normalizes every non-DENY answer to CURL_PUSH_OK, including
+/// `CURL_PUSH_ERROROUT` (2). The bridge does the same, and the prelude must park the pushed
+/// handle for that answer too; otherwise the PHP object dies while libcurl still owns the
+/// native handle.
+#[test]
+fn curl_pushfunction_treats_errorout_as_accepted() {
+    if skip_without_curl_native("curl_pushfunction_treats_errorout_as_accepted") {
+        return;
+    }
+    let server = LocalH2PushServer::spawn();
+    let url = server.url("/serverpush");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $pushes = 0;
+        $callback = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$pushes): int {{
+            $pushes = $pushes + 1;
+            // libcurl's CURL_PUSH_ERROROUT value; PHP 8.5 exposes no constant for it.
+            return 2;
+        }};
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $callback);
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        $iterations = 0;
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+            if ($active > 0) {{
+                curl_multi_select($mh, 0.1);
+            }}
+            $iterations = $iterations + 1;
+        }} while ($active > 0 && $iterations < 500);
+        sort($bodies);
+        echo $pushes, "|", count($bodies), "|";
+        echo $bodies[0] ?? "none", "|", $bodies[1] ?? "none", "\n";
+        "#,
+    ));
+    assert_eq!(out, "1|2|main response|pushed response
+");
+}
+
+/// A denied loopback push destroys libcurl's offered handle and leaves only the parent.
+#[test]
+fn curl_pushfunction_denies_loopback_h2_push() {
+    if skip_without_curl_native("curl_pushfunction_denies_loopback_h2_push") {
+        return;
+    }
+    let server = LocalH2PushServer::spawn();
+    let url = server.url("/serverpush");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $pushes = 0;
+        $callback = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$pushes): int {{
+            $pushes = $pushes + 1;
+            return CURL_PUSH_DENY;
+        }};
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $callback);
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        $iterations = 0;
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+            if ($active > 0) {{
+                curl_multi_select($mh, 0.1);
+            }}
+            $iterations = $iterations + 1;
+        }} while ($active > 0 && $iterations < 500);
+        echo $pushes, "|", count($bodies), "|", $bodies[0] ?? "none", "\n";
+        "#,
+    ));
+    assert_eq!(out, "1|1|main response
+");
+}
+
+/// End-to-end HTTP/2 server push. Ignored by default because it needs a real HTTPS/2
+/// server serving `/serverpush` with a PUSH_PROMISE for `/serverpush/pushed`; run it with
+/// `ELEPHC_CURL_PUSH_URL=https://localhost:8443/serverpush cargo test --test
+/// codegen_tests_ext curl_pushfunction_accepts_a_real_http2_push -- --ignored`.
+#[test]
+#[ignore = "requires an HTTP/2 server with /serverpush and /serverpush/pushed"]
+fn curl_pushfunction_accepts_a_real_http2_push() {
+    let url = std::env::var("ELEPHC_CURL_PUSH_URL")
+        .expect("set ELEPHC_CURL_PUSH_URL to the HTTPS/2 /serverpush URL");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $pushes = 0;
+        $callback = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$pushes): int {{
+            $pushes = $pushes + 1;
+            return CURL_PUSH_OK;
+        }};
+        curl_multi_setopt($mh, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $callback);
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+        }} while (count($bodies) !== 2);
+        sort($bodies);
+        echo $pushes > 0 ? "push\n" : "no-push\n";
+        echo $bodies[0], "\n", $bodies[1], "\n";
+        "#,
+    ));
+    assert!(out.contains("push\n"), "{out}");
+    assert!(out.contains("main response"), "{out}");
+    assert!(out.contains("pushed response"), "{out}");
+}
+
+/// End-to-end denial of an HTTP/2 push: the callback returns `CURL_PUSH_DENY`, libcurl
+/// destroys the offered handle, and only the parent response reaches the application.
+#[test]
+#[ignore = "requires an HTTP/2 server with /serverpush and /serverpush/pushed"]
+fn curl_pushfunction_denies_a_real_http2_push() {
+    let url = std::env::var("ELEPHC_CURL_PUSH_URL")
+        .expect("set ELEPHC_CURL_PUSH_URL to the HTTPS/2 /serverpush URL");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $pushes = 0;
+        $callback = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$pushes): int {{
+            $pushes = $pushes + 1;
+            return CURL_PUSH_DENY;
+        }};
+        curl_multi_setopt($mh, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $callback);
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+        }} while ($active > 0);
+        echo count($bodies), ":", $bodies[0] ?? "none", ":", $pushes;
+        "#,
+    ));
+    assert_eq!(out, "1:main response:1");
+}
+
+/// The pushed transfer re-binds the parent's user DEBUGFUNCTION to the pushed object and
+/// receives libcurl's outgoing-header debug event (`type == 2`).
+#[test]
+#[ignore = "requires an HTTP/2 server with /serverpush and /serverpush/pushed"]
+fn curl_pushfunction_rebinds_debug_callback() {
+    let url = std::env::var("ELEPHC_CURL_PUSH_URL")
+        .expect("set ELEPHC_CURL_PUSH_URL to the HTTPS/2 /serverpush URL");
+    let out = compile_and_run(&format!(
+        r#"<?php
+        $mh = curl_multi_init();
+        $state = ["pushed" => null, "types" => [], "all" => 0, "same" => 0];
+        $push = function (CurlHandle $parent, CurlHandle $pushed, array $headers) use (&$state): int {{
+            $state["pushed"] = $pushed;
+            return CURL_PUSH_OK;
+        }};
+        $debug = function (CurlHandle $ch, int $type, string $data) use (&$state): int {{
+            $state["all"] = $state["all"] + 1;
+            $pushed = $state["pushed"] ?? null;
+            if ($pushed instanceof CurlHandle && $ch === $pushed) {{
+                $state["same"] = $state["same"] + 1;
+                $state["types"][] = $type;
+            }}
+            return 0;
+        }};
+        curl_multi_setopt($mh, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
+        curl_multi_setopt($mh, CURLMOPT_PUSHFUNCTION, $push);
+        $ch = curl_init("{url}");
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_0);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+        curl_setopt($ch, CURLOPT_VERBOSE, true);
+        curl_setopt($ch, CURLOPT_DEBUGFUNCTION, $debug);
+        curl_multi_add_handle($mh, $ch);
+        $bodies = [];
+        do {{
+            $status = curl_multi_exec($mh, $active);
+            do {{
+                $info = curl_multi_info_read($mh);
+                if ($info !== false && $info['msg'] == CURLMSG_DONE) {{
+                    $handle = $info['handle'];
+                    if ($handle !== null) {{
+                        $bodies[] = curl_multi_getcontent($handle);
+                        curl_multi_remove_handle($mh, $handle);
+                    }}
+                }}
+            }} while ($info);
+        }} while (count($bodies) !== 2);
+        echo $state["same"] > 0 ? "pushed-debug" : "no-pushed-debug";
+        "#,
+    ));
+    assert_eq!(out, "pushed-debug");
 }

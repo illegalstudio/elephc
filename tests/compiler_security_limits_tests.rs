@@ -2,7 +2,7 @@
 //! Subprocess regressions for compiler and generated-program recursion limits.
 //!
 //! Called from:
-//! - `cargo test --test compiler_security_limits_tests` through Rust's test harness.
+//! - `cargo test --test integration compiler_security_limits_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Potential stack exhaustion always occurs in a child process, never in the test harness.
@@ -13,6 +13,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 
 static LIMIT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -62,8 +65,9 @@ fn deeply_nested_source_reports_compiler_depth_limit() {
     let php = dir.join("main.php");
     fs::write(&php, source).expect("write deeply nested PHP fixture");
 
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .arg(&php)
         .output()
         .expect("spawn compiler depth probe");
@@ -99,8 +103,9 @@ echo descend(0);
     )
     .expect("write recursive PHP fixture");
 
-    let compile = Command::new(elephc_bin())
+    let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .arg(&php)
         .output()
         .expect("compile recursion fixture");
@@ -149,8 +154,9 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
     source.push_str(";\n}\necho descend_large(0);\n");
     fs::write(&php, source).expect("write large-frame recursion fixture");
 
-    let compile = Command::new(elephc_bin())
+    let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .arg(format!("--heap-size={LARGE_FRAME_TEST_HEAP_BYTES}"))
         .arg(&php)
         .output()
@@ -195,8 +201,9 @@ fn distinct_include_chain_reports_depth_limit() {
         fs::write(dir.join(format!("f{index}.php")), next).expect("write include-chain member");
     }
 
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .arg(dir.join("f0.php"))
         .output()
         .expect("spawn include-depth probe");
@@ -218,15 +225,21 @@ fn deeply_nested_unserialize_is_rejected_before_runtime_recursion() {
     fs::write(&php, format!("<?php var_dump(unserialize({wire:?}));"))
         .expect("write nested unserialize fixture");
 
-    let compile = Command::new(elephc_bin())
+    let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .arg(&php)
         .output()
         .expect("compile nested unserialize fixture");
     assert!(compile.status.success(), "fixture compilation failed: {}", String::from_utf8_lossy(&compile.stderr));
     let output = Command::new(dir.join("main")).output().expect("run nested unserialize fixture");
     assert!(output.status.success(), "bounded preflight must reject without crashing: {}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "bool(false)\n");
+    // php's display copy carries the warning on stdout; this fixture asserts the program value.
+    let (stdout, _) = display_diagnostics::split_message(
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::new(),
+    );
+    assert_eq!(stdout, "bool(false)\n");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -266,8 +279,9 @@ fn nesting_below_the_limit_compiles_and_runs() {
     let php = dir.join("main.php");
     fs::write(&php, source).expect("write deeply nested PHP fixture");
 
-    let compile = Command::new(elephc_bin())
+    let compile = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .arg("-q")
         .arg(&php)
         .output()

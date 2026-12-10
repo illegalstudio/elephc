@@ -22,15 +22,6 @@ pub(super) fn reserve_eval_subclass_property_storage(module: &mut Module) {
     }
 }
 
-/// Converts a PHP source path into the canonical display string stored in EIR metadata.
-pub(super) fn canonical_source_path(source_path: &Path) -> String {
-    source_path
-        .canonicalize()
-        .unwrap_or_else(|_| source_path.to_path_buf())
-        .display()
-        .to_string()
-}
-
 /// Copies declaration metadata into the EIR module placeholder tables.
 pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_result: &CheckResult) {
     module.class_table.names = sorted_keys(&check_result.classes);
@@ -53,6 +44,10 @@ pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_re
         .collect();
     module.declared_trait_constant_names = collect_declared_trait_constant_names(program);
     module.declared_trait_constants = collect_declared_trait_constants(program);
+    crate::ir_lower::initializer_reads::set_trait_constants(
+        &module.declared_trait_constant_names,
+        &module.declared_trait_constants,
+    );
     module.declared_trait_constant_types = collect_declared_trait_constant_types(program);
     module.declared_trait_constant_visibilities =
         collect_declared_trait_constant_visibilities(program);
@@ -80,6 +75,7 @@ pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_re
     module.packed_layouts.names = sorted_keys(&check_result.packed_classes);
     module.extern_globals = check_result.extern_globals.clone();
     module.callable_param_sigs = check_result.callable_param_sigs.clone();
+    module.declared_callable_names = check_result.declared_callable_names.clone();
     module.extern_decls = check_result
         .extern_functions
         .values()
@@ -104,9 +100,18 @@ pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_re
         .collect();
     module.required_runtime_features =
         crate::codegen::runtime_features_for_program_and_classes(program, &check_result.classes);
+    // The injected filter prelude is the only producer of the `elephc_filter` bridge
+    // requirement; its extern declarations are prescanned even when reachability later
+    // prunes unused helpers.
+    module.required_runtime_features.filter = check_result
+        .required_libraries
+        .iter()
+        .any(|library| library == "elephc_filter");
     // Callable descriptors can introduce bridge calls only during assembly emission.
-    // Retain their checker requirements alongside calls already present in EIR.
-    module.required_runtime_features.mbstring = check_result.required_libraries
+    // Retain their checker requirements alongside calls already present in EIR. Calls that
+    // require the bridge only for extension identity are left to EIR discovery, which
+    // enables the runtime exactly when such a call does not lower natively.
+    module.required_runtime_features.mbstring = check_result.runtime_bridge_libraries
         .iter().any(|library| library == "elephc_mbstring");
     let features = module.required_runtime_features;
     if features.mbstring || features.mbregex || features.eval_bridge {

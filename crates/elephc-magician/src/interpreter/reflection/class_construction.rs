@@ -204,8 +204,15 @@ pub(super) fn eval_reflection_enum_new(
             values,
         );
     }
-    if eval_reflection_class_like_or_runtime_exists(&reflected_name, context, values)? {
-        return Ok(None);
+    if let Some((flags, _)) = eval_reflection_aot_class_flags(&reflected_name, values)? {
+        if flags & EVAL_REFLECTION_CLASS_FLAG_ENUM == 0 {
+            return eval_throw_reflection_exception(
+                &format!("Class \"{}\" is not an enum", reflected_name), context, values,
+            );
+        }
+        return eval_reflection_class_owner_object_result(
+            EVAL_REFLECTION_OWNER_ENUM, &reflected_name, context, values,
+        );
     }
     eval_throw_reflection_exception(
         &format!("Class \"{}\" does not exist", reflected_name),
@@ -305,18 +312,18 @@ pub(super) fn eval_reflection_aot_class_flags(
         flags |= EVAL_REFLECTION_CLASS_FLAG_ITERABLE;
     }
     if is_class && !is_enum && flags & EVAL_REFLECTION_CLASS_FLAG_ABSTRACT == 0 {
-        if eval_reflection_aot_lifecycle_method_allows_public_reflection(
-            runtime_class_name,
-            "__construct",
-            values,
-        )? {
+        let contract = elephc_builtin_contract::lookup_class(runtime_class_name)
+            .filter(|_| flags & EVAL_REFLECTION_CLASS_FLAG_INTERNAL != 0);
+        if contract.is_some_and(|class| !class.method_is_php_visible("__construct"))
+            || eval_reflection_aot_lifecycle_method_allows_public_reflection(
+                runtime_class_name, "__construct", values,
+            )? {
             flags |= EVAL_REFLECTION_CLASS_FLAG_INSTANTIABLE;
         }
-        if eval_reflection_aot_lifecycle_method_allows_public_reflection(
-            runtime_class_name,
-            "__clone",
-            values,
-        )? {
+        if contract.is_none_or(|class| class.cloneable)
+            && eval_reflection_aot_lifecycle_method_allows_public_reflection(
+                runtime_class_name, "__clone", values,
+            )? {
             flags |= EVAL_REFLECTION_CLASS_FLAG_CLONEABLE;
         }
     }

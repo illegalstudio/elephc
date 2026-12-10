@@ -4,7 +4,7 @@
 //! `Fatal error: eval() runtime failed`.
 //!
 //! Called from:
-//! - `cargo test --test eval_argument_count_tests` through Rust's test harness.
+//! - `cargo test --test integration eval_argument_count_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expected line is PINNED FROM REFERENCE PHP 8.5.10, running the same source through
@@ -22,6 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "support/display_diagnostics.rs"]
+mod display_diagnostics;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -55,8 +58,9 @@ fn elephc_bin() -> String {
 fn compile(prefix: &str, source: &str, extra: &[&str]) -> PathBuf {
     let dir = make_test_dir(prefix);
     fs::write(dir.join("main.php"), source).unwrap();
-    let output = Command::new(elephc_bin())
+    let output = Command::new(elephc_bin()).arg("build")
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg(dir.join("main.php"))
         .args(["--php-version", "8.5"])
@@ -79,8 +83,11 @@ fn run(binary: &Path, code: &str) -> Output {
 fn assert_stdout(binary: &Path, code: &str, expected: &str) {
     let output = run(binary, code);
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let stdout = display_diagnostics::normalize_stdout(
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    );
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
+        stdout,
         expected,
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
@@ -491,7 +498,8 @@ echo call_user_func('opcache_reset', counter: $counter), ':', $counter, "\n";
 /// What the user declarations print on every route, the by-reference counter included.
 const OPCACHE_USER_DECLARATION_OUTPUT: &str =
     "own:direct\nown:variable\nown:array\nown:callback\nown:first-class\n\
-     own:surplus\n2:2\n3:3\n4:4\n5:5\n6:5\n";
+     own:surplus\n2:2\n3:3\n4:4\n5:5\n\n\
+     Warning: opcache_reset(): Argument #1 ($counter) must be passed by reference, value given\n6:5\n";
 
 /// Compiles the user declarations natively with the given extra CLI arguments, runs the calls
 /// through an opaque `eval()`, asserts the pinned output and removes the fixture directory.

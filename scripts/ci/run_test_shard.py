@@ -1,0 +1,345 @@
+"""Run the existing shard families identically on original and recovery runners."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+INTEGRATION_SUITES = (r"(web_tests|web_session_tests|opcache_\w+|eval_\w+|php_profile_\w+"
+                      r"|extension_loaded_tests|php_version_surface_tests)")
+CLI_SUITES = (r"(opcache_\w+|eval_\w+|php_profile_\w+|extension_loaded_tests"
+              r"|php_version_surface_tests)")
+
+FILTERS = {
+    "non-codegen": f"not binary(/^codegen_tests_/) and not (binary_id(elephc::integration) and test(/^{INTEGRATION_SUITES}::/))",
+    "cli": f"binary_id(elephc::integration) and test(/^{CLI_SUITES}::/)",
+    "web": "binary_id(elephc::integration) and test(/^(web_tests|web_session_tests)::/)",
+    "codegen": "binary(/^codegen_tests_/) and not test(~codegen::eval) and not test(~codegen::pdo) and not test(~codegen::curl)",
+}
+
+
+# Wall-clock limits for the commands that run before the first test. A stall here is
+# infrastructure, not a test result, so the shard hands over to the recovery runner.
+# Measured normal durations: an archive extraction takes 6 to 33 s; a native install
+# takes about 1 s on a warm cache, and on a cold cache the whole set of installs takes
+# 341 to 530 s per shard (the libzip chain alone 112 s on Linux). Wall-clock, not
+# output silence, because a cold native build prints nothing for minutes.
+EXTRACT_LIMIT_SECS = 300
+INSTALL_LIMIT_SECS = 900
+# nextest prints its run header within seconds of the extraction; a test run that has
+# not printed it after this long is stalled before its first test. After the header
+# this script imposes no limit (nextest's own slow-timeout covers a hung test).
+START_LIMIT_SECS = 300
+TERMINATE_GRACE_SECS = 5
+START_MARKER = re.compile(rb"Nextest run ID|Starting \d+ tests?")
+ANSI = re.compile(rb"\x1b\[[0-9;]*m")
+
+
+class SetupStall(Exception):
+    """A pre-test command exceeded its wall-clock limit and was killed."""
+
+    def __init__(self, step):
+        """Carry the step name that the workflow reads from the stall output."""
+        super().__init__(step)
+        self.step = step
+
+
+# The child that execute() is running, so the cancellation handler knows what to kill.
+CURRENT_CHILD = None
+
+
+def signal_group(process, number):
+    """Signal the child's process group; a vanished group is not an error."""
+    # macOS answers EPERM, not ESRCH, for a group whose members are all zombies.
+    try:
+        os.killpg(process.pid, number)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def wait_exit(process, seconds):
+    """Poll for the child's exit. poll() never blocks on the waitpid lock, so this is
+    safe to call from a signal handler that interrupted another wait on the same child."""
+    end = time.monotonic() + seconds
+    while process.poll() is None and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+def terminate(process, grace=TERMINATE_GRACE_SECS):
+    """End the child's whole process group: SIGTERM, a short grace, then SIGKILL."""
+    signal_group(process, signal.SIGTERM)
+    wait_exit(process, grace)
+    signal_group(process, signal.SIGKILL)
+    wait_exit(process, 5)
+
+
+def cancel(number, _frame):
+    """Forward a cancellation to the running child's group, then exit 128 + signal."""
+    child = CURRENT_CHILD
+    if child is not None:
+        terminate(child)
+    sys.exit(128 + number)
+
+
+def install_cancellation_handlers():
+    """Children run in their own session, so SIGTERM and SIGINT must be forwarded."""
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, cancel)
+
+
+def stall(process, step, arguments, limit, grace):
+    """Kill a stalled child, report the step on one line and raise the dedicated stall."""
+    terminate(process, grace)
+    print(f"Shard setup stalled: step '{step}' ({' '.join(str(arg) for arg in arguments)}) "
+          f"exceeded {limit} s; handing the shard to the recovery runner", flush=True)
+    raise SetupStall(step)
+
+
+def forward(descriptor, sink, started):
+    """Copy one child stream chunk by chunk, unchanged, and signal the nextest run header.
+
+    Reads the raw descriptor, with no Python buffer or lock, so a reader that stays blocked
+    because an orphan holds the pipe open never blocks anyone else. The marker is searched
+    in a sliding window, so a header split between two reads is still found.
+    """
+    window = b""
+    while True:
+        chunk = os.read(descriptor, 65536)
+        if not chunk:
+            return
+        sink.write(chunk)
+        sink.flush()
+        if not started.is_set():
+            # Search the previous tail plus the whole new chunk, then keep a tail long
+            # enough for a header or colour sequence split between two reads.
+            data = window + chunk
+            if START_MARKER.search(ANSI.sub(b"", data)):
+                started.set()
+            window = data[-512:]
+
+
+def execute(arguments, env, limit=None, watch=False, step=None, grace=TERMINATE_GRACE_SECS,
+            out=None, err=None, drain=2.0):
+    """Run one command in its own process group; limit bounds a setup command's duration.
+
+    With watch, the limit is a startup watchdog only: the child's output is forwarded and
+    the run is a stall if nextest's run header has not appeared within limit seconds.
+    """
+    arguments = [str(arg) for arg in arguments]
+    step = step or arguments[0]
+    if limit is None and not watch:
+        subprocess.run(arguments, env=env, check=True)
+        return
+    global CURRENT_CHILD
+    if not watch:
+        process = CURRENT_CHILD = subprocess.Popen(arguments, env=env, start_new_session=True)
+        try:
+            code = process.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            stall(process, step, arguments, limit, grace)
+        finally:
+            CURRENT_CHILD = None
+        if code:
+            raise subprocess.CalledProcessError(code, arguments)
+        return
+    out = out or sys.stdout.buffer
+    err = err or sys.stderr.buffer
+    process = CURRENT_CHILD = subprocess.Popen(arguments, env=env, start_new_session=True,
+                                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    started = threading.Event()
+    readers = [threading.Thread(target=forward, args=(stream.fileno(), sink, started), daemon=True)
+               for stream, sink in ((process.stdout, out), (process.stderr, err))]
+    for reader in readers:
+        reader.start()
+    deadline = time.monotonic() + limit
+    try:
+        while not started.is_set() and process.poll() is None:
+            if time.monotonic() >= deadline:
+                stall(process, step, arguments, limit, grace)
+            started.wait(0.02)
+        # Poll rather than block in wait(): a cancellation handler must be able to reap too.
+        while process.poll() is None:
+            time.sleep(0.05)
+        code = process.returncode
+    finally:
+        CURRENT_CHILD = None
+        # An orphan that inherited a pipe can keep it open after nextest exited. Give the
+        # readers a short time to drain what was written, then leave a still-blocked daemon
+        # reader and its stream alone: closing a stream another thread reads would hang.
+        for reader, stream in zip(readers, (process.stdout, process.stderr)):
+            reader.join(timeout=drain)
+            if not reader.is_alive():
+                stream.close()
+    if code:
+        raise subprocess.CalledProcessError(code, arguments)
+
+
+def native_cache_root(env):
+    """Resolve the native cache root with the precedence of CacheLayout::from_values."""
+    native = env.get("ELEPHC_NATIVE_CACHE")
+    if native is not None:
+        selected = Path(native) if native else None
+    elif env.get("XDG_CACHE_HOME"):
+        selected = Path(env["XDG_CACHE_HOME"]) / "elephc/native"
+    elif env.get("HOME"):
+        selected = Path(env["HOME"]) / ".cache/elephc/native"
+    else:
+        selected = None
+    if selected is None:
+        return None
+    return selected if selected.is_absolute() else Path.cwd() / selected
+
+
+def artifact_dirs(env, target):
+    """List the fingerprint-level artifact directories of one target as path-part tuples.
+
+    The layout is package/version/r<recipe>/<source sha256>/<target>/<abi>/<fingerprint>.
+    """
+    root = native_cache_root(env)
+    if root is None:
+        return set()
+    found = set()
+    for path in (root / "artifacts").glob("*/*/r*/*/*/*/*"):
+        parts = path.relative_to(root / "artifacts").parts
+        if parts[4] == target and re.fullmatch(r"[0-9a-f]{64}", parts[6]) and path.is_dir():
+            found.add(parts)
+    return found
+
+
+def rebuilt_packages(before, after):
+    """Name the packages whose cached artifact was present before but got a second fingerprint."""
+    known = {parts[:6] for parts in before}
+    return sorted({parts[0] for parts in after - before if parts[:6] in known})
+
+
+def fingerprint_environment_lines(env):
+    """Format the environment values the native toolchain fingerprint hashes, one per line."""
+    return "\n".join(f"{name}={env.get(name, '')}" for name in ("PATH", "TMPDIR", "TMP", "TEMP"))
+
+
+def check_native_reuse(before, after, env):
+    """Fail when restored native artifacts were rebuilt under another toolchain fingerprint."""
+    rebuilt = rebuilt_packages(before, after)
+    if rebuilt:
+        values = fingerprint_environment_lines(env)
+        raise ValueError(
+            f"Managed native packages restored from the cache were rebuilt in this shard: "
+            f"{', '.join(rebuilt)}. The producer's toolchain fingerprint differs from the "
+            f"shard's, so the restored artifacts cannot be used. The fingerprint covers PATH, "
+            f"TMPDIR, TMP and TEMP; compare the producer's environment (ci-build-host.yml, "
+            f"the steps before 'Materialize managed native ...') with the shard's, including "
+            f"the directory added by forbid-consumer-builds and, on macOS, the install-action "
+            f"directory published by the producer's cargo-nextest step "
+            f"(see test-shard-attempt).\nShard environment:\n{values}")
+    cold = sorted({parts[0] for parts in after - before})
+    if cold:
+        print(f"Managed native packages without a cached artifact were built in this shard: {', '.join(cold)}")
+    else:
+        print("Managed native packages were reused from the restored cache.")
+
+
+def run(family, target, shard, count, root, env):
+    """Preserve filters, worker limits, native setup and the single-process helpers."""
+    root = Path(root)
+    extracted = root / "nextest"
+    extracted.mkdir(parents=True, exist_ok=True)
+    common = [root / "cargo-nextest", "nextest", "run", "--profile", "ci",
+              "--archive-file", root / "nextest-archive.tar.zst", "--workspace-remap", ".",
+              "--extract-to", extracted, "--extract-overwrite"]
+    env = dict(env)
+    macos = target == "macos-aarch64"
+    if family == "pdo":
+        env.update(CARGO_NET_OFFLINE="true", ELEPHC_TEST_PREBUILT_BRIDGES="1")
+    if family == "curl":
+        cache = root / "elephc-native"
+        cache.mkdir(parents=True, exist_ok=True)
+        execute(["tar", "-xzf", root / f"managed-native-curl-{target}.tar.gz",
+                 "-C", cache, "--strip-components=1"], env,
+                limit=EXTRACT_LIMIT_SECS, step="curl native cache extraction")
+    if family in {"codegen", "pdo", "curl", "eval"}:
+        execute(common + ["--no-run", "-E", "binary(/^codegen_tests_/)"], env,
+                limit=EXTRACT_LIMIT_SECS, step="test archive extraction")
+    compiler = extracted / "target/debug/elephc"
+    if family == "codegen":
+        print(fingerprint_environment_lines(env))
+        native_before = artifact_dirs(env, target)
+        execute([compiler, "native", "install", "--locked", "--target", target,
+                 "--manifest-path", "examples/xml/elephc.toml"], env,
+                limit=INSTALL_LIMIT_SECS, step="native install xml")
+        if not macos:
+            for tool in ("m4", "gdb"):
+                if not shutil.which(tool):
+                    raise ValueError(f"CI image is missing preinstalled {tool}")
+        for example in ("gmp", "openssl-cipher", "fileinfo", "tidy", "zip", "sodium", "intl"):
+            execute([compiler, "native", "install", "--locked", "--target", target,
+                     "--manifest-path", f"examples/{example}/elephc.toml"], env,
+                    limit=INSTALL_LIMIT_SECS, step=f"native install {example}")
+        check_native_reuse(native_before, artifact_dirs(env, target), env)
+        env.update({f"ELEPHC_TEST_REQUIRE_{package}_NATIVE": "1"
+                    for package in ("XML", "GMP", "FILEINFO", "OPENSSL", "TIDY", "ZIP", "SODIUM", "INTL")})
+        phases = json.loads(Path("scripts/ci/shard_fixture_phases.json").read_text())
+        env["ELEPHC_FIXTURE_PHASE_TIMING"] = phases["macos" if macos else "linux"]
+    if family == "curl":
+        env["ELEPHC_NATIVE_CACHE"] = str(cache)
+        execute([compiler, "native", "install", "--locked", "--offline", "--target", target,
+                 "--manifest-path", "examples/curl-get/elephc.toml"], env,
+                limit=INSTALL_LIMIT_SECS, step="native install curl-get")
+        env["ELEPHC_TEST_BINARY_TIMEOUT_SECS"] = "120"
+    if family in {"codegen", "pdo", "curl", "eval"}:
+        env.update(CARGO_NET_OFFLINE="true", ELEPHC_TEST_PREBUILT_BRIDGES="1")
+    if family in {"pdo", "curl", "eval"}:
+        # The codegen suite is split by domain: eval owns its own binary, and every
+        # database/cURL bridge module lives in the extension binary.
+        owner = "codegen_tests_eval" if family == "eval" else "codegen_tests_ext"
+        binaries = [path for path in (extracted / "target/debug/deps").glob(f"{owner}-*")
+                    if path.is_file() and os.access(path, os.X_OK)]
+        if len(binaries) != 1:
+            raise ValueError(f"Expected one archived {owner} executable, found {len(binaries)}")
+        if family == "eval":
+            env.update(EVAL_SHARD_NEXTEST_BIN=str(root / "cargo-nextest"),
+                       EVAL_SHARD_NEXTEST_ARCHIVE=str(root / "nextest-archive.tar.zst"),
+                       EVAL_SHARD_NEXTEST_EXTRACT_DIR=str(extracted),
+                       EVAL_SHARD_JUNIT_FILE="target/nextest/ci/junit-pass1.xml")
+            if macos:
+                # The heaviest `codegen::eval*` cases lower the catalog for 324-430s here.
+                # Let the single-process pass finish them instead of forcing a duplicate
+                # nextest pass that hits the same per-test budget.
+                env.setdefault("EVAL_SHARD_STALL_TIMEOUT", "720")
+        execute(["bash", f"scripts/ci/run_{family}_codegen_shard.sh", binaries[0], shard, count], env)
+        return
+    workers = {"non-codegen": 3 if macos else 4, "cli": 2, "web": 1,
+               "codegen": 3 if macos else 4}[family]
+    arguments = common + ["-E", FILTERS[family], "--partition", f"hash:{shard}/{count}"]
+    if family in {"non-codegen", "cli"}:
+        arguments += ["--status-level", "pass"]
+    execute(arguments + ["--no-fail-fast", "--retries", "1", "--flaky-result", "pass", "-j", workers], env,
+            limit=START_LIMIT_SECS, watch=True, step="nextest startup")
+
+
+def main():
+    """Run the shard; a pre-test stall is reported through GITHUB_OUTPUT and exits 0.
+
+    Exit 0 keeps the job green so the recovery runner is allowed to start. The result
+    step reads the `stalled` output and can never report such a shard as passed.
+    """
+    # Block-buffered prints reached the log after the nextest summary; keep the log in
+    # execution order.
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+    install_cancellation_handlers()
+    try:
+        run(os.environ["FAMILY"], os.environ["TARGET"], os.environ["SHARD"],
+            os.environ["SHARDS"], os.environ["RUNNER_TEMP"], os.environ)
+    except SetupStall as stalled:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.write(f"stalled={stalled.step}\n")
+
+
+if __name__ == "__main__":
+    main()

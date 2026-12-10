@@ -3,11 +3,12 @@
 //! launch it with `--listen`, drive it over raw TCP, and assert the response.
 //!
 //! Called from:
-//! - `cargo test --test web_tests` through Rust's test harness.
+//! - `cargo test --test integration web_tests::` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an
-//!   isolated temp dir with an isolated runtime cache, mirroring cdylib_tests.
+//!   isolated temp dir with a private XDG cache root and the shared
+//!   runtime-object cache, mirroring cdylib_tests.
 //! - The HTTP client is a hand-written minimal HTTP/1.1 request over a
 //!   std::net::TcpStream so the test pulls in no HTTP client dependency.
 //! - Host-target only: each platform/arch covers itself (macOS aarch64 local,
@@ -16,16 +17,29 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+#[path = "web/apm.rs"]
+mod apm;
 
 #[path = "web/application.rs"]
 mod application;
 
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
+
+#[path = "web/trusted_proxy.rs"]
+mod trusted_proxy;
+
+#[path = "web/uds.rs"]
+mod uds;
+
+#[path = "support/managed_pcre2.rs"]
+mod managed_pcre2_support;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -53,16 +67,37 @@ fn elephc_bin() -> String {
 
 /// Compiles `source` in web mode with extra compiler flags and returns the binary path.
 fn compile_web_with_flags(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> PathBuf {
+    compile_web_with_native(dir, source, stem, flags, false)
+}
+
+/// Compiles `source` in web mode against a hermetic managed-PCRE2 project, for `preg_*` fixtures.
+fn compile_web_with_regex(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> PathBuf {
+    compile_web_with_native(dir, source, stem, flags, true)
+}
+
+/// Compiles `source` in web mode, optionally providing the managed PCRE2 package.
+fn compile_web_with_native(
+    dir: &Path,
+    source: &str,
+    stem: &str,
+    flags: &[&str],
+    regex: bool,
+) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
+    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
+    if regex {
+        managed_pcre2_support::configure_host_managed_pcre2(&mut cmd, dir);
+    }
+    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg("--web").args(flags).arg(&php);
     let output = cmd.output().expect("failed to spawn elephc");
     assert!(
         output.status.success(),
-        "elephc --web failed:\n{}",
+        "elephc build --web failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     dir.join(stem)
@@ -99,6 +134,27 @@ fn wait_until_ready(addr: &str) {
         std::thread::sleep(Duration::from_millis(25));
     }
     panic!("server did not start listening on {}", addr);
+}
+
+/// Returns a short `/tmp` path for a Unix-domain socket.
+///
+/// `sun_path` is 104 bytes on macOS; the test `TMPDIR` is longer than that, so
+/// every UDS test uses this fixed short prefix instead.
+fn uds_path() -> PathBuf {
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    PathBuf::from(format!("/tmp/elephc-uds-{}-{}.sock", std::process::id(), id))
+}
+
+/// Blocks until `path` accepts a Unix connection (server ready), or panics after 10s.
+fn wait_until_ready_unix(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if UnixStream::connect(path).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("server did not start listening on unix:{}", path.display());
 }
 
 /// RAII guard around a spawned web-server child process.
@@ -151,7 +207,7 @@ impl ServerGuard {
     /// running). Across a suite that spawns dozens of servers those orphans
     /// accumulate and exhaust memory. Sending `SIGTERM` first lets the master
     /// run its shutdown path and reap its own workers; a `SIGKILL` fallback
-    /// covers a wedged master after a short grace period. This inherent method
+    /// covers a wedged master after a ten-second grace period. This inherent method
     /// shadows `Child::kill` through the `Deref`, so every existing
     /// `child.kill()` call site becomes graceful with no change. Idempotent: an
     /// already-reaped child returns `Ok` immediately.
@@ -170,8 +226,16 @@ impl ServerGuard {
             }
             LeaderState::Running => {}
         }
-        unsafe { libc::killpg(pgid, libc::SIGTERM) };
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // Signal only the master: it forwards SIGTERM to its workers and lets
+        // them shut their brokers down. Signalling the whole group also hits
+        // grandchildren (handler brokers), which then log a normal exit during
+        // shutdown and make lifecycle assertions look like crashes.
+        unsafe { libc::kill(pgid, libc::SIGTERM) };
+        // The prefork master must reap its workers and remove the Unix socket
+        // before it exits. A loaded host can delay that path past three
+        // seconds; killing it early leaves the socket file behind and turns
+        // the cleanup assertions into flakes.
+        let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if self.leader_state() != LeaderState::Running {
                 break;
@@ -265,6 +329,47 @@ fn spawn_server_with_args(
     child
 }
 
+/// Spawns a server on a Unix socket, waits until it accepts connections, and
+/// returns an RAII guard that reaps it on scope exit.
+fn spawn_server_unix(
+    bin: &Path,
+    path: &Path,
+    workers: &str,
+    extra_args: &[&str],
+) -> ServerGuard {
+    let listen = format!("unix:{}", path.display());
+    let child = Command::new(bin)
+        .arg("--listen").arg(&listen)
+        .arg("--workers").arg(workers)
+        .args(extra_args)
+        .spawn_group()
+        .expect("failed to spawn web server");
+    wait_until_ready_unix(path);
+    child
+}
+
+/// Runs a command to completion, killing it after `timeout` so a startup
+/// regression cannot hang the test suite.
+fn output_with_timeout(mut command: Command, timeout: Duration) -> std::process::Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn command");
+    let deadline = Instant::now() + timeout;
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    child.wait_with_output().unwrap()
+}
+
 /// Sends one HTTP/1.1 GET and returns the response with any complete chunked body decoded.
 fn http_get(addr: &str, path: &str) -> String {
     let mut s = TcpStream::connect(addr).unwrap();
@@ -272,6 +377,34 @@ fn http_get(addr: &str, path: &str) -> String {
     s.write_all(req.as_bytes()).unwrap();
     let mut buf = String::new();
     s.read_to_string(&mut buf).unwrap();
+    normalize_complete_http_response(buf)
+}
+
+/// Sends one HTTP/1.1 GET over a Unix socket and returns the decoded response.
+fn http_get_unix(path: &Path, request_path: &str) -> String {
+    http_request_unix(path, "GET", request_path, &[], "")
+}
+
+/// Sends one HTTP/1.1 request with headers over a Unix socket.
+fn http_request_unix(
+    path: &Path,
+    method: &str,
+    request_path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> String {
+    let mut stream = UnixStream::connect(path).unwrap();
+    let mut request = format!(
+        "{} {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n",
+        method, request_path
+    );
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf).unwrap();
     normalize_complete_http_response(buf)
 }
 
@@ -875,7 +1008,72 @@ echo read_global();
     assert!(r2.ends_with("0"), "second response leaked ordinary global: {:?}", r2);
 }
 
-/// Verifies per-request reset of a function static: each request must see
+/// Verifies the written marker behind `$GLOBALS` is per-request state too: a global created by
+/// one request must not appear in the next request's projection after its payload is released.
+#[test]
+fn web_reset_clears_globals_written_marker_between_requests() {
+    let dir = make_test_dir("web_reset_global_marker");
+    let src = r#"<?php
+if (isset($_GET["set"])) { $GLOBALS["leak"] = 1; }
+echo array_key_exists("leak", $GLOBALS) ? "y" : "n";
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/?set=1");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(r1.ends_with('y'), "first response body: {:?}", r1);
+    assert!(
+        r2.ends_with('n'),
+        "second request leaked a written global marker: {:?}",
+        r2
+    );
+}
+
+/// Verifies that a regex error recorded by one request is not reported by the next one.
+#[test]
+fn web_reset_clears_preg_last_error_between_requests() {
+    let dir = make_test_dir("web_reset_preg_error");
+    let src = r#"<?php
+if (isset($_GET["bad"])) { preg_match('/./u', "\xff"); }
+echo preg_last_error();
+"#;
+    let bin = compile_web_with_regex(&dir, src, "app", &[]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/?bad=1");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(raw_response_body(&r1), "4", "first response: {r1:?}");
+    assert_eq!(raw_response_body(&r2), "0", "second response leaked the regex error: {r2:?}");
+}
+
+/// Verifies that an eval regex error recorded by one request is not reported by the next one:
+/// the request boundary clears the `preg_last_error()` state eval shares with compiled code.
+#[test]
+fn web_reset_clears_eval_preg_last_error_between_requests() {
+    let dir = make_test_dir("web_reset_eval_preg_error");
+    let src = r#"<?php
+$code = 'echo preg_last_error();';
+if (isset($_GET["bad"])) { $code = 'preg_match("/./u", "\xff"); ' . $code; }
+eval($code . ' // ' . count($_GET));
+"#;
+    // An opaque eval reaches PCRE2 only with the explicit regex capability.
+    let bin = compile_web_with_regex(&dir, src, "app", &["--with-regex"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/?bad=1");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(raw_response_body(&r1), "4", "first response: {r1:?}");
+    assert_eq!(raw_response_body(&r2), "0", "second response leaked the eval regex error: {r2:?}");
+}
+
 /// the static re-initialized to 0, so each response ends with "1".
 #[test]
 fn web_reset_clears_function_static() {
@@ -1080,6 +1278,43 @@ fn web_server_multiple_workers() {
     assert!(r2.ends_with("ok"), "second response: {:?}", r2);
 }
 
+/// Two workers must actually share the listening socket.
+///
+/// Darwin's `SO_REUSEPORT` sends every connection from one client address to
+/// the same socket, so per-worker sockets answered the whole suite from one
+/// process while the other workers idled. The shared listener is only useful if
+/// it distributes work, which this asserts by collecting the PHP process id from
+/// concurrent responses.
+#[test]
+fn web_workers_share_the_listener() {
+    let dir = make_test_dir("web_workers_share");
+    let bin = compile_web(&dir, "<?php echo getmypid();", "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "2");
+    let mut pids = std::collections::HashSet::new();
+    for _ in 0..4 {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let addr = addr.clone();
+                std::thread::spawn(move || http_get(&addr, "/"))
+            })
+            .collect();
+        for handle in handles {
+            let response = handle.join().expect("request thread panicked");
+            if let Some(body) = response.split("\r\n\r\n").nth(1) {
+                pids.insert(body.trim().to_string());
+            }
+        }
+        if pids.len() >= 2 {
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(pids.len() >= 2, "only one worker served requests: {pids:?}");
+}
+
 /// Sends one HTTP/1.1 request and returns it with any complete chunked body decoded.
 fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
     use std::io::{Read, Write};
@@ -1107,6 +1342,50 @@ fn try_http_get(addr: &str, path: &str) -> String {
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);
     normalize_complete_http_response(buf)
+}
+
+/// A SIGKILLed master must not leave workers holding the port, and the workers
+/// must exit so a supervisor restart can bind immediately.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn web_master_sigkill_releases_port_and_workers() {
+    let dir = make_test_dir("web_master_sigkill");
+    let bin = compile_web(&dir, "<?php echo 'ok';", "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut server = spawn_server(&bin, &addr, "2");
+    let master = server.id();
+    let workers = wait_for_direct_child_count(master, 2);
+    unsafe { libc::kill(master as libc::pid_t, libc::SIGKILL); }
+    let _ = server.wait();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let live = workers
+            .iter()
+            .copied()
+            .filter(|pid| process_exists(*pid))
+            .collect::<Vec<_>>();
+        if live.is_empty() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            for pid in &live {
+                unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL); }
+            }
+            panic!("workers survived a master SIGKILL: {live:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // A fresh master must bind the same address; the old workers no longer
+    // hold the listener.
+    let mut restarted = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/");
+    assert_eq!(raw_response_body(&response).trim(), "ok");
+    let _ = restarted.kill();
+    let _ = restarted.wait();
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the extern getters are callable from --web PHP and return request data.
@@ -1137,6 +1416,100 @@ fn web_superglobal_visible_in_function() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(resp.ends_with("DELETE"), "body: {:?}", resp);
+}
+
+/// Boxed replacements retain native request-global storage and independent previous aliases.
+#[test]
+fn web_boxed_array_reassignment_keeps_request_superglobals_native() {
+    let source = r#"<?php
+function request_value(mixed $value): mixed { return $value; }
+function install_request_values(mixed $value): void { $_REQUEST = $value; }
+function empty_request_array(): array { return array(); }
+function request_array_input(mixed $value): array {
+    if (!is_array($value)) return array();
+    return (array) $value;
+}
+function merge_request_arrays(array $arrays): array {
+    $result = empty_request_array();
+    foreach ($arrays as $value) {
+        $source = request_array_input($value);
+        foreach ($source as $key => $item) {
+            if (is_int($key)) $result[] = $item;
+            else $result[(string) $key] = $item;
+        }
+    }
+    return $result;
+}
+function normalize_request_values(mixed $value): mixed {
+    foreach ((array) $value as $key => $item) {
+        if (is_array($item)) $value[$key] = normalize_request_values($item);
+        elseif (is_string($item)) $value[$key] = addslashes($item);
+    }
+    return $value;
+}
+function replace_request_values(): void {
+    $previous = $_GET;
+    install_request_values(merge_request_arrays(array($_GET, $_POST)));
+    $merged_count = count($_REQUEST);
+    $merged_before = $_REQUEST['before'] ?? 'missing';
+    $_GET = request_value(json_decode('{"changed":"cafés","0":"zero","nested":{"ok":true}}', true));
+    $_GET = normalize_request_values($_GET);
+    $_SERVER = normalize_request_values($_SERVER);
+    echo $_SERVER['REQUEST_URI'], "\n", $merged_count, "\n", $merged_before, "\n",
+        json_encode($_GET, JSON_UNESCAPED_UNICODE), "\n", ($previous['before'] ?? 'missing');
+}
+replace_request_values();
+"#;
+    for optimization in ["on", "off"] {
+        let dir = make_test_dir("web_boxed_request_globals");
+        let option = format!("--ir-opt={optimization}");
+        let bin = compile_web_with_flags(&dir, source, "app", &[&option, "--web-isolation=request"]);
+        let addr = format!("127.0.0.1:{}", free_port());
+        let mut server = spawn_server(&bin, &addr, "1");
+        for (path, count, merged, previous) in [
+            ("/probe", 0, "missing", "missing"),
+            ("/probe?before=one", 1, "one", "one"),
+            ("/probe?before=two", 1, "two", "two"),
+            ("/probe?before=one", 1, "one", "one"),
+        ] {
+            let response = http_get(&addr, path);
+            let json = r#"{"changed":"cafés","0":"zero","nested":{"ok":true}}"#;
+            assert_eq!(
+                raw_response_body(&response),
+                format!("{path}\n{count}\n{merged}\n{json}\n{previous}"),
+                "IR {optimization}",
+            );
+        }
+        let _ = server.kill();
+        let _ = server.wait();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// Top-level `define()` constants keep their values inside functions under the `--web` catch-all.
+#[test]
+fn web_top_level_define_constants_keep_their_type_in_functions() {
+    let source = r#"<?php
+define('WEB_BASE_DIR', __DIR__ . '/site/');
+define('WEB_PLUGIN_DIR', WEB_BASE_DIR . 'plugins');
+define('WEB_PLUGIN_LABEL', 'plugins');
+function plugin_folder(string $folder): string {
+    return ltrim(substr($folder, strlen(WEB_PLUGIN_DIR)), '/');
+}
+function plugin_label(): string { return gettype(WEB_PLUGIN_LABEL) . ':' . WEB_PLUGIN_LABEL; }
+echo plugin_folder(WEB_PLUGIN_DIR . '/akismet/akismet.php'), "\n", plugin_label();
+"#;
+    let dir = make_test_dir("web_define_constants");
+    let bin = compile_web_with_flags(&dir, source, "app", &["--web-isolation=request"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut server = spawn_server(&bin, &addr, "1");
+    for _ in 0..2 {
+        let response = http_get(&addr, "/");
+        assert_eq!(raw_response_body(&response), "akismet/akismet.php\nstring:plugins");
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Verifies a router storing an interface-typed handler survives repeated web requests.
@@ -2353,7 +2726,9 @@ fn web_help_and_version() {
     );
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(
-        help_text.contains("respawn a worker") && !help_text.contains("--handler-concurrency"),
+        help_text.contains("respawn a worker")
+            && help_text.contains("--trusted-proxy")
+            && !help_text.contains("--handler-concurrency"),
         "default --web help must describe the in-process worker model: {help_text}"
     );
 
@@ -2367,6 +2742,7 @@ fn web_help_and_version() {
     assert!(
         request_help_text.contains("--response-write-timeout")
             && request_help_text.contains("--handler-concurrency")
+            && request_help_text.contains("--trusted-proxy")
             && request_help_text.contains("timed-out handler process"),
         "request help must expose isolated-handler controls: {request_help_text}"
     );
@@ -2514,13 +2890,108 @@ fn web_max_requests_survives_sustained_recycle_churn() {
     let _ = child.wait();
 }
 
+/// SIGTERM during --max-requests respawn churn must exit the master.
+///
+/// A worker inherits the master's flag-only SIGTERM handler across `fork` until
+/// it resets it. A teardown SIGTERM delivered in that window used to be
+/// swallowed, leaving the master blocked in `waitpid` for a live child.
+#[test]
+fn web_sigterm_during_respawn_churn_exits_master() {
+    let dir = make_test_dir("web_sigterm_respawn");
+    let bin = compile_web(&dir, "<?php echo 'ok';", "app");
+    for attempt in 0..12 {
+        let port = free_port();
+        let addr = format!("127.0.0.1:{port}");
+        let mut server =
+            spawn_server_with_args(&bin, &addr, "2", &["--max-requests", "1"]);
+        let mut flood = Vec::new();
+        for _ in 0..8 {
+            let addr = addr.clone();
+            flood.push(std::thread::spawn(move || {
+                for _ in 0..20 {
+                    let _ = try_http_get(&addr, "/");
+                }
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let master = server.id();
+        unsafe { libc::kill(master as libc::pid_t, libc::SIGTERM); }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if server.try_wait().expect("try_wait").is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for handle in flood {
+            let _ = handle.join();
+        }
+        if !exited {
+            unsafe { libc::killpg(master as libc::pid_t, libc::SIGKILL); }
+            panic!(
+                "master did not exit after SIGTERM during respawn churn (attempt {})",
+                attempt + 1
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Verifies an uncaught exception in the handler returns HTTP 500 instead of
 /// crashing the worker / dropping the connection (B1), and the server keeps
 /// serving other requests afterward.
 #[test]
 fn web_uncaught_exception_returns_500() {
-    let dir = make_test_dir("web_500");
-    let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new Exception('kaboom'); } echo 'ok';";
+    uncaught_exception_returns_500(
+        "web_500",
+        "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new Exception('kaboom'); } echo 'ok';",
+    );
+}
+
+/// The same net for a namespaced program: the catch-all is put in once the resolver has
+/// flattened its namespaces. Without it the worker died (exit 255) and the connection
+/// closed with no answer.
+#[test]
+fn web_uncaught_exception_in_a_namespaced_program_returns_500() {
+    uncaught_exception_returns_500(
+        "web_500_namespaced",
+        "<?php namespace App;\nfunction boom(): void { throw new \\RuntimeException('kaboom'); }\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { boom(); }\necho 'ok';",
+    );
+}
+
+/// And for a program using PDO, whose prelude brings namespaced classes (`Pdo\…`) into a
+/// program that has none of its own.
+#[test]
+fn web_uncaught_exception_with_pdo_returns_500() {
+    uncaught_exception_returns_500(
+        "web_500_pdo",
+        "<?php function db(): PDO { return new PDO('sqlite::memory:'); }\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new RuntimeException('kaboom'); }\necho 'ok';",
+    );
+}
+
+/// And for a program that includes a file: its functions are declared through the
+/// include, and stay callable once the program is wrapped.
+#[test]
+fn web_uncaught_exception_with_an_include_returns_500() {
+    let dir = make_test_dir("web_500_include");
+    fs::write(dir.join("lib.php"), "<?php\nfunction answer(): string { return 'ok'; }\n").unwrap();
+    uncaught_exception_returns_500_in(
+        &dir,
+        "<?php require __DIR__ . '/lib.php';\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new RuntimeException('kaboom'); }\necho answer();",
+    );
+}
+
+/// Serves `src` and checks that `/boom`, which throws, is answered 500 between two
+/// requests answered normally.
+fn uncaught_exception_returns_500(name: &str, src: &str) {
+    uncaught_exception_returns_500_in(&make_test_dir(name), src);
+}
+
+/// `uncaught_exception_returns_500`, in a directory the caller prepared.
+fn uncaught_exception_returns_500_in(dir: &Path, src: &str) {
+    let dir = dir.to_path_buf();
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -3126,8 +3597,157 @@ fn web_array_push_onto_a_request_superglobal_keeps_the_worker_alive() {
     }
 }
 
+
+/// `filter.default` filters `$_GET` while `filter_input()` still returns the raw request value,
+/// and `ini_get()` reports the baked directive.
+#[test]
+fn web_filter_default_filters_superglobals_and_keeps_raw_input() {
+    let dir = make_test_dir("web_filter_default");
+    let src = r#"<?php echo $_GET["a"], "|", filter_input(INPUT_GET, "a"), "|", filter_input(INPUT_GET, "a", FILTER_SANITIZE_SPECIAL_CHARS), "|", ini_get("filter.default");"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=special_chars"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=%3Cb%3Ex%3C%2Fb%3E");
+    assert!(
+        response.ends_with("&#60;b&#62;x&#60;/b&#62;|<b>x</b>|&#60;b&#62;x&#60;/b&#62;|special_chars"),
+        "response: {response:?}"
+    );
+}
+
+
+/// A configured `filter.default` applies even when the program never names a filter function.
+#[test]
+fn web_filter_default_applies_without_a_filter_call() {
+    let dir = make_test_dir("web_filter_default_auto");
+    let src = r#"<?php echo $_GET["a"];"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=special_chars"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=%3Cb%3Ex%3C%2Fb%3E");
+    assert!(response.ends_with("&#60;b&#62;x&#60;/b&#62;"), "response: {response:?}");
+}
+
+/// `filter.default` stores the filter's native result type, not a coerced string.
+#[test]
+fn web_filter_default_preserves_boolean_result_types() {
+    let dir = make_test_dir("web_filter_default_bool");
+    let src = r#"<?php var_dump($_GET["yes"], $_GET["no"]);"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=boolean"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?yes=yes&no=nope");
+    assert!(response.contains("bool(true)"), "response: {response:?}");
+    assert!(response.contains("bool(false)"), "response: {response:?}");
+    assert!(!response.contains("string(1) \"1\""), "response: {response:?}");
+}
+
+/// `filter.default` resolves filter names case-insensitively like php-src.
+#[test]
+fn web_filter_default_name_is_case_insensitive() {
+    let dir = make_test_dir("web_filter_default_case");
+    let src = r#"<?php var_dump($_GET["a"], $_GET["b"]);"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=INT"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=42&b=x");
+    assert!(response.contains("int(42)"), "response: {response:?}");
+    assert!(response.contains("bool(false)"), "response: {response:?}");
+}
+
+/// `filter.default=string` uses PHP's internal NO_ENCODE_QUOTES default flags.
+#[test]
+fn web_filter_default_string_keeps_default_no_encode_quotes() {
+    let dir = make_test_dir("web_filter_default_string_flags");
+    let src = r#"<?php var_dump($_GET["a"]);"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=string"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=%22%3Cb%3E%22");
+    assert!(response.contains(r#"string(2) """#), "response: {response:?}");
+}
+
+/// `filter_input_array()` defaults `$options` to `FILTER_DEFAULT` like php-src.
+#[test]
+fn web_filter_input_array_defaults_options() {
+    let dir = make_test_dir("web_filter_input_array_default");
+    let src = r#"<?php echo json_encode(filter_input_array(INPUT_GET));"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=1&b=two");
+    assert!(
+        response.ends_with(r#"{"a":"1","b":"two"}"#),
+        "response: {response:?}"
+    );
+}
+
+/// `filter_input()` reads the original request snapshot, not a later superglobal mutation.
+#[test]
+fn web_filter_input_uses_raw_request_snapshot() {
+    let dir = make_test_dir("web_filter_input_raw");
+    let src = r#"<?php $_GET["a"] = "changed"; echo filter_input(INPUT_GET, "a"), "|", $_GET["a"];"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let response = http_get(&addr, "/?a=original");
+    assert!(response.ends_with("original|changed"), "response: {response:?}");
+}
+
+/// A persistent worker snapshots fresh raw input for every request.
+#[test]
+fn web_filter_input_refreshes_raw_snapshot_per_request() {
+    let dir = make_test_dir("web_filter_input_refresh");
+    let src = r#"<?php echo filter_input(INPUT_GET, "a"), "|", $_GET["a"];"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    for (query, expected) in [("/?a=first", "first|first"), ("/?a=second", "second|second")] {
+        let response = http_get(&addr, query);
+        assert!(response.ends_with(expected), "response: {response:?}");
+    }
+}
+
 #[path = "web/memory_metrics.rs"]
 mod memory_metrics;
 
 #[path = "web/environment.rs"]
 mod environment;
+
+/// Verifies `--heap-debug` works under `--web`: the flag is set in the master before the workers
+/// fork, and each request ends with the allocator summary on the server's stderr (AIC #68).
+#[test]
+fn web_heap_debug_reports_after_each_request() {
+    let dir = make_test_dir("web_heap_debug");
+    let bin = compile_web_with_flags(
+        &dir,
+        "<?php $a = [str_repeat('x', 40), 'y']; echo count($a), ':', strlen($a[0]);",
+        "app",
+        &["--web-isolation=pool", "--heap-debug"],
+    );
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create heap-debug stderr capture");
+    let mut child = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn heap-debug server");
+    wait_until_ready(&addr);
+
+    let first = http_request(&addr, "GET", "/", &[], "");
+    let second = http_request(&addr, "GET", "/", &[], "");
+    let pid = child.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = child.wait();
+    let diagnostics = fs::read_to_string(&stderr_path).expect("read heap-debug diagnostics");
+
+    assert!(raw_response_body(&first).contains("2:40"), "first response: {first:?}");
+    assert!(raw_response_body(&second).contains("2:40"), "second response: {second:?}");
+    assert_eq!(
+        diagnostics.matches("HEAP DEBUG: allocs=").count(),
+        2,
+        "expected one heap-debug report per request: {diagnostics:?}"
+    );
+    assert!(diagnostics.contains("HEAP DEBUG: leak summary"), "no leak summary: {diagnostics:?}");
+}

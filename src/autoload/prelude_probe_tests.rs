@@ -14,7 +14,37 @@ use std::path::PathBuf;
 use crate::parser::ast::{Program, StmtKind};
 use crate::span::Span;
 
-use super::{autoloaded_prelude_groups, Registry};
+use super::{autoloaded_preludes, AutoloadedFunctions, Registry};
+
+/// Runs the probe and keeps only the prelude groups.
+fn autoloaded_prelude_groups(
+    program: &Program,
+    base_dir: &std::path::Path,
+    registry: &Registry,
+    defines: &std::collections::HashSet<String>,
+) -> std::collections::HashSet<&'static str> {
+    autoloaded_preludes(program, base_dir, registry, defines).groups
+}
+
+/// Runs the probe over `files` (path, source) added to the project, with `extra_autoload` merged
+/// into the Composer `autoload` object, and keeps the per-function facts.
+fn functions_for(
+    project: &ProbeProject,
+    extra_autoload: &str,
+    files: &[(&str, &str)],
+) -> AutoloadedFunctions {
+    fs::write(
+        project.0.join("composer.json"),
+        format!(r#"{{"autoload":{{"psr-4":{{"App\\":"src/"}}{extra_autoload}}}}}"#),
+    )
+    .unwrap();
+    for (path, source) in files {
+        fs::write(project.0.join(path), source).unwrap();
+    }
+    let defines = std::collections::HashSet::new();
+    let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+    autoloaded_preludes(&program, &project.0, &registry, &defines).functions
+}
 
 /// Owns the small Composer project used to exercise a real probe and autoload pass.
 struct ProbeProject(PathBuf);
@@ -140,6 +170,124 @@ fn probe_detects_fileinfo_in_autoloaded_classes() {
     }
 }
 
+/// ftp calls and the connection class hidden in Composer files both activate the prelude.
+#[test]
+fn probe_detects_ftp_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for body in [
+        r"return \ftp_connect('ftp.example.org');",
+        r"return ftp_ssl_connect('ftp.example.org', 990);",
+        r"return $value instanceof \FTP\Connection;",
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function open(mixed $value = null): mixed {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains("ftp"), "autoloaded body was missed: {body}");
+    }
+}
+
+/// readline calls hidden in Composer files activate the prelude.
+#[test]
+fn probe_detects_readline_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for body in [
+        r"return \readline('> ');",
+        r"return readline_list_history();",
+        r"return function_exists('readline_info');",
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function open(mixed $value = null): mixed {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains("readline"), "autoloaded body was missed: {body}");
+    }
+}
+
+/// `$_REQUEST` observers in Composer-loaded classes retain request population.
+#[test]
+fn probe_detects_web_request_observers_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for (body, observes) in [
+        (r"return $_REQUEST['q'] ?? 'MISSING';", true),
+        (r"return $GLOBALS['_REQUEST']['q'] ?? 'MISSING';", true),
+        (r"return $_ENV['PATH'] ?? 'MISSING';", false),
+        (r"return $_GET['q'] ?? 'MISSING';", false),
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function read() {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert_eq!(groups.contains("web_request"), observes, "{body}");
+    }
+}
+
+/// Random, BcMath, GMP, and DateTimeZone::listIdentifiers in an autoloaded method
+/// are the only uses that must turn those preludes on.
+#[test]
+fn probe_detects_random_bcmath_gmp_and_list_identifiers() {
+    let project = ProbeProject::new();
+    let cases = [
+        (
+            "random",
+            r"return (new \Random\Randomizer(new \Random\Engine\Mt19937(42)))->getInt(1, 6);",
+        ),
+        ("random", r"\mt_srand(42); return \mt_rand(1, 100);"),
+        ("random", r"return \array_rand([10, 20]);"),
+        ("random", r"mt_srand(42); return mt_rand(1, 100);"),
+        (
+            "bcmath",
+            r#"return (string) (new \BcMath\Number("1.5"))->add("2.25");"#,
+        ),
+        (
+            "gmp",
+            r#"return \gmp_strval(\gmp_add("1", "1"));"#,
+        ),
+        (
+            "list_id",
+            r"return \count(\DateTimeZone::listIdentifiers(\DateTimeZone::EUROPE)) > 10 ? 1 : 0;",
+        ),
+        (
+            "list_id",
+            r"return \count(\timezone_identifiers_list());",
+        ),
+    ];
+    for (group, body) in cases {
+        let groups = groups_for_method_body(&project, body);
+        assert!(
+            groups.contains(group),
+            "autoloaded body was missed for {group}: {body}"
+        );
+    }
+    let untouched = groups_for_method_body(&project, "return 1;");
+    for group in ["random", "bcmath", "gmp", "list_id"] {
+        assert!(
+            !untouched.contains(group),
+            "{group} was reported for an unrelated autoloaded method"
+        );
+    }
+}
+
+/// Writes one autoloaded method and returns the groups the probe reports for it.
+fn groups_for_method_body(project: &ProbeProject, body: &str) -> std::collections::HashSet<&'static str> {
+    fs::write(
+        project.0.join("src/Probe.php"),
+        format!(
+            "<?php namespace App; class Probe {{ public function run() {{ {body} }} }}"
+        ),
+    )
+    .unwrap();
+    let defines = std::collections::HashSet::new();
+    let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+    autoloaded_prelude_groups(&program, &project.0, &registry, &defines)
+}
+
 /// Autoloaded observers retain web environment population while getenv remains independent.
 #[test]
 fn probe_detects_web_environment_observers_in_autoloaded_classes() {
@@ -158,5 +306,149 @@ fn probe_detects_web_environment_observers_in_autoloaded_classes() {
         let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
         let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
         assert_eq!(groups.contains("web_environment"), observes, "{body}");
+    }
+}
+
+/// WeakMap and WeakReference named only by Composer-loaded classes keep their core prelude, and
+/// so does introspection or a dynamic `new` there, which may reach either class.
+#[test]
+fn probe_detects_weak_references_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for (body, group) in [
+        (r"public function __construct(private \WeakMap $seen) {}", "weak_map"),
+        (r"public function make(): object { return new \WeakMap(); }", "weak_map"),
+        (r"private ?\WeakReference $last = null;", "weak_reference"),
+        (r"public function all(): array { return \get_declared_classes(); }", "weak_map"),
+        (r"public function all(): array { return \get_declared_classes(); }", "weak_reference"),
+        (r"public function make(string $c): object { return new $c(); }", "weak_map"),
+        (r"public function make(string $c): object { return new $c(); }", "weak_reference"),
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ {body} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains(group), "autoloaded {group} use was missed: {body}");
+    }
+}
+
+/// Every per-function OPcache/INI and version prelude name an autoloaded class alone calls is
+/// reported, and only that one, so pay-for-use per function survives.
+#[test]
+fn probe_detects_per_function_ini_and_opcache_calls_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let probed: Vec<&str> = super::PROBED_FUNCTIONS.iter().copied().flatten().copied().collect();
+    for name in &probed {
+        // Fully qualified, and unqualified through PHP's global fallback in a namespace.
+        for call in [format!("\\{name}"), name.to_string()] {
+            let source = format!(
+                "<?php namespace App; class Probe {{ public function read() {{ return {call}('x'); }} }}",
+            );
+            let functions = functions_for(&project, "", &[("src/Probe.php", &source)]);
+            let reported: Vec<&str> =
+                probed.iter().copied().filter(|n| functions.references(n)).collect();
+            assert_eq!(reported, [*name], "autoloaded {call}() call was not reported alone");
+            assert!(!functions.declares(name), "a call to {name}() is not a declaration");
+        }
+    }
+    // A callable string, and a literal eval fragment, still name the function, exactly as the
+    // entry-program detector says.
+    for body in [
+        "return \\function_exists('opcache_reset');",
+        "return eval('return \\\\opcache_reset();');",
+    ] {
+        let source = format!("<?php namespace App; class Probe {{ public function has() {{ {body} }} }}");
+        let functions = functions_for(&project, "", &[("src/Probe.php", &source)]);
+        assert!(functions.references("opcache_reset"), "{body} was missed");
+    }
+}
+
+/// A vendor's own namespaced `ini_get()`, declared and called in vendor code, is a different
+/// function: it does not pull in the global INI wrapper, and it is not a declaration of it.
+#[test]
+fn probe_ignores_namespaced_functions_that_share_a_prelude_name() {
+    let project = ProbeProject::new();
+    let functions = functions_for(
+        &project,
+        r#","files":["src/functions.php"]"#,
+        &[
+            (
+                "src/functions.php",
+                "<?php namespace Vendor\\Util; function ini_get($k) { return $k; }",
+            ),
+            (
+                "src/Probe.php",
+                "<?php namespace App; class Probe { public function read() { return \\Vendor\\Util\\ini_get('x'); } }",
+            ),
+        ],
+    );
+    assert!(!functions.references("ini_get"), "Vendor\\Util\\ini_get() was taken for ini_get()");
+    assert!(!functions.declares("ini_get"), "Vendor\\Util\\ini_get was taken for ini_get");
+}
+
+/// A global declaration in an `autoload.files` stub, plain or behind the usual
+/// `function_exists` polyfill guard, is reported so the prelude does not declare a duplicate.
+#[test]
+fn probe_reports_prelude_functions_the_autoload_closure_declares() {
+    let project = ProbeProject::new();
+    let functions = functions_for(
+        &project,
+        r#","files":["src/stubs.php"]"#,
+        &[
+            (
+                "src/stubs.php",
+                "<?php function php_sapi_name() { return 'stub'; }\n\
+                 if (!\\function_exists('opcache_get_status')) { function opcache_get_status() { return false; } }",
+            ),
+            (
+                "src/Probe.php",
+                "<?php namespace App; class Probe { public function run() { return [\\php_sapi_name(), \\opcache_get_status(), \\ini_get('x')]; } }",
+            ),
+        ],
+    );
+    assert!(functions.declares("php_sapi_name"));
+    assert!(functions.declares("opcache_get_status"));
+    assert!(!functions.declares("ini_get"));
+    assert!(functions.references("ini_get"));
+}
+
+/// An opaque `eval` in an autoloaded class is reported, so a configured binary still gets the
+/// OPcache declarations its interpreter-backed fragment may call.
+#[test]
+fn probe_reports_bridge_eval_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let opaque = functions_for(
+        &project,
+        "",
+        &[(
+            "src/Probe.php",
+            "<?php namespace App; class Probe { public function run(string $code) { return eval($code); } }",
+        )],
+    );
+    assert!(opaque.has_bridge_eval());
+    let none = functions_for(
+        &project,
+        "",
+        &[("src/Probe.php", "<?php namespace App; class Probe { public function run() { return 1; } }")],
+    );
+    assert!(!none.has_bridge_eval());
+}
+
+/// Verifies autoloaded files that reference ZipArchive or zip_* still inject the zip prelude.
+#[test]
+fn probe_detects_zip_in_autoloaded_classes() {
+    let project = ProbeProject::new();
+    let defines = std::collections::HashSet::new();
+    for body in [
+        r"return new \ZipArchive();",
+        r"return \zip_open('archive.zip');",
+    ] {
+        fs::write(project.0.join("src/Probe.php"), format!(
+            "<?php namespace App; class Probe {{ public function archive(): mixed {{ {body} }} }}",
+        )).unwrap();
+        let (registry, program) = Registry::build(&project.0, parse("<?php new App\\Probe();"));
+        let groups = autoloaded_prelude_groups(&program, &project.0, &registry, &defines);
+        assert!(groups.contains("zip"), "autoloaded body was missed: {body}");
     }
 }

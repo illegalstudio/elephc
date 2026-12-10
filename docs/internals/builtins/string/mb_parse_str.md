@@ -1,8 +1,6 @@
 ---
 title: "mb_parse_str() - internals"
 description: "Compiler internals for mb_parse_str(): lowering path, type checks, and runtime helpers."
-sidebar:
-  order: 939
 ---
 
 ## `mb_parse_str()` - internals
@@ -10,7 +8,7 @@ sidebar:
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/mb_parse_str.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/mb_parse_str.rs)
-- **Lowering**: [`src/builtins/semantics.rs`:714](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L714) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -39,7 +37,7 @@ sidebar:
 ## Signature summary
 
 ```php
-function mb_parse_str(string $string, mixed $result): bool
+function mb_parse_str(string $string, mixed &$result): bool
 ```
 
 ## What the type checker enforces

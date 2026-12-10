@@ -24,7 +24,7 @@ boundary.
 ## Building a cdylib
 
 ```bash
-elephc --emit cdylib auth.php
+elephc build --emit cdylib auth.php
 # Linux: auth.php -> libauth.so and libauth.h
 # macOS: auth.php -> libauth.dylib and libauth.h
 ```
@@ -165,6 +165,11 @@ or lifecycle reset. Every successful exported call and each lifecycle reset
 clears the recorded error. An exception whose message is empty still records an
 error: the function returns a non-NULL pointer to `""`, not `NULL`.
 
+Every exported function and lifecycle entry follows the platform C calling
+convention, including its callee-saved registers. On x86_64, the host gets
+`rbx` and `r12`-`r15` back unchanged even when the PHP code throws or
+the runtime uses those registers internally.
+
 ## Recoverable errors and restrictions
 
 Every export wrapper installs Elephc's native exception boundary before it
@@ -228,6 +233,15 @@ hidden visibility; Mach-O internals are private externs. On Linux the
 CRT-supplied `_init`/`_fini` definitions are localized as well. Runtime helpers,
 buffers, data constants, and non-exported PHP functions therefore do not become
 host ABI or preempt another loaded Elephc library's state.
+
+Export C names may not start with `__elephc_`, `__rt_`, `elephc_php_`,
+`elephc_mbstring_` or `elephc_probe_`. Those prefixes are reserved for Elephc's
+own runtime and bridge symbols, and the compiler rejects such an export and asks
+you to rename it, as it does for an export that reuses a lifecycle name above.
+
+Other runtime globals (for example `elephc_runtime_*` or `_stack_limit`) are not
+reserved this way; an export that reuses one fails at assembly or link time with
+a duplicate-symbol error, so avoid `elephc_` and leading-underscore names.
 
 Cdylib code generation is position-independent. Global references use the GOT
 (`@GOTPCREL` on x86_64 and `:got:`/`:got_lo12:` on AArch64), allowing the

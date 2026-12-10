@@ -12,7 +12,7 @@
 use crate::builtins::registry;
 use elephc_builtin_contract::{
     aot_signature_profile, aot_support, Area, BackendImplementation, BackendSupport,
-    BuiltinContract, DefaultSpec, TypeSpec,
+    BuiltinContract, DefaultSpec, PhpModule, TypeSpec,
 };
 
 /// Keeps variadic passing modes in the AOT signature aligned with the shared contract.
@@ -39,6 +39,21 @@ fn php_visible_extension_builtins() -> Vec<String> {
     names
 }
 
+/// Returns the sodium mutators whose by-reference storage stays untyped for php-src's own checks.
+fn sodium_by_ref_storage(name: &str) -> bool {
+    matches!(
+        name,
+        "sodium_add"
+            | "sodium_crypto_generichash_final"
+            | "sodium_crypto_generichash_update"
+            | "sodium_crypto_secretstream_xchacha20poly1305_pull"
+            | "sodium_crypto_secretstream_xchacha20poly1305_push"
+            | "sodium_crypto_secretstream_xchacha20poly1305_rekey"
+            | "sodium_increment"
+            | "sodium_memzero"
+    )
+}
+
 /// Every injected prelude's declarations, as the AST the pipeline really injects.
 ///
 /// All are built in Rust except `curl_prelude`, which still tokenizes and parses PHP text
@@ -47,8 +62,16 @@ fn php_visible_extension_builtins() -> Vec<String> {
 fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program)> {
     let mut built = vec![
         ("bcmath_prelude", crate::bcmath_prelude::bcmath_declarations()),
+        ("sodium_prelude", crate::sodium_prelude::declarations()),
+        ("password_prelude", crate::password_prelude::declarations()),
         ("hash_prelude", crate::hash_prelude::hash_declarations()),
         ("core_prelude", crate::core_prelude::core_declarations()),
+        (
+            "parse_str_prelude",
+            crate::parse_str_prelude::parse_str_declarations(&Default::default()),
+        ),
+        ("pack_prelude", crate::pack_prelude::pack_declarations()),
+        ("locale_prelude", crate::locale_prelude::locale_declarations()),
         ("random_prelude", crate::random_prelude::random_declarations()),
         ("tz_prelude", crate::tz_prelude::tz_declarations()),
         (
@@ -60,6 +83,10 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             crate::list_id_prelude::list_id_declarations(),
         ),
         (
+            "locale_prelude",
+            crate::locale_prelude::locale_declarations(),
+        ),
+        (
             "pdo_prelude",
             crate::pdo_prelude::build::pdo_declarations(
                 crate::php_version::PhpVersion::default(),
@@ -67,18 +94,42 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             ),
         ),
         ("image_prelude", crate::image_prelude::image_declarations()),
+        ("intl_prelude", crate::intl::declaration_program()),
         ("curl_prelude", parsed_curl_prelude()),
         ("xml_prelude", crate::xml_prelude::xml_declarations()),
+        ("simplexml_prelude", crate::simplexml_prelude::declarations()),
+        ("tidy_prelude", crate::tidy_prelude::tidy_declarations()),
+        (
+            "filter_prelude",
+            crate::filter_prelude::filter_declarations(
+                crate::filter_prelude::request::FilterDefault::default(),
+                true,
+                false,
+            ),
+        ),
+        (
+            "pgsql_prelude",
+            crate::pgsql_prelude::inject(
+                vec![], crate::php_version::PhpVersion::Php86, &[],
+                &mut crate::optimize::reachability::PreludeInventory::new(),
+            ),
+        ),
+        ("sysv_prelude", crate::sysv_prelude::declarations("", 10000)),
         ("fileinfo_prelude", crate::fileinfo_prelude::fileinfo_declarations()),
-        ("tokenizer_prelude", crate::tokenizer_prelude::tokenizer_declarations()),
+        ("ftp_prelude", crate::ftp_prelude::ftp_declarations()),
+        ("readline_prelude", crate::readline_prelude::readline_declarations()),
+        ("tokenizer_prelude", crate::tokenizer_prelude::tokenizer_declarations(134_217_728, crate::tokenizer_prelude::IniMemorySource::None)),
+        ("zip_prelude", crate::zip_prelude::zip_declarations()),
         ("testing_prelude", crate::testing_prelude::testing_declarations()),
         (
             "version_prelude",
             crate::version_prelude::version_declarations(
-                &["zend_version", "php_sapi_name", "ini_restore"],
+                &["zend_version", "php_sapi_name", "ini_restore", "uniqid", "get_debug_type", "socket_set_timeout"],
                 crate::web_prelude::PhpVersion::Php85,
+                true,
             ),
         ),
+        ("pcre_prelude", crate::pcre_prelude::pcre_declarations()),
         (
             "opcache_prelude(env)",
             crate::opcache_prelude::env_override_declarations(),
@@ -107,6 +158,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
             crate::web_prelude::build::web_declarations(
                 crate::web_prelude::PhpVersion::Php85,
                 &[],
+                crate::web_prelude::SuperglobalNeeds::ALL,
             ),
         ),
         ("web_prelude(wrap)", vec![crate::web_prelude::web_wrap_stmt()]),
@@ -115,10 +167,12 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
     // The mysqli prelude is a second bridge surface built as Rust AST like the others; the
     // gate must cover its `__elephc_*` internal-alias discipline too. The shared `elephc_pdo`
     // extern block declares only symbols and calls nothing, and the PDO build above already
-    // carries it, so it needs no separate entry.
+    // carries it, so it needs no separate entry. The NEWEST profile is audited: the mysqli
+    // surface only ever grows (`mysqli_quote_string` is PHP 8.6+), so it declares every
+    // contracted function.
     built.push((
         "mysqli_prelude",
-        crate::mysqli_prelude::build::mysqli_declarations(crate::php_version::PhpVersion::default()),
+        crate::mysqli_prelude::build::mysqli_declarations(crate::php_version::PhpVersion::Php86),
     ));
     built
 }
@@ -143,6 +197,8 @@ fn opcache_api_program() -> crate::parser::ast::Program {
         &[],
         None,
         false,
+        false,
+        &crate::opcache_prelude::AutoloadedFunctions::default(),
         &mut inventory,
     );
     // Keep the injected declarations only: the probe's own call statements are not prelude
@@ -185,6 +241,13 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
         .map(|(name, program)| {
             let source = if name == "curl_prelude" {
                 crate::curl_prelude::CURL_PRELUDE_SRC.to_string()
+            } else if name == "pgsql_prelude" {
+                // The runtime accepts boxed handles and validates them against these
+                // declarations when the PHP function is called.
+                let public = crate::pgsql_prelude::public_declarations(
+                    crate::php_version::PhpVersion::Php86, &[],
+                );
+                crate::synthetic_class::print::print_program(&public)
             } else if name == "web_application" {
                 // The source is already PHP and includes an explicitly global namespace block.
                 // The built-prelude printer deliberately does not model that parsed construct.
@@ -205,7 +268,7 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
 /// exception is configuration-bound: the curl slice is feature-gated (`catalog_curl.rs`), so
 /// with the root `curl` feature off the catalog does not claim the curl prelude's surface at
 /// all and "declared implies contracted" is not an invariant of that configuration —
-/// asserting it there would fail on all thirty-four names for no defect.
+/// asserting it there would fail on all thirty-five names for no defect.
 fn catalog_hosted_preludes() -> Vec<(&'static str, String, bool)> {
     prelude_sources()
         .into_iter()
@@ -218,16 +281,15 @@ fn catalog_hosted_preludes() -> Vec<(&'static str, String, bool)> {
 
 /// PHP-visible functions a catalog-hosted prelude declares WITHOUT a shared contract,
 /// with the reason each exclusion is correct rather than an oversight.
-const UNCONTRACTED_PRELUDE_DECLARATIONS: &[(&str, &str)] = &[(
-    "curl_file_create",
-    "a plain alias of the CURLFile constructor. It has no `builtin!` binding (the prelude \
-     is the whole implementation) and no `eval_builtin!` home either — inside eval() it \
-     resolves through the native-class fallback, see elephc-magician's \
-     interpreter::builtins::curl module doc. A contract would need an eval binding that \
-     does not exist, or an EvalImplementationPending label that would be false because \
-     eval() can already call it. Consequence, accepted: the PHP comparison page counts \
-     the curl module 34/35 rather than 35/35.",
-)];
+const UNCONTRACTED_PRELUDE_DECLARATIONS: &[(&str, &str)] = &[
+    (
+        "ob_tidyhandler",
+        "the output-buffering callback registered by ob_start('ob_tidyhandler'). php-src \
+         exposes it as an output-handler alias, not as a function in ext/tidy's stub, so \
+         the shared builtin catalog has no row for it. The tidy prelude declares it so the \
+         handler string resolves at compile time and eval() sees the same name.",
+    ),
+];
 
 /// Verifies no injected compiler prelude calls a PHP-visible extension builtin.
 ///
@@ -345,7 +407,7 @@ struct PreludeParam {
 /// catalog side has the committed `builtin_registry.json` as a review backstop; the
 /// prelude side has none but this test.
 ///
-/// Covers the four `hash_*` contracts in every configuration and the thirty-four `curl_*`
+/// Covers the four `hash_*` contracts in every configuration and the thirty-five `curl_*`
 /// contracts whenever the root `curl` feature publishes them.
 #[test]
 fn prelude_contracts_match_their_injected_signatures() {
@@ -392,7 +454,16 @@ fn prelude_contracts_match_their_injected_signatures() {
             .map(|param| param.name)
             .chain(signature.variadic)
             .collect::<Vec<_>>();
-        let declared_names = declared
+        let declared_visible = declared
+            .iter()
+            .filter(|param| {
+                // A compiler-generated variadic is printed as its stem (the `#gen` marker
+                // starts a PHP comment), so the reserved prefix also identifies it here.
+                !crate::names::is_generated_local_name(&param.name)
+                    && !param.name.starts_with("__elephc_")
+            })
+            .collect::<Vec<_>>();
+        let declared_names = declared_visible
             .iter()
             .map(|param| param.name.as_str())
             .collect::<Vec<_>>();
@@ -401,27 +472,85 @@ fn prelude_contracts_match_their_injected_signatures() {
             "{name} parameter names drifted from {prelude}"
         );
 
-        for (param, actual) in signature.params.iter().zip(declared) {
+        for (param, actual) in signature.params.iter().zip(declared_visible) {
             let at = format!("{name}(${}) in {prelude}", param.name);
             assert_eq!(actual.by_ref, param.by_ref, "{at}: by-reference marker");
             assert!(!actual.variadic, "{at}: fixed parameter declared variadic");
+            // Tidy's prelude widens its configuration and encoding parameters to `mixed`
+            // so its explicit adapter can reproduce internal Tidy's weak scalar coercion
+            // and TypeError ordering. The public contract keeps PHP's documented union
+            // types; docs/php/tidy.md records the reflection difference.
+            let tidy_adapter = name.starts_with("tidy_")
+                && matches!(param.name, "config" | "encoding")
+                && actual.php_type == "mixed";
+            // The filter prelude widens every non-`mixed` parameter so its explicit adapter
+            // can reproduce internal filter's weak coercion and TypeError ordering.
+            let filter_adapter = name.starts_with("filter_") && actual.php_type == "mixed";
+            // `sodium_memzero()` and the incremental-state functions publish a string
+            // reference in the contract, but php-src resets that reference to null. The
+            // prelude keeps the storage untyped so the null writeback is representable;
+            // the PHP-visible contract and generated docs remain the real string signature.
+            let null_reset_storage = sodium_by_ref_storage(name)
+                && param.by_ref
+                && actual.php_type.is_empty();
+            // The compiler cannot yet bind typed by-reference storage from a Mixed/hash-backed
+            // local, so the Intl prelude declares some `array &$x` parameters as `mixed &$x`.
+            // The neutral contract keeps PHP's `array` for documentation and reflection.
+            let intl_by_ref_mixed = contract.module == PhpModule::Intl
+                && param.by_ref
+                && actual.php_type.trim() == "mixed";
+            // These two factories reproduce PHP's internal ZPP wording (`numfmt_create():
+            // Argument #1 ($locale) must be of type string, array given`) with an explicit
+            // runtime guard, so their prelude parameters are intentionally widened to mixed.
+            // The neutral contract keeps the stub's documented parameter types.
+            let intl_runtime_zpp = contract.module == PhpModule::Intl
+                && matches!(name, "numfmt_create" | "msgfmt_create")
+                && actual.php_type.trim() == "mixed";
+            let intl_matches = if contract.module == PhpModule::Intl {
+                php_type_matches_with_intl_refinements(param.ty, &actual.php_type)
+                    || intl_by_ref_mixed
+                    || intl_runtime_zpp
+            } else {
+                php_type_matches(param.ty, &actual.php_type)
+            };
             assert!(
-                php_type_matches(param.ty, &actual.php_type),
+                tidy_adapter || filter_adapter || null_reset_storage || intl_matches,
                 "{at}: declared type `{}` is not the contract's {:?}",
                 actual.php_type,
                 param.ty
             );
             match (param.default, actual.default.as_deref()) {
                 (None, None) => {}
-                (Some(expected), Some(text)) => assert!(
-                    default_matches(&expected, text),
-                    "{at}: default `{text}` is not the contract's `{}`",
-                    default_text(&expected)
-                ),
+                (Some(expected), Some(text)) => {
+                    // PHP's stubs spell some Intl defaults by name (`ULOC_ACTUAL_LOCALE`,
+                    // `IDNA_DEFAULT`, ...) where the neutral contract records the folded
+                    // integer, so resolve the named form through the real prelude value.
+                    let intl_constant_default = contract.module == PhpModule::Intl
+                        && matches!(expected, DefaultSpec::Int(_) | DefaultSpec::IntMax)
+                        && match expected {
+                            DefaultSpec::Int(value) => {
+                                crate::intl::constant_int_value(text) == Some(value)
+                            }
+                            DefaultSpec::IntMax => {
+                                crate::intl::constant_int_value(text) == Some(i64::MAX)
+                            }
+                            _ => false,
+                        };
+                    assert!(
+                        default_matches(&expected, text) || intl_constant_default,
+                        "{at}: default `{text}` is not the contract's `{}`",
+                        default_text(&expected)
+                    );
+                }
                 (Some(expected), None) => panic!(
                     "{at}: contract has default `{}`, the prelude declares none",
                     default_text(&expected)
                 ),
+                // Intl entry points that php validates with ZPP at run time declare their
+                // required parameters as `= null` so the checker accepts a short call; the
+                // synthetic body then raises php's ArgumentCountError. The neutral contract
+                // keeps the stub's required parameter for documentation and reflection.
+                (None, Some("null")) if contract.module == PhpModule::Intl => {}
                 (None, Some(text)) => {
                     panic!("{at}: prelude declares default `{text}`, the contract has none")
                 }
@@ -458,7 +587,7 @@ fn prelude_contracts_match_their_injected_signatures() {
     // not a supported configuration.
     assert_eq!(
         curl_checked,
-        if cfg!(feature = "curl") { 34 } else { 0 },
+        if cfg!(feature = "curl") { 35 } else { 0 },
         "curl prelude contracts audited"
     );
 }
@@ -466,7 +595,8 @@ fn prelude_contracts_match_their_injected_signatures() {
 /// Returns the parameters of `function <name>(...)` declared in one prelude source.
 ///
 /// Returns `None` when the prelude does not declare the function at all. A match
-/// counts only when nothing but whitespace precedes it on its line, which rejects
+/// counts only when nothing but whitespace, or the `extern` keyword of a libc declaration,
+/// precedes it on its line, which rejects
 /// both a longer identifier (`__elephc_curl_easy_body(` for the contract name
 /// `curl_easy_body`) and a prose mention inside a `//` or `*` comment line.
 fn parse_prelude_declaration(source: &str, name: &str) -> Option<Vec<PreludeParam>> {
@@ -475,7 +605,8 @@ fn parse_prelude_declaration(source: &str, name: &str) -> Option<Vec<PreludePara
         .match_indices(&needle)
         .find(|(index, _)| {
             let line_start = source[..*index].rfind('\n').map_or(0, |offset| offset + 1);
-            source[line_start..*index].chars().all(char::is_whitespace)
+            // A libc function PHP exposes under the same name is declared `extern function`.
+            matches!(source[line_start..*index].trim(), "" | "extern")
         })?
         .0;
     let open = start + needle.len();
@@ -575,11 +706,18 @@ fn parse_prelude_param(raw: &str, function: &str) -> PreludeParam {
 fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
     let declared = declared.trim().trim_start_matches('?').trim();
     let scalar = match expected {
+        // An `extern` declaration spells the C width; every C integer is a PHP `int`.
+        TypeSpec::Int if matches!(declared, "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "u64") => {
+            return true;
+        }
         TypeSpec::Int => "int",
         TypeSpec::Float => "float",
         TypeSpec::Str => "string",
         TypeSpec::Bool => "bool",
         TypeSpec::Object => "object",
+        TypeSpec::Class(name) => return declared.trim_start_matches('\\').eq_ignore_ascii_case(name),
+        TypeSpec::Untyped => return declared.is_empty() || declared == "mixed",
+        TypeSpec::True => "true",
         TypeSpec::Void => "void",
         // Neither is a PHP scalar, and neither is `Mixed`'s open surface: `Ptr` is elephc's
         // own `ptr` type and `Callable` is the owned descriptor `callable` lowers to. Both
@@ -591,6 +729,11 @@ fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
         TypeSpec::False => "false",
         TypeSpec::Null => "null",
         TypeSpec::Union(members) => {
+            if declared == "iterable" {
+                return members.len() == 2
+                    && members.contains(&TypeSpec::Array)
+                    && members.contains(&TypeSpec::Class("Traversable"));
+            }
             let declared_members = declared.split('|').map(str::trim).collect::<Vec<_>>();
             return declared_members.len() == members.len()
                 && declared_members.iter().all(|part|
@@ -610,6 +753,60 @@ fn php_type_matches(expected: TypeSpec, declared: &str) -> bool {
     declared == scalar
 }
 
+/// Returns whether one declared PHP type matches a contract type, allowing the Intl
+/// synthetic prelude to narrow a neutral `object` member to the concrete class PHP's own
+/// signatures name (`Collator`, `IntlTimeZone`, `DateTimeZone`, ...).
+fn php_type_matches_with_intl_refinements(expected: TypeSpec, declared: &str) -> bool {
+    if php_type_matches(expected, declared) {
+        return true;
+    }
+    match expected {
+        TypeSpec::Object => is_intl_object_type(declared),
+        TypeSpec::Union(members) => {
+            // A neutral `object` member summarizes whatever concrete classes PHP's own
+            // signature names, and one contract member may cover several of them
+            // (`IntlTimeZone|DateTimeZone` for one `object`).
+            let declared_members = declared.split('|').map(str::trim).collect::<Vec<_>>();
+            let declared_objects = declared_members
+                .iter()
+                .filter(|part| is_intl_object_type(part))
+                .count();
+            let declared_scalars = declared_members
+                .iter()
+                .copied()
+                .filter(|part| !is_intl_object_type(part))
+                .collect::<Vec<_>>();
+            let contract_scalars = members
+                .iter()
+                .copied()
+                .filter(|member| !matches!(member, TypeSpec::Object))
+                .collect::<Vec<_>>();
+            let contract_objects = members.len() - contract_scalars.len();
+            contract_objects > 0
+                && declared_objects > 0
+                && declared_scalars.len() == contract_scalars.len()
+                && declared_scalars.iter().all(|part| {
+                    contract_scalars
+                        .iter()
+                        .any(|member| php_type_matches_with_intl_refinements(*member, part))
+                })
+                && contract_scalars.iter().all(|member| {
+                    declared_scalars
+                        .iter()
+                        .any(|part| php_type_matches_with_intl_refinements(*member, part))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether a declared PHP type narrows a neutral `object` to a concrete class.
+fn is_intl_object_type(declared: &str) -> bool {
+    let declared = declared.trim().trim_start_matches('?');
+    crate::intl::is_intl_class(declared)
+        || matches!(declared, "DateTime" | "DateTimeImmutable" | "DateTimeInterface" | "DateTimeZone")
+}
+
 /// Returns whether a prelude's default expression is the contract's default value.
 fn default_matches(expected: &DefaultSpec, declared: &str) -> bool {
     let declared = declared.trim();
@@ -623,13 +820,18 @@ fn default_matches(expected: &DefaultSpec, declared: &str) -> bool {
         DefaultSpec::Float(value) => declared.parse::<f64>() == Ok(*value),
         DefaultSpec::Int(value) => declared.parse::<i64>() == Ok(*value),
         DefaultSpec::Str(value) => {
-            declared == format!("\"{value}\"") || declared == format!("'{value}'")
+            declared == format!("\"{value}\"")
+                || declared == crate::synthetic_class::print::string_literal(value)
         }
         // A built prelude carries the folded literal; PHP text spells the constant.
         DefaultSpec::IntMax => declared == "PHP_INT_MAX" || declared.parse::<i64>() == Ok(i64::MAX),
         DefaultSpec::ErrorAll => declared == "E_ALL",
         DefaultSpec::EmptyArray => declared == "[]" || declared.replace(' ', "") == "array()",
-        DefaultSpec::Constant(name) => declared == *name,
+        DefaultSpec::Constant(name) => {
+            declared == *name || elephc_builtin_contract::lookup_constant(name).is_some_and(|constant|
+                matches!(constant.value, elephc_builtin_contract::ConstValue::Int(value)
+                    if declared.parse::<i64>() == Ok(value)))
+        }
         DefaultSpec::Expr(source) => {
             declared.split_whitespace().collect::<String>()
                 == source.split_whitespace().collect::<String>()

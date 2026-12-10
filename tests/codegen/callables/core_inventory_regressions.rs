@@ -2,7 +2,7 @@
 //! Pins inventory visibility and snapshot ownership across native and opaque eval code.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests test_core_inventory_regression_`.
+//! - `cargo test --test codegen_tests_core test_core_inventory_regression_`.
 //!
 //! Key details:
 //! - Runtime-dependent eval source prevents compile-time declaration discovery.
@@ -217,4 +217,71 @@ echo count($after['user']), ':', HEAP_LIST[1], ':', count($again['user']);
         "expected clean heap, got stderr={}",
         out.stderr
     );
+}
+
+/// A PHP 8.0 PostgreSQL resource owns its backing object until its final alias leaves scope
+/// or the extension closes the handle explicitly. Unwrapping must never extend that lifetime.
+#[test]
+fn test_pgsql_legacy_resource_releases_owner_once() {
+    let out = compile_and_run(r#"<?php
+class LegacyPgResultOwner {
+    public function value() { return "row"; }
+    public function __destruct() { echo "free\n"; }
+}
+function legacyPgResult() {
+    $owner = new LegacyPgResultOwner();
+    return __elephc_pg_legacy_handle($owner, 13);
+}
+function readLegacyPgResult($result) {
+    $owner = __elephc_pg_legacy_handle($result, 0);
+    echo $owner->value(), "\n";
+}
+function releaseAtScopeExit() {
+    $result = legacyPgResult();
+    readLegacyPgResult($result);
+}
+releaseAtScopeExit();
+echo count(get_resources('pgsql result')), "\n";
+$result = legacyPgResult();
+$alias = $result;
+__elephc_pg_legacy_handle($result, -1);
+var_dump(is_resource($alias), get_resource_type($alias));
+"#);
+    assert_eq!(out, "row\nfree\n0\nfree\nbool(false)\nstring(7) \"Unknown\"\n");
+}
+
+/// A runtime class name selects whether pg_fetch_object must invoke a magic setter.
+#[test]
+fn test_pgsql_hydration_method_lookup_on_dynamic_class_names() {
+    let output = compile_and_run(r#"<?php
+class HydratedWithSetter {
+    public function __set($name, $value) {}
+}
+class HydratedPlain {}
+function hasHydrationSetter(string $class): bool {
+    return method_exists($class, "__set");
+}
+var_dump(hasHydrationSetter($argc > 0 ? "HydratedWithSetter" : "HydratedPlain"));
+var_dump(hasHydrationSetter($argc > 0 ? "HydratedPlain" : "HydratedWithSetter"));
+"#);
+    assert_eq!(output, "bool(true)\nbool(false)\n");
+}
+
+
+/// Resolves live pgsql owners on either alignment of the heap's object-handle table.
+#[test]
+fn test_pgsql_weak_connection_tracks_exact_heap_payloads() {
+    let out = compile_and_run(r#"<?php
+        namespace PgSql;
+        class Connection {}
+        $first = new Connection();
+        $second = new Connection();
+        $a = spl_object_id($first);
+        $b = spl_object_id($second);
+        var_dump(\__elephc_pg_weak_connection($a) === $first);
+        var_dump(\__elephc_pg_weak_connection($b) === $second);
+        unset($first);
+        var_dump(\__elephc_pg_weak_connection($a));
+    "#);
+    assert_eq!(out, "bool(true)\nbool(true)\nNULL\n");
 }

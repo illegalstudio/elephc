@@ -23,9 +23,10 @@ use std::rc::Rc;
 mod binding_decisions;
 mod control;
 mod effect_analysis;
+mod return_boundaries;
 mod effects;
 mod exception_flow;
-mod fold;
+pub(crate) mod fold;
 /// Keeps a declaration PHP calls a generator recognizable as one through the AST passes.
 mod generator_bodies;
 mod namespace_fallbacks;
@@ -38,6 +39,7 @@ use binding_decisions::{with_local_binding_decision_spans, with_mixed_storage_lo
 use control::*;
 use effect_analysis::{
     collect_instance_dispatch_metadata, compute_program_callable_effects, method_effect_key,
+    FunctionEffectLookup,
 };
 use effects::*;
 use exception_flow::{with_exception_flow_analysis, ExceptionFlowAnalysis};
@@ -45,13 +47,16 @@ use fold::*;
 use propagate::*;
 
 pub use reachability::prune_unreachable_declarations;
+pub(crate) use exception_flow::{CheckerExceptionAnalysis, CheckerThrownTypes};
+pub use binding_decisions::install_scalar_guard_arg_sites;
+pub(crate) use return_boundaries::{ReturnBoundaryFacts, with_return_boundary_facts, active_return_boundary_checks_source, active_scalar_return_needs_guard, active_return_boundary_releases_refused_value};
 pub use output::with_hosted_output;
 
 #[cfg(test)]
 mod tests;
 
 thread_local! {
-    static ACTIVE_FUNCTION_EFFECTS: RefCell<Option<Rc<HashMap<String, Effect>>>> = const { RefCell::new(None) };
+    static ACTIVE_FUNCTION_EFFECTS: RefCell<Option<FunctionEffectLookup>> = const { RefCell::new(None) };
     static ACTIVE_STATIC_METHOD_EFFECTS: RefCell<Option<Rc<HashMap<String, Effect>>>> = const { RefCell::new(None) };
     static ACTIVE_INSTANCE_METHOD_EFFECTS: RefCell<Option<Rc<HashMap<String, Effect>>>> = const { RefCell::new(None) };
     static ACTIVE_INSTANCE_DISPATCH_METADATA: RefCell<Option<Rc<InstanceDispatchMetadata>>> = const { RefCell::new(None) };
@@ -60,13 +65,20 @@ thread_local! {
     static ACTIVE_FOLD_TARGET: RefCell<Option<Target>> = const { RefCell::new(None) };
     static ACTIVE_FOLD_USER_FUNCTIONS: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
     static ACTIVE_TARGET_GUARD_CONDITION: RefCell<bool> = const { RefCell::new(false) };
+    static ACTIVE_DEPRECATION_READING_CONSTANTS: RefCell<Option<Rc<HashSet<String>>>> = const { RefCell::new(None) };
+}
+
+/// Reports whether a user class constant named `name` may read a deprecated constant when it is
+/// first evaluated, so a read of it raises `E_DEPRECATED` and is not a pure expression.
+pub(in crate::optimize) fn class_constant_may_deprecate(name: &str) -> bool {
+    ACTIVE_DEPRECATION_READING_CONSTANTS.with(|slot| slot.borrow().as_ref().is_some_and(|names| names.contains(name)))
 }
 
 /// Borrows the active function-effect summary without cloning its whole map.
 pub(in crate::optimize) fn with_active_function_effects<R>(
-    f: impl FnOnce(Option<&HashMap<String, Effect>>) -> R,
+    f: impl FnOnce(Option<&FunctionEffectLookup>) -> R,
 ) -> R {
-    ACTIVE_FUNCTION_EFFECTS.with(|slot| f(slot.borrow().as_deref()))
+    ACTIVE_FUNCTION_EFFECTS.with(|slot| f(slot.borrow().as_ref()))
 }
 
 /// Borrows the active static-method summary without cloning its whole map.
@@ -328,22 +340,35 @@ pub struct PostTypecheckOptimizer {
     callable_effects: CallableEffectAnalysis,
     by_ref_signatures: ByRefSignatures,
     exception_flow: Rc<ExceptionFlowAnalysis>,
+    /// `CheckResult::scalar_guard_arg_sites`, installed around the analyses and every phase so a
+    /// call that can reject a `mixed` argument stays `may_throw`. `None` (the AST-only
+    /// constructor) keeps whatever set the caller installed.
+    scalar_guard_arg_sites: Option<HashSet<Span>>,
 }
 
 impl PostTypecheckOptimizer {
     /// Builds the reusable analysis from the program entering post-typecheck optimization.
     pub fn new(program: &Program) -> Self {
-        Self::new_with_optional_type_metadata(program, None)
+        Self::new_with_optional_type_metadata(program, None, None)
     }
 
     /// Builds reusable analyses with checker function signatures and canonical type hierarchy.
+    ///
+    /// `scalar_guard_arg_sites` is `CheckResult::scalar_guard_arg_sites`. It is REQUIRED, like the
+    /// phases' span sets: a caller that left it out would let a pure callee's guarded call (and a
+    /// `catch (TypeError)` around it) be removed.
     pub fn new_with_type_metadata(
         program: &Program,
         functions: &HashMap<String, crate::types::FunctionSig>,
         classes: &HashMap<String, crate::types::ClassInfo>,
         interfaces: &HashMap<String, crate::types::InterfaceInfo>,
+        scalar_guard_arg_sites: &HashSet<Span>,
     ) -> Self {
-        Self::new_with_optional_type_metadata(program, Some((functions, classes, interfaces)))
+        Self::new_with_optional_type_metadata(
+            program,
+            Some((functions, classes, interfaces)),
+            Some(scalar_guard_arg_sites.clone()),
+        )
     }
 
     /// Builds callable and exception analyses, optionally using authoritative checker metadata.
@@ -359,18 +384,27 @@ impl PostTypecheckOptimizer {
             &HashMap<String, crate::types::ClassInfo>,
             &HashMap<String, crate::types::InterfaceInfo>,
         )>,
+        scalar_guard_arg_sites: Option<HashSet<Span>>,
     ) -> Self {
         crate::compiler_stack::with_compiler_stack(|| {
-            let callable_effects = CallableEffectAnalysis::from_program(program);
-            let exception_flow = with_callable_effect_analysis(&callable_effects, || {
-                Rc::new(ExceptionFlowAnalysis::from_program(program, type_metadata))
-            });
-            Self {
-                callable_effects,
-                by_ref_signatures: collect_by_ref_signatures(program),
-                exception_flow,
-            }
+            binding_decisions::with_scalar_guard_arg_sites(scalar_guard_arg_sites.as_ref(), || {
+                let callable_effects = CallableEffectAnalysis::from_program(program);
+                let exception_flow = with_callable_effect_analysis(&callable_effects, || {
+                    Rc::new(ExceptionFlowAnalysis::from_program(program, type_metadata))
+                });
+                Self {
+                    callable_effects,
+                    by_ref_signatures: collect_by_ref_signatures(program),
+                    exception_flow,
+                    scalar_guard_arg_sites: scalar_guard_arg_sites.clone(),
+                }
+            })
         })
+    }
+
+    /// Runs one phase with this optimizer's scalar-guard argument sites installed.
+    fn with_guard_sites<R>(&self, f: impl FnOnce() -> R) -> R {
+        binding_decisions::with_scalar_guard_arg_sites(self.scalar_guard_arg_sites.as_ref(), f)
     }
 
     /// Propagates constants while using the shared callable-effect summary.
@@ -393,7 +427,9 @@ impl PostTypecheckOptimizer {
         buffer_read_sites: HashSet<Span>,
     ) -> Program {
         crate::compiler_stack::with_compiler_stack(|| {
-            self.propagate_on_compiler_stack(program, mixed_storage_locals, buffer_read_sites)
+            self.with_guard_sites(|| {
+                self.propagate_on_compiler_stack(program, mixed_storage_locals, buffer_read_sites)
+            })
         })
     }
 
@@ -433,13 +469,13 @@ impl PostTypecheckOptimizer {
     /// with its original spans. The spans let that rewrite veto itself; see
     /// `control::switch::single_case_rewrite_would_clone_a_decision`.
     pub fn normalize(&self, program: Program, binding_decision_spans: HashSet<Span>) -> Program {
-        crate::compiler_stack::with_compiler_stack(|| {
+        crate::compiler_stack::with_compiler_stack(|| self.with_guard_sites(|| {
             with_local_binding_decision_spans(binding_decision_spans, || {
                 with_callable_effect_analysis(&self.callable_effects, || {
                     with_exception_flow_analysis(&self.exception_flow, || prune_block(program))
                 })
             })
-        })
+        }))
     }
 
     /// Prunes constant branches using the shared callable-effect and exception-flow summaries.
@@ -447,13 +483,13 @@ impl PostTypecheckOptimizer {
     /// Installs `binding_decision_spans` for the same reason `normalize` does — the two phases run
     /// the same `prune_block`, so the cloning switch rewrite is reachable from both.
     pub fn prune(&self, program: Program, binding_decision_spans: HashSet<Span>) -> Program {
-        crate::compiler_stack::with_compiler_stack(|| {
+        crate::compiler_stack::with_compiler_stack(|| self.with_guard_sites(|| {
             with_local_binding_decision_spans(binding_decision_spans, || {
                 with_callable_effect_analysis(&self.callable_effects, || {
                     with_exception_flow_analysis(&self.exception_flow, || prune_block(program))
                 })
             })
-        })
+        }))
     }
 
     /// Eliminates dead code using the shared callable-effect summary.
@@ -465,22 +501,31 @@ impl PostTypecheckOptimizer {
     /// sites. DCE's tail-sinking is one of the two passes that clone (the single-case switch
     /// rewrite reached from `normalize`/`prune` is the other); passing the spans in lets it keep
     /// those statements singular. See `control::binding_decisions`.
+    ///
+    /// `branch_boxed_store_sites` is `CheckResult::branch_boxed_store_sites`: the stores that box
+    /// a local on one path of a branch only. Tail-sinking gives such a branch no tail, because
+    /// the tail was checked against the joined `mixed` type and the path that skips the store
+    /// still holds a concrete value. Required for the same reason as the spans: a driver that
+    /// left it out would lower `strlen($m)` against a capture array and panic the compiler.
     pub fn eliminate_dead_code(
         &self,
         program: Program,
         binding_decision_spans: HashSet<Span>,
+        branch_boxed_store_sites: HashSet<Span>,
     ) -> Program {
-        crate::compiler_stack::with_compiler_stack(|| {
+        crate::compiler_stack::with_compiler_stack(|| self.with_guard_sites(|| {
             with_local_binding_decision_spans(binding_decision_spans, || {
-                with_callable_effect_analysis(&self.callable_effects, || {
-                    with_exception_flow_analysis(&self.exception_flow, || {
-                        with_by_ref_signatures(self.by_ref_signatures.clone(), || {
-                            dce_block(program)
+                binding_decisions::with_branch_boxed_store_sites(branch_boxed_store_sites, || {
+                    with_callable_effect_analysis(&self.callable_effects, || {
+                        with_exception_flow_analysis(&self.exception_flow, || {
+                            with_by_ref_signatures(self.by_ref_signatures.clone(), || {
+                                dce_block(program)
+                            })
                         })
                     })
                 })
             })
-        })
+        }))
     }
 }
 
@@ -491,9 +536,14 @@ impl PostTypecheckOptimizer {
 /// re-enable the tail-sinking clone of a decision-carrying statement, and the divergence would be
 /// invisible until the resulting program printed the wrong answer.
 #[allow(dead_code)] // public test/support API; the compiler binary uses PostTypecheckOptimizer directly.
-pub fn eliminate_dead_code(program: Program, binding_decision_spans: HashSet<Span>) -> Program {
+pub fn eliminate_dead_code(
+    program: Program,
+    binding_decision_spans: HashSet<Span>,
+    branch_boxed_store_sites: HashSet<Span>,
+) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
-        PostTypecheckOptimizer::new(&program).eliminate_dead_code(program, binding_decision_spans)
+        PostTypecheckOptimizer::new(&program)
+            .eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)
     })
 }
 
@@ -565,6 +615,12 @@ impl Effect {
         self
     }
 
+    /// Clears the throw bit after a statically known argument proves the guard unreachable.
+    fn without_may_throw(mut self) -> Self {
+        self.may_throw = false;
+        self
+    }
+
     /// Marks this effect as possibly writing PHP global storage.
     fn with_writes_globals(mut self) -> Self {
         self.writes_globals = true;
@@ -631,7 +687,10 @@ struct InstanceDispatchMetadata {
 struct FunctionEffectBody<'a> {
     body: &'a [Stmt],
     declared_never: bool,
+    implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
+    reference_parameters: HashSet<String>,
+    return_boundary: Rc<ReturnBoundaryFacts>,
 }
 
 /// Holds the body, class context, and never-return metadata for a static method during effect analysis.
@@ -640,13 +699,18 @@ struct StaticMethodBody<'a> {
     context: ClassEffectContext,
     body: &'a [Stmt],
     declared_never: bool,
+    implicit_return_may_throw: bool,
     parameter_guard_may_throw: bool,
+    reference_parameters: HashSet<String>,
+    return_boundary: Rc<ReturnBoundaryFacts>,
 }
 
 /// Holds callable summaries and dispatch metadata shared by optimizer passes.
 #[derive(Clone)]
 struct CallableEffectAnalysis {
-    function_effects: Rc<HashMap<String, Effect>>,
+    /// User class constant names whose initializer reads a deprecated constant.
+    deprecation_reading_constants: Rc<HashSet<String>>,
+    function_effects: FunctionEffectLookup,
     static_method_effects: Rc<HashMap<String, Effect>>,
     instance_method_effects: Rc<HashMap<String, Effect>>,
     instance_dispatch_metadata: Rc<InstanceDispatchMetadata>,
@@ -658,7 +722,10 @@ impl CallableEffectAnalysis {
         let (function_effects, static_method_effects, instance_method_effects) =
             compute_program_callable_effects(program);
         Self {
-            function_effects,
+            deprecation_reading_constants: Rc::new(effects::deprecation_reading_class_constants(program)),
+            function_effects: FunctionEffectLookup::new(function_effects, Rc::new(
+                return_boundaries::collect_return_boundaries(program).into_iter()
+                    .map(|(name, facts)| (name, facts.declared_result())).collect())),
             static_method_effects,
             instance_method_effects,
             instance_dispatch_metadata: Rc::new(collect_instance_dispatch_metadata(program)),
@@ -677,14 +744,17 @@ fn with_callable_effect_analysis<R>(
             ACTIVE_INSTANCE_METHOD_EFFECTS.with(|instance_slot| {
                 ACTIVE_INSTANCE_DISPATCH_METADATA.with(|metadata_slot| {
                     let previous_functions =
-                        function_slot.replace(Some(Rc::clone(&analysis.function_effects)));
+                        function_slot.replace(Some(analysis.function_effects.clone()));
                     let previous_static_methods =
                         static_slot.replace(Some(Rc::clone(&analysis.static_method_effects)));
                     let previous_instance_methods =
                         instance_slot.replace(Some(Rc::clone(&analysis.instance_method_effects)));
                     let previous_metadata = metadata_slot
                         .replace(Some(Rc::clone(&analysis.instance_dispatch_metadata)));
+                    let previous_constants = ACTIVE_DEPRECATION_READING_CONSTANTS
+                        .with(|slot| slot.replace(Some(Rc::clone(&analysis.deprecation_reading_constants))));
                     let result = f();
+                    ACTIVE_DEPRECATION_READING_CONSTANTS.with(|slot| slot.replace(previous_constants));
                     metadata_slot.replace(previous_metadata);
                     instance_slot.replace(previous_instance_methods);
                     static_slot.replace(previous_static_methods);
@@ -706,7 +776,8 @@ fn with_callable_effects<R>(
     f: impl FnOnce() -> R,
 ) -> R {
     let analysis = CallableEffectAnalysis {
-        function_effects: Rc::new(function_effects),
+        deprecation_reading_constants: Rc::new(HashSet::new()),
+        function_effects: FunctionEffectLookup::new(Rc::new(function_effects), Rc::new(HashMap::new())),
         static_method_effects: Rc::new(static_method_effects),
         instance_method_effects: Rc::new(instance_method_effects),
         instance_dispatch_metadata: Rc::new(instance_dispatch_metadata),

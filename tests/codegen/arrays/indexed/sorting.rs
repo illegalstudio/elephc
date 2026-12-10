@@ -116,8 +116,41 @@ echo implode(",", $r), "\n";
     );
 }
 
-/// Verifies asort maintains key-value associations and sorts by values in ascending order.
-/// Fixture: [3, 1, 2] → sorted [1, 2, 3] → first element $a[0] should be 1.
+/// Verifies the reverse-sorted fast path reverses once for both `sort()` and `rsort()`.
+#[test]
+fn test_sort_and_rsort_reverse_sorted_fast_path() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$a = range(100, 1);
+sort($a);
+echo implode(',', $a), '|';
+$b = range(1, 100);
+rsort($b);
+echo implode(',', $b), '|';
+$c = [5, 5, 3, 3, 1];
+sort($c);
+echo implode(',', $c), '|';
+$d = [-3, -1, -2, 0];
+sort($d);
+echo implode(',', $d), "\n";
+"#,
+    );
+    let ascending = (1..=100).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    let descending = (1..=100).rev().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+    assert!(out.success, "program crashed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        format!("{ascending}|{descending}|1,3,3,5,5|-3,-2,-1,0\n")
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// Verifies asort keeps each value on its original key.
+/// Fixture: [3, 1, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 3.
 #[test]
 fn test_asort() {
     let out = compile_and_run(
@@ -127,11 +160,11 @@ asort($a);
 echo $a[0];
 "#,
     );
-    assert_eq!(out, "1");
+    assert_eq!(out, "3");
 }
 
-/// Verifies arsort maintains key-value associations and sorts by values in descending order.
-/// Fixture: [1, 3, 2] → sorted descending [3, 2, 1] → first element $a[0] should be 3.
+/// Verifies arsort keeps each value on its original key.
+/// Fixture: [1, 3, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 1.
 #[test]
 fn test_arsort() {
     let out = compile_and_run(
@@ -141,7 +174,7 @@ arsort($a);
 echo $a[0];
 "#,
     );
-    assert_eq!(out, "3");
+    assert_eq!(out, "1");
 }
 
 /// Verifies ksort sorts by keys in ascending order, preserving values.
@@ -531,7 +564,7 @@ foreach ($grid[0] as $key => $value) {
 /// Verifies a scalar Mixed child remains a controlled krsort type error.
 #[test]
 fn test_krsort_scalar_child_of_mixed_packed_parent_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $grid = [[3, 1, 2], "sentinel"];
 krsort($grid[1]);
@@ -550,7 +583,7 @@ krsort($grid[1]);
 /// Verifies a missing Mixed child remains a controlled krsort type error.
 #[test]
 fn test_krsort_missing_child_of_mixed_packed_parent_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $grid = [[3, 1, 2], "sentinel"];
 krsort($grid[9]);
@@ -585,7 +618,7 @@ foreach ($matrix["row"] as $key => $value) {
 /// Verifies a missing nested element fails with a PHP-level type error instead of crashing.
 #[test]
 fn test_krsort_missing_nested_element_reports_type_error() {
-    let out = compile_and_run_capture(
+    let out = compile_and_run_capture_raw(
         r#"<?php
 $matrix = ["row" => [3, 1, 2]];
 krsort($matrix["missing"]);
@@ -601,8 +634,8 @@ krsort($matrix["missing"]);
     );
 }
 
-/// Verifies natsort sorts values naturally (human ordering), preserving key-value associations.
-/// Fixture: [3, 1, 2] → natural sort [1, 2, 3] → first element $a[0] should be 1.
+/// Verifies natsort keeps each integer on its original key.
+/// Fixture: [3, 1, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 3.
 #[test]
 fn test_natsort() {
     let out = compile_and_run(
@@ -612,11 +645,11 @@ natsort($a);
 echo $a[0];
 "#,
     );
-    assert_eq!(out, "1");
+    assert_eq!(out, "3");
 }
 
-/// Verifies natcasesort sorts values naturally case-insensitively, preserving key-value associations.
-/// Fixture: [3, 1, 2] → case-insensitive natural sort [1, 2, 3] → first element $a[0] should be 1.
+/// Verifies natcasesort keeps each integer on its original key.
+/// Fixture: [3, 1, 2] sorts to keys 1, 2, 0, so `$a[0]` stays 3.
 #[test]
 fn test_natcasesort() {
     let out = compile_and_run(
@@ -626,8 +659,365 @@ natcasesort($a);
 echo $a[0];
 "#,
     );
-    assert_eq!(out, "1");
+    assert_eq!(out, "3");
 }
+
+/// Verifies key-preserving sorts on a packed list keep the original keys.
+///
+/// `asort`, `arsort`, `uasort`, `uksort`, `natsort`, and `natcasesort` used to
+/// permute the packed slots and renumber them from zero.
+#[test]
+fn test_packed_list_key_preserving_sorts() {
+    let out = compile_and_run(
+        r#"<?php
+function pairs(array $items): string {
+    $out = "";
+    foreach ($items as $key => $value) {
+        $out .= $key . "=" . $value . " ";
+    }
+    return $out;
+}
+$a = [3, 1, 2];
+asort($a);
+echo pairs($a), "\n";
+$a = [3, 1, 2];
+arsort($a);
+echo pairs($a), "\n";
+$a = [3, 1, 2];
+uasort($a, fn($x, $y) => $x <=> $y);
+echo pairs($a), "\n";
+$a = [3, 1, 2];
+uksort($a, fn($x, $y) => $y <=> $x);
+echo pairs($a), "\n";
+$a = [3, 1, 2];
+natsort($a);
+echo pairs($a), "\n";
+$a = [3, 1, 2];
+natcasesort($a);
+echo pairs($a), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1=1 2=2 0=3 \n0=3 2=2 1=1 \n1=1 2=2 0=3 \n2=2 1=1 0=3 \n1=1 2=2 0=3 \n1=1 2=2 0=3 \n"
+    );
+}
+
+/// Verifies a sort of the original local still keeps keys when another name aliases it.
+///
+/// `unset` of that alias must leave the sorted list intact, and a later same-typed binding
+/// of the unset name must not be retagged as the promoted hash.
+#[test]
+fn test_aliased_packed_list_sort_keeps_both_names() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2];
+$r = &$a;
+asort($a);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+foreach ($r as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$b = [3, 1, 2];
+$s = &$b;
+krsort($b);
+foreach ($b as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$c = [3, 1, 2];
+$t = &$c;
+unset($t);
+$t = [9, 8];
+asort($c);
+foreach ($t as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+foreach ($c as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$d = [3, 1, 2];
+$u = &$d;
+unset($u);
+krsort($d);
+echo isset($u) ? "yes" : "no", "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "1=1 2=2 0=3 \n1=1 2=2 0=3 \n2=2 1=1 0=3 \n0=9 1=8 \n1=1 2=2 0=3 \nno\n"
+    );
+}
+
+/// Verifies a conditional sort through a reference alias keeps every name's values intact.
+///
+/// An aliased list sorted inside an `if` or a loop stays packed: the join after the branch
+/// cannot retype a cell that two names share. The untaken loop leaves the list untouched.
+#[test]
+fn test_conditional_aliased_packed_list_sort_keeps_values() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2];
+$r = &$a;
+if ($argc > 0) { asort($a); }
+echo implode(",", $a), "|", implode(",", $r), "\n";
+$c = [3, 1, 2];
+$t = &$c;
+$n = 0;
+while ($n < 0) { asort($c); }
+foreach ($c as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$d = [3, 1, 2];
+$u = &$d;
+$n = 0;
+while ($n < 1) { asort($d); $n = $n + 1; }
+echo implode(",", $d), "|", implode(",", $u), "\n";
+"#,
+    );
+    assert_eq!(out, "1,2,3|1,2,3\n0=3 1=1 2=2 \n1,2,3|1,2,3\n");
+}
+
+
+/// Verifies builtins that follow a key-preserving sort still see the list's keys.
+///
+/// The sort promotes the packed list. `array_walk`, `array_reverse`, `array_splice`, and
+/// `array_unshift` must keep working, including when the sort is in a branch that does not run.
+#[test]
+fn test_packed_list_after_key_sort_accepts_followup_builtins() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10];
+asort($a);
+array_walk($a, function ($value, $key) { echo $key, "=", $value, " "; });
+echo "\n";
+$b = [30, 10];
+asort($b);
+$rev = array_reverse($b);
+echo $rev[0], ",", $rev[1], "\n";
+$c = [30, 10];
+asort($c);
+$removed = array_splice($c, 0, 1);
+echo $removed[0], "\n";
+foreach ($c as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$d = [30, 10];
+asort($d);
+array_unshift($d, 9);
+foreach ($d as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$e = [30, 10];
+if ($argc < 0) { asort($e); }
+array_walk($e, function ($value, $key) { echo $key, "=", $value, " "; });
+"#,
+    );
+    assert_eq!(out, "1=10 0=30 \n30,10\n10\n0=30 \n0=9 1=10 2=30 \n0=30 1=10 ");
+}
+
+/// Verifies argument evaluation, spreads, and object lifetimes after a key-preserving sort.
+#[test]
+fn test_sorted_hash_followups_keep_argument_order_and_destructors() {
+    let out = compile_and_run(
+        r#"<?php
+class D {
+    function __destruct() { echo "d"; }
+}
+function f() {
+    $a = [new D(), new D()];
+    asort($a);
+    array_reverse($a);
+}
+f();
+echo "x\n";
+$c = [30, 10];
+asort($c);
+function off(array $items) {
+    foreach ($items as $key => $value) { echo $key, "=", $value, " "; }
+    return 0;
+}
+array_splice($c, off($c), 1);
+echo "\n";
+$b = [30, 10];
+asort($b);
+$rev = array_reverse($b, ...[false]);
+echo $rev[0], ",", $rev[1], "\n";
+"#,
+    );
+    assert_eq!(out, "ddx\n1=10 0=30 \n30,10\n");
+}
+
+/// Verifies splice releases objects, and that a by-reference argument can append to the
+/// sorted list before splice renumbers it.
+#[test]
+fn test_sorted_list_splice_releases_objects() {
+    let out = compile_and_run(
+        r#"<?php
+class D {
+    public int $id;
+    function __construct(int $id) { $this->id = $id; }
+    function __destruct() { echo "d", $this->id; }
+}
+function splice_objects() {
+    $a = [new D(1), new D(2)];
+    asort($a);
+    $removed = array_splice($a, 0, 1);
+    echo $removed[0]->id, " ", $a[0]->id, "|";
+}
+splice_objects();
+echo "\n";
+function poke_splice() {
+    $c = [30, 10];
+    asort($c);
+    $poke = function (array &$items): int { $items[] = 7; return 0; };
+    array_splice($c, $poke($c), 1);
+    foreach ($c as $key => $value) { echo $key, "=", $value, " "; }
+}
+poke_splice();
+"#,
+    );
+    assert_eq!(out, "1 2|d2d1\n0=30 1=7 ");
+}
+
+/// Verifies list builtins that discard keys still accept a list after a key-preserving sort.
+#[test]
+fn test_key_discarding_builtins_accept_a_sorted_packed_list() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+usort($a, fn($x, $y) => $x <=> $y);
+echo $a[0], ",", $a[1], ",", $a[2], "\n";
+$b = [30, 10, 20];
+asort($b);
+$slice = array_slice($b, 0, 1);
+echo $slice[0], "\n";
+$kept = array_slice($b, 0, 2, true);
+echo $kept[1], ",", $kept[2], "\n";
+$c = [30, 10, 20];
+asort($c);
+$padded = array_pad($c, 4, 7);
+echo $padded[0], ",", $padded[1], ",", $padded[2], ",", $padded[3], "\n";
+"#,
+    );
+    assert_eq!(out, "10,20,30\n10\n10,20\n10,20,30,7\n");
+}
+
+/// Verifies a variadic walk receives the key, and so does a keyed callback named by a variable.
+#[test]
+fn test_array_walk_variadic_and_variable_callback() {
+    let out = compile_and_run(
+        r#"<?php
+function walk_all(...$args) { echo count($args); }
+function walk_pair($value, $key) { echo $key, "=", $value, " "; }
+function walk_one($value) { echo $value, " "; }
+$a = [30, 10];
+array_walk($a, "walk_all");
+echo "\n";
+$f = "walk_pair";
+array_walk($a, $f);
+echo "\n";
+$g = "walk_one";
+array_walk($a, $g);
+"#,
+    );
+    assert_eq!(out, "22\n0=30 1=10 \n30 10 ");
+}
+
+
+/// Verifies `krsort` through a reference sorts the packed list and leaves an earlier copy intact.
+#[test]
+fn test_krsort_reference_to_packed_list() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1, 2];
+$r = &$a;
+krsort($r);
+$out = "";
+foreach ($a as $key => $value) {
+    $out .= $key . "=" . $value . " ";
+}
+echo $out, "\n";
+$b = [3, 1, 2];
+$s = &$b;
+$copy = $b;
+krsort($s);
+echo $copy[0], $copy[1], $copy[2], "\n";
+foreach ($b as $key => $value) {
+    echo $key, "=", $value, " ";
+}
+"#,
+    );
+    assert_eq!(out, "2=2 1=1 0=3 \n312\n2=2 1=1 0=3 ");
+}
+
+/// Verifies `ksort` under string flags reorders decimal keys of a packed list.
+///
+/// `SORT_NATURAL` and the default leave `0..n-1` in place. `SORT_STRING` and
+/// `SORT_LOCALE_STRING` compare the decimal text, so `10` sorts before `2`.
+#[test]
+fn test_ksort_packed_list_string_flags() {
+    let out = compile_and_run(
+        r#"<?php
+function keys(array $items): string {
+    $out = "";
+    foreach ($items as $key => $value) {
+        $out .= $key . " ";
+    }
+    return $out;
+}
+$a = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+ksort($a, SORT_STRING);
+echo keys($a), "\n";
+$b = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+ksort($b, SORT_NATURAL);
+echo keys($b), "\n";
+$c = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+ksort($c);
+echo keys($c), "\n";
+$d = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+ksort($d, SORT_LOCALE_STRING);
+echo keys($d), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "0 1 10 11 2 3 4 5 6 7 8 9 \n0 1 2 3 4 5 6 7 8 9 10 11 \n0 1 2 3 4 5 6 7 8 9 10 11 \n0 1 10 11 2 3 4 5 6 7 8 9 \n"
+    );
+}
+
+/// Verifies `array_walk` passes the key of a local packed list for closures, arrows, and named callbacks.
+#[test]
+fn test_array_walk_packed_list_passes_key() {
+    let out = compile_and_run(
+        r#"<?php
+function show($value, $key) { echo $key, "=", $value, " "; }
+function show_one($value) { echo $value, " "; }
+function walk_local() {
+    $items = [30, 10];
+    array_walk($items, function ($value, $key) { echo $key, "=", $value, " "; });
+}
+$a = [30, 10];
+array_walk($a, function ($value, $key) { echo $key, "=", $value, " "; });
+echo "\n";
+$b = [30, 10];
+array_walk($b, function (&$value, $key) { echo $key, ":", $value, " "; });
+echo "\n";
+$c = [30, 10];
+array_walk($c, fn($value, $key) => print($key . "=" . $value . " "));
+echo "\n";
+$d = [30, 10];
+array_walk($d, "show");
+echo "\n";
+$e = [30, 10];
+array_walk($e, "show_one");
+echo "\n";
+$f = [30, 10];
+array_walk($f, function (int $value, int $key) { echo $key, "=", $value, " "; });
+echo "\n";
+walk_local();
+"#,
+    );
+    assert_eq!(
+        out,
+        "0=30 1=10 \n0:30 1:10 \n0=30 1=10 \n0=30 1=10 \n30 10 \n0=30 1=10 \n0=30 1=10 "
+    );
+}
+
 
 /// Verifies compiled PHP output for sort string array.
 #[test]
@@ -640,6 +1030,519 @@ echo $a[0] . "," . $a[1] . "," . $a[2] . "," . $a[3];
 "#,
     );
     assert_eq!(out, "apple,banana,cherry,date");
+}
+
+/// Verifies `usort` still shows the sorted keys to a callback argument, then renumbers.
+#[test]
+fn test_usort_callback_sees_keys_before_reindex() {
+    let out = compile_and_run(
+        r#"<?php
+function dump_keys($items) {
+    foreach ($items as $key => $_) { echo $key; }
+    return "cmp";
+}
+function cmp($left, $right) { return $left <=> $right; }
+$a = [30, 10, 20];
+asort($a);
+usort($a, dump_keys($a));
+echo "\n", $a[0], ",", $a[1], ",", $a[2];
+"#,
+    );
+    assert_eq!(out, "120\n10,20,30");
+}
+
+/// Verifies static and instance method callable arrays receive the walk key.
+#[test]
+fn test_array_walk_method_array_callbacks_receive_the_key() {
+    let out = compile_and_run(
+        r#"<?php
+class Walker {
+    static function show($value, $key) { echo $key, "=", $value, " "; }
+    function showInstance($value, $key) { echo $key, ":", $value, " "; }
+}
+$a = [30, 10];
+array_walk($a, ["Walker", "show"]);
+echo "\n";
+$walker = new Walker();
+array_walk($a, [$walker, "showInstance"]);
+"#,
+    );
+    assert_eq!(out, "0=30 1=10 \n0:30 1:10 ");
+}
+
+
+/// Verifies unsetting an alias inside a try or a loop does not resurrect that alias afterwards.
+///
+/// A later binding of the unset name is its own list. Sorting the original local must not
+/// retag that new list. A try that leaves the alias in place still sorts both names together.
+#[test]
+fn test_unset_alias_inside_try_or_loop_stays_detached() {
+    let out = compile_and_run(
+        r#"<?php
+function show($arr) {
+    foreach ($arr as $key => $value) { echo $key, "=", $value, " "; }
+    echo "\n";
+}
+$a = [3, 1, 2];
+$r = &$a;
+try { unset($r); } catch (Exception $err) {}
+$r = [9, 8];
+asort($a);
+show($r);
+$b = [3, 1, 2];
+$s = &$b;
+$n = 0;
+while ($n < 1) { unset($s); $n++; }
+$s = [9, 8];
+asort($b);
+show($s);
+$c = [3, 1, 2];
+$t = &$c;
+try { unset($t); } finally {}
+$t = [9, 8];
+asort($c);
+show($t);
+$d = [3, 1, 2];
+$u = &$d;
+$n = 0;
+do { unset($u); $n++; } while ($n < 1);
+$u = [9, 8];
+asort($d);
+show($u);
+$kept = [3, 1, 2];
+$alias = &$kept;
+for ($n = 0; $n < 1; $n++) { unset($alias); }
+$alias = [9, 8];
+asort($kept);
+show($alias);
+$f = [3, 1, 2];
+$w = &$f;
+foreach ([1] as $_) { unset($w); }
+$w = [9, 8];
+asort($f);
+show($w);
+$g = [3, 1, 2];
+$x = &$g;
+try { echo "t"; } catch (Exception $err) { echo "c"; }
+krsort($x);
+echo " ";
+show($g);
+"#,
+    );
+    assert_eq!(
+        out,
+        "0=9 1=8 \n0=9 1=8 \n0=9 1=8 \n0=9 1=8 \n0=9 1=8 \n0=9 1=8 \nt 2=2 1=1 0=3 \n"
+    );
+}
+
+/// Verifies a keyed walk callback is found through case and first-class syntax.
+#[test]
+fn test_array_walk_named_callback_ignores_case_and_accepts_first_class() {
+    let out = compile_and_run(
+        r#"<?php
+function walk_value($value, $key) { echo $key, "=", $value, " "; }
+$a = [30, 10];
+array_walk($a, "WALK_VALUE");
+echo "\n";
+array_walk($a, walk_value(...));
+"#,
+    );
+    assert_eq!(out, "0=30 1=10 \n0=30 1=10 ");
+}
+
+
+/// Verifies first-class static and instance method callbacks receive the walk key.
+#[test]
+fn test_array_walk_first_class_method_receives_the_key() {
+    let out = compile_and_run(
+        r#"<?php
+class WalkMethod {
+    static function show($value, $key) { echo $key, "=", $value, " "; }
+    function showInstance($value, $key) { echo $key + 10, "=", $value, " "; }
+}
+$a = [30, 10];
+array_walk($a, WalkMethod::show(...));
+echo "\n";
+$walker = new WalkMethod();
+array_walk($a, $walker->showInstance(...));
+"#,
+    );
+    assert_eq!(out, "0=30 1=10 \n10=30 11=10 ");
+}
+
+
+/// Verifies a join keeps an alias pair that every edge shares, and keeps values intact when
+/// another name joins the pair on only one edge.
+///
+/// In the second case `$u` may share the cell, and the sort cannot retype it, so the list
+/// stays packed and the sort renumbers its keys.
+#[test]
+fn test_alias_join_keeps_the_common_pair() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [3, 1];
+$r = &$a;
+$s = [8, 9];
+if ($argc > 1) { $s[] = 7; }
+krsort($r);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$b = [3, 1];
+$t = &$b;
+$u = [8, 9];
+if ($argc > 1) { $u = &$b; }
+asort($t);
+echo implode(",", $b), "|", implode(",", $u), "\n";
+"#,
+    );
+    assert_eq!(out, "1=1 0=3 \n1,3|8,9\n");
+}
+
+
+/// Verifies `array_reverse` does not stop a later key-preserving sort of the same local.
+#[test]
+fn test_array_reverse_leaves_the_sorted_hash_sortable() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+$reversed = array_reverse($a);
+asort($a);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+echo $reversed[0];
+"#,
+    );
+    assert_eq!(out, "1=10 2=20 0=30 \n30");
+}
+
+/// Verifies `array_pad` keeps keys when it adds nothing and renumbers when it pads.
+#[test]
+fn test_array_pad_after_sort_preserves_keys_until_it_pads() {
+    let out = compile_and_run(
+        r#"<?php
+function show($items) {
+    foreach ($items as $key => $value) { echo $key, "=", $value, " "; }
+    echo "\n";
+}
+$a = [30, 10, 20];
+asort($a);
+show(array_pad($a, 3, 7));
+show(array_pad($a, 4, 7));
+"#,
+    );
+    assert_eq!(out, "1=10 2=20 0=30 \n0=10 1=20 2=30 3=7 \n");
+}
+
+/// Verifies `natsort` of negative integers follows their decimal spelling.
+#[test]
+fn test_natsort_negative_integers_follow_decimal_order() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [-2, -10, -1];
+natsort($a);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+echo "\n";
+$b = [-2, -10, -1];
+natcasesort($b);
+foreach ($b as $key => $value) { echo $key, "=", $value, " "; }
+"#,
+    );
+    assert_eq!(out, "2=-1 0=-2 1=-10 \n2=-1 0=-2 1=-10 ");
+}
+
+/// Verifies a spread flag still promotes a packed list before `ksort`.
+#[test]
+fn test_ksort_spread_string_flag_reorders_packed_keys() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+$flags = [$argc > 0 ? SORT_STRING : SORT_LOCALE_STRING];
+ksort($a, ...$flags);
+foreach ($a as $key => $value) { echo $key, " "; }
+"#,
+    );
+    assert_eq!(out, "0 1 10 11 2 3 4 5 6 7 8 9 ");
+}
+
+/// Verifies a comparator exception does not leave the hash chain cyclic.
+#[test]
+fn test_uasort_exception_leaves_a_readable_chain() {
+    let out = compile_and_run(
+        r#"<?php
+$n = 0;
+$a = [3, 2, 1, 4, 5];
+try {
+    uasort($a, function ($left, $right) use (&$n) {
+        $n = $n + 1;
+        if ($n >= 2) { throw new Exception("stop"); }
+        return $left <=> $right;
+    });
+    echo "no-throw ";
+} catch (Exception $err) {
+    echo "caught ";
+}
+$seen = 0;
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; $seen = $seen + 1; }
+echo $seen;
+"#,
+    );
+    assert_eq!(out, "caught 0=3 1=2 2=1 3=4 4=5 5");
+}
+
+/// Verifies `array_chunk` after `asort` reads the sorted values as packed lists.
+#[test]
+fn test_array_chunk_after_sort_reads_packed_values() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+$r = array_chunk($a, 2);
+echo $r[0][0], ",", $r[0][1], ",", $r[1][0];
+"#,
+    );
+    assert_eq!(out, "10,20,30");
+}
+
+/// Verifies a spread comparator still promotes a packed list before `uksort`.
+#[test]
+fn test_uksort_spread_keeps_packed_keys() {
+    let out = compile_and_run(
+        r#"<?php
+function desc($left, $right) { return $right - $left; }
+$a = [30, 10, 20];
+$cmp = ["desc"];
+uksort($a, ...$cmp);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+"#,
+    );
+    assert_eq!(out, "2=20 1=10 0=30 ");
+}
+
+/// Verifies a named receiver beside an empty spread still honors `SORT_STRING`.
+#[test]
+fn test_ksort_named_string_flag_reorders_packed_keys() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+ksort(...[], array: $a, flags: SORT_STRING);
+foreach ($a as $key => $value) { echo $key, " "; }
+"#,
+    );
+    assert_eq!(out, "0 1 10 11 2 3 4 5 6 7 8 9 ");
+}
+
+/// Verifies a numeric string unpacked as `$flags` sorts like that integer.
+#[test]
+fn test_ksort_spread_numeric_string_flag_reorders_packed_keys() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+$flags = [$argc > 0 ? "2" : "5"];
+try {
+    ksort($a, ...$flags);
+} catch (Throwable $err) {
+    echo "bad ";
+}
+foreach ($a as $key => $value) { echo $key, " "; }
+"#,
+    );
+    assert_eq!(out, "0 1 10 11 2 3 4 5 6 7 8 9 ");
+}
+
+/// Verifies a non-numeric unpacked flag throws and leaves the packed list unsorted.
+#[test]
+fn test_ksort_spread_nonnumeric_flag_throws() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [0, 1, 2, 3];
+$flags = ["nope"];
+try {
+    ksort($a, ...$flags);
+    echo "ok ";
+} catch (TypeError $err) {
+    echo "type ";
+}
+foreach ($a as $key => $value) { echo $key, " "; }
+"#,
+    );
+    assert_eq!(out, "type 0 1 2 3 ");
+}
+
+/// Verifies a by-value `array_walk` leaves a sorted list sortable again.
+#[test]
+fn test_array_walk_by_value_leaves_the_sorted_hash_sortable() {
+    let out = compile_and_run(
+        r#"<?php
+function show_value($value) { echo $value, " "; }
+$a = [30, 10, 20];
+asort($a);
+array_walk($a, "show_value");
+echo "\n";
+asort($a);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+"#,
+    );
+    assert_eq!(out, "10 20 30 \n1=10 2=20 0=30 ");
+}
+
+/// Verifies padding a sorted integer list with a string is refused instead of storing a pointer.
+#[test]
+#[should_panic(expected = "array_pad value PHP type")]
+fn test_array_pad_rejects_a_string_after_an_integer_sort() {
+    compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+array_pad($a, 4, "hey");
+"#,
+    );
+}
+
+/// Verifies an array that starts associative still chunks and slices.
+#[test]
+fn test_associative_int_keys_still_chunk_and_slice() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [5 => 30, 2 => 10];
+$chunks = array_chunk($a, 1);
+echo $chunks[0][0], " ";
+$slice = array_slice($a, 1);
+echo $slice[0];
+"#,
+    );
+    assert_eq!(out, "30 10");
+}
+
+/// Verifies a spread comparator still renumbers a sorted list in `usort`.
+#[test]
+fn test_usort_spread_renumbers_a_sorted_list() {
+    let out = compile_and_run(
+        r#"<?php
+function desc_value($left, $right) { return $right <=> $left; }
+$a = [30, 10, 20];
+asort($a);
+$cmp = ["desc_value"];
+usort($a, ...$cmp);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+"#,
+    );
+    assert_eq!(out, "0=30 1=20 2=10 ");
+}
+
+/// Verifies padding a sorted object list uses the refcounted pad path.
+#[test]
+fn test_array_pad_after_object_sort_appends_the_pad_value() {
+    let out = compile_and_run(
+        r#"<?php
+class Item {
+    public int $weight;
+    function __construct(int $weight) { $this->weight = $weight; }
+}
+$a = [new Item(1), new Item(3)];
+uasort($a, fn($left, $right) => $left->weight <=> $right->weight);
+$r = array_pad($a, 3, new Item(9));
+echo $r[0]->weight, $r[1]->weight, $r[2]->weight;
+"#,
+    );
+    assert_eq!(out, "139");
+}
+
+/// Verifies a stored static-method callable receives the walk key.
+#[test]
+fn test_array_walk_stored_static_method_callable_receives_the_key() {
+    let out = compile_and_run(
+        r#"<?php
+class WalkMethod {
+    static function show($value, $key) { echo $key, $value; }
+}
+$callback = WalkMethod::show(...);
+$a = [30, 10];
+array_walk($a, $callback);
+"#,
+    );
+    assert_eq!(out, "030110");
+}
+
+
+/// Verifies a first-class slice of a sorted list keeps the packed result.
+#[test]
+fn test_first_class_slice_after_sort_reads_the_second_value() {
+    let out = compile_and_run(
+        r#"<?php
+$slice = array_slice(...);
+$a = [30, 10, 20];
+asort($a);
+echo $slice($a, 1)[0];
+"#,
+    );
+    assert_eq!(out, "20");
+}
+
+/// Verifies `array_map` keeps the keys of a sorted integer list.
+#[test]
+fn test_array_map_after_sort_keeps_the_original_key() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+$r = array_map(fn(int $value): int => $value + 1, $a);
+echo $r[0];
+"#,
+    );
+    assert_eq!(out, "31");
+}
+
+/// Verifies a catch that sorts through a reference rebound before the throw keeps values intact.
+///
+/// The `try` rebinds `$r`, so its alias set differs between throw points. The sort keeps the
+/// packed list and renumbers its keys instead of retyping the wrong name.
+#[test]
+fn test_catch_sees_a_reference_rebound_before_the_throw() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10];
+$b = [20, 5];
+$r = &$a;
+try {
+    $r = &$b;
+    throw new Exception();
+} catch (Exception $err) {
+    asort($r);
+    echo implode(",", $a), "|", implode(",", $b), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "30,10|5,20\n");
+}
+
+
+/// Verifies unshift after a sort leaves the list sortable again.
+#[test]
+fn test_array_unshift_after_sort_can_be_sorted_again() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [30, 10, 20];
+asort($a);
+array_unshift($a, 9);
+asort($a);
+foreach ($a as $key => $value) { echo $key, "=", $value, " "; }
+"#,
+    );
+    assert_eq!(out, "0=9 1=10 2=20 3=30 ");
+}
+
+/// Verifies slicing a sorted list of hashes keeps the inner key.
+#[test]
+fn test_array_slice_after_krsort_keeps_an_inner_hash_key() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [[5 => 30], [7 => 10]];
+krsort($a);
+echo array_slice($a, 0, 1)[0][7];
+"#,
+    );
+    assert_eq!(out, "10");
 }
 
 /// Verifies compiled PHP output for rsort string array.

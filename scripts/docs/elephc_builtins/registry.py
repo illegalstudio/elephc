@@ -36,6 +36,11 @@ AREAS: list[str] = [
     "Web",
     "Image",
     "XML",
+    "Intl",
+    "Tidy",
+    "Filter",
+    "Sodium",
+    "Password",
 ]
 
 
@@ -55,7 +60,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     #  - the forty-three `internal: true` `__elephc_curl_*` entry points, which the
     #    elephc-PHP wrappers in `src/curl_prelude.rs` call — these contribute only to
     #    docs/internals/builtins, never to a user-facing builtin page;
-    #  - the thirty-four PHP-visible `curl_*` contracts, which are
+    #  - the thirty-five PHP-visible `curl_*` contracts, which are
     #    `BuiltinKind::PreludeProvided`: `aot.kind == "prelude"` (implemented by the
     #    injected curl prelude, so NOT eval-only) and `eval.kind == "registry"`
     #    (Magician's own `eval_builtin!` homes). They render exactly like the four
@@ -76,6 +81,7 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "date": ("Date", "Date"),
     "calendar": ("Date", "Calendar"),
     "mysqli": ("Database", "mysqli"),
+    "pgsql": ("Database", "PostgreSQL"),
     "pdo": ("Database", "PDO"),
     "web": ("Web", "Web"),
     "image": ("Image", "Image"),
@@ -84,8 +90,41 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # builtin `xml_parse_into_struct`; both PHP modules share one docs area and the
     # narrative page docs/php/xml.md.
     "xml": ("XML", "XML"),
+    # `Area::Tidy`: the 24 `tidy_*` prelude functions and the `tidy`/`tidyNode`
+    # classes, on a pinned static libtidy 5.8.0 from the native catalog.
+    "tidy": ("Tidy", "Tidy"),
+    # `Area::Filter`: the seven filter_* prelude functions and the two
+    # Filter\* exception classes, over the `elephc_filter` bridge.
+    "filter": ("Filter", "Filter"),
     # `ext/random` procedural functions declared by the random prelude.
     "random": ("Math", "Random"),
+    # `ext/sodium` procedural functions backed by the libsodium bridge.
+    "sodium": ("Sodium", "Sodium"),
+    # The core `password` extension's Argon2 provider on top of the sodium bridge.
+    "password": ("Password", "Password"),
+    # `Area::Ftp`: the 36 `ftp_*` prelude functions over the pure-Rust `elephc_ftp`
+    # bridge. They join the "Network" docs area beside curl; the narrative page is
+    # docs/php/ftp.md.
+    "ftp": ("Network", "FTP"),
+    # ext/readline: the 13 prelude functions share `Area::Io` with the stream
+    # functions, so a per-name entry keeps them in one "Readline" family of the IO
+    # docs area; the narrative page is docs/php/readline.md.
+    "readline": ("IO", "Readline"),
+    "readline_add_history": ("IO", "Readline"),
+    "readline_callback_handler_install": ("IO", "Readline"),
+    "readline_callback_handler_remove": ("IO", "Readline"),
+    "readline_callback_read_char": ("IO", "Readline"),
+    "readline_clear_history": ("IO", "Readline"),
+    "readline_completion_function": ("IO", "Readline"),
+    "readline_info": ("IO", "Readline"),
+    "readline_list_history": ("IO", "Readline"),
+    "readline_on_new_line": ("IO", "Readline"),
+    "readline_read_history": ("IO", "Readline"),
+    "readline_redisplay": ("IO", "Readline"),
+    "readline_write_history": ("IO", "Readline"),
+    # `Area::Intl`: the 137 procedural functions the synthetic prelude injects next to
+    # the Intl class family; the narrative page stays in docs/php/intl.md.
+    "intl": ("Intl", "Intl"),
 }
 
 
@@ -211,7 +250,6 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'putenv': ('Filesystem', 'Filesystem'),
     'rand': ('Math', 'Math'),
     'readfile': ('Filesystem', 'Filesystem'),
-    'readline': ('Process', 'Process'),
     'readlink': ('Filesystem', 'Filesystem'),
     'realpath': ('Filesystem', 'Filesystem'),
     'realpath_cache_get': ('Filesystem', 'Filesystem'),
@@ -280,8 +318,15 @@ REGISTRY_AREA_OVERRIDES: Dict[str, Tuple[str, str]] = {
     "class_get_attributes": ("Class", "Attributes"),
     "ctype_alnum": ("Type", "Ctype"),
     "ctype_alpha": ("Type", "Ctype"),
+    "ctype_cntrl": ("Type", "Ctype"),
     "ctype_digit": ("Type", "Ctype"),
+    "ctype_graph": ("Type", "Ctype"),
+    "ctype_lower": ("Type", "Ctype"),
+    "ctype_print": ("Type", "Ctype"),
+    "ctype_punct": ("Type", "Ctype"),
     "ctype_space": ("Type", "Ctype"),
+    "ctype_upper": ("Type", "Ctype"),
+    "ctype_xdigit": ("Type", "Ctype"),
     "get_called_class": ("Class", "Class"),
     "get_class_methods": ("Class", "Class"),
     "get_class_vars": ("Class", "Class"),
@@ -296,6 +341,9 @@ REGISTRY_AREA_OVERRIDES: Dict[str, Tuple[str, str]] = {
     "json_validate": ("JSON", "JSON"),
     "mb_ereg_match": ("Regex", "Regex"),
     "method_exists": ("Class", "Class"),
+    "preg_grep": ("Regex", "Regex"),
+    "preg_last_error": ("Regex", "Regex"),
+    "preg_last_error_msg": ("Regex", "Regex"),
     "preg_match": ("Regex", "Regex"),
     "preg_match_all": ("Regex", "Regex"),
     "preg_replace": ("Regex", "Regex"),
@@ -318,6 +366,7 @@ REGISTRY_AREA_OVERRIDES: Dict[str, Tuple[str, str]] = {
 #   - `None` — leave whatever the parser produced alone (skip refinement).
 ParamSpec = object  # str | Tuple[str, str] | None — kept loose for legibility
 PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
+    'simplexml_import_dom': ['DOMNode|Dom\\Node', '?string'],
     'finfo_buffer': ['finfo', 'string', 'int', '?resource'],
     'finfo_file': ['finfo', 'string', 'int', '?resource'],
     'finfo_close': ['finfo'],
@@ -425,15 +474,15 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'curl_multi_add_handle': ['CurlMultiHandle', 'mixed'],
     'curl_multi_close': ['CurlMultiHandle'],
     'curl_multi_errno': ['CurlMultiHandle'],
-    'curl_multi_exec': ['CurlMultiHandle', 'int'],
+    'curl_multi_exec': ['CurlMultiHandle', 'mixed'],
     'curl_multi_get_handles': ['CurlMultiHandle'],
-    'curl_multi_info_read': ['CurlMultiHandle', 'int'],
+    'curl_multi_info_read': ['CurlMultiHandle', 'mixed'],
     'curl_multi_remove_handle': ['CurlMultiHandle', 'mixed'],
     'curl_multi_select': ['CurlMultiHandle', 'float'],
     'curl_multi_setopt': ['CurlMultiHandle', 'int', 'mixed'],
     'curl_pause': ['CurlHandle', 'int'],
     'curl_reset': ['CurlHandle'],
-    'curl_setopt': ['CurlHandle', 'int', 'mixed'],
+    'curl_setopt': ['CurlHandle', 'mixed', 'mixed'],
     'curl_setopt_array': ['CurlHandle', 'array'],
     'curl_share_close': ['CurlShareHandle'],
     'curl_share_errno': ['CurlShareHandle'],
@@ -441,10 +490,17 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'curl_share_setopt': ['CurlShareHandle', 'int', 'mixed'],
     'curl_unescape': ['CurlHandle', 'string'],
     'curl_upkeep': ['CurlHandle'],
-    'ctype_alnum': ['string'],
-    'ctype_alpha': ['string'],
-    'ctype_digit': ['string'],
-    'ctype_space': ['string'],
+    'ctype_alnum': ['mixed'],
+    'ctype_alpha': ['mixed'],
+    'ctype_cntrl': ['mixed'],
+    'ctype_digit': ['mixed'],
+    'ctype_graph': ['mixed'],
+    'ctype_lower': ['mixed'],
+    'ctype_print': ['mixed'],
+    'ctype_punct': ['mixed'],
+    'ctype_space': ['mixed'],
+    'ctype_upper': ['mixed'],
+    'ctype_xdigit': ['mixed'],
     'current': ['array'],
     'date': ['string', 'int'],
     'date_default_timezone_set': ['string'],
@@ -646,7 +702,6 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'rawurlencode': ['string'],
     'readdir': ['resource'],
     'readfile': ['string'],
-    'readline': ['string'],
     'readlink': ['string'],
     'realpath': ['string'],
     'rename': ['string', 'string'],
@@ -802,12 +857,11 @@ class LoweringInfo:
     """Where the builtin is implemented in the compiler source."""
 
     sig_file: Optional[str] = None
-    sig_line: Optional[int] = None
     sig_arm: Optional[str] = None  # e.g. "\"strlen\" => Some(fixed(&[\"string\"]))"
     checker_file: Optional[str] = None
-    checker_line: Optional[int] = None
+    # No line numbers on purpose: they shift with every unrelated edit above the
+    # definition and turn the generated docs into a merge-conflict magnet.
     codegen_file: Optional[str] = None
-    codegen_line: Optional[int] = None
     codegen_function: Optional[str] = None  # e.g. "lower_strlen"
     runtime_helpers: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)  # pulled from the /// doc comment of the lowering fn
@@ -858,6 +912,9 @@ def slug(name: str) -> str:
 # `check_builtin()` arms (which sometimes narrow to the wrong type, e.g.
 # `array_shift` returns `mixed`, not the array element type).
 RETURN_TYPE_OVERRIDES: Dict[str, str] = {
+    "simplexml_import_dom": "?SimpleXMLElement",
+    "simplexml_load_file": "SimpleXMLElement|false",
+    "simplexml_load_string": "SimpleXMLElement|false",
     "finfo_open": "finfo|false",
     # Numeric aggregates preserve integer overflow and floating-point values.
     # Their neutral Mixed contract covers this union because TypeSpec has no union variant.
@@ -943,6 +1000,7 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # would document a contract the compiler does not enforce.
     "curl_copy_handle": "CurlHandle",
     "curl_exec": "string|bool",
+    "curl_file_create": "CURLFile",
     "curl_init": "CurlHandle",
     "curl_multi_get_handles": "array",
     "curl_multi_getcontent": "?string",

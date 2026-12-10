@@ -18,8 +18,8 @@ use crate::types::{InterfaceInfo, PhpType, PropertyHookContract};
 use super::super::Checker;
 use super::super::InterfaceDeclInfo;
 use super::validation::{
-    build_method_sig, declaration_is_source, late_static_return_compatible,
-    validate_signature_compatibility,
+    appends_optional_parameters, build_method_sig, declaration_is_source,
+    late_static_return_compatible, method_parameter_widening, validate_signature_compatibility, ParameterWidening,
 };
 use crate::types::traits::FlattenedClass;
 
@@ -58,6 +58,30 @@ pub(crate) fn build_interface_info_recursive(
         ));
     }
 
+    // A failed build leaves `building` as it found it, so a later walk that reaches the interface
+    // reports its own error again rather than a false cycle.
+    let result = build_listed_interface_info(
+        interface_name,
+        interface_map,
+        class_map,
+        checker,
+        next_interface_id,
+        building,
+    );
+    building.remove(interface_name);
+    result
+}
+
+/// Builds `interface_name` once `build_interface_info_recursive` has listed it in `building`,
+/// pulling its parents first.
+fn build_listed_interface_info(
+    interface_name: &str,
+    interface_map: &HashMap<String, InterfaceDeclInfo>,
+    class_map: &HashMap<String, FlattenedClass>,
+    checker: &mut Checker,
+    next_interface_id: &mut u64,
+    building: &mut HashSet<String>,
+) -> Result<(), CompileError> {
     let interface = interface_map.get(interface_name).cloned().ok_or_else(|| {
         CompileError::new(
             crate::span::Span::dummy(),
@@ -139,8 +163,14 @@ pub(crate) fn build_interface_info_recursive(
                                 || declaration_is_source(checker, parent_name),
                                 |owner| declaration_is_source(checker, owner),
                             ),
-                    false,
+                    // Like PHP, an earlier parent's declaration may append optional parameters
+                    // to a later parent's (`K extends J, I` where `J` widens `I::f`); the wider
+                    // declaration is kept below. The reverse order stays rejected, as in PHP.
+                    method_parameter_widening(method_name, false),
                 )?;
+                if appends_optional_parameters(existing_sig, parent_sig) {
+                    continue;
+                }
                 if let Some(return_type) = parent_info.late_static_method_returns.get(method_name) {
                     methods.insert(method_name.clone(), parent_sig.clone());
                     late_static_method_returns.insert(method_name.clone(), return_type.clone());
@@ -198,7 +228,7 @@ pub(crate) fn build_interface_info_recursive(
                                 || declaration_is_source(checker, parent_name),
                                 |owner| declaration_is_source(checker, owner),
                             ),
-                    false,
+                    ParameterWidening::Exact,
                 )?;
                 if let Some(return_type) = parent_info
                     .late_static_static_method_returns
@@ -355,7 +385,7 @@ pub(crate) fn build_interface_info_recursive(
                     static_method_declaring_interfaces
                         .get(&method_key)
                         .is_none_or(|owner| declaration_is_source(checker, owner)),
-                    false,
+                    ParameterWidening::Exact,
                 )?;
                 if late_static_return_compatible(
                     checker,
@@ -412,7 +442,7 @@ pub(crate) fn build_interface_info_recursive(
                 method_declaring_interfaces
                     .get(&method_key)
                     .is_none_or(|owner| declaration_is_source(checker, owner)),
-                false,
+                method_parameter_widening(&method.name, false),
             )?;
             if late_static_return_compatible(
                 checker,
@@ -537,10 +567,10 @@ pub(crate) fn build_interface_info_recursive(
             constant_types,
             constant_declaring_interfaces,
             final_constants,
+            reflection_hidden: checker.names_generic_class_template(&interface.name),
         },
     );
     *next_interface_id += 1;
-    building.remove(interface_name);
     Ok(())
 }
 

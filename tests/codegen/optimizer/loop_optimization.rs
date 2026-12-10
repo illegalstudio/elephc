@@ -2,7 +2,7 @@
 //! End-to-end and emitted-code coverage for canonical EIR loop optimization.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests optimizer::loop_optimization`.
+//! - `cargo test --test codegen_tests_core optimizer::loop_optimization`.
 //!
 //! Key details:
 //! - Compare optimizer modes with runtime-dependent inputs and cover all target emitters.
@@ -54,8 +54,8 @@ fn function_ir(text: &str, name: &str) -> String {
 #[test]
 fn test_loop_optimization_example_structure_and_behavior() {
     let fixture = Fixture::new(include_str!("../../../examples/loop-optimization/main.php"));
-    let plain = function_ir(&String::from_utf8(fixture.compile(false, &["--emit-ir"]).stdout).unwrap(), "main");
-    let optimized = function_ir(&String::from_utf8(fixture.compile(true, &["--emit-ir"]).stdout).unwrap(), "main");
+    let plain = function_ir(&String::from_utf8(fixture.compile(false, &["--emit-ir"]).stdout).unwrap(), "{main}");
+    let optimized = function_ir(&String::from_utf8(fixture.compile(true, &["--emit-ir"]).stdout).unwrap(), "{main}");
     assert!(plain.contains("for.update"), "{plain}");
     assert!(optimized.contains("origin: licm"), "{optimized}");
     assert_eq!(plain.matches("= icmp ").count(), 2, "{plain}");

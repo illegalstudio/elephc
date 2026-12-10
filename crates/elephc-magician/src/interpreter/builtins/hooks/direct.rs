@@ -18,6 +18,8 @@ use super::super::super::{
 /// Direct expression-level dispatch hooks for migrated builtins.
 #[derive(Clone, Copy)]
 pub(in crate::interpreter) enum EvalDirectHook {
+    /// Forwards a PHP alias to the binding of the builtin it aliases.
+    Alias,
     /// Dispatches `array_sum(...)` and `array_product(...)`.
     ArrayAggregate,
     /// Dispatches non-mutating array and iterator builtins.
@@ -91,6 +93,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Exp,
     /// Dispatches the `ext/gmp` procedural surface by forwarding to the compiled GMP prelude.
     Gmp,
+    /// Dispatches the `ext/sodium` procedural surface by forwarding to the compiled prelude.
+    Sodium,
     /// Dispatches `hypot(...)`.
     Hypot,
     /// Dispatches `printf(...)`.
@@ -151,6 +155,9 @@ pub(in crate::interpreter) enum EvalDirectHook {
     HashContext,
     /// Dispatches `hash_equals(...)`.
     HashEquals,
+    /// Dispatches the rest of `ext/hash` by name: key derivation, file and stream
+    /// digests, `hash_hmac_algos()` and the deprecated `mhash*` family.
+    HashExtended,
     /// Dispatches one-shot hash digest builtins.
     HashOneShot,
     /// Dispatches `hex2bin(...)`.
@@ -187,8 +194,18 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Pcntl,
     /// Dispatches the `xml_*` / `xmlwriter_*` family by forwarding to the compiled xml prelude.
     Xml,
-    /// Forwards fileinfo to the compiled host prelude.
-    Fileinfo,
+    /// Forwards the optional extension call to the compiled host prelude.
+    HostPrelude,
+    /// Forwards locale functions to the compiled host prelude.
+    Locale,
+    /// Forwards the tidy surface to the compiled host prelude.
+    Tidy,
+    /// Forwards the filter surface to the compiled host prelude.
+    Filter,
+    /// Forwards the ftp surface to the compiled host prelude.
+    Ftp,
+    /// Forwards the readline surface to the compiled host prelude.
+    Readline,
     /// Dispatches `number_format(...)`.
     NumberFormat,
     /// Dispatches the bridge-backed OpenSSL cipher builtins.
@@ -223,6 +240,12 @@ pub(in crate::interpreter) enum EvalDirectHook {
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
     PregReplaceCallback,
+    /// Dispatches `preg_grep(...)`.
+    PregGrep,
+    /// Dispatches `preg_last_error(...)`.
+    PregLastError,
+    /// Dispatches `preg_last_error_msg(...)`.
+    PregLastErrorMsg,
     /// Dispatches `preg_split(...)`.
     PregSplit,
     /// Dispatches `buffer_free(...)`.
@@ -271,6 +294,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     PtrWriteF64,
     /// Dispatches `ptr_write_string(...)`.
     PtrWriteString,
+    /// Dispatches `addcslashes(...)`.
+    Addcslashes,
     /// Dispatches `addslashes(...)` and `stripslashes(...)`.
     Slashes,
     /// Dispatches `strip_tags(...)`.
@@ -279,6 +304,18 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Sin,
     /// Dispatches `sinh(...)`.
     Sinh,
+    /// Dispatches `acosh(...)`.
+    Acosh,
+    /// Dispatches `asinh(...)`.
+    Asinh,
+    /// Dispatches `atanh(...)`.
+    Atanh,
+    /// Dispatches `expm1(...)`.
+    Expm1,
+    /// Dispatches `log1p(...)`.
+    Log1p,
+    /// Dispatches `fpow(...)`.
+    Fpow,
     /// Dispatches string ASCII case-conversion builtins.
     StringCase,
     /// Dispatches byte-string comparisons with and without a length limit.
@@ -287,7 +324,7 @@ pub(in crate::interpreter) enum EvalDirectHook {
     StringPosition,
     /// Dispatches string search predicate builtins.
     StringSearch,
-    /// Dispatches `explode(...)` and `implode(...)`.
+    /// Dispatches `explode(...)`, `implode(...)` and its `join(...)` alias.
     StringSplitJoin,
     /// Dispatches stream boolean predicate builtins.
     StreamBoolPredicate,
@@ -305,6 +342,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     Iconv,
     /// Dispatches `strlen(...)` and `mb_strlen(...)`.
     Strlen,
+    /// Dispatches `str_getcsv(...)`.
+    StrGetcsv,
     /// Dispatches `str_repeat(...)`.
     StrRepeat,
     /// Dispatches `strval(...)`.
@@ -350,6 +389,7 @@ impl EvalDirectHook {
         values: &mut impl RuntimeValueOps,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
         match self {
+            Self::Alias => super::alias::direct(name, args, context, scope, values),
             Self::Acos => eval_builtin_acos(args, context, scope, values),
             Self::ArrayAggregate
             | Self::Array
@@ -380,16 +420,11 @@ impl EvalDirectHook {
             Self::Cosh => eval_builtin_cosh(args, context, scope, values),
             Self::CountChars => eval_builtin_count_chars(args, context, scope, values),
             Self::Crc32 => eval_builtin_crc32(args, context, scope, values),
-            Self::Ctype => match name {
-                "ctype_alnum" => eval_builtin_ctype_alnum(args, context, scope, values),
-                "ctype_alpha" => eval_builtin_ctype_alpha(args, context, scope, values),
-                "ctype_digit" => eval_builtin_ctype_digit(args, context, scope, values),
-                "ctype_space" => eval_builtin_ctype_space(args, context, scope, values),
-                _ => Err(EvalStatus::RuntimeFatal),
-            },
+            Self::Ctype => eval_builtin_ctype_named(name, args, context, scope, values),
             Self::Deg2rad => eval_builtin_deg2rad(args, context, scope, values),
             Self::Exp => eval_builtin_exp(args, context, scope, values),
             Self::Gmp => eval_builtin_gmp_expr_call(name, args, context, scope, values),
+            Self::Sodium => eval_builtin_sodium_expr_call(name, args, context, scope, values),
             Self::Filesystem => eval_builtin_filesystem_call(name, args, context, scope, values),
             #[cfg(feature = "curl")]
             Self::Curl => eval_builtin_curl_declared_call(name, args, context, scope, values),
@@ -430,6 +465,7 @@ impl EvalDirectHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::HashEquals => eval_builtin_hash_equals(args, context, scope, values),
+            Self::HashExtended => eval_builtin_hash_extended(name, args, context, scope, values),
             Self::HashOneShot => match name {
                 "hash" => eval_builtin_hash(args, context, scope, values),
                 "hash_file" => eval_builtin_hash_file(args, context, scope, values),
@@ -462,7 +498,12 @@ impl EvalDirectHook {
             Self::MtRand => eval_builtin_mt_rand(args, context, scope, values),
             Self::NetworkEnv => eval_builtin_network_env_call(name, args, context, scope, values),
             Self::Pcntl => eval_builtin_pcntl_expr_call(name, args, context, scope, values),
-            Self::Fileinfo => eval_builtin_fileinfo_expr_call(name, args, context, scope, values),
+            Self::HostPrelude => eval_builtin_host_prelude_expr_call(name, args, context, scope, values),
+            Self::Locale => eval_builtin_locale_expr_call(name, args, context, scope, values),
+            Self::Tidy => eval_builtin_tidy_expr_call(name, args, context, scope, values),
+            Self::Filter => eval_builtin_filter_expr_call(name, args, context, scope, values),
+            Self::Ftp => eval_builtin_ftp_expr_call(name, args, context, scope, values),
+            Self::Readline => eval_builtin_readline_expr_call(name, args, context, scope, values),
             Self::Xml => eval_builtin_xml_expr_call(name, args, context, scope, values),
             Self::NumberFormat => eval_builtin_number_format(args, context, scope, values),
             Self::Openssl => {
@@ -486,6 +527,9 @@ impl EvalDirectHook {
             Self::PregReplaceCallback => {
                 eval_builtin_preg_replace_callback(args, context, scope, values)
             }
+            Self::PregGrep => eval_builtin_preg_grep(args, context, scope, values),
+            Self::PregLastError => eval_builtin_preg_last_error(args, values),
+            Self::PregLastErrorMsg => eval_builtin_preg_last_error_msg(args, values),
             Self::PregSplit => eval_builtin_preg_split(args, context, scope, values),
             Self::BufferFree => eval_builtin_buffer_free(args, context, scope, values),
             Self::BufferLen => eval_builtin_buffer_len(args, context, scope, values),
@@ -512,6 +556,13 @@ impl EvalDirectHook {
             Self::PtrWriteString => eval_builtin_ptr_write_string(args, context, scope, values),
             Self::Sin => eval_builtin_sin(args, context, scope, values),
             Self::Sinh => eval_builtin_sinh(args, context, scope, values),
+            Self::Acosh => eval_builtin_acosh(args, context, scope, values),
+            Self::Asinh => eval_builtin_asinh(args, context, scope, values),
+            Self::Atanh => eval_builtin_atanh(args, context, scope, values),
+            Self::Expm1 => eval_builtin_expm1(args, context, scope, values),
+            Self::Log1p => eval_builtin_log1p(args, context, scope, values),
+            Self::Fpow => eval_builtin_fpow(args, context, scope, values),
+            Self::Addcslashes => eval_builtin_addcslashes(args, context, scope, values),
             Self::Slashes => match name {
                 "addslashes" => eval_builtin_addslashes(args, context, scope, values),
                 "stripslashes" => eval_builtin_stripslashes(args, context, scope, values),
@@ -550,6 +601,7 @@ impl EvalDirectHook {
             Self::StringSplitJoin => match name {
                 "explode" => eval_builtin_explode(args, context, scope, values),
                 "implode" => eval_builtin_implode(args, context, scope, values),
+                "join" => eval_builtin_join(args, context, scope, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::StreamBoolPredicate => match name {
@@ -580,6 +632,7 @@ impl EvalDirectHook {
                 "strlen" => eval_builtin_strlen(args, context, scope, values),
                 _ => Err(EvalStatus::RuntimeFatal),
             },
+            Self::StrGetcsv => eval_builtin_str_getcsv(args, context, scope, values),
             Self::StrRepeat => eval_builtin_str_repeat(args, context, scope, values),
             Self::Strval => eval_builtin_strval(args, context, scope, values),
             Self::Strtr => eval_builtin_strtr(args, context, scope, values),

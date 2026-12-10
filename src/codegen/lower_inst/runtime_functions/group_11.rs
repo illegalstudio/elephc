@@ -73,8 +73,14 @@ pub(super) fn lower(
         RuntimeFnId::JsonDecode => Some({
             crate::codegen::lower_inst::builtins::json::lower_json_decode(ctx, inst)
         }),
+        RuntimeFnId::JsonDecodeCount => Some({
+            crate::codegen::lower_inst::builtins::json::lower_json_decode_count(ctx, inst)
+        }),
         RuntimeFnId::JsonEncode => Some({
             crate::codegen::lower_inst::builtins::json::lower_json_encode(ctx, inst)
+        }),
+        RuntimeFnId::JsonEncodeStr => Some({
+            crate::codegen::lower_inst::builtins::json::lower_json_encode_str(ctx, inst)
         }),
         RuntimeFnId::JsonLastError => Some({
             crate::codegen::lower_inst::builtins::json::lower_json_last_error(ctx, inst)
@@ -94,6 +100,12 @@ pub(super) fn lower(
         | RuntimeFnId::MemoryGetUsage
         | RuntimeFnId::MemoryResetPeakUsage
         => Some(crate::codegen::lower_inst::builtins::memory::lower(ctx, inst, target)),
+        RuntimeFnId::ElephcSetDisplayErrors => Some({
+            crate::codegen::lower_inst::builtins::memory::lower_set_display_errors(ctx, inst)
+        }),
+        RuntimeFnId::ElephcSetMemoryLimit => Some({
+            crate::codegen::lower_inst::builtins::memory::lower_set_memory_limit(ctx, inst)
+        }),
         RuntimeFnId::Microtime => Some({
             crate::codegen::lower_inst::builtins::system::lower_microtime(ctx, inst)
         }),
@@ -109,6 +121,12 @@ pub(super) fn lower(
         RuntimeFnId::Phpversion => Some({
             crate::codegen::lower_inst::builtins::lower_phpversion(ctx, inst)
         }),
+        RuntimeFnId::PregLastError => Some({
+            crate::codegen::lower_inst::builtins::regex_errors::lower_preg_last_error(ctx, inst)
+        }),
+        RuntimeFnId::PregLastErrorMsg => Some({
+            crate::codegen::lower_inst::builtins::regex_errors::lower_preg_last_error_msg(ctx, inst)
+        }),
         RuntimeFnId::PregMatch => Some({
             crate::codegen::lower_inst::builtins::regex::lower_preg_match(ctx, inst)
         }),
@@ -120,6 +138,15 @@ pub(super) fn lower(
         }),
         RuntimeFnId::PregSplit => Some({
             crate::codegen::lower_inst::builtins::regex::lower_preg_split(ctx, inst)
+        }),
+        RuntimeFnId::PregCompile => Some({
+            crate::codegen::lower_inst::builtins::regex_compiled::lower_preg_compile(ctx, inst)
+        }),
+        RuntimeFnId::PregFree => Some({
+            crate::codegen::lower_inst::builtins::regex_compiled::lower_preg_free(ctx, inst)
+        }),
+        RuntimeFnId::PregMatchCompiled => Some({
+            crate::codegen::lower_inst::builtins::regex_compiled::lower_preg_match_compiled(ctx, inst)
         }),
         RuntimeFnId::Putenv => Some({
             crate::codegen::lower_inst::builtins::system::lower_putenv(ctx, inst)

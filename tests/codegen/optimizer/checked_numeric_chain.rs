@@ -2,7 +2,7 @@
 //! End-to-end coverage for allocation-free checked numeric chain specialization.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests optimizer::checked_numeric_chain`.
+//! - `cargo test --test codegen_tests_core optimizer::checked_numeric_chain`.
 //!
 //! Key details:
 //! - Tests pin optimized EIR, both target architecture lowerings, overflow precision at the
@@ -17,7 +17,7 @@ pub(super) fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
     fs::write(&php_path, source).expect("write checked numeric chain EIR fixture");
     let mut command = elephc_cli_command(&dir);
     command.arg("--emit-ir").args(extra_args).arg(&php_path);
-    let output = command.output().expect("run elephc --emit-ir");
+    let output = command.output().expect("run elephc build --emit-ir");
     assert!(
         output.status.success(),
         "emit-ir failed: {}",
@@ -25,7 +25,7 @@ pub(super) fn emit_main_ir(source: &str, extra_args: &[&str]) -> String {
     );
     let text = String::from_utf8(output.stdout).expect("EIR is UTF-8");
     let main = text
-        .split("function main(")
+        .split("function {main}(")
         .nth(1)
         .expect("EIR contains main")
         .split("\n  function ")
@@ -50,7 +50,7 @@ pub(super) fn emit_target_assembly(source: &str, target: &str) -> String {
         .arg("--target")
         .arg(target)
         .arg(&php_path);
-    let output = command.output().expect("run elephc --emit-asm");
+    let output = command.output().expect("run elephc build --emit-asm");
     assert!(
         output.status.success(),
         "emit-asm for {target} failed: {}",
@@ -81,8 +81,10 @@ fn compile_and_run_variant(source: &str, extra_args: &[&str]) -> (String, String
         "fixture failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let stdout = String::from_utf8(run.stdout).expect("program stdout is UTF-8");
-    let stderr = String::from_utf8(run.stderr).expect("program stderr is UTF-8");
+    let (stdout, stderr) = split_display_diagnostics(
+        String::from_utf8(run.stdout).expect("program stdout is UTF-8"),
+        String::from_utf8(run.stderr).expect("program stderr is UTF-8"),
+    );
     let _ = fs::remove_dir_all(dir);
     (stdout, stderr)
 }
@@ -165,12 +167,16 @@ echo (int) ((PHP_INT_MIN + $one) - PHP_INT_MAX);
 }
 
 /// Matches the checked-multiply sink when `INT_MIN * -1` enters a fused overflow path.
+///
+/// `$minus` is `-1` as a plain runtime int (`1 ^ -2`): `-$one` is a checked subtraction, which
+/// would join the chain itself instead of feeding the single multiply sink.
 #[test]
 fn test_checked_numeric_chain_int_min_overflow_matches_checked_mul_sink() {
     let source = r#"<?php
 $one = $argc;
-echo (int) (PHP_INT_MIN * -$one), "|";
-echo (int) (PHP_INT_MIN * -$one + $one);
+$minus = $one ^ -2;
+echo (int) (PHP_INT_MIN * $minus), "|";
+echo (int) (PHP_INT_MIN * $minus + $one);
 "#;
     let optimized_ir = emit_main_ir(source, &[]);
     assert!(
@@ -194,7 +200,10 @@ echo (int) (PHP_INT_MIN * -$one + $one);
     assert_eq!(optimized, "-9223372036854775808|-9223372036854775808");
 }
 
-/// Eliminates all transient heap allocations in the benchmark loop's optimized hot path.
+/// Eliminates all transient heap allocations in the benchmark loop in both IR modes.
+///
+/// Without EIR optimization the boxed counter's checked updates use frame-local numeric cells,
+/// and its raw `$i = 1` seed uses the counter's seed cell, so neither mode allocates.
 #[test]
 fn test_checked_numeric_chain_benchmark_loop_allocates_nothing() {
     let source = r#"<?php
@@ -210,7 +219,6 @@ echo $h;
     let (optimized_stdout, optimized_stderr) = compile_and_run_variant(source, &["--gc-stats"]);
 
     assert_eq!(optimized_stdout, unoptimized_stdout);
-    assert!(unoptimized_stderr.contains("GC: allocs="));
-    assert!(!unoptimized_stderr.contains("GC: allocs=0 "));
-    assert!(optimized_stderr.contains("GC: allocs=0 frees=0"));
+    assert!(unoptimized_stderr.contains("GC: allocs=0 frees=0"), "{unoptimized_stderr}");
+    assert!(optimized_stderr.contains("GC: allocs=0 frees=0"), "{optimized_stderr}");
 }

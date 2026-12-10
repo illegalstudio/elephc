@@ -3,7 +3,7 @@
 //! the real CLI optimization pipeline.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests optimizer::dead_store_elimination`.
+//! - `cargo test --test codegen_tests_core optimizer::dead_store_elimination`.
 //!
 //! Key details:
 //! - Uses `--emit-ir` so the test can confirm the dead `store_local` (and the now
@@ -27,10 +27,10 @@ fn emit_ir(source: &str, ir_opt: bool) -> String {
     let output = command
         .arg(&php_path)
         .output()
-        .expect("failed to run elephc --emit-ir");
+        .expect("failed to run elephc build --emit-ir");
     assert!(
         output.status.success(),
-        "elephc --emit-ir failed: stderr={}",
+        "elephc build --emit-ir failed: stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
     let text = String::from_utf8(output.stdout).expect("EIR output should be UTF-8");
@@ -60,7 +60,7 @@ fn test_dead_store_elimination_removes_overwritten_scalar_store() {
     let source = "<?php $x = $argc << 1; $x = $argc & 7; echo $x;";
 
     let unoptimized = emit_ir(source, false);
-    let unoptimized_main = function_ir(&unoptimized, "main()");
+    let unoptimized_main = function_ir(&unoptimized, "{main}()");
     assert!(
         unoptimized_main.contains("ishl"),
         "--no-ir-opt should keep the dead store's shift:\n{}",
@@ -87,7 +87,7 @@ fn test_dead_store_elimination_handles_cross_block_overwrite() {
     let source = "<?php $x = $argc << 3; if ($argc > 0) { $x = 11; } else { $x = 22; } echo $x;";
 
     let optimized = emit_ir(source, true);
-    let optimized_main = function_ir(&optimized, "main()");
+    let optimized_main = function_ir(&optimized, "{main}()");
     assert!(
         !optimized_main.contains("ishl"),
         "the dead store before the branch should be removed:\n{}",
@@ -105,7 +105,7 @@ fn test_dead_store_elimination_preserves_refcounted_slot_store() {
     let source = "<?php $s = str_repeat(\"x\", $argc + 2); $s = \"final\"; echo $s;";
 
     let optimized = emit_ir(source, true);
-    let optimized_main = function_ir(&optimized, "main()");
+    let optimized_main = function_ir(&optimized, "{main}()");
     assert!(
         optimized_main.matches("store_local").count() >= 2,
         "both string stores must survive to keep refcounting balanced:\n{}",

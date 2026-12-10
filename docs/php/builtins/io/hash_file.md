@@ -1,14 +1,12 @@
 ---
 title: "hash_file()"
 description: "Generates a hash value using the contents of a given file."
-sidebar:
-  order: 348
 ---
 
 ## hash_file()
 
 ```php
-function hash_file(string $algo, string $filename, bool $binary = false): mixed
+function hash_file(string $algo, string $filename, bool $binary = false, array $options = []): mixed
 ```
 
 Generates a hash value using the contents of a given file.
@@ -17,13 +15,17 @@ Generates a hash value using the contents of a given file.
 - `$algo` (`string`)
 - `$filename` (`string`)
 - `$binary` (`bool`), default `false`, optional
+- `$options` (`array`), default `[]`, optional
 
 **Returns**: `mixed`
 
 ## Availability
 
-- **Compiled (AOT)**: supported by the Elephc code generator.
-- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/hash_file.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/hash_file.rs)).
+| Compiled (AOT) | Magician (eval) |
+|---|---|
+| Available | Available |
+
+- A compiled call that passes `$options` is served by an injected elephc-PHP helper instead of the native runtime routine. A callable string (`$f = "hash_file"; $f(...)`) reaches the native routine, which does not take `$options`.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -76,14 +76,17 @@ fn emit_categorized_constants(
         .iter()
         .cloned()
         .collect::<HashSet<_>>();
+    let has_pgsql = crate::codegen::linked_extensions().iter().any(|name| name == "pgsql");
+    let pgsql_constant = |name: &str| has_pgsql && elephc_builtin_contract::lookup_constant(name)
+        .is_some_and(|constant| constant.module == elephc_builtin_contract::PhpModule::Pgsql);
     let core = entries
         .iter()
-        .filter(|(name, _, _)| !user_names.contains(name))
+        .filter(|(name, _, _)| !user_names.contains(name) && !pgsql_constant(name))
         .cloned()
         .collect::<Vec<_>>();
     let user = entries
         .iter()
-        .filter(|(name, _, _)| user_names.contains(name))
+        .filter(|(name, _, _)| user_names.contains(name) && !pgsql_constant(name))
         .cloned()
         .collect::<Vec<_>>();
 
@@ -92,6 +95,16 @@ fn emit_categorized_constants(
     emit_constant_hash(ctx, &core)?;
     box_owned_mixed_hash(ctx);
     insert_boxed_hash_value(ctx, "Core");
+    if has_pgsql {
+        let pgsql = elephc_builtin_contract::PGSQL_CONSTANTS.iter().filter_map(|c| {
+            let (value, ty) = ctx.module.global_constants.get(c.name)?;
+            Some((c.name.to_owned(), value.clone(), ty.clone()))
+        }).collect::<Vec<_>>();
+        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        emit_constant_hash(ctx, &pgsql)?;
+        box_owned_mixed_hash(ctx);
+        insert_boxed_hash_value(ctx, "pgsql");
+    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     emit_constant_hash(ctx, &user)?;
     crate::codegen::lower_inst::builtins::append_eval_inventory(ctx, true)?;
@@ -234,7 +247,19 @@ fn emit_boxed_constant_value(
         ExprKind::ArrayLiteralAssoc(items) => {
             emit_boxed_array_constant(ctx, items.iter().map(|(key, value)| (key.kind.clone(), value)))?;
         }
-        other => return Err(unsupported_constant_value(other)),
+        // A constant expression kept unfolded (one reading a deprecated constant, which the
+        // compiler never folds so the read still reports) holds the value it evaluates to.
+        other => {
+            let context = crate::codegen::const_default_values::ConstDefaultContext {
+                module: ctx.module, current_class: None,
+            };
+            let expression = Expr::new(other.clone(), crate::span::Span::synthetic());
+            let normalized = crate::codegen::const_default_values::resolve_const_default(&expression, &context)
+                .and_then(crate::codegen::const_default_values::resolved_literal_default)
+                .filter(|normalized| normalized != other)
+                .ok_or_else(|| unsupported_constant_value(other))?;
+            return emit_boxed_constant_value(ctx, &normalized, declared_type);
+        }
     }
     Ok(())
 }

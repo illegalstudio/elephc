@@ -245,9 +245,10 @@ pub(super) fn lower_float_neg(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             ctx.emitter.instruction("fneg d0, d0");                             // negate the loaded floating-point operand
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("xorpd xmm1, xmm1");                        // materialize a zero float register for subtraction
-            ctx.emitter.instruction("subsd xmm1, xmm0");                        // compute 0.0 - operand as floating-point negation
-            ctx.emitter.instruction("movsd xmm0, xmm1");                        // move the negated float back to the result register
+            // Flip the sign bit, as `fneg` does: `0.0 - x` would turn `-(0.0)` into `+0.0`.
+            ctx.emitter.instruction("pcmpeqd xmm1, xmm1");                      // set every bit of the scratch float register
+            ctx.emitter.instruction("psllq xmm1, 63");                          // keep only the IEEE-754 sign bit of each quadword
+            ctx.emitter.instruction("xorpd xmm0, xmm1");                        // flip the operand's sign bit in the result register
         }
     }
     store_if_result(ctx, inst)

@@ -37,7 +37,7 @@ echo $x, $n;
             std::path::Path::new("."),
             crate::codegen::platform::Target::parse(target).unwrap(),
         );
-        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
         let calls: Vec<&Instruction> =
             main.instructions.iter().filter(|inst| inst.op == Op::Call).collect();
         assert_eq!(calls.len(), 2, "{target}");
