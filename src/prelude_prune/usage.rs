@@ -222,7 +222,6 @@ const CALLBACK_BOUNDARY_EXCEPTIONS: &[&str] = &[
     "class_alias",
     "header_register_callback",
     "preg_replace_callback_array",
-    "register_shutdown_function",
     "register_tick_function",
     "session_set_save_handler",
 ];

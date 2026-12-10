@@ -16,6 +16,9 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     let entry = emitter.target.extern_symbol("elephc_web_application_shutdown_cleanup");
     emitter.label_global(&entry);
     abi::emit_frame_prologue(emitter, 64);
+    // A worker-mode application runs register_shutdown_function() callbacks once, when the worker
+    // ends, while every application owner is still alive.
+    abi::emit_shutdown_functions_call(emitter, false);
     let scope = Scope { arm: 0, x86: 16 };
     let value = abi::int_result_reg(emitter);
     scope.begin(emitter);

@@ -1279,7 +1279,9 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         // Literal function names also need argument adaptation: a declared PHP `array`
         // parameter is boxed and cannot receive the regex runtime's raw match array.
         "preg_replace_callback" => return true,
-        "call_user_func" | "call_user_func_array" | "array_map" => args.first(),
+        "call_user_func" | "call_user_func_array" | "array_map" | "register_shutdown_function" => {
+            args.first()
+        }
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
         | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
         | "array_any" | "array_all" => args.get(1),

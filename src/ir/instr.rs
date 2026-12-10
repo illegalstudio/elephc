@@ -906,6 +906,11 @@ pub enum CoreBuiltinOp {
     StrZero = 26,
     /// An engine E_NOTICE raised by an injected PHP extension.
     BuiltinNotice = 27,
+    /// Queues a normalized callable descriptor and its argument container for shutdown.
+    ///
+    /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
+    /// The backend keeps its own owners of both; the EIR temporaries are released after it.
+    RegisterShutdownFunction = 28,
 }
 
 impl CoreBuiltinOp {
@@ -937,7 +942,8 @@ impl CoreBuiltinOp {
             | Self::DeprecatedOnceBegin
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
-            | Self::StrZero => BuiltinResultOwnership::NonHeap,
+            | Self::StrZero
+            | Self::RegisterShutdownFunction => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -977,6 +983,7 @@ impl CoreBuiltinOp {
             25 => Some(Self::BuiltinDeprecatedAt),
             26 => Some(Self::StrZero),
             27 => Some(Self::BuiltinNotice),
+            28 => Some(Self::RegisterShutdownFunction),
             _ => None,
         }
     }
@@ -992,7 +999,7 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
-            Self::SetExceptionHandler => 2,
+            Self::SetExceptionHandler | Self::RegisterShutdownFunction => 2,
             Self::TriggerError
             | Self::BuiltinNotice
             | Self::BuiltinWarning
@@ -1060,7 +1067,8 @@ impl CoreBuiltinOp {
             Self::RestoreErrorHandler
             | Self::RestoreExceptionHandler
             | Self::SetErrorHandler
-            | Self::SetExceptionHandler => Effects::from_bits_retain(
+            | Self::SetExceptionHandler
+            | Self::RegisterShutdownFunction => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
                     | E::READS_HEAP.bits()

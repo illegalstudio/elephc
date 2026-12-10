@@ -30,6 +30,7 @@ mod core_hook_introspection;
 mod core_spread_regressions;
 mod core_error_regressions;
 mod core_last_error;
+mod core_shutdown_functions;
 mod core_warning_fragments;
 mod core_reflection_regressions;
 mod core_native_subclasses;

@@ -508,6 +508,10 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in crate::codegen_support::runtime::system::LAST_ERROR_TEXTS {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
+    // -- the register_shutdown_function() queue and the runner slot the exit paths call --
+    for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
     // -- ctype deprecation text and its kind-indexed function-name table --
     for (symbol, value) in [
         ("_ctype_deprecated_suffix", crate::codegen_support::runtime::strings::ctype::DEPRECATION_SUFFIX),

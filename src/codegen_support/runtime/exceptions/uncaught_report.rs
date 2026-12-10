@@ -206,6 +206,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("cbz x10, __rt_uncaught_exit");                         // ordinary uncaught exception: the report is complete
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
+    // php-src still calls the shutdown functions after an uncaught exception; one that throws
+    // while they run lands here again, and the run in progress then skips the rest.
+    abi::emit_shutdown_functions_call(emitter, false);
+    emitter.instruction("bl __rt_ob_flush_all");                                // drain buffers a shutdown function opened
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
@@ -216,10 +220,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x2, #{}", UNCAUGHT_FALLBACK_LEN));        // the pre-existing constant message
     emitter.instruction("mov x0, #1");                                          // fd = stdout
     emitter.syscall(4);
-    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
-    emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // same status as the reporting path
-    emitter.syscall(1);
+    emitter.instruction("b __rt_uncaught_exit");                                // shutdown functions, extension shutdown and the same status
 
     // -- chain length: x0 = Throwable; returns the number of links before one repeats --
     // `Exception::__construct()` can run again on a live object, so `$previous` links may close
@@ -522,6 +523,8 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
     emitter.instruction("bl __rt_ob_flush_all");                                // drain every open output buffer before the fatal is written
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // the fatal line with its location
+    abi::emit_shutdown_functions_call(emitter, false);
+    emitter.instruction("bl __rt_ob_flush_all");                                // drain buffers a shutdown function opened
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
     emitter.instruction("bl __rt_run_exit_hook");                               // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
@@ -654,6 +657,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uncaught_exit");                               // ordinary uncaught exception: the report is complete
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
     emitter.label("__rt_uncaught_exit");
+    // php-src still calls the shutdown functions after an uncaught exception; one that throws
+    // while they run lands here again, and the run in progress then skips the rest.
+    emitter.instruction("and rsp, -16");                                        // align the stack for the runtime calls (this path never returns)
+    abi::emit_shutdown_functions_call(emitter, false);
+    emitter.instruction("call __rt_ob_flush_all");                              // drain buffers a shutdown function opened
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
@@ -667,13 +675,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edi, 1");                                          // fd = stdout
     emitter.instruction("mov eax, 1");                                          // syscall 1 = write
     emitter.instruction("syscall");                                             // write the constant fallback diagnostic to stdout
-    emitter.instruction("and rsp, -16");                                        // align the stack for the exit hook (this path never returns)
-    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
-    emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // same status as the reporting path
-    emitter.instruction("mov eax, 60");                                         // syscall 60 = exit
-    emitter.instruction("syscall");                                             // exit the process after the fallback diagnostic
-    emitter.instruction("ud2");                                                 // terminate control flow if the exit syscall unexpectedly returns
+    emitter.instruction("jmp __rt_uncaught_exit");                              // shutdown functions, extension shutdown and the same status
 
     // -- chain length: rax = Throwable; returns the number of links before one repeats --
     // See the AArch64 path: a re-run constructor can close a `$previous` cycle, and PHP's report
@@ -983,6 +985,8 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the fatal is written
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // the fatal line with its location
+    abi::emit_shutdown_functions_call(emitter, false);
+    emitter.instruction("call __rt_ob_flush_all");                              // drain buffers a shutdown function opened
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // the exit hooks are told the exit status (transaction monitoring counts the run failed)
     emitter.instruction("call __rt_run_exit_hook");                             // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 on a fatal error
