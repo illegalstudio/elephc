@@ -11,7 +11,10 @@
     },
     "c88d272d14b5d40fb4636a89aab7c5496cfc4aa4": {
       "first_seen": 1796945360,
-      "attempts": 0
+      "attempts": 1,
+      "last_observed": 1796945360,
+      "runs": [],
+      "last_dispatch": 1796945360
     }
   },
   "completed": [
