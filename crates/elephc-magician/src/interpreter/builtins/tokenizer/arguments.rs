@@ -10,6 +10,8 @@
 //! - Only a per-call signature copy is widened; reflection retains the declared types.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::with_consumed_runtime_cell;
+use elephc_memoir::runtime_owner_frame::replace_published_runtime_cell;
 
 /// Recognizes the inherited internal factory without changing user overrides.
 fn is_tokenizer_factory(owner: &str, method: &str) -> bool {
@@ -30,7 +32,7 @@ pub(in crate::interpreter) fn tokenizer_native_binding_signature(
     Some(signature)
 }
 
-/// Replaces bound operands with validated native representations, preserving their owners.
+/// Replaces bound operands in the caller's published argument frame after PHP validation.
 pub(in crate::interpreter) fn normalize_tokenizer_native_arguments(
     owner: &str, method: &str, args: &mut [BoundMethodArg],
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
@@ -40,15 +42,17 @@ pub(in crate::interpreter) fn normalize_tokenizer_native_arguments(
     if values.type_tag(code.value)? != EVAL_TAG_STRING {
         let bytes = tokenizer_source(code.value, "PhpToken::tokenize", context, values)?;
         let normalized = values.string_bytes_value(&bytes)?;
-        let previous = std::mem::replace(&mut code.value, normalized);
-        release_expr_result(previous, context, values)?;
+        replace_published_runtime_cell(&mut code.value, normalized, |previous| {
+            release_expr_result(previous, context, values)
+        })?;
     }
     if let Some(flags) = args.get_mut(1) {
         if values.type_tag(flags.value)? != EVAL_TAG_INT {
             let integer = tokenizer_int(flags.value, "PhpToken::tokenize", 2, "flags", context, values)?;
             let normalized = values.int(integer)?;
-            let previous = std::mem::replace(&mut flags.value, normalized);
-            release_expr_result(previous, context, values)?;
+            replace_published_runtime_cell(&mut flags.value, normalized, |previous| {
+                release_expr_result(previous, context, values)
+            })?;
         }
     }
     Ok(())
@@ -70,11 +74,9 @@ pub(super) fn tokenizer_source(
     }
     if tag == EVAL_TAG_OBJECT {
         let text = eval_string_context_value(code, context, values)?;
-        let result = values.string_bytes(text);
-        let released = values.release(text);
-        let bytes = result?;
-        released?;
-        return Ok(bytes);
+        return with_consumed_runtime_cell(
+            text, values, RuntimeValueOps::string_bytes, RuntimeValueOps::release,
+        );
     }
     values.string_bytes(code)
 }

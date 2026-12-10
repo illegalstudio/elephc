@@ -8,7 +8,9 @@
 //! - Object ArrayAccess and plain runtime arrays preserve reference and release semantics.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// Applies member increment/decrement to a runtime value using PHP numeric semantics.
 ///
@@ -39,21 +41,18 @@ pub(in crate::interpreter) fn eval_inc_dec_value(
             return eval_string_step(current, &bytes, increment, values);
         }
     }
-    let one = values.int(1)?;
-    let result = if increment {
-        values.add(current, one)
-    } else {
-        values.sub(current, one)
-    };
-    let released = values.release(one);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            let _ = values.release(value);
-            Err(status)
-        }
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    let one = RuntimeOwnerSlot::new(values.int(1)?);
+    with_runtime_owners(&one, || {
+        let result = if increment {
+            values.add(current, one.borrowed())
+        } else {
+            values.sub(current, one.borrowed())
+        };
+        finish_runtime_result(
+            result, ResultErrorPrecedence::Operation, values,
+            |values| values.release(one.take()), RuntimeValueOps::release,
+        )
+    })
 }
 
 /// Steps a non-numeric string like php-src's `increment_string`, as the compiled runtime's

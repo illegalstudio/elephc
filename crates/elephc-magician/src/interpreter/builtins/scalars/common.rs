@@ -10,6 +10,7 @@
 
 use super::super::super::*;
 use crate::stream_resources::{EVAL_DEFAULT_CONTEXT_PAYLOAD, EVAL_RESOURCE_PAYLOAD_BASE};
+use elephc_memoir::runtime_owners::{CleanupErrorPolicy, finish_owner_cleanup};
 
 /// Returns the standard zlib/PHP CRC-32 checksum for a byte slice.
 pub(in crate::interpreter) fn eval_crc32_bytes(bytes: &[u8]) -> u32 {
@@ -232,9 +233,9 @@ pub(in crate::interpreter) fn eval_int_value(
     }
     let integer = values.cast_int(value)?;
     let bytes = values.string_bytes(integer);
-    let released = values.release(integer);
-    let bytes = bytes?;
-    released?;
+    let bytes = finish_owner_cleanup(
+        bytes, [integer], CleanupErrorPolicy::First, values, RuntimeValueOps::release, |_, _| {},
+    )?;
     std::str::from_utf8(&bytes)
         .map_err(|_| EvalStatus::RuntimeFatal)?
         .parse::<i64>()

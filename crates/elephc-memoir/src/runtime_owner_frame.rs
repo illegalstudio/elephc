@@ -172,6 +172,18 @@ pub unsafe fn consume_runtime_cell<R, E, S>(
     result.and_then(|value| cleanup.map(|()| value))
 }
 
+/// Installs a replacement in an already published owner slot before retiring its previous lease.
+///
+/// The caller must keep the slot visible to the collector through the release callback.
+pub fn replace_published_runtime_cell<E>(
+    slot: &mut RuntimeCellHandle,
+    replacement: RuntimeCellHandle,
+    release: impl FnOnce(RuntimeCellHandle) -> Result<(), E>,
+) -> Result<(), E> {
+    let previous = std::mem::replace(slot, replacement);
+    if previous.is_borrowed() { Ok(()) } else { release(previous) }
+}
+
 /// Lends a source cell to a callback and keeps its replacement visible through source retirement.
 ///
 /// # Safety
@@ -358,6 +370,38 @@ mod tests {
                 assert_eq!(collect_test_slots(), [8, 16]);
                 owners.remove(0);
                 assert_eq!(collect_test_slots(), [16]);
+            });
+        }
+        assert!(ACTIVE_VISITOR.get().is_none());
+    }
+
+    /// Replacement updates the collector's view before releasing the displaced argument.
+    #[test]
+    fn published_cell_replacement_updates_roots_before_retirement() {
+        let borrowed = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell).borrowed();
+        let first = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
+        let second = RuntimeCellHandle::from_raw(24usize as *mut RuntimeCell);
+        let mut owners = vec![borrowed];
+        let hooks = OwnerFrameHooks {
+            enter: enter_test_frame,
+            leave: leave_test_frame,
+            visit_slot: record_test_slot,
+        };
+        unsafe {
+            with_mutable_owner_frame(&mut owners, hooks, |owners| {
+                assert!(collect_test_slots().is_empty());
+                let borrowed_result: Result<(), &str> = replace_published_runtime_cell(&mut owners[0], first, |_| {
+                    panic!("a borrowed cell does not carry a lease")
+                });
+                assert_eq!(borrowed_result, Ok(()));
+                assert_eq!(collect_test_slots(), [16]);
+                let result = replace_published_runtime_cell(&mut owners[0], second, |old| {
+                    assert_eq!(old, first);
+                    assert_eq!(collect_test_slots(), [24]);
+                    Err("release failed")
+                });
+                assert_eq!(result, Err("release failed"));
+                assert_eq!(owners[0], second);
             });
         }
         assert!(ACTIVE_VISITOR.get().is_none());

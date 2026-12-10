@@ -653,7 +653,7 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
         })();
         owners.finish(outcome, &result, |cell| release_expr_result(cell, context, values))
     })?;
-    let converted = (|| {
+    with_consumed_eval_cell(result, context, values, |result, context, values| {
         // RESULT_STRING_OR_INT (2): the read trampoline's combined shape. An INT return is
         // libcurl's own read answer (a byte count, CURL_READFUNC_PAUSE, or CURL_READFUNC_ABORT),
         // published as the adapter result with `out_len = -1`; a STRING return uploads its bytes.
@@ -720,10 +720,5 @@ fn eval_curl_run_callback<V: RuntimeValueOps>(
             }
         }
         eval_int_value(result, values)
-    })();
-    let released = release_expr_result(result, context, values);
-    match (converted, released) {
-        (Err(status), _) | (Ok(_), Err(status)) => Err(status),
-        (Ok(value), Ok(())) => Ok(value),
-    }
+    })
 }
