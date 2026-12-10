@@ -13,7 +13,9 @@
 
 use super::super::super::*;
 use super::super::collection_builder::with_collection_cells;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    RuntimeOwnerSlot, StagedRuntimeOwners, with_consumed_runtime_cell, with_runtime_owners,
+};
 
 /// Separates wrapper selection from the public allocation of a resource cell.
 pub(super) enum UserWrapperOpen {
@@ -124,9 +126,9 @@ pub(super) fn eval_retire_user_wrapper_stream(
     let Some(info) = context.stream_resources_mut().close_user_wrapper_stream(id) else {
         return Ok(false);
     };
-    let object = RuntimeOwnerSlot::new(info.object);
-    with_runtime_owners(&object, || {
-        let operation = (|| {
+    with_consumed_runtime_cell(
+        info.object, &mut (context, values),
+        |(context, values), object| {
             if let UserWrapperRetirement::ExplicitClose(stream) = retirement {
                 values.resource_closed(stream)?;
             }
@@ -136,16 +138,15 @@ pub(super) fn eval_retire_user_wrapper_stream(
             };
             if let Some((declaring_class, stream_close)) = method {
                 let result = eval_dynamic_method_with_owned_values(
-                    &declaring_class, &info.class_name, &stream_close, object.borrowed(),
-                    Vec::new(), context, values,
+                    &declaring_class, &info.class_name, &stream_close, object,
+                    Vec::new(), context, *values,
                 )?;
                 values.release(result)?;
             }
-            Ok(())
-        })();
-        let released = values.release(object.take());
-        operation.and(released).map(|()| true)
-    })
+            Ok(true)
+        },
+        |(_, values), object| values.release(object),
+    )
 }
 
 /// Dispatches `fread()` or `fgetc()` to a wrapper object's `stream_read()`.
@@ -532,13 +533,12 @@ pub(super) fn with_temporary_user_wrapper<V: RuntimeValueOps>(
         RuntimeCellHandle, &mut ElephcEvalContext, &mut V,
     ) -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let object = RuntimeOwnerSlot::new(eval_dynamic_class_new_object(
+    let object = eval_dynamic_class_new_object(
         class, Vec::new(), context, &mut ElephcEvalScope::new(), values,
-    )?);
-    with_runtime_owners(&object, || {
-        let result = invoke(object.borrowed(), context, values);
-        finish_synthesized_method_arguments(result, [object.take()], context, values)
-    })
+    )?;
+    with_eval_cell_replacement(object, context, values, |object, context, values| {
+        invoke(object, context, values).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Returns a callable eval-declared wrapper method.

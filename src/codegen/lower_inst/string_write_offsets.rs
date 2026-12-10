@@ -212,17 +212,22 @@ fn emit_current_diagnostic(ctx: &mut FunctionContext<'_>, complete: bool) {
 fn concat_fragment(ctx: &mut FunctionContext<'_>, text: &str, prefix: bool) {
     // -- materialize static context around the runtime class name --
     let (label, len) = ctx.data.add_string(text.as_bytes());
-    let (ptr, length) = abi::string_result_regs(ctx.emitter);
     let (right, right_len) = if ctx.emitter.target.arch == Arch::AArch64 { ("x3", "x4") } else { ("rdi", "rsi") };
-    if prefix {
-        abi::emit_reg_move(ctx.emitter, right, ptr);
-        abi::emit_reg_move(ctx.emitter, right_len, length);
-        abi::emit_symbol_address(ctx.emitter, ptr, &label);
-        abi::emit_load_int_immediate(ctx.emitter, length, len as i64);
-    } else {
-        abi::emit_symbol_address(ctx.emitter, right, &label);
-        abi::emit_load_int_immediate(ctx.emitter, right_len, len as i64);
+    if !prefix {
+        elephc_memoir::strings::concat_owners::emit_append_static(
+            ctx.emitter,
+            &label,
+            len,
+            right,
+            right_len,
+        );
+        return;
     }
+    let (ptr, length) = abi::string_result_regs(ctx.emitter);
+    abi::emit_reg_move(ctx.emitter, right, ptr);
+    abi::emit_reg_move(ctx.emitter, right_len, length);
+    abi::emit_symbol_address(ctx.emitter, ptr, &label);
+    abi::emit_load_int_immediate(ctx.emitter, length, len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_concat");
 }
 

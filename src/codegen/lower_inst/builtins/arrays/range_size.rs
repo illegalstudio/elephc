@@ -155,23 +155,28 @@ fn emit_itoa_from_temporary_slot(ctx: &mut FunctionContext<'_>, offset: usize) {
 
 /// Prepends a static fragment to the string currently held in the string-result registers.
 fn emit_concat_static_prefix(ctx: &mut FunctionContext<'_>, prefix: &str) {
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    ctx.emitter.instruction(&format!("mov {}, {}", right_ptr, text_ptr));       // move the built text into the concat right operand
-    ctx.emitter.instruction(&format!("mov {}, {}", right_len, text_len));       // move its length into the concat right operand
-    abi::emit_symbol_address(ctx.emitter, text_ptr, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, text_len, prefix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_prepend_static(
+        ctx.emitter,
+        &prefix_label,
+        prefix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// Appends a static fragment to the string currently held in the string-result registers.
 fn emit_concat_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// Appends the decimal digits of the integer parked at `offset` to the built message.
@@ -179,16 +184,16 @@ fn emit_concat_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
 /// The message itself is parked in a fresh 16-byte temporary across `__rt_itoa`, so `offset` must
 /// already account for that push — the caller passes the deeper offset.
 fn emit_concat_temporary_slot_integer(ctx: &mut FunctionContext<'_>, offset: usize) {
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
-    abi::emit_push_reg_pair(ctx.emitter, text_ptr, text_len);
-    emit_itoa_from_temporary_slot(ctx, offset);
-    ctx.emitter.instruction(&format!("mov {}, {}", right_ptr, text_ptr));       // move the fresh digits into the concat right operand
-    ctx.emitter.instruction(&format!("mov {}, {}", right_len, text_len));       // move their length into the concat right operand
-    abi::emit_load_temporary_stack_slot(ctx.emitter, text_ptr, 0);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, text_len, 8);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_temporary_fragment(
+        ctx.emitter,
+        right_ptr,
+        right_len,
+        |emitter| {
+            abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), offset);
+            abi::emit_call_label(emitter, "__rt_itoa");
+        },
+    );
 }
 
 /// Returns the registers `__rt_concat` reads its right operand pointer/length from.

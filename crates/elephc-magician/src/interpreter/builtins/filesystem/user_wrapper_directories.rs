@@ -11,7 +11,7 @@
 
 use super::super::super::*;
 use super::super::collection_builder::with_collection_result;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_consumed_runtime_cell, with_runtime_owners};
 use super::user_wrapper_streams::eval_user_wrapper_method;
 
 /// Dispatches `opendir($path)` to a wrapper object's `dir_opendir()` method.
@@ -94,27 +94,26 @@ pub(super) fn eval_retire_user_wrapper_directory(
     let Some(info) = context.stream_resources_mut().close_user_wrapper_directory(id) else {
         return Ok(false);
     };
-    let object = RuntimeOwnerSlot::new(info.object);
-    with_runtime_owners(&object, || {
-        let closed = (|| {
+    with_consumed_runtime_cell(
+        info.object, &mut (context, values),
+        |(context, values), object| {
             if let Some(handle) = handle {
                 values.resource_closed(handle)?;
-                super::closedir::forget_directory_default(handle, context, values)?;
+                super::closedir::forget_directory_default(handle, context, *values)?;
             }
             if let Some((declaring_class, dir_closedir)) =
                 eval_user_wrapper_method(&info.class_name, "dir_closedir", context)
             {
                 let result = eval_dynamic_method_with_owned_values(
-                    &declaring_class, &info.class_name, &dir_closedir, object.borrowed(),
-                    Vec::new(), context, values,
+                    &declaring_class, &info.class_name, &dir_closedir, object,
+                    Vec::new(), context, *values,
                 )?;
                 values.release(result)?;
             }
-            Ok(())
-        })();
-        let released = values.release(object.take());
-        closed.and(released).map(|()| true)
-    })
+            Ok(true)
+        },
+        |(_, values), object| values.release(object),
+    )
 }
 
 /// Drains the current directory during request shutdown, including reentrant replacements.
@@ -124,13 +123,17 @@ pub(crate) fn shutdown_default_directory(
 ) -> Result<(), EvalStatus> {
     let mut status = Ok(());
     while let Some(directory) = context.stream_resources().directory_default() {
-        let directory = RuntimeOwnerSlot::new(values.retain(directory)?);
-        with_runtime_owners(&directory, || {
-            let destructed = destruct_default_directory_receiver(directory.borrowed(), context, values);
-            let forgotten = super::closedir::forget_directory_default(directory.borrowed(), context, values);
-            let released = values.release(directory.take());
-            status = status.and(destructed).and(forgotten).and(released);
-        });
+        let directory = values.retain(directory)?;
+        let retired = with_consumed_runtime_cell(
+            directory, &mut (&mut *context, &mut *values),
+            |(context, values), directory| {
+                let destructed = destruct_default_directory_receiver(directory, context, *values);
+                let forgotten = super::closedir::forget_directory_default(directory, context, *values);
+                destructed.and(forgotten)
+            },
+            |(_, values), directory| values.release(directory),
+        );
+        status = status.and(retired);
     }
     status
 }
@@ -142,16 +145,17 @@ fn destruct_default_directory_receiver(
 ) -> Result<(), EvalStatus> {
     let id = values.raw_value_word(directory)? as i64;
     let Some(info) = context.stream_resources().user_wrapper_directory_info(id) else { return Ok(()); };
-    let receiver = RuntimeOwnerSlot::new(values.retain(info.object)?);
-    with_runtime_owners(&receiver, || {
-        let destructed = values.raw_value_word(receiver.borrowed()).and_then(|identity| {
+    let receiver = values.retain(info.object)?;
+    with_consumed_runtime_cell(
+        receiver, &mut (context, values),
+        |(context, values), receiver| {
+            let identity = values.raw_value_word(receiver)?;
             crate::interpreter::eval_dynamic_destructor_for_object_cell(
-                identity, receiver.borrowed(), context, values,
+                identity, receiver, context, *values,
             ).map(|_| ())
-        });
-        let released = values.release(receiver.take());
-        destructed.and(released)
-    })
+        },
+        |(_, values), receiver| values.release(receiver),
+    )
 }
 
 /// Dispatches `readdir($handle)` to a wrapper object's `dir_readdir()` method.

@@ -730,10 +730,7 @@ fn emit_throw_value_error_aarch64(
     abi::emit_symbol_address(ctx.emitter, "x9", "_spl_value_error_class_id");
     ctx.emitter.instruction("ldr x9, [x9]");                                    // load ValueError's runtime class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "x9", "x0");
-    abi::emit_symbol_address(ctx.emitter, "x9", message_symbol);
-    abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessagePointer.offset());
-    ctx.emitter.instruction(&format!("mov x9, #{}", message_len));              // materialize the static ValueError message length
-    abi::emit_store_to_address(ctx.emitter, "x9", "x0", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_static_message(ctx.emitter, message_symbol, message_len as i64, throwable_storage::LengthStore::Register);
     throwable_storage::emit_default_fields(ctx.emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "x0"); // publish the active ValueError object
     ctx.emitter.instruction("b __rt_throw_current");                            // enter the standard exception unwinder
@@ -753,11 +750,7 @@ fn emit_throw_value_error_x86_64(
         "mov r10, QWORD PTR [rip + _spl_value_error_class_id]"
     );                                                                          // load ValueError's runtime class id for this program
     elephc_memoir::values::object_storage::emit_store_class_id(ctx.emitter, "r10", "rax");
-    ctx.emitter.instruction(&format!("lea r10, [rip + {}]", message_symbol));   // materialize the static ValueError message pointer
-    abi::emit_store_to_address(ctx.emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    ctx.emitter.instruction(
-        &format!("mov QWORD PTR [rax + 16], {}", message_len)
-    );                                                                          // store the exception message length
+    throwable_storage::emit_local_static_message(ctx.emitter, message_symbol, message_len as i64);
     throwable_storage::emit_default_fields(ctx.emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(ctx.emitter, "rax"); // publish the active ValueError object
     ctx.emitter.instruction("mov rsp, rbp");                                    // release the helper frame before throwing
