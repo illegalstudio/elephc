@@ -521,14 +521,21 @@ fn test_error_dynamic_method_call_rejects_named_arguments() {
     );
 }
 
-/// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) requires
-/// boxed storage (mixed/union/nullable) when passed by reference.
+/// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) refuses argument
+/// storage whose current value PHP itself rejects at the bind: an array or an object cannot
+/// be coerced to `?int`, so the call raises `TypeError` before the callee runs. A concrete
+/// int (or bool) local binds instead; the EIR promotion widens its slot to the parameter's
+/// tagged cell.
 #[test]
-fn test_error_nullable_by_ref_parameter_requires_boxed_storage() {
-    expect_error(
-        "<?php function bump(?int &$x) { $x = null; } $value = 1; bump($value);",
-        "requires a variable with mixed/union/nullable storage when passed by reference",
-    );
+fn test_error_nullable_by_ref_parameter_rejects_incompatible_storage() {
+    for local in ["$value = [];", "$value = new stdClass();"] {
+        expect_error(
+            &format!(
+                "<?php function out(?int &$slot): void {{ $slot = 7; }} {local} out($value);"
+            ),
+            "needs a variable holding an int or null",
+        );
+    }
 }
 
 /// A declared `array<?int>` local has no by-reference writeback conversion for its tagged
@@ -713,7 +720,7 @@ fn test_error_non_nullable_by_ref_parameter_rejects_a_null_variable() {
 
 /// The recovery the diagnostic above prints has to work, on both of its branches: seeding
 /// the variable with a value of the declared type, or declaring the parameter nullable and
-/// giving the variable boxed storage.
+/// giving the variable nullable storage.
 #[test]
 fn test_by_ref_null_recovery_compiles() {
     // Recovery 1: initialize the variable with a value of the declared type.
@@ -722,13 +729,19 @@ fn test_by_ref_null_recovery_compiles() {
     )
     .is_ok());
 
-    // Recovery 2: make BOTH the parameter and the variable nullable. The parameter alone is
-    // not enough -- `?int &$slot` needs boxed storage on the caller's side, so a bare
-    // `$value = null` still fails the mixed/union/nullable-storage rule. That is why the
-    // diagnostic names the variable in this branch too; the first version of the message
-    // said "declare the parameter nullable" and that advice did not compile.
+    // Recovery 2: make BOTH the parameter and the variable nullable. A concrete int local
+    // also binds now (`?int &$slot` takes it with the parameter's tagged cell), but a local
+    // that only ever holds `null` is given boxed `mixed` storage by the pre-scan (so a callee
+    // can write any value through it), and a boxed cell cannot be the tagged cell a `?int`
+    // parameter reads. That is why the diagnostic names the variable in this branch too; the
+    // first version of the message said "declare the parameter nullable" and that advice did
+    // not compile for a bare `null` local.
     assert!(check_source(
         "<?php function out(?int &$slot) { $slot = 7; } ?int $value = null; out($value); echo $value;"
+    )
+    .is_ok());
+    assert!(check_source(
+        "<?php function out(?int &$slot) { $slot = 7; } $value = 1; out($value); echo $value;"
     )
     .is_ok());
     assert!(check_source(
