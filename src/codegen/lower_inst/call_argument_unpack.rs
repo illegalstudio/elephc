@@ -286,17 +286,13 @@ pub(super) fn emit_dynamic_message(ctx: &mut FunctionContext<'_>, prefix: &[u8],
     abi::emit_symbol_address(ctx.emitter, text_ptr, &prefix);
     abi::emit_load_int_immediate(ctx.emitter, text_len, prefix_len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_concat");
-    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    abi::emit_push_reg_pair(ctx.emitter, text_ptr, text_len);
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
-    abi::emit_push_reg_pair(ctx.emitter, text_ptr, text_len);
-    let owner_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, owner_reg, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_pop_reg_pair(ctx.emitter, text_ptr, text_len);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
 }
 

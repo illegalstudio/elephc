@@ -144,14 +144,13 @@ fn emit_named_parameter_error_aarch64(
             emitter.instruction("ldr x4, [sp, #24]");                           // and its byte length
             emitter.instruction("bl __rt_concat");                              // build the message up to the parameter name
             if let Some((suffix_symbol, suffix_len)) = suffix {
-                emitter.instruction("bl __rt_str_persist");                     // own a heap-backed first concat across the second allocation
-                emitter.instruction("stp x1, x2, [sp, #32]");                   // retain the intermediate owner until the complete message exists
-                abi::emit_symbol_address(emitter, "x3", suffix_symbol);         // right operand pointer
-                emitter.instruction(&format!("mov x4, #{suffix_len}"));         // right operand length
-                emitter.instruction("bl __rt_concat");                          // append the trailing clause
-                elephc_memoir::strings::owner_pair::emit_preserve_result_pair(emitter, 0, 0, "rax", |emitter| {
-                    elephc_memoir::strings::owner_pair::emit_release_staged_bytes(emitter, 32, 0);
-                });
+                elephc_memoir::strings::concat_owners::emit_append_static(
+                    emitter,
+                    suffix_symbol,
+                    suffix_len,
+                    "x3",
+                    "x4",
+                );
             }
             emitter.instruction("bl __rt_str_persist");                         // give the Error stable message ownership
         }
@@ -200,17 +199,13 @@ fn emit_named_parameter_error_x86_64(
             emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");               // and its byte length
             abi::emit_call_label(emitter, "__rt_concat");                       // build the message up to the parameter name
             if let Some((suffix_symbol, suffix_len)) = suffix {
-                abi::emit_call_label(emitter, "__rt_str_persist");             // own a heap-backed first concat across the second allocation
-                emitter.instruction("mov QWORD PTR [rbp - 40], rax");           // retain the intermediate owner for release after its bytes are copied
-                emitter.instruction(&format!("lea rdi, [rip + {suffix_symbol}]")); // right operand pointer
-                emitter.instruction(&format!("mov rsi, {suffix_len}"));         // right operand length
-                abi::emit_call_label(emitter, "__rt_concat");                   // append the trailing clause
-                emitter.instruction("mov QWORD PTR [rbp - 8], rax");            // protect the completed pointer while retiring the intermediate
-                emitter.instruction("mov QWORD PTR [rbp - 16], rdx");           // protect its byte length across the release call
-                emitter.instruction("mov rax, QWORD PTR [rbp - 40]");           // select the first concat's owned payload
-                abi::emit_call_label(emitter, "__rt_heap_free_safe");          // release it after the final concat consumed its bytes
-                emitter.instruction("mov rax, QWORD PTR [rbp - 8]");            // recover the completed result for ownership transfer
-                emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");           // restore its exact byte length
+                elephc_memoir::strings::concat_owners::emit_append_static(
+                    emitter,
+                    suffix_symbol,
+                    suffix_len,
+                    "rdi",
+                    "rsi",
+                );
             }
             abi::emit_call_label(emitter, "__rt_str_persist");                  // give the Error stable message ownership
         }

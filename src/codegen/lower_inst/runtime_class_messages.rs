@@ -138,9 +138,13 @@ pub(in crate::codegen::lower_inst) fn emit_concat_static_suffix(
 ) {
     let (right_ptr, right_len) = concat_right_operand_regs(ctx.emitter);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// The register pair the suppressible-diagnostic helpers read their fragment from.

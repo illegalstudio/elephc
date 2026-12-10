@@ -29,34 +29,6 @@ const PREVIOUS: usize = 40;
 /// Offset of the auxiliary word used by cold error paths.
 const AUXILIARY: usize = 48;
 
-/// Semantic fields stored in a compact Throwable payload.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ThrowableField {
-    /// Pointer to the owned message string.
-    MessagePointer,
-    /// Byte length of the message string.
-    MessageLength,
-    /// Numeric PHP exception code.
-    Code,
-    /// One-based creation line, or zero when unknown.
-    CreationLine,
-    /// Owned previous Throwable pointer.
-    Previous,
-}
-
-impl ThrowableField {
-    /// Returns the Memoir-owned byte offset for this semantic field.
-    pub const fn offset(self) -> usize {
-        match self {
-            Self::MessagePointer => MESSAGE_POINTER,
-            Self::MessageLength => MESSAGE_LENGTH,
-            Self::Code => CODE,
-            Self::CreationLine => CREATION_LINE_OFFSET,
-            Self::Previous => PREVIOUS,
-        }
-    }
-}
-
 const INITIALIZE_FRAME: usize = 96;
 const INITIALIZE_RECEIVER: usize = 8;
 const INITIALIZE_MESSAGE: usize = 16;
@@ -113,11 +85,66 @@ pub fn emit_store_message_pair(emitter: &mut impl TargetAbi, payload: &str, poin
     emitter.emit_store_to_address(length, payload, MESSAGE_LENGTH);
 }
 
+/// Installs a prepared message with one paired AArch64 store.
+pub fn emit_message_pair_aarch64(emitter: &mut impl Emitter, pointer: &str, length: &str) {
+    let payload = emitter.int_result_reg();
+    emitter.instruction(&format!("stp {pointer}, {length}, [{payload}, #{MESSAGE_POINTER}]")); // transfer the prepared message pointer and byte count together
+}
+
+/// Installs a message spilled as consecutive words above the current stack pointer.
+pub fn emit_stack_message(emitter: &mut impl TargetAbi, offset: usize) {
+    emit_spilled_message(emitter, |emitter, scratch, relative| {
+        emitter.emit_load_temporary_stack_slot(scratch, offset + relative);
+    });
+}
+
+/// Installs a message spilled as consecutive words below the frame pointer.
+pub fn emit_frame_message(emitter: &mut impl TargetAbi, offset: FrameOffset) {
+    emit_spilled_message(emitter, |emitter, scratch, relative| {
+        emitter.load_at_offset(scratch, offset.bytes() + relative);
+    });
+}
+
+/// Publishes both spilled fields through one scratch register.
+fn emit_spilled_message<E: TargetAbi>(emitter: &mut E, mut load: impl FnMut(&mut E, &str, usize)) {
+    let payload = emitter.int_result_reg();
+    let scratch = message_scratch(emitter);
+    load(emitter, scratch, 0);
+    emitter.emit_store_to_address(scratch, payload, MESSAGE_POINTER);
+    load(emitter, scratch, 8);
+    emitter.emit_store_to_address(scratch, payload, MESSAGE_LENGTH);
+}
+
 /// Borrows a static diagnostic and installs its complete message pair.
 pub fn emit_static_message(emitter: &mut impl Emitter, symbol: &str, length: i64, store: LengthStore) {
-    let payload = emitter.int_result_reg();
-    let scratch = match emitter.arch() { Arch::AArch64 => "x9", Arch::X86_64 => "r10" };
+    let scratch = message_scratch(emitter);
     emitter.emit_symbol_address(scratch, symbol);
+    emit_static_message_fields(emitter, scratch, length, store);
+}
+
+/// Installs a local diagnostic while keeping its address PC-relative under PIC.
+pub fn emit_local_static_message(emitter: &mut impl Emitter, symbol: &str, length: i64) {
+    let scratch = message_scratch(emitter);
+    emitter.emit_local_symbol_address(scratch, symbol);
+    emit_static_message_fields(emitter, scratch, length, LengthStore::Immediate);
+}
+
+/// Selects the scratch register used by the message builders.
+fn message_scratch(emitter: &impl TargetAbi) -> &'static str {
+    match emitter.arch() {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r10",
+    }
+}
+
+/// Stores the prepared static address and length using the caller's cold-path encoding.
+fn emit_static_message_fields(
+    emitter: &mut impl Emitter,
+    scratch: &str,
+    length: i64,
+    store: LengthStore,
+) {
+    let payload = emitter.int_result_reg();
     emitter.emit_store_to_address(scratch, payload, MESSAGE_POINTER);
     if emitter.arch() == Arch::X86_64 && matches!(store, LengthStore::Immediate) {
         emitter.instruction(&format!("mov QWORD PTR [rax + {MESSAGE_LENGTH}], {length}")); // store the complete static diagnostic length
@@ -206,8 +233,8 @@ pub fn emit_load_creation_line_offset(emitter: &mut impl TargetAbi, destination:
 /// Marks a creation line as originating from an explicitly named scanned buffer.
 pub fn emit_mark_scanned_creation_line(emitter: &mut impl Emitter, line: &str) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("orr {line}, {line}, #{SCANNED_LOCATION_FLAG}")),
-        Arch::X86_64 => emitter.instruction(&format!("bts {line}, 63")),
+        Arch::AArch64 => emitter.instruction(&format!("orr {line}, {line}, #{SCANNED_LOCATION_FLAG}")), // set the high marker bit
+        Arch::X86_64 => emitter.instruction(&format!("bts {line}, 63")),        // set the high marker bit
     }
 }
 
@@ -218,10 +245,10 @@ pub fn emit_branch_if_native_creation_line(
     label: &str,
 ) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("tbz {line}, #63, {label}")),
+        Arch::AArch64 => emitter.instruction(&format!("tbz {line}, #63, {label}")), // native source lines leave the marker clear
         Arch::X86_64 => {
-            emitter.instruction(&format!("test {line}, {line}"));
-            emitter.instruction(&format!("jns {label}"));
+            emitter.instruction(&format!("test {line}, {line}"));               // expose the high marker through the sign flag
+            emitter.instruction(&format!("jns {label}"));                       // a nonnegative line came from native source
         }
     }
 }
@@ -229,8 +256,8 @@ pub fn emit_branch_if_native_creation_line(
 /// Removes the scanned-buffer marker from a PHP-visible creation line.
 pub fn emit_clear_scanned_creation_line(emitter: &mut impl Emitter, line: &str) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("and {line}, {line}, #{}", !SCANNED_LOCATION_FLAG)),
-        Arch::X86_64 => emitter.instruction(&format!("btr {line}, 63")),
+        Arch::AArch64 => emitter.instruction(&format!("and {line}, {line}, #{}", !SCANNED_LOCATION_FLAG)), // retain only the visible line
+        Arch::X86_64 => emitter.instruction(&format!("btr {line}, 63")),        // clear the internal source marker
     }
 }
 

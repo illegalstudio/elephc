@@ -77,33 +77,39 @@ fn emit_message_formatter_aarch64(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x3", "_json_err_loc_prefix");
     emitter.instruction("mov x4, #15");                                         // length of " near location "
     emitter.instruction("bl __rt_concat");                                      // append the location suffix prefix
-    emitter.instruction("stp x1, x2, [sp, #16]");                               // save partial message with suffix prefix
 
     // -- append line number --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_error_line");
-    emitter.instruction("ldr x0, [x9]");                                        // load the stored decode-error line number
-    emitter.instruction("bl __rt_itoa");                                        // format the line number as decimal text
-    emitter.instruction("stp x1, x2, [sp, #32]");                               // save the line number string
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the partial message as concat left operand
-    emitter.instruction("ldp x3, x4, [sp, #32]");                               // use the line number as concat right operand
-    emitter.instruction("bl __rt_concat");                                      // append the line number
-    emitter.instruction("stp x1, x2, [sp, #16]");                               // save partial message with line number
+    elephc_memoir::strings::concat_owners::emit_append_temporary_fragment(
+        emitter,
+        "x3",
+        "x4",
+        |emitter| {
+            crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_error_line");
+            emitter.instruction("ldr x0, [x9]");                                // load the stored decode-error line number
+            emitter.instruction("bl __rt_itoa");                                // format the line number as decimal text
+        },
+    );
 
     // -- append colon --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x3", "_json_err_loc_colon");
-    emitter.instruction("mov x4, #1");                                          // length of ":"
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the partial message as concat left operand
-    emitter.instruction("bl __rt_concat");                                      // append the line/column separator
-    emitter.instruction("stp x1, x2, [sp, #16]");                               // save partial message with separator
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        emitter,
+        "_json_err_loc_colon",
+        1,
+        "x3",
+        "x4",
+    );
 
     // -- append column number --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_error_column");
-    emitter.instruction("ldr x0, [x9]");                                        // load the stored decode-error column number
-    emitter.instruction("bl __rt_itoa");                                        // format the column number as decimal text
-    emitter.instruction("stp x1, x2, [sp, #32]");                               // save the column number string
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the partial message as concat left operand
-    emitter.instruction("ldp x3, x4, [sp, #32]");                               // use the column number as concat right operand
-    emitter.instruction("bl __rt_concat");                                      // append the column number
+    elephc_memoir::strings::concat_owners::emit_append_temporary_fragment(
+        emitter,
+        "x3",
+        "x4",
+        |emitter| {
+            crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_error_column");
+            emitter.instruction("ldr x0, [x9]");                                // load the stored decode-error column number
+            emitter.instruction("bl __rt_itoa");                                // format the column number as decimal text
+        },
+    );
     emitter.instruction("b __rt_json_error_message_done_a");                    // return the formatted location-aware message
 
     emitter.label("__rt_json_error_message_base_a");
@@ -163,34 +169,34 @@ fn emit_message_formatter_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // left operand pointer = base message
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // left operand length = base message length
     emitter.instruction("call __rt_concat");                                    // append the location suffix prefix
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save partial message pointer
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save partial message length
 
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_json_error_line", 0);        // load the stored decode-error line number
-    emitter.instruction("call __rt_itoa");                                      // format the line number as decimal text
-    emitter.instruction("mov rdi, rax");                                        // right operand pointer = line digits
-    emitter.instruction("mov rsi, rdx");                                        // right operand length = line digit count
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // left operand pointer = partial message
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // left operand length = partial message length
-    emitter.instruction("call __rt_concat");                                    // append the line number
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save partial message pointer
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save partial message length
+    elephc_memoir::strings::concat_owners::emit_append_temporary_fragment(
+        emitter,
+        "rdi",
+        "rsi",
+        |emitter| {
+            abi::emit_load_symbol_to_reg(emitter, "rax", "_json_error_line", 0); // load the stored decode-error line number
+            emitter.instruction("call __rt_itoa");                              // format the line number as decimal text
+        },
+    );
 
-    abi::emit_symbol_address(emitter, "rdi", "_json_err_loc_colon");            // right operand pointer = ":"
-    emitter.instruction("mov rsi, 1");                                          // right operand length = 1
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // left operand pointer = partial message
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // left operand length = partial message length
-    emitter.instruction("call __rt_concat");                                    // append the line/column separator
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save partial message pointer
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // save partial message length
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        emitter,
+        "_json_err_loc_colon",
+        1,
+        "rdi",
+        "rsi",
+    );
 
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_json_error_column", 0);      // load the stored decode-error column number
-    emitter.instruction("call __rt_itoa");                                      // format the column number as decimal text
-    emitter.instruction("mov rdi, rax");                                        // right operand pointer = column digits
-    emitter.instruction("mov rsi, rdx");                                        // right operand length = column digit count
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // left operand pointer = partial message
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // left operand length = partial message length
-    emitter.instruction("call __rt_concat");                                    // append the column number
+    elephc_memoir::strings::concat_owners::emit_append_temporary_fragment(
+        emitter,
+        "rdi",
+        "rsi",
+        |emitter| {
+            abi::emit_load_symbol_to_reg(emitter, "rax", "_json_error_column", 0); // load the stored decode-error column number
+            emitter.instruction("call __rt_itoa");                              // format the column number as decimal text
+        },
+    );
     emitter.instruction("jmp __rt_json_error_message_done_x");                  // return the formatted location-aware message
 
     emitter.label("__rt_json_error_message_base_x");

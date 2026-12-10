@@ -111,16 +111,15 @@ fn lower_strip_tags_impl(
     abi::emit_call_label(ctx.emitter, label);
     if owns_allow {
         abi::emit_pop_call_operand_owner(ctx.emitter);
-        abi::emit_push_result_value(ctx.emitter, result_ty);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-        if result_ty.codegen_repr() == PhpType::Str {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+        let shape = if result_ty.codegen_repr() == PhpType::Str {
+            elephc_memoir::strings::owned_handoff::PreservedResult::String
         } else {
-            abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        }
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
+            elephc_memoir::strings::owned_handoff::PreservedResult::Word
+        };
+        elephc_memoir::strings::owned_handoff::emit_retire_stacked_bytes_preserving_result(
+            ctx.emitter,
+            shape,
+        );
     }
     Ok(())
 }

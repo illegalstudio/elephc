@@ -9,8 +9,9 @@
 //! - AArch64 and x86_64 mirror the Magician scanner and preserve missing versus present-empty components.
 //! - Component strings are copied before ASCII control bytes are replaced, so the input string is never mutated.
 
-use elephc_memoir::values::throwable_storage;
+use elephc_memoir::strings::concat_owners;
 use elephc_memoir::values::owned_payload::{StagedBox, render_staged_box};
+use elephc_memoir::values::throwable_storage;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -100,14 +101,20 @@ fn emit_parse_url_throw_component_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #48]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #48");                                    // establish the throw-helper frame
     emitter.instruction("bl __rt_itoa");                                        // format the invalid component identifier as decimal bytes
-    emitter.instruction("stp x1, x2, [sp, #0]");                                // preserve the formatted identifier across concatenation
-    abi::emit_symbol_address(emitter, "x1", "_parse_url_component_error_prefix");
-    emitter.instruction(&format!("mov x2, #{}", COMPONENT_ERROR_PREFIX.len())); // load the fixed diagnostic prefix length
-    emitter.instruction("ldp x3, x4, [sp, #0]");                                // append the formatted component identifier
-    emitter.instruction("bl __rt_concat");                                      // form prefix plus numeric component text
-    abi::emit_symbol_address(emitter, "x3", "_parse_url_component_error_suffix");
-    emitter.instruction(&format!("mov x4, #{}", COMPONENT_ERROR_SUFFIX.len())); // load the fixed diagnostic suffix length
-    emitter.instruction("bl __rt_concat");                                      // append the trailing ` given` text
+    concat_owners::emit_prepend_static(
+        emitter,
+        "_parse_url_component_error_prefix",
+        COMPONENT_ERROR_PREFIX.len(),
+        "x3",
+        "x4",
+    );
+    concat_owners::emit_append_static(
+        emitter,
+        "_parse_url_component_error_suffix",
+        COMPONENT_ERROR_SUFFIX.len(),
+        "x3",
+        "x4",
+    );
     emitter.instruction("bl __rt_str_persist");                                 // give the exception object owned message storage
     emitter.instruction("stp x1, x2, [sp, #16]");                               // preserve message pointer and length during object allocation
     throwable_storage::emit_allocate(emitter);
@@ -115,7 +122,7 @@ fn emit_parse_url_throw_component_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x9]");                                        // load the program-local ValueError class id
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // reload the owned diagnostic message
-    emitter.instruction(&format!("stp x10, x11, [x0, #{}]", throwable_storage::ThrowableField::MessagePointer.offset())); // install message pointer and byte length
+    throwable_storage::emit_message_pair_aarch64(emitter, "x10", "x11");
     throwable_storage::emit_default_code(emitter, "x0");
     throwable_storage::emit_empty_previous(emitter, "x0");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_address(emitter, "x9");
@@ -131,26 +138,27 @@ fn emit_parse_url_throw_component_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish an aligned throw-helper frame
     emitter.instruction("sub rsp, 48");                                         // reserve numeric and message payload spill slots
     emitter.instruction("call __rt_itoa");                                      // format the invalid component identifier as decimal bytes
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve formatted identifier pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve formatted identifier length
-    abi::emit_symbol_address(emitter, "rax", "_parse_url_component_error_prefix");
-    emitter.instruction(&format!("mov rdx, {}", COMPONENT_ERROR_PREFIX.len())); // load the fixed diagnostic prefix length
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // append the formatted component bytes
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the formatted component byte length
-    emitter.instruction("call __rt_concat");                                    // form prefix plus numeric component text
-    abi::emit_symbol_address(emitter, "rdi", "_parse_url_component_error_suffix");
-    emitter.instruction(&format!("mov rsi, {}", COMPONENT_ERROR_SUFFIX.len())); // load the fixed diagnostic suffix length
-    emitter.instruction("call __rt_concat");                                    // append the trailing ` given` text
+    concat_owners::emit_prepend_static(
+        emitter,
+        "_parse_url_component_error_prefix",
+        COMPONENT_ERROR_PREFIX.len(),
+        "rdi",
+        "rsi",
+    );
+    concat_owners::emit_append_static(
+        emitter,
+        "_parse_url_component_error_suffix",
+        COMPONENT_ERROR_SUFFIX.len(),
+        "rdi",
+        "rsi",
+    );
     emitter.instruction("call __rt_str_persist");                               // give the exception object owned message storage
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve owned message pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // preserve owned message length
     throwable_storage::emit_allocate(emitter);
     abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_value_error_class_id", 0);
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload owned diagnostic message pointer
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload diagnostic message byte length
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_frame_message(emitter, elephc_memoir::FrameOffset::new(24));
     throwable_storage::emit_default_code(emitter, "rax");
     throwable_storage::emit_empty_previous(emitter, "rax");
     elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(emitter, "rax");

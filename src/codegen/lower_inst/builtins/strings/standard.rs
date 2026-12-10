@@ -104,9 +104,13 @@ fn emit_out_of_decrement_range(ctx: &mut FunctionContext<'_>, subject: ValueId) 
     abi::emit_symbol_address(ctx.emitter, pointer, &prefix);
     abi::emit_load_int_immediate(ctx.emitter, length, prefix_len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_concat");
-    abi::emit_symbol_address(ctx.emitter, right_pointer, &suffix);
-    abi::emit_load_int_immediate(ctx.emitter, right_length, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix,
+        suffix_len,
+        right_pointer,
+        right_length,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_value_error_from_string_result(ctx);
     Ok(())

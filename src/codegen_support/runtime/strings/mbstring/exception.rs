@@ -59,11 +59,11 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #48]");                                   // restore the selected exception class
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "x9", "x0");
     emitter.instruction("ldp x9, x10, [sp, #56]");                              // recover the native-owned binary message
-    emitter.instruction(&format!("stp x9, x10, [x0, #{}]", throwable_storage::ThrowableField::MessagePointer.offset())); // transfer message pointer and length into the Throwable
+    throwable_storage::emit_message_pair_aarch64(emitter, "x9", "x10");
     throwable_storage::emit_default_code(emitter, "x0");
     crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     emitter.instruction("ldr x9, [sp, #16]");                                   // consume the previously completed chain
-    abi::emit_store_to_address(emitter, "x9", "x0", throwable_storage::ThrowableField::Previous.offset());
+    throwable_storage::emit_store_previous(emitter, "x0", "x9");
     emitter.instruction("str x0, [sp, #16]");                                   // retain the new complete chain until validated publication
     emitter.instruction("ldr x9, [sp, #8]");                                    // recover the completed record index
     emitter.instruction("add x9, x9, #1");                                      // advance after ownership has transferred successfully
@@ -123,14 +123,11 @@ fn x86_64(emitter: &mut Emitter) {
     throwable_storage::emit_allocate(emitter);
     emitter.instruction("mov r10, QWORD PTR [rsp + 48]");                       // restore the chosen per-program exception class
     elephc_memoir::values::object_storage::emit_store_class_id(emitter, "r10", "rax");
-    emitter.instruction("mov r10, QWORD PTR [rsp + 56]");                       // recover the native-owned binary message
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessagePointer.offset());
-    emitter.instruction("mov r10, QWORD PTR [rsp + 64]");                       // recover the exact message byte length
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::MessageLength.offset());
+    throwable_storage::emit_stack_message(emitter, 56);
     throwable_storage::emit_default_code(emitter, "rax");
     crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // consume the earlier completed chain's sole owner
-    abi::emit_store_to_address(emitter, "r10", "rax", throwable_storage::ThrowableField::Previous.offset());
+    throwable_storage::emit_store_previous(emitter, "rax", "r10");
     emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // retain this complete chain until final publication
     emitter.instruction("add QWORD PTR [rsp + 8], 1");                          // advance only after message and previous ownership transfer
     emitter.instruction("jmp __rt_mbstring_exception_next");                    // construct each later error in observable order

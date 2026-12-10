@@ -169,9 +169,8 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
     emitter.instruction("bl __rt_concat");                                      // build `<prefix><Class>`
     abi::emit_symbol_address(emitter, "x3", spec.suffix_symbol);                // right operand pointer
     emitter.instruction(&format!("mov x4, #{}", spec.suffix_len));              // right operand length
-    emitter.instruction("bl __rt_concat");                                      // append the message suffix
-    emitter.instruction("bl __rt_str_persist");                                 // give the Throwable stable message ownership
-    emitter.instruction("stp x1, x2, [sp]");                                    // preserve the message pair across the allocation
+    emitter.instruction("stp x3, x4, [sp, #16]");                               // stage the suffix for Memoir's ownership transfer
+    elephc_memoir::strings::concat_scratch::emit_persist_concat_suffix(emitter, 48, 16, 0);
 
     throwable_storage::emit_allocate(emitter);
     throwable_storage::emit_class_id(emitter, spec.class_id_symbol);
@@ -186,7 +185,7 @@ fn emit_class_named_throw_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow)
         builtin_diagnostic_frame::emit_associate(emitter, "x0");
     }
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the local frame
+    emitter.instruction("add sp, sp, #64");                                     // release the local frame
     emitter.instruction("b __rt_throw_current");                                // unwind, or report it uncaught and exit like PHP
 }
 
@@ -207,8 +206,8 @@ fn emit_object_entry_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow, labe
     let ready = format!("{}_name_ready", spec.local);
     emitter.label_global(label);
 
-    // Stack (48 bytes): [sp, #0] holds the message pair across the object allocation.
-    emitter.instruction("sub sp, sp, #48");                                     // reserve message state and frame linkage
+    // Stack (64 bytes): message state, frame linkage, and the first concat allocation.
+    emitter.instruction("sub sp, sp, #64");                                     // reserve message state and frame linkage
     emitter.instruction("stp x29, x30, [sp, #32]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #32");                                    // establish a stable Throwable-construction frame
 
@@ -230,7 +229,7 @@ fn emit_object_entry_aarch64(emitter: &mut Emitter, spec: &ClassNamedThrow, labe
 /// name the caller already holds (`x1`/`x2`) into `x11`/`x12`.
 fn emit_name_entry_aarch64(emitter: &mut Emitter, name_label: &str) {
     emitter.label_global(name_label);
-    emitter.instruction("sub sp, sp, #48");                                     // reserve the same frame as the object entry
+    emitter.instruction("sub sp, sp, #64");                                     // reserve the same frame as the object entry
     emitter.instruction("stp x29, x30, [sp, #32]");                             // preserve the caller frame and return address
     emitter.instruction("add x29, sp, #32");                                    // establish a stable Throwable-construction frame
     emitter.instruction("mov x11, x1");                                         // the caller already knows the class-name pointer
@@ -265,10 +264,9 @@ fn emit_class_named_throw_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow) 
     abi::emit_call_label(emitter, "__rt_concat");                               // build `<prefix><Class>`
     emitter.instruction(&format!("lea rdi, [rip + {}]", spec.suffix_symbol));   // right operand pointer
     emitter.instruction(&format!("mov rsi, {}", spec.suffix_len));              // right operand length
-    abi::emit_call_label(emitter, "__rt_concat");                               // append the message suffix
-    abi::emit_call_label(emitter, "__rt_str_persist");                          // give the Throwable stable message ownership
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the message pointer across the allocation
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the message byte length
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // stage the suffix pointer for Memoir
+    emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // stage the suffix byte length for Memoir
+    elephc_memoir::strings::concat_scratch::emit_persist_concat_suffix(emitter, 40, 24, 8);
 
     throwable_storage::emit_allocate(emitter);
     throwable_storage::emit_class_id(emitter, spec.class_id_symbol);
@@ -295,7 +293,7 @@ fn emit_object_entry_x86_64(emitter: &mut Emitter, spec: &ClassNamedThrow, label
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a Throwable-construction frame
-    emitter.instruction("sub rsp, 32");                                         // reserve the message pair, keeping rsp aligned
+    emitter.instruction("sub rsp, 48");                                         // reserve message and concat ownership state
 
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r13", "rdi");
     elephc_memoir::values::class_metadata::emit_cmp_class_id_to_name_count(emitter, "r13"); // is the class id within the dense name table?
@@ -317,7 +315,7 @@ fn emit_name_entry_x86_64(emitter: &mut Emitter, name_label: &str) {
     emitter.label_global(name_label);
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the same frame as the object entry
-    emitter.instruction("sub rsp, 32");                                         // reserve the message pair, keeping rsp aligned
+    emitter.instruction("sub rsp, 48");                                         // reserve the same ownership state as the object entry
     emitter.instruction("mov r11, rax");                                        // the caller already knows the class-name pointer
     emitter.instruction("mov r12, rdx");                                        // and its byte length
 }
