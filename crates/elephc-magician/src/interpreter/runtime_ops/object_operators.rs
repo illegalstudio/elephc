@@ -11,21 +11,21 @@
 
 use super::*;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners,
+    RuntimeOwnerSlot, StagedRuntimeOwners, with_consumed_runtime_cell, with_runtime_owners,
 };
 use elephc_builtin_contract::{ClassContract, ClassOperators, ObjectArithmetic, ObjectArithmeticResult, ObjectOperandDispatch};
 
 /// Resolves the actual runtime class without retaining a transient class-name cell.
 fn operator_class(
-    values: &mut (impl RuntimeValueOps + ?Sized), value: RuntimeCellHandle,
+    mut values: &mut (impl RuntimeValueOps + ?Sized), value: RuntimeCellHandle,
 ) -> Result<Option<&'static ClassContract>, EvalStatus> {
     if values.type_tag(value)? != EVAL_TAG_OBJECT { return Ok(None); }
-    let name = RuntimeOwnerSlot::new(values.object_class_name(value)?);
-    let bytes = with_runtime_owners(&name, || {
-        let bytes = values.string_bytes(name.borrowed());
-        let released = values.release(name.take());
-        bytes.and_then(|bytes| released.map(|()| bytes))
-    })?;
+    let name = values.object_class_name(value)?;
+    let bytes = with_consumed_runtime_cell(
+        name, &mut values,
+        |values, name| values.string_bytes(name),
+        |values, name| values.release(name),
+    )?;
     let class = std::str::from_utf8(&bytes).ok().and_then(elephc_builtin_contract::lookup_class);
     if let Some(class) = class.filter(|class| class.operators.is_some()) { return Ok(Some(class)); }
     for class in elephc_builtin_contract::classes().iter().filter(|class| class.operators.is_some()) {

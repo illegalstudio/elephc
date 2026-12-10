@@ -9,8 +9,9 @@
 //! - Embedders without native class capabilities keep their ordinary property behavior.
 
 use super::*;
+use crate::interpreter::consume_eval_truthiness;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners,
+    RuntimeOwnerSlot, StagedRuntimeOwners, with_replaced_runtime_cell, with_runtime_owners,
 };
 
 /// Applies a native read-modify-write after its RHS has been evaluated by the caller.
@@ -104,9 +105,7 @@ pub(in crate::interpreter) fn empty(
         Some(values.operator_method_call(object.borrowed(), "__elephc_dimension_empty", vec![index.borrowed()])?)
     };
     let Some(result) = result else { return Ok(None); };
-    let empty = values.truthy(result);
-    let released = values.release(result);
-    empty.and_then(|empty| released.map(|()| Some(empty)))
+    consume_eval_truthiness(result, values).map(Some)
 }
 
 /// Dispatches a native XML property operation, or returns None for an ordinary object.
@@ -118,15 +117,10 @@ pub(in crate::interpreter) fn invoke(
     let method = elephc_builtin_contract::lookup_class("SimpleXMLElement")
         .and_then(|class| class.operators).and_then(|operators| operators.property_method(operation))
         .ok_or(EvalStatus::RuntimeFatal)?;
-    let name = RuntimeOwnerSlot::new(values.string(property)?);
-    let output = RuntimeOwnerSlot::empty();
-    with_runtime_owners(&(&name, &output), || {
-        let mut arguments = vec![name.borrowed()];
+    let name = values.string(property)?;
+    with_replaced_runtime_cell(name, values, |values, name| {
+        let mut arguments = vec![name];
         arguments.extend(assigned);
-        let operation = values.operator_method_call(object, method, arguments).map(|value| {
-            output.replace(Some(value));
-        });
-        let cleanup = values.release(name.take());
-        output.finish(operation.and(cleanup), |value| values.release(value)).map(Some)
-    })
+        values.operator_method_call(object, method, arguments).map(Some)
+    }, RuntimeValueOps::retain, RuntimeValueOps::release)
 }

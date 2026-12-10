@@ -22,6 +22,7 @@
 //! - The rules are written once against `Rules`, which spells each step for the active
 //!   architecture, so both targets follow the same decision tree.
 
+use elephc_memoir::buffers::owned_bytes;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -587,7 +588,7 @@ fn emit_metaphone_aarch64(e: &mut Emitter) {
     e.instruction("mov x20, x2");                                               // source length
     e.instruction("mov x21, x3");                                               // phoneme limit
     e.instruction("add x0, x20, #8");                                           // the word plus four NUL bytes on each side
-    e.instruction("bl __rt_heap_alloc");                                        // allocate the workspace
+    owned_bytes::emit_allocate(e);
     e.instruction("mov x22, x0");                                               // workspace pointer
     e.instruction("str wzr, [x22]");                                            // four NUL bytes before the word
     e.instruction("add x9, x22, #4");                                           // the word starts after them
@@ -621,7 +622,7 @@ fn emit_metaphone_aarch64(e: &mut Emitter) {
 
     e.label(&format!("{p}_finish"));
     e.instruction("mov x0, x22");                                               // the workspace
-    e.instruction("bl __rt_heap_free");                                         // is released
+    owned_bytes::emit_release(e, "x0");
     e.instruction("mov x1, x23");                                               // result pointer
     e.instruction("sub x2, x24, x23");                                          // result length
     e.instruction("bl __rt_concat_publish");                                    // publish the result
@@ -654,7 +655,7 @@ fn emit_metaphone_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov r13, rdx");                                              // source length
     e.instruction("mov r14, rdi");                                              // phoneme limit
     e.instruction("lea rax, [r13 + 8]");                                        // the word plus four NUL bytes on each side
-    e.instruction("call __rt_heap_alloc");                                      // allocate the workspace
+    owned_bytes::emit_allocate(e);
     e.instruction("mov r15, rax");                                              // workspace pointer
     e.instruction("mov DWORD PTR [r15], 0");                                    // four NUL bytes before the word
     e.instruction("lea r9, [r15 + 4]");                                         // the word starts after them
@@ -689,7 +690,7 @@ fn emit_metaphone_linux_x86_64(e: &mut Emitter) {
     e.label(&format!("{p}_finish{x}"));
     e.instruction("mov r12, rdi");                                              // keep the result cursor across the release
     e.instruction("mov rax, r15");                                              // the workspace
-    e.instruction("call __rt_heap_free");                                       // is released
+    owned_bytes::emit_release(e, "rax");
     e.instruction("mov rax, rbx");                                              // result pointer
     e.instruction("mov rdx, r12");                                              // result end
     e.instruction("sub rdx, rbx");                                              // result length

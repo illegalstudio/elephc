@@ -91,13 +91,13 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
                                 i64::try_from(position)
                                     .map_err(|_| EvalStatus::RuntimeFatal)?,
                             )?;
-                            let value = values.array_get(args[index].value, key);
-                            let released = values.release(key);
-                            if let Ok(value) = value {
-                                surplus.stage(value);
-                            }
-                            value?;
-                            released?;
+                            crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+                                key, values, |values, key| {
+                                    surplus.stage(values.array_get(args[index].value, key)?);
+                                    Ok(())
+                                },
+                                RuntimeValueOps::release,
+                            )?;
                         }
                         Ok(())
                     })()

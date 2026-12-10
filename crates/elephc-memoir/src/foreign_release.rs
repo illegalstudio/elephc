@@ -8,13 +8,56 @@
 //! - The host selects transfer and exception-boxing hooks; no native unwind escapes this body.
 //! - Taking an owner precedes protected cleanup, and the new-throw status survives boxing.
 
-use crate::{abi, cleanup::{Scope, boundary::CleanupBoundary}, exception_state, frame_owners, Arch, Emitter, FrameOffset};
+use crate::{
+    abi,
+    activation_records::{GUARD_BYTES, GUARD_OWNER},
+    cleanup::{Scope, boundary::CleanupBoundary},
+    exception_state, frame_owners, guarded_owners, Arch, Emitter, FrameOffset, RecordOffset,
+};
 
 const FRAME: usize = 64;
 const VALUE: usize = 8;
 const OUTPUT: usize = 16;
 const THROWN: usize = 24;
 const CAUGHT: usize = 32;
+
+/// Delivers a diagnostic from an owned foreign record passed in the result register.
+/// Normal return leaves the record with its caller. Unwinding invokes the supplied cleanup.
+pub fn emit_foreign_record_diagnostic(
+    emitter: &mut impl Emitter,
+    cleanup: &str,
+    pointer_offset: usize,
+    length_offset: usize,
+) {
+    let guard = RecordOffset::new(0);
+    let owner = RecordOffset::new(GUARD_OWNER);
+    let record = emitter.secondary_scratch_reg();
+    emitter.emit_reserve_temporary_stack(GUARD_BYTES);
+    guarded_owners::emit_publish_at_stack(
+        emitter, emitter.int_result_reg(), cleanup, record, guard, owner,
+    );
+    emitter.emit_load_temporary_stack_slot(record, owner.bytes());
+    let (pointer, length) = match emitter.arch() {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    emitter.emit_load_from_address(pointer, record, pointer_offset);
+    emitter.emit_load_from_address(length, record, length_offset);
+    emitter.emit_call_label("__rt_diag_warning");
+    guarded_owners::emit_detach_at_stack(emitter, guard);
+    emitter.emit_release_temporary_stack(GUARD_BYTES);
+}
+
+/// Retires a guarded foreign record by passing its detached address to the C release entry.
+pub fn emit_foreign_record_cleanup(emitter: &mut impl Emitter, entry: &str, release: &str) {
+    emitter.label_global(entry);
+    let record = emitter.secondary_scratch_reg();
+    let argument = emitter.int_arg_reg_name(0);
+    emitter.emit_reg_move(record, argument);
+    frame_owners::emit_take_addressed(emitter, record, RecordOffset::new(GUARD_OWNER));
+    emitter.emit_reg_move(argument, emitter.int_result_reg());
+    emitter.emit_jump(release);
+}
 
 /// Host hooks for contained retirement of a foreign-owned value or staging record.
 #[derive(Clone, Copy)]

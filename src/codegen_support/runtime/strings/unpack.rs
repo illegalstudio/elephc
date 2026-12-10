@@ -21,6 +21,8 @@
 //! - A key is the element name, followed by the repetition number unless the code has a
 //!   name and a single repetition. A numeric key becomes an integer key, as in PHP.
 
+use elephc_memoir::buffers::owned_bytes;
+use elephc_memoir::guarded_owners::FrameOwnerGuard;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter, value_boxing};
 use crate::types::PhpType;
@@ -75,7 +77,8 @@ const WARNING: usize = 184;
 const RESUME: usize = 192;
 /// Start of the 256-byte workspace that holds a key or a diagnostic while it is built.
 const BUFFER: usize = 464;
-const FRAME: usize = 480;
+const FRAME: usize = 512;
+const RESULT_GUARD: FrameOwnerGuard = FrameOwnerGuard::new(0, FRAME - 16);
 
 /// php-src limits an element name to 200 bytes.
 const NAME_LIMIT: i64 = 200;
@@ -383,7 +386,7 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     a.store(t0, LENGTH);
     a.mov(ret, t0);
     a.addi(ret, 1);
-    a.call("__rt_heap_alloc");
+    owned_bytes::emit_allocate(a.e);
     a.store(ret, HEX);
     a.load(t0, LENGTH);
     a.load(t1, DATA);
@@ -419,7 +422,7 @@ pub fn emit_unpack(emitter: &mut Emitter) {
     a.call("__rt_mixed_from_value");
     a.store(ret, VALUE);
     a.load(ret, HEX);
-    a.call("__rt_heap_free");
+    owned_bytes::emit_release(a.e, ret);
     a.jmp("store");
 
     a.note("-- @: an absolute position, taken once --");
@@ -629,10 +632,14 @@ fn emit_warning(a: &mut Asm<'_>) {
     a.label("warn_outside");
     a.append_symbol(t0, t1, W_OUTSIDE.0, W_OUTSIDE.1.len(), scratch);
     a.label("warn_raise");
+    a.store(t1, LENGTH);
+    a.load(a.ret, RESULT);
+    RESULT_GUARD.emit_publish(a.e);
     let [message, message_len] = a.message;
-    a.mov(message_len, t1);
+    a.load(message_len, LENGTH);
     a.area(message, BUFFER);
     a.call("__rt_diag_warning");
+    RESULT_GUARD.emit_detach(a.e);
     a.load(t0, RESUME);
     a.bri(Cond::Eq, t0, RESUME_FAIL, "fail");
     a.bri(Cond::Eq, t0, RESUME_STAR, "star_resume");

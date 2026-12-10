@@ -366,28 +366,21 @@ pub(super) fn eval_array_without_key_result(
     // Unset can leave a hole in a dense array, so preserve keys and append history in a hash.
     let mut result = builtins::collection_builder::EvalArrayBuilder::assoc(values, len.saturating_sub(1))?;
     for position in 0..len {
-        let key = result.values().array_iter_key(array, position)?;
-        let copied = (|| {
-            let equal = result.values().compare(EvalBinOp::StrictEq, key, index)?;
-            let matches = result.values().truthy(equal);
-            let released = result.values().release(equal);
-            let matches = matches?;
-            released?;
-            if !matches {
-                result.entry(|values| values.array_get_preserving_references(array, key), |values, _| values.retain(key))?;
+        result.update(|values, owners, _| {
+            let key = owners.stage(values.array_iter_key(array, position)?);
+            let equal = values.compare(EvalBinOp::StrictEq, key.borrowed(), index)?;
+            if consume_eval_truthiness(equal, values)? {
+                return Ok(None);
             }
-            Ok(())
-        })();
-        let released = result.values().release(key);
-        copied?;
-        released?;
+            let value = owners.stage(values.array_get_preserving_references(array, key.borrowed())?);
+            Ok(Some((key.borrowed(), value.borrowed())))
+        })?;
     }
     let rebuilt = result.finish();
-    if let Err(status) = values.array_copy_index_history(array, rebuilt) {
-        let _ = values.release(rebuilt);
-        return Err(status);
-    }
-    Ok(rebuilt)
+    builtins::collection_builder::with_collection_result(values, |values, result| {
+        result.publish(rebuilt);
+        values.array_copy_index_history(array, result.borrowed())
+    })
 }
 
 /// Propagates an array-element reference write without borrowing the array's value owner.
@@ -449,14 +442,10 @@ pub(super) fn eval_array_set_target_for_index(
     let len = values.array_len(array)?;
     let mut assoc = builtins::collection_builder::EvalArrayBuilder::assoc(values, len + 1)?;
     for position in 0..len {
-        let key = assoc.values().array_iter_key(array, position)?;
-        let inserted = assoc.entry(
-            |values| values.array_get_preserving_references(array, key),
-            |values, _| values.retain(key),
-        );
-        let released = assoc.values().release(key);
-        inserted?;
-        released?;
+        assoc.entry_from_key(
+            |values| values.array_iter_key(array, position),
+            |values, key| values.array_get_preserving_references(array, key.borrowed()),
+        )?;
     }
     Ok(assoc.finish())
 }

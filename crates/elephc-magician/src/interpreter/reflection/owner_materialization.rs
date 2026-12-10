@@ -1395,17 +1395,17 @@ pub(super) fn eval_reflection_aot_member_object_array_result(
     let mut result = EvalArrayBuilder::objects(values, names.len())?;
     for name in names {
         let member = if owner_kind == EVAL_REFLECTION_OWNER_METHOD {
-            eval_reflection_aot_method_metadata_with_signature_if_exists(
-                class_name, name, context, result.values(),
-            )?
+            result.with_values(|values| {
+                eval_reflection_aot_method_metadata_with_signature_if_exists(class_name, name, context, values)
+            })?
         } else {
             eval_reflection_native_interface_property_requirement(class_name, name, context)
                 .map(|(declaring_class, property)| {
                     eval_reflection_interface_property_metadata(declaring_class, &property)
                 })
-                .or(eval_reflection_aot_property_metadata_if_exists(
-                    class_name, name, context, result.values(),
-                )?)
+                .or(result.with_values(|values| {
+                    eval_reflection_aot_property_metadata_if_exists(class_name, name, context, values)
+                })?)
         };
         let Some(member) = member else {
             continue;

@@ -180,17 +180,13 @@ pub(in crate::interpreter) fn eval_runtime_string_array_to_vec(
 }
 
 /// Decodes and then releases an owned runtime string array on success or failure.
-pub(in crate::interpreter) fn eval_owned_runtime_string_array_to_vec(
+pub(in crate::interpreter) fn eval_owned_runtime_string_array_to_vec<V: RuntimeValueOps>(
     array: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
+    values: &mut V,
 ) -> Result<Vec<String>, EvalStatus> {
-    let result = eval_runtime_string_array_to_vec(array, values);
-    let released = values.release(array);
-    match (result, released) {
-        (Err(status), _) => Err(status),
-        (Ok(_), Err(status)) => Err(status),
-        (Ok(names), Ok(())) => Ok(names),
-    }
+    crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+        array, values, |values, array| eval_runtime_string_array_to_vec(array, values), V::release,
+    )
 }
 
 /// Returns whether one normalized class-like name exists in eval or runtime metadata.

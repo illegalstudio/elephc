@@ -28,6 +28,7 @@
 //!   0 or 1, or 2 for an unknown operator. Since PHP 8.1 a spelling matches only as a whole,
 //!   bytes and length, so the abbreviations and the empty string are unknown operators.
 
+use elephc_memoir::buffers::owned_bytes;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -134,7 +135,7 @@ fn emit_version_compare_aarch64(e: &mut Emitter) {
     e.instruction("add x0, x2, x4");                                            // combined source length
     e.instruction("lsl x0, x0, #1");                                            // a canonical version is at most twice its source
     e.instruction("add x0, x0, #16");                                           // room for both terminators
-    e.instruction("bl __rt_heap_alloc");                                        // allocate the workspace
+    owned_bytes::emit_allocate(e);
     e.instruction("str x0, [sp, #32]");                                         // keep it for the release
     e.instruction("mov x19, x0");                                               // the first canonical version opens the workspace
     e.instruction("mov x5, x0");                                                // destination cursor
@@ -273,7 +274,7 @@ fn emit_version_compare_aarch64(e: &mut Emitter) {
     e.label(&format!("{p}_done"));
     e.instruction("mov x19, x0");                                               // keep the result across the release
     e.instruction("ldr x0, [sp, #32]");                                         // the workspace
-    e.instruction("bl __rt_heap_free");                                         // release it
+    owned_bytes::emit_release(e, "x0");
     e.instruction("mov x0, x19");                                               // return the comparison
     e.instruction("ldp x19, x20, [sp, #48]");                                   // restore the segment cursors' registers
     e.instruction("ldp x21, x22, [sp, #64]");                                   // restore the separator flags' registers
@@ -501,7 +502,7 @@ fn emit_version_compare_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 72], rcx");                             // second version length
     e.instruction("lea rax, [rsi + rcx]");                                      // combined source length
     e.instruction("lea rax, [rax * 2 + 16]");                                   // twice that, plus room for both terminators
-    e.instruction("call __rt_heap_alloc");                                      // allocate the workspace
+    owned_bytes::emit_allocate(e);
     e.instruction("mov QWORD PTR [rbp - 80], rax");                             // keep it for the release
     e.instruction("mov rbx, rax");                                              // the first canonical version opens the workspace
     e.instruction("mov rdi, rax");                                              // destination cursor
@@ -658,7 +659,7 @@ fn emit_version_compare_linux_x86_64(e: &mut Emitter) {
     e.label(&format!("{p}_done{x}"));
     e.instruction("mov rbx, rax");                                              // keep the result across the release
     e.instruction("mov rax, QWORD PTR [rbp - 80]");                             // the workspace
-    e.instruction("call __rt_heap_free");                                       // release it
+    owned_bytes::emit_release(e, "rax");
     e.instruction("mov rax, rbx");                                              // return the comparison
     e.instruction("add rsp, 56");                                               // release the spill slots
     e.instruction("pop r15");                                                   // restore the end pointer's register
