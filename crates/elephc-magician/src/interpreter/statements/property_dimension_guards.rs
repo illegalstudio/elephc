@@ -54,14 +54,12 @@ pub(super) fn ordinary_property(
         instance_property_access::eval_property_read_result(object, property, context, values, None, true)?
     } else { eval_property_get_result(object, property, context, values)? };
     let current = if current.is_borrowed() { values.retain(current)? } else { current };
-    let result = match slot {
-        Some(slot) => validate(&slot, property, current, context, values),
-        None => Ok(()),
-    };
-    match result {
-        Ok(()) => Ok(current),
-        Err(status) => { let _ = eval_release_value(context, values, current); Err(status) }
-    }
+    with_initialized_eval_cell(current, context, values, |current, context, values| {
+        match slot {
+            Some(slot) => validate(&slot, property, current, context, values),
+            None => Ok(()),
+        }
+    })
 }
 
 /// Preserves native write selection before applying declaration guards to an ordinary slot.

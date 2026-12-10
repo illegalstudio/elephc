@@ -55,17 +55,15 @@ pub(super) fn eval_reflection_owner_object(
         method_modifiers, constant_value, backing_value, context, values,
     );
     context.end_deprecation_silence();
-    let object = object?;
-    let lazy = eval_reflection_lazy_source(owner_kind, reflected_name, parent_class_name, default_value.is_some(), object, context, values)
-        .and_then(|lazy| match lazy {
+    with_initialized_eval_cell(object?, context, values, |object, context, values| {
+        let lazy = eval_reflection_lazy_source(
+            owner_kind, reflected_name, parent_class_name, default_value.is_some(), object, context, values,
+        )?;
+        match lazy {
             Some((scope, source)) => eval_reflection_attach_lazy(object, &scope, "__lazy", &source, None, context, values),
             None => eval_reflection_clear_lazy(owner_kind, object, context, values),
-        });
-    if let Err(status) = lazy {
-        let _ = eval_release_value(context, values, object);
-        return Err(status);
-    }
-    Ok(object)
+        }
+    })
 }
 
 /// Stores, on a `ReflectionParameter` eval builds, the `__default_factory` closure the compiled
@@ -486,7 +484,7 @@ fn eval_reflection_owner_object_silently(
         }
         Ok(())
     })?;
-    let rendered = with_runtime_owners(&object, || {
+    with_initialized_eval_cell(object, context, values, |object, context, values| {
         if matches!(owner_kind, EVAL_REFLECTION_OWNER_FUNCTION | EVAL_REFLECTION_OWNER_METHOD) {
             let identity = values.object_identity(object)?;
             if let Some(target) = eval_reflection_function_method_target(identity, context, values)? {
@@ -500,12 +498,7 @@ fn eval_reflection_owner_object_silently(
             }
         }
         Ok(())
-    });
-    if let Err(status) = rendered {
-        let _ = eval_release_value(context, values, object);
-        return Err(status);
-    }
-    Ok(object)
+    })
 }
 
 /// Returns the class scope that reaches a class-metadata owner's `__constants`,
@@ -971,39 +964,31 @@ pub(super) fn eval_reflection_parameter_object_result(
         output.replace(Some(object));
         Ok(())
     })?;
-    if let Err(status) = attach_parameter_default_factory(object, parameter, context, values)
-        .and_then(|()| eval_reflection_attach_parameter_lazy_default(object, parameter, context, values))
-    {
-        let _ = eval_release_value(context, values, object);
-        return Err(status);
-    }
-    if let Some(default) = parameter.default_value.as_ref() {
-        if let Ok(identity) = values.object_identity(object) {
-            let magic_scope = parameter
-                .declaring_function
-                .as_ref()
-                .and_then(|function| function.magic_scope.as_ref())
-                .map(|scope| {
-                    (scope.function_name.clone(), scope.method_name.clone(), scope.class_name.clone(), scope.trait_name.clone())
-                });
-            context.register_reflected_parameter_default(
-                identity,
-                crate::context::EvalReflectedParameterDefault {
-                    default: default.clone(),
-                    declaring_class: parameter.declaring_class_name.clone(),
-                    magic_scope,
-                },
-            );
+    with_initialized_eval_cell(object, context, values, |object, context, values| {
+        attach_parameter_default_factory(object, parameter, context, values)?;
+        eval_reflection_attach_parameter_lazy_default(object, parameter, context, values)?;
+        if let Some(default) = parameter.default_value.as_ref() {
+            if let Ok(identity) = values.object_identity(object) {
+                let magic_scope = parameter
+                    .declaring_function
+                    .as_ref()
+                    .and_then(|function| function.magic_scope.as_ref())
+                    .map(|scope| {
+                        (scope.function_name.clone(), scope.method_name.clone(), scope.class_name.clone(), scope.trait_name.clone())
+                    });
+                context.register_reflected_parameter_default(
+                    identity,
+                    crate::context::EvalReflectedParameterDefault {
+                        default: default.clone(),
+                        declaring_class: parameter.declaring_class_name.clone(),
+                        magic_scope,
+                    },
+                );
+            }
         }
-    }
-    let rendered = eval_reflection_function_method_parameter_to_string(parameter);
-    if let Err(status) = eval_reflection_store_dump(
-        object, "ReflectionParameter", &rendered, context, values,
-    ) {
-        let _ = eval_release_value(context, values, object);
-        return Err(status);
-    }
-    Ok(object)
+        let rendered = eval_reflection_function_method_parameter_to_string(parameter);
+        eval_reflection_store_dump(object, "ReflectionParameter", &rendered, context, values)
+    })
 }
 
 /// Builds the lazy legacy `ReflectionParameter::getClass()` value for known named object types.

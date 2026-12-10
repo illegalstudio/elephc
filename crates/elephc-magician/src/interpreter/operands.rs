@@ -210,6 +210,20 @@ pub(in crate::interpreter) fn with_consumed_eval_cell<R, V: RuntimeValueOps>(
         |(context, values), value| eval_release_value(context, *values, value))
 }
 
+/// Keeps a partially initialized eval cell rooted until it can be returned or retired.
+pub(in crate::interpreter) fn with_initialized_eval_cell<V: RuntimeValueOps>(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    initialize: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let owner = RuntimeOwnerSlot::new(value);
+    with_runtime_owners(&owner, || {
+        let initialized = initialize(owner.borrowed(), context, values);
+        owner.finish(initialized, |cell| eval_release_value(context, values, cell))
+    })
+}
+
 /// Keeps an eval receiver and its optional successor visible through invocation and retirement.
 pub(in crate::interpreter) fn with_eval_cell_replacement<V: RuntimeValueOps>(
     value: RuntimeCellHandle,
