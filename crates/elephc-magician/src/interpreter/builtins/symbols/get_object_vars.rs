@@ -153,28 +153,23 @@ fn eval_add_runtime_scope_private_object_vars<V: RuntimeValueOps>(
     let Some(current_class) = context.current_class_scope() else {
         return Ok(());
     };
-    if !result.values().object_is_a(object, current_class, false)? {
+    if !result.with_values(|values| values.object_is_a(object, current_class, false))? {
         return Ok(());
     }
-    let property_names = result.values().reflection_property_names(current_class)?;
-    let declared_names =
-        eval_owned_runtime_string_array_to_vec(property_names, result.values())?;
+    let declared_names = result.with_values(|values| {
+        let property_names = values.reflection_property_names(current_class)?;
+        eval_owned_runtime_string_array_to_vec(property_names, values)
+    })?;
     for property_name in declared_names {
         let Some((_, visibility, is_static)) =
-            eval_runtime_property_access_metadata(
-                current_class,
-                &property_name,
-                result.values(),
-            )?
+            result.with_values(|values| eval_runtime_property_access_metadata(current_class, &property_name, values))?
         else {
             continue;
         };
         if is_static
             || visibility != EvalVisibility::Private
             || emitted_keys.contains(&property_name)
-            || !result
-                .values()
-                .property_is_initialized(object, &property_name)?
+            || !result.with_values(|values| values.property_is_initialized(object, &property_name))?
         {
             continue;
         }
@@ -197,14 +192,14 @@ fn eval_add_runtime_declared_object_vars<V: RuntimeValueOps>(
 ) -> Result<(), EvalStatus> {
     for property_name in property_names {
         let Some((declaring_class, visibility, is_static)) =
-            eval_runtime_property_access_metadata(class_name, property_name, result.values())?
+            result.with_values(|values| eval_runtime_property_access_metadata(class_name, property_name, values))?
         else {
             continue;
         };
         if is_static
             || validate_eval_member_access(&declaring_class, visibility, context).is_err()
             || emitted_keys.contains(property_name)
-            || !result.values().property_is_initialized(object, property_name)?
+            || !result.with_values(|values| values.property_is_initialized(object, property_name))?
         {
             continue;
         }
@@ -243,7 +238,7 @@ fn eval_add_declared_object_vars<V: RuntimeValueOps>(
     emitted_keys: &mut HashSet<String>,
     context: &mut ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
-    let identity = result.values().object_identity(object)?;
+    let identity = result.with_values(|values| values.object_identity(object))?;
     for class in context.class_chain(class_name) {
         for property in class.properties() {
             if property.is_static()
@@ -292,14 +287,15 @@ fn eval_add_dynamic_object_vars<V: RuntimeValueOps>(
     emitted_keys: &mut HashSet<String>,
     storage_keys: &HashSet<String>,
 ) -> Result<(), EvalStatus> {
-    let property_count = result.values().object_property_len(object)?;
+    let property_count = result.with_values(|values| values.object_property_len(object))?;
     for position in 0..property_count {
-        let key = result
-            .values()
-            .object_property_iter_key(object, position)?;
-        let key_bytes = result.values().string_bytes(key);
-        result.values().release(key)?;
-        let key_name = String::from_utf8(key_bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
+        let key_bytes = result.with_values(|values| {
+            let key = values.object_property_iter_key(object, position)?;
+            crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+                key, values, V::string_bytes, V::release,
+            )
+        })?;
+        let key_name = String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
         if key_name.contains('\0')
             || storage_keys.contains(&key_name)
             || !emitted_keys.insert(key_name.clone())

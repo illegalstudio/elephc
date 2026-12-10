@@ -44,11 +44,6 @@ impl<'a, V: RuntimeValueOps> EvalArrayBuilder<'a, V> {
         Self { cell: RuntimeOwnerSlot::new(cell), values }
     }
 
-    /// Temporarily lends the runtime operations while keeping the result array owned.
-    pub(in crate::interpreter) fn values(&mut self) -> &mut V {
-        self.values
-    }
-
     /// Calls native operations with the partly constructed array visible to the collector.
     pub(in crate::interpreter) fn with_values<R>(&mut self, use_values: impl FnOnce(&mut V) -> R) -> R {
         with_runtime_owners(&self.cell, || use_values(self.values))

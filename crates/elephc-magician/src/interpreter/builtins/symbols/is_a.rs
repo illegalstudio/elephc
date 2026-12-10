@@ -202,16 +202,14 @@ fn eval_interface_runtime_parent_names(
 }
 
 /// Returns generated/AOT interface names visible for one class-like symbol.
-fn eval_runtime_class_interface_names(
+fn eval_runtime_class_interface_names<V: RuntimeValueOps>(
     class_name: &str,
-    values: &mut impl RuntimeValueOps,
+    values: &mut V,
 ) -> Result<Vec<String>, EvalStatus> {
     let names_array = values.reflection_class_interface_names(class_name)?;
-    let names = eval_string_array_to_vec(names_array, values);
-    let released = values.release(names_array);
-    let names = names?;
-    released?;
-    Ok(names)
+    crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+        names_array, values, |values, array| eval_string_array_to_vec(array, values), V::release,
+    )
 }
 
 /// Copies a runtime string array into Rust-owned names.

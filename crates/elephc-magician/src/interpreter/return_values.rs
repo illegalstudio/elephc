@@ -32,28 +32,17 @@ pub(in crate::interpreter) fn eval_declared_return_control_value(
             result
         }
         EvalControl::Return(value) => {
-            use crate::runtime_hooks::owner_frames::with_runtime_owners;
-            use elephc_memoir::runtime_owners::RuntimeOwnerReplacement;
-            let owner = RuntimeOwnerReplacement::new(value);
-            with_runtime_owners(&owner, || {
-                let result = eval_declared_explicit_return_value(
+            with_eval_cell_replacement(value, context, values, |value, context, values| {
+                eval_declared_explicit_return_value(
                     callee,
                     return_type,
                     return_owner,
                     called_class_name,
-                    owner.borrowed(),
+                    value,
                     context,
                     values,
-                );
-                owner.finish(
-                    result,
-                    &mut (context, values),
-                    |(_, values), value| promote_borrowed_result(value, &mut **values),
-                    |(context, values), value| {
-                        eval_release_value(&mut **context, &mut **values, value)
-                    },
-                )
-            })
+                ).map(Some)
+            })?.ok_or(EvalStatus::RuntimeFatal)
         }
         EvalControl::Throw(result) => {
             let thrown = if result.is_borrowed() { values.retain(result)? } else { result };
@@ -76,45 +65,31 @@ pub(in crate::interpreter) fn eval_declared_native_return_value(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    use crate::runtime_hooks::owner_frames::with_runtime_owners;
-    use elephc_memoir::runtime_owners::RuntimeOwnerReplacement;
-    let owner = RuntimeOwnerReplacement::new(value);
-    with_runtime_owners(&owner, || {
-        let result = (|| {
-            let value = owner.borrowed();
-            let Some(return_type) = return_type else {
-                return Ok(value);
+    with_eval_cell_replacement(value, context, values, |value, context, values| {
+        let Some(return_type) = return_type else {
+            return Ok(Some(value));
+        };
+        if eval_declared_return_type_is_void(return_type) {
+            return if values.type_tag(value)? == EVAL_TAG_NULL {
+                Ok(Some(value))
+            } else {
+                Err(EvalStatus::RuntimeFatal)
             };
-            if eval_declared_return_type_is_void(return_type) {
-                return if values.type_tag(value)? == EVAL_TAG_NULL {
-                    Ok(value)
-                } else {
-                    Err(EvalStatus::RuntimeFatal)
-                };
-            }
-            if eval_declared_return_type_is_never(return_type) {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            eval_declared_return_value(
-                callee,
-                false,
-                return_type,
-                return_owner,
-                called_class_name,
-                value,
-                context,
-                values,
-            )
-        })();
-        owner.finish(
-            result,
-            &mut (context, values),
-            |(_, values), value| promote_borrowed_result(value, &mut **values),
-            |(context, values), value| {
-                eval_release_value(&mut **context, &mut **values, value)
-            },
-        )
-    })
+        }
+        if eval_declared_return_type_is_never(return_type) {
+            return Err(EvalStatus::RuntimeFatal);
+        }
+        eval_declared_return_value(
+            callee,
+            false,
+            return_type,
+            return_owner,
+            called_class_name,
+            value,
+            context,
+            values,
+        ).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Materializes an implicit return according to the declared return type.

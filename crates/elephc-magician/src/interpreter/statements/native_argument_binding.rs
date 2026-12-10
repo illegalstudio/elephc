@@ -786,20 +786,19 @@ pub(super) fn bind_native_variadic_arg(
     ref_target: Option<EvalReferenceTarget>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let index = variadic_index.ok_or(EvalStatus::RuntimeFatal)?;
-    let array = bound_args[index].as_ref().ok_or(EvalStatus::RuntimeFatal)?.value;
     let key = RuntimeOwnerSlot::new(key);
     with_runtime_owners(&key, || {
-        let inserted = values.array_set(array, key.borrowed(), value);
-        if ref_target.is_none() || inserted.is_err() {
-            values.release(key.take())?;
-        }
-        let array = inserted?;
-        let bound = bound_args[index].as_mut().ok_or(EvalStatus::RuntimeFatal)?;
-        bound.value = array;
-        if let Some(ref_target) = ref_target {
-            bound.variadic_ref_targets.push((key.take(), ref_target));
-        }
-        Ok(())
+        let inserted = (|| {
+            let index = variadic_index.ok_or(EvalStatus::RuntimeFatal)?;
+            let bound = bound_args.get_mut(index).and_then(Option::as_mut)
+                .ok_or(EvalStatus::RuntimeFatal)?;
+            bound.value = values.array_set(bound.value, key.borrowed(), value)?;
+            if let Some(ref_target) = ref_target {
+                bound.variadic_ref_targets.push((key.take(), ref_target));
+            }
+            Ok(())
+        })();
+        let released = key.take_optional().map_or(Ok(()), |key| values.release(key));
+        released.and(inserted)
     })
 }

@@ -20,7 +20,10 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::guarded_owners::FrameOwnerGuard;
 use elephc_memoir::hash_layout::{self, HeaderField};
+
+const TALLY_OWNER: FrameOwnerGuard = FrameOwnerGuard::new(64, 96);
 
 /// The `array_count_values()` warning text for a value PHP refuses to use as an array key.
 ///
@@ -35,9 +38,19 @@ pub const ARRAY_COUNT_VALUES_SKIPPED_MESSAGES: &[(&str, &str)] = &[(
     "Warning: array_count_values(): Can only count string and integer values, entry skipped\n",
 )];
 
-/// Returns the byte length of the single `array_count_values()` skip message.
-fn skip_message_len() -> usize {
-    ARRAY_COUNT_VALUES_SKIPPED_MESSAGES[0].1.len()
+/// Dispatches the skip warning with the latest tally guarded during the callback.
+fn emit_skip_warning(emitter: &mut Emitter) {
+    let (tally_slot, pointer, length) = match emitter.target.arch {
+        Arch::AArch64 => (40, "x1", "x2"),
+        Arch::X86_64 => (16, "rdi", "rsi"),
+    };
+    abi::load_at_offset(emitter, abi::int_result_reg(emitter), tally_slot);
+    TALLY_OWNER.emit_publish(emitter);
+    let (symbol, message) = ARRAY_COUNT_VALUES_SKIPPED_MESSAGES[0];
+    abi::emit_symbol_address(emitter, pointer, symbol);
+    abi::emit_load_int_immediate(emitter, length, message.len() as i64);
+    abi::emit_call_label(emitter, "__rt_diag_warning");
+    TALLY_OWNER.emit_detach(emitter);
 }
 
 /// Emits every `array_count_values()` runtime helper for the active target.
@@ -110,7 +123,8 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     //   [sp, #16] = loop index
     //   [sp, #24] = element tag
     //   [sp, #48] = saved x29/x30
-    emitter.instruction("sub sp, sp, #64");                                     // allocate the count-values frame
+    //   [sp, #64..96] = owner guard during warning dispatch
+    emitter.instruction("sub sp, sp, #96");                                     // allocate the count-values frame
     emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #48");                                    // set up the count-values frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // preserve the source array across helper calls
@@ -180,15 +194,13 @@ fn emit_array_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_count_values_loop");                      // continue tallying source elements
 
     emitter.label("__rt_array_count_values_skip");
-    abi::emit_symbol_address(emitter, "x1", ARRAY_COUNT_VALUES_SKIPPED_MESSAGES[0].0);
-    emitter.instruction(&format!("mov x2, #{}", skip_message_len()));           // pass the complete skip-warning length
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the PHP skip warning
+    emit_skip_warning(emitter);
     emitter.instruction("b __rt_array_count_values_next");                      // skip this element and continue
 
     emitter.label("__rt_array_count_values_done");
     emitter.instruction("ldr x0, [sp, #8]");                                    // return the destination hash pointer
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // deallocate the count-values frame
+    emitter.instruction("add sp, sp, #96");                                     // deallocate the count-values frame
     emitter.instruction("ret");                                                 // return with x0 = destination hash pointer
 }
 
@@ -210,7 +222,8 @@ fn emit_hash_count_values_aarch64(emitter: &mut Emitter) {
     //   [sp, #8]  = destination hash pointer
     //   [sp, #16] = insertion-order iterator cursor
     //   [sp, #48] = saved x29/x30
-    emitter.instruction("sub sp, sp, #64");                                     // allocate the hash count-values frame
+    //   [sp, #64..96] = owner guard during warning dispatch
+    emitter.instruction("sub sp, sp, #96");                                     // allocate the hash count-values frame
     emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #48");                                    // set up the hash count-values frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // preserve the source hash across helper calls
@@ -259,15 +272,13 @@ fn emit_hash_count_values_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_count_values_loop");                       // continue with the next source entry
 
     emitter.label("__rt_hash_count_values_skip");
-    abi::emit_symbol_address(emitter, "x1", ARRAY_COUNT_VALUES_SKIPPED_MESSAGES[0].0);
-    emitter.instruction(&format!("mov x2, #{}", skip_message_len()));           // pass the complete skip-warning length
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the PHP skip warning
+    emit_skip_warning(emitter);
     emitter.instruction("b __rt_hash_count_values_loop");                       // skip this entry and continue
 
     emitter.label("__rt_hash_count_values_done");
     emitter.instruction("ldr x0, [sp, #8]");                                    // return the destination hash pointer
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // deallocate the hash count-values frame
+    emitter.instruction("add sp, sp, #96");                                     // deallocate the hash count-values frame
     emitter.instruction("ret");                                                 // return with x0 = destination hash pointer
 }
 
@@ -327,9 +338,10 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     //   [rbp - 32] = element tag
     //   [rbp - 40] = normalized key_lo
     //   [rbp - 48] = normalized key_hi
+    //   [rbp-96..rbp-64] = owner guard during warning dispatch
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the walk bookkeeping
-    emitter.instruction("sub rsp, 64");                                         // reserve aligned spill slots for the nested helper calls
+    emitter.instruction("sub rsp, 96");                                         // reserve aligned spill slots for the nested helper calls
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the source array across helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // preserve the compile-time element tag
 
@@ -410,14 +422,12 @@ fn emit_array_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_count_values_loop_x86");                // continue tallying source elements
 
     emitter.label("__rt_array_count_values_skip_x86");
-    abi::emit_symbol_address(emitter, "rdi", ARRAY_COUNT_VALUES_SKIPPED_MESSAGES[0].0);
-    emitter.instruction(&format!("mov esi, {}", skip_message_len()));           // pass the complete skip-warning length
-    emitter.instruction("call __rt_diag_warning");                              // emit or suppress the PHP skip warning
+    emit_skip_warning(emitter);
     emitter.instruction("jmp __rt_array_count_values_next_x86");                // skip this element and continue
 
     emitter.label("__rt_array_count_values_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the destination hash pointer
-    emitter.instruction("add rsp, 64");                                         // release the count-values spill slots
+    emitter.instruction("add rsp, 96");                                         // release the count-values spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return with rax = destination hash pointer
 }
@@ -434,9 +444,10 @@ fn emit_hash_count_values_x86_64(emitter: &mut Emitter) {
     //   [rbp - 24] = insertion-order iterator cursor
     //   [rbp - 32] = normalized key_lo
     //   [rbp - 40] = normalized key_hi
+    //   [rbp-96..rbp-64] = owner guard during warning dispatch
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the walk bookkeeping
-    emitter.instruction("sub rsp, 64");                                         // reserve aligned spill slots for the nested helper calls
+    emitter.instruction("sub rsp, 96");                                         // reserve aligned spill slots for the nested helper calls
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the source hash across helper calls
 
     hash_layout::emit_load_header_field(emitter, "rax", "rdi", HeaderField::Count);
@@ -492,14 +503,12 @@ fn emit_hash_count_values_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_count_values_loop_x86");                 // continue with the next source entry
 
     emitter.label("__rt_hash_count_values_skip_x86");
-    abi::emit_symbol_address(emitter, "rdi", ARRAY_COUNT_VALUES_SKIPPED_MESSAGES[0].0);
-    emitter.instruction(&format!("mov esi, {}", skip_message_len()));           // pass the complete skip-warning length
-    emitter.instruction("call __rt_diag_warning");                              // emit or suppress the PHP skip warning
+    emit_skip_warning(emitter);
     emitter.instruction("jmp __rt_hash_count_values_loop_x86");                 // skip this entry and continue
 
     emitter.label("__rt_hash_count_values_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the destination hash pointer
-    emitter.instruction("add rsp, 64");                                         // release the count-values spill slots
+    emitter.instruction("add rsp, 96");                                         // release the count-values spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return with rax = destination hash pointer
 }
