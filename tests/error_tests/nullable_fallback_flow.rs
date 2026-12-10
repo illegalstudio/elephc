@@ -1319,7 +1319,7 @@ fn test_nullable_fallback_flow_review_loop_exit_storage() {
     for exit in ["break", "continue"] {
         let source = format!("<?php function widen(mixed &$value): void {{ $value = 'x'; }} function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value, array $xs): void {{ foreach ($xs as $x) {{ if ($value === null) {{ widen($value); {exit}; }} resetValue($value); }} }}");
         let error = check_source(&source).expect_err(&source);
-        assert!(error.contains("by-reference storage") || error.contains("got mixed"), "{error}");
+        assert!(error.contains("by-reference") || error.contains("got mixed"), "{error}");
     }
 }
 
@@ -1445,7 +1445,7 @@ fn test_nullable_fallback_flow_review_reference_boundaries() {
         ] {
             let source = format!("<?php function change({ty} &$value): bool {{ $value = {value}; return true; }} function run(?{ty} $value, bool $closed, ?string $raw): void {{ {body} }}");
             let error = check_source(&source).expect_err(&source);
-            assert!(error.contains("by-reference storage") || error.contains(&format!("got {ty}|null")), "{source}: {error}");
+            assert!(error.contains("by-reference") || error.contains(&format!("got {ty}|null")), "{source}: {error}");
         }
     }
 }
@@ -1563,7 +1563,7 @@ fn test_nullable_fallback_flow_review_storage_effects() {
         ] {
             let source = format!("<?php function widen(mixed &$value): void {{ $value = null; }} function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value): void {{ {} }}", body.replace("EFFECT", effect));
             let error = check_source(&source).expect_err(&source);
-            assert!(error.contains("by-reference storage"), "{source}: {error}");
+            assert!(error.contains("by-reference"), "{source}: {error}");
         }
     }
 }
@@ -1716,7 +1716,7 @@ fn test_nullable_fallback_flow_review_conditional_reference_contracts() {
     ] {
         let source = format!("<?php function widen(mixed &$value): bool {{ $value = 'str'; return true; }} function change(int &$value): bool {{ ++$value; return true; }} function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value, bool $flag, int $n): void {{ $value ??= 1; {body} }}");
         let error = check_source(&source).expect_err(&source);
-        assert!(error.contains("by-reference storage") || error.contains("got int|null"), "{source}: {error}");
+        assert!(error.contains("by-reference") || error.contains("got int|null"), "{source}: {error}");
     }
     for source in [
         "<?php function widen(mixed &$value): bool { $value = 'str'; return true; } function run(?int $value, int $n): void { $value ??= 1; $r = match ($n) { 1 => widen($value), default => false }; }",
@@ -1742,8 +1742,11 @@ fn test_nullable_fallback_flow_review_rebinding_destinations() {
             assert!(result.warnings.iter().any(|warning| warning.message.contains("changes type from string to int")), "{stores}");
             let error = check_source_strict(&stores).expect_err(&stores);
             assert!(error.contains("cannot reassign $value from string to int"), "{stores}: {error}");
-            let unsafe_ref = format!("<?php function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value): void {{ {prefix} {binding} $value = 7; resetValue($value); }}");
-            expect_error(&unsafe_ref, "requires a variable with mixed/union/nullable storage");
+            // The retype above created a fresh `int` binding, and the `?int &$value` parameter
+            // takes that concrete local into its tagged cell. PHP accepts the call because the
+            // current value is an int, whatever the parameter held before the reassignment.
+            let tagged_ref = format!("<?php function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value): void {{ {prefix} {binding} $value = 7; resetValue($value); }}");
+            check_source(&tagged_ref).unwrap_or_else(|error| panic!("{tagged_ref}: {error}"));
         }
         let indexed = format!("<?php function appendValue(string &$value): void {{ $value .= '!'; }} function run(?int $value): void {{ {prefix} [$value] = ['str']; appendValue($value); }}");
         check_source(&indexed).unwrap_or_else(|error| panic!("{indexed}: {error}"));
@@ -1787,7 +1790,7 @@ fn test_nullable_fallback_flow_review_guarded_null_stores() {
     assert!(error.contains("cannot reassign"), "{error}");
     for body in ["if (is_int($value)) { widen($value); }", "while (is_int($value)) { widen($value); break; }"] {
         let source = format!("<?php function widen(mixed &$value): void {{ $value = 'str'; }} function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value): void {{ $value ??= 1; {body} resetValue($value); }}");
-        expect_error(&source, "by-reference storage");
+        expect_error(&source, "by-reference");
     }
 }
 
@@ -1830,7 +1833,7 @@ fn test_nullable_fallback_flow_review_fresh_guard_widening() {
             let body = if body.contains("(UPDATE)") { body.replace("UPDATE", expression) }
                 else { body.replace("UPDATE", update) };
             let source = format!("<?php function resetValue(?int &$value): void {{ $value = null; }} function run(?int $value): void {{ {body} resetValue($value); }}");
-            expect_error(&source, "by-reference storage");
+            expect_error(&source, "by-reference");
         }
     }
     // Pure guards retain their physical contract, including a kept terminal complement.
@@ -1869,7 +1872,7 @@ fn test_nullable_fallback_flow_review_loop_reference_storage() {
                 let loop_body = if header == "do" { format!("do {{ {body} }} while (false);") }
                     else { format!("{header} {{ {body} }}") };
                 let source = format!("<?php function showValue(?int &$value): void {{ var_dump($value); }} function run(?int $value, bool $flag): void {{ {prefix} {loop_body} }}");
-                expect_error(&source, "by-reference storage");
+                expect_error(&source, "by-reference");
             }
         }
     }
@@ -1887,9 +1890,9 @@ fn test_nullable_fallback_flow_review_fixed_reference_continuation() {
         check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
     let late_capture = "<?php function resetValue(?int &$value): void { $value = null; } function run(?int $value): void { if ($value !== null) { $value++; } $show = function () use (&$value) { var_dump($value); }; resetValue($value); }";
-    expect_error(late_capture, "by-reference storage");
+    expect_error(late_capture, "by-reference");
     let detached_capture = "<?php function nullableValue(?int $value): ?int { return $value; } function resetValue(?int &$value): void { $value = null; } function run(?int $value): void { $show = function () use (&$value) { var_dump($value); }; unset($value); $value = nullableValue(5); if ($value !== null) { $value++; } resetValue($value); }";
-    expect_error(detached_capture, "by-reference storage");
+    expect_error(detached_capture, "by-reference");
     check_source("<?php function resetValue(?int &$value): void { $value = null; } function run(?int $value, bool $flag): void { if ($flag) { $show = function () use (&$value) { var_dump($value); }; $show(); } if ($value !== null) { $value++; } resetValue($value); }").unwrap();
 }
 

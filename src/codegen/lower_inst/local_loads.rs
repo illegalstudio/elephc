@@ -277,6 +277,19 @@ pub(in crate::codegen) fn coerce_loaded_local_to_result_type(
             coerce_loaded_value_to_tagged_scalar(ctx, &source_ty)?;
             Ok(())
         }
+        // A local promoted to a `?int` parameter's tagged cell keeps that representation for
+        // the whole frame, including accesses lowered BEFORE the call that proved the local
+        // concrete. The payload word already is the int or bool the checker proved there (the
+        // tag word is the cell's second half), so the concrete view needs no conversion.
+        (PhpType::TaggedScalar, PhpType::Int | PhpType::Bool) => Ok(()),
+        (PhpType::TaggedScalar, PhpType::Void | PhpType::Never) => {
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                crate::codegen::sentinels::NULL_SENTINEL,
+            );
+            Ok(())
+        }
         // A `?ptr<T>` source keeps its union, so address 0 is PHP null.
         (_, PhpType::Mixed) => {
             emit_box_current_value_as_mixed(ctx.emitter, &box_ty);

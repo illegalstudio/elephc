@@ -264,6 +264,13 @@ impl Checker {
             && matches!(actual.codegen_repr(), PhpType::Void | PhpType::Never)
         {
             expected.clone()
+        } else if expected.codegen_repr() == PhpType::TaggedScalar
+            && matches!(actual.codegen_repr(), PhpType::Int | PhpType::Bool)
+        {
+            // The call boundary gives the local the parameter's tagged cell
+            // (`promote_local_tagged_ref_storage`), so every later read sees the nullable
+            // parameter type: the callee may leave either admitted member in that cell.
+            expected.clone()
         } else if let Some(promoted) = layout_contract
             .then(|| crate::types::packed_reference_argument_storage(expected, actual))
             .flatten()

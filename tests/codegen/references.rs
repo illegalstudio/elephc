@@ -1894,3 +1894,80 @@ var_dump($r->p);
     );
     assert_eq!(out, "Cannot indirectly modify readonly property R::$p\nint(1)\n");
 }
+
+/// A `mixed &$x` parameter binds an ordinary concrete local: PHP checks the parameter's
+/// declared type at the call boundary and shares the variable's storage from then on, so the
+/// callee reads the caller's value and its write is visible through the caller's name.
+#[test]
+fn test_concrete_local_binds_mixed_by_reference_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function bump_mixed(mixed &$x): void {
+    var_dump($x);
+    $x = $x + 1;
+    var_dump($x);
+}
+$n = 10;
+bump_mixed($n);
+var_dump($n);
+"#,
+    );
+    assert_eq!(out, "int(10)\nint(11)\nint(11)\n");
+}
+
+/// A `?int &$v` parameter binds a concrete int local by widening the caller's slot to the
+/// parameter's inline tagged cell. The callee reads the incoming value, may write either
+/// admitted member back (an int or null), and every later caller read sees the write.
+#[test]
+fn test_concrete_int_local_binds_nullable_by_reference_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function set_nullable(?int &$v): void {
+    var_dump($v);
+    $v = 2;
+    var_dump($v);
+}
+function clear_nullable(?int &$v): void { $v = null; }
+$a = 5;
+set_nullable($a);
+var_dump($a);
+$a = 9;
+set_nullable($a);
+var_dump($a + 1);
+clear_nullable($a);
+var_dump($a);
+$a ??= 4;
+var_dump($a);
+set_nullable($a);
+var_dump($a);
+$a += 1;
+var_dump($a);
+$a = "text";
+var_dump($a);
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(5)\nint(2)\nint(2)\nint(9)\nint(2)\nint(3)\nNULL\nint(4)\nint(4)\nint(2)\nint(2)\nint(3)\nstring(4) \"text\"\n"
+    );
+}
+
+/// The promoted tagged cell stays live while the callee runs: a write followed by a throw is
+/// visible to the caller (PHP binds the reference before the body runs), and a bool local is
+/// coerced to int at the bind like PHP's weak parameter typing.
+#[test]
+fn test_nullable_int_reference_binding_stays_live_through_a_throw() {
+    let out = compile_and_run(
+        r#"<?php
+function write_then_throw(?int &$v): void { $v = 7; throw new RuntimeException("stop"); }
+function assign_nullable(?int &$v): void { $v = 3; }
+$a = 1;
+try { write_then_throw($a); } catch (RuntimeException $error) { echo $error->getMessage(), "\n"; }
+var_dump($a);
+$b = true;
+assign_nullable($b);
+var_dump($b);
+"#,
+    );
+    assert_eq!(out, "stop\nint(7)\nint(3)\n");
+}

@@ -302,6 +302,19 @@ pub(super) fn null_coalesce_merge_type(
         return nullable_aware_branch_merge_type(&value_ty, &declared_default_ty);
     }
     let default_ty = declared_default_ty.codegen_repr();
+    // A `?int` local reads as its inline tagged storage (`TaggedScalar`) rather than the
+    // semantic `int|null` union. Beside an int or null default both branches fit that same
+    // cell, and merging them into a boxed `Mixed` temp would store that box back into the
+    // caller's tagged frame slot — the very cell a by-reference callee writes through. Keep
+    // the tagged storage instead.
+    if raw_value_ty.codegen_repr() == PhpType::TaggedScalar
+        && matches!(
+            default_ty,
+            PhpType::Int | PhpType::Void | PhpType::Never | PhpType::TaggedScalar
+        )
+    {
+        return PhpType::Union(vec![PhpType::Int, PhpType::Void]);
+    }
     // `$o ?? null` can still be null. An object or callable slot has no null of its own, so a
     // default that may be null keeps the merge nullable (boxed) instead of letting the non-null
     // side's slot type win and then reading the stored null back as an object.
