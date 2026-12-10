@@ -3982,7 +3982,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET",),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/callable/ownership.rs": {
-        "required": ("receiver_owner: RuntimeOwnerSlot", "fn transfer_to_closure(",),
+        "required": (
+            "receiver_owner: RuntimeOwnerSlot",
+            "let result = materialize(self.callable, context, values);",
+        ),
         "forbidden": (
             "callable: EvaluatedCallable,\n    receiver_owner: Option<RuntimeCellHandle>",
         ),
