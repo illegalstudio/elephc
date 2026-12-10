@@ -4499,21 +4499,33 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
             return;
         }
-        // An existing reference can point into an object property whose payload remains raw.
-        // Reboxing that shared cell here would make property reads treat a box as an object.
-        let source_repr = self.local_type(source).codegen_repr();
-        if !self.is_ref_bound_local(source)
-            && (matches!(source_repr, PhpType::Object(_))
-                || (self.eval_reference_snapshots && matches!(source_repr,
-                    PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
-        {
+        // `$target =& $source` on a name this frame never materialized starts as `null`: PHP
+        // creates the variable. main's entry type map is the checker's FINAL environment, so it
+        // can already describe a later store through the alias (`$r = &$c; $r = 1`); promoting
+        // from that entry type would read an uninitialized typed slot as a live value. A dynamic
+        // cell holds the null and whatever representation the alias stores next.
+        let creates_source = !self.has_local_slot(source)
+            && !self.local_uses_global_storage(source)
+            && !self.should_load_from_eval_scope(source);
+        if creates_source {
             self.promote_local_mixed_ref_cell(source, span);
+        } else {
+            // An existing reference can point into an object property whose payload remains raw.
+            // Reboxing that shared cell here would make property reads treat a box as an object.
+            let source_repr = self.local_type(source).codegen_repr();
+            if !self.is_ref_bound_local(source)
+                && (matches!(source_repr, PhpType::Object(_))
+                    || (self.eval_reference_snapshots && matches!(source_repr,
+                        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
+            {
+                self.promote_local_mixed_ref_cell(source, span);
+            }
+            // `is_ref_bound_local` is intentionally conservative across lowered
+            // branches, so a source marked by a conditional predecessor may still
+            // be raw on another runtime path. An idempotent promotion here gives
+            // every alias operation a cell on all incoming paths.
+            self.promote_local_ref_cell(source, span);
         }
-        // `is_ref_bound_local` is intentionally conservative across lowered
-        // branches, so a source marked by a conditional predecessor may still
-        // be raw on another runtime path. An idempotent promotion here gives
-        // every alias operation a cell on all incoming paths.
-        self.promote_local_ref_cell(source, span);
         // An explicit group promotes its members into dynamically typed Mixed cells, so the
         // target must describe the cell's actual payload rather than the source's pre-alias view.
         let source_ty = self.local_type(source);

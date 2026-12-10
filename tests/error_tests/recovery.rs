@@ -242,14 +242,20 @@ fn test_failed_list_unpack_inference_targets_no_undefined_cascade() {
 }
 
 /// Regression for #597: a failed reference assignment still names its target. Poisoning an
-/// unbound target prevents the undefined source diagnostic from cascading to later target reads.
+/// unbound target prevents the failure diagnostic from cascading to later target reads.
+///
+/// An absent plain-variable source is no longer a failure (`$target =& $missing` creates
+/// `$missing` as null, see #2732), so this uses a source shape PHP itself rejects.
 #[test]
 fn test_failed_reference_assignment_target_no_undefined_cascade() {
     let messages =
-        checker_error_messages("<?php $target =& $missing; echo count($target);");
+        checker_error_messages("<?php $target =& 1; echo count($target);");
     assert_eq!(
         messages,
-        vec!["Undefined variable: $missing".to_string()],
+        vec![
+            "Reference assignment source must be a variable, array/property element, or a by-reference call"
+                .to_string()
+        ],
         "failed reference assignment must not leave its target undefined",
     );
 }

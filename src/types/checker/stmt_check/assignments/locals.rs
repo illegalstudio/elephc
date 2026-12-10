@@ -692,16 +692,26 @@ fn is_nullable_widening_of(existing: &PhpType, candidate: &PhpType) -> bool {
 }
 
 /// Rebinds a local by reference while preserving the source slot's type and alias metadata.
+///
+/// A source that is not bound yet is CREATED by the reference assignment: PHP binds both names
+/// to one cell holding `null` (`$r = &$c; $r = 1;` prints `int(1)` for `$c`). Recording that
+/// null binding lets the first store through either name publish its type to the whole group
+/// instead of leaving the source name undefined (#2732).
 fn check_ref_assign_variable(
     checker: &mut Checker,
     target: &str,
     source: &str,
-    span: Span,
+    _span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    let source_ty = env.get(source).cloned().ok_or_else(|| {
-        CompileError::new(span, &format!("Undefined variable: ${}", source))
-    })?;
+    let source_ty = match env.get(source).cloned() {
+        Some(ty) => ty,
+        None => {
+            env.insert(source.to_string(), PhpType::Void);
+            checker.definitely_bound_locals.insert(source.to_string());
+            PhpType::Void
+        }
+    };
     if target == source {
         return Ok(());
     }

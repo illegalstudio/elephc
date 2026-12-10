@@ -16,6 +16,8 @@
 //!   borrowed cells remain non-owning. Ordinary value calls copy the referenced value.
 //! - Every raw cell pointer travels in the integer result register, including cells
 //!   containing a string pair or a float, without using string/float result registers.
+//! - A plain local alias (`$r = &$c`) shares one cell with its source, including a source
+//!   the reference assignment itself creates as `null`.
 
 use crate::support::*;
 
@@ -2034,4 +2036,46 @@ var_dump($a);
 "#,
     );
     assert_eq!(out, "int(1)\n");
+}
+
+/// `$r = &$c` on a never-declared `$c` creates it as `null` and binds both names to one cell, so
+/// a store through the alias is visible through the source in main and in a function (#2732).
+#[test]
+fn test_reference_alias_creates_undefined_source_as_null() {
+    let out = compile_and_run(
+        r#"<?php
+$r = &$c;
+$r = 1;
+var_dump($c);
+
+$u = &$u;
+var_dump($u);
+
+function create_and_store(): int {
+    $alias = &$created;
+    $alias = 2;
+    return $created + $alias;
+}
+var_dump(create_and_store());
+"#,
+    );
+    assert_eq!(out, "int(1)\nNULL\nint(4)\n");
+}
+
+/// Reading a source created by `$r = &$c` before any store answers PHP's `null`, and a store
+/// after that read is still visible through both names (#2732).
+#[test]
+fn test_reference_alias_created_source_reads_null_before_store() {
+    let out = compile_and_run(
+        r#"<?php
+$r = &$c;
+var_dump($c, $r);
+
+$s = &$d;
+var_dump($d);
+$s = 2;
+var_dump($d, $s);
+"#,
+    );
+    assert_eq!(out, "NULL\nNULL\nNULL\nint(2)\nint(2)\n");
 }
