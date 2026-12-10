@@ -668,7 +668,9 @@ fn emit_preg_match_all_capture_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_pma_cap_empty_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // empty-array capacity
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate an empty Mixed matches array
     emit_mixed_header(emitter, "rax");
     emitter.instruction("mov rdx, rax");                                        // return the empty array in rdx
@@ -719,7 +721,9 @@ fn emit_preg_match_all_capture_init_matrix_linux_x86_64(
     emitter.instruction(&format!("cmp r9, QWORD PTR [rsp + {}]", nmatch_off));  // have all group rows been allocated?
     emitter.instruction("jge __rt_pma_cap_init_done_linux_x86_64");             // PATTERN_ORDER skeleton is ready
     emitter.instruction("mov edi, 8");                                          // each group row starts with room for several matches
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate one empty group row
     emit_mixed_header(emitter, "rax");
     emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", group_rows_off)); // reload the group-row table
@@ -730,7 +734,9 @@ fn emit_preg_match_all_capture_init_matrix_linux_x86_64(
     emitter.instruction("jmp __rt_pma_cap_init_po_loop_linux_x86_64");          // continue allocating group rows
     emitter.label("__rt_pma_cap_init_set_linux_x86_64");
     emitter.instruction("mov edi, 8");                                          // SET_ORDER outer starts with room for several matches
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate an empty SET_ORDER outer array
     emit_mixed_header(emitter, "rax");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", outer_off));  // save the SET_ORDER outer array
@@ -793,7 +799,9 @@ fn emit_preg_match_all_capture_append_match_linux_x86_64(
     emitter.instruction("jmp __rt_pma_cap_append_po_loop_linux_x86_64");        // continue filling PATTERN_ORDER groups
     emitter.label("__rt_pma_cap_append_set_linux_x86_64");
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // SET_ORDER row capacity matches compiled slots
-    emitter.instruction("mov esi, 8");                                          // Mixed slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate this match's SET_ORDER row
     emit_mixed_header(emitter, "rax");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", row_off));    // save the SET_ORDER row pointer

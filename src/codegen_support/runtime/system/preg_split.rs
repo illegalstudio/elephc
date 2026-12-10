@@ -652,13 +652,17 @@ fn emit_preg_split_alloc_result_x86_64(
     emitter.instruction("test r9, r10");                                        // dynamic flags force Mixed slots even without offset capture
     emitter.instruction(&format!("jnz {mixed}"));                               // allocate Mixed slots for dynamic flag calls
     emitter.instruction("mov edi, 8");                                          // initial string-result capacity
-    emitter.instruction("mov esi, 16");                                         // string result slots store ptr/len pairs
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate string result array
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save result array pointer
     emitter.instruction(&format!("jmp {done}"));                                // skip Mixed metadata stamping
     emitter.label(&mixed);
     emitter.instruction("mov edi, 8");                                          // initial Mixed-result capacity
-    emitter.instruction("mov esi, 8");                                          // Mixed result slots store boxed pointers
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate Mixed result array
     emit_mixed_header(emitter, "rax");
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", array_ptr_off)); // save result array pointer

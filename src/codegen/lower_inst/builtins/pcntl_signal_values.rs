@@ -92,7 +92,9 @@ fn normalize_indexed_signal_array(
             ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // load the source signal count
             abi::emit_store_to_sp(ctx.emitter, "r9", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("mov rdi, r9");                             // allocate one destination slot per source value
-            ctx.emitter.instruction("mov esi, 8");                              // normalized signals use eight-byte integer slots
+            elephc_memoir::values::packed_slots::emit_load_slot_width(
+                ctx.emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
@@ -180,7 +182,9 @@ fn normalize_assoc_signal_array(
             abi::emit_call_label(ctx.emitter, "__rt_hash_count");
             abi::emit_store_to_sp(ctx.emitter, "rax", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("mov rdi, rax");                            // allocate one slot per associative value
-            ctx.emitter.instruction("mov esi, 8");                              // normalized signals use eight-byte integer slots
+            elephc_memoir::values::packed_slots::emit_load_slot_width(
+                ctx.emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

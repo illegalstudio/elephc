@@ -314,7 +314,9 @@ fn emit_build_array_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_iconv_array_list_linux_x86_64");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // size the list for exactly its value count
-    emitter.instruction("mov esi, 16");                                         // string array element size = pointer plus length
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate the nested value list
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // publish the nested list across pushes
 
