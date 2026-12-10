@@ -144,37 +144,7 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     elephc_memoir::buffers::output::emit_handler_queries(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_string_bytes");
-    emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer across string casting
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
-    emitter.instruction("sub rsp, 32");                                         // reserve slots for output pointers and the borrowed source cell
-    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the caller's out_ptr storage address
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the caller's out_len storage address
-    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the source cell for non-string conversion
-    emitter.instruction("mov rax, rdi");                                        // move the boxed eval value into mixed_cast_string input
-    emitter.instruction("call __rt_mixed_unbox");                               // inspect the final tag and borrow any existing string payload
-    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING); // string payloads are already stable while Rust copies their bytes
-    emitter.instruction("jne __elephc_eval_value_string_bytes_convert");        // non-string scalar casts use borrowed formatting storage
-    emitter.instruction("mov rax, rdi");                                        // return the existing string pointer without allocating a copy
-    // mixed_unbox already returns the string length in rdx; rsi still holds out_ptr.
-    emitter.instruction("jmp __elephc_eval_value_string_bytes_store");          // skip the allocating string cast for existing strings
-    emitter.label("__elephc_eval_value_string_bytes_convert");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // restore the original non-string cell for conversion
-    emitter.instruction("call __rt_mixed_cast_string");                         // cast the boxed eval value to a PHP string pair
-    emitter.label("__elephc_eval_value_string_bytes_store");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the optional out_ptr storage address
-    emitter.instruction("test r10, r10");                                       // did the caller request the string pointer?
-    emitter.instruction("jz __elephc_eval_value_string_bytes_len");             // skip pointer storage when the caller passed null
-    emitter.instruction("mov QWORD PTR [r10], rax");                            // store the string pointer for Rust to copy immediately
-    emitter.label("__elephc_eval_value_string_bytes_len");
-    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the optional out_len storage address
-    emitter.instruction("test r10, r10");                                       // did the caller request the string length?
-    emitter.instruction("jz __elephc_eval_value_string_bytes_done");            // skip length storage when the caller passed null
-    emitter.instruction("mov QWORD PTR [r10], rdx");                            // store the string byte length for Rust
-    emitter.label("__elephc_eval_value_string_bytes_done");
-    emitter.instruction("mov rax, 1");                                          // report successful string conversion to Rust
-    emitter.instruction("add rsp, 32");                                         // release the string-bytes wrapper slots
-    emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
-    emitter.instruction("ret");                                                 // return the success flag to Rust
+    elephc_memoir::values::eval_raw_values::emit_borrowed_string_bytes(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_truthy");
     emitter.instruction("mov rax, rdi");                                        // move the C boxed value argument into mixed truthiness input

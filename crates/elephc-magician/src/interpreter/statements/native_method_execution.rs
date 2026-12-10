@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::runtime_hooks::owner_frames::{
-    ResultErrorPrecedence, finish_runtime_result, with_runtime_owners,
+    ResultErrorPrecedence, finish_runtime_result, with_mutable_runtime_owners, with_runtime_owners,
 };
 
 /// Calls one generated/AOT method from positional values and a prevalidated bridge scope.
@@ -441,13 +441,12 @@ pub(super) fn eval_native_static_method_with_evaluated_args_unchecked_bridge_sco
     let return_type = signature.as_ref().and_then(|signature| signature.return_type().cloned());
     let mut bound_args =
         bind_native_callable_bound_args_with_mode(signature, evaluated_args, Some(&callee), by_ref_mode, context, values)?;
-    let normalized = normalize_tokenizer_native_arguments(
-        signature_owner, method_name, &mut bound_args, context, values);
-    let result = with_runtime_owners(&bound_args, || {
+    let result = with_mutable_runtime_owners(&mut bound_args, |bound_args| {
         let result = (|| {
-            normalized?;
+            normalize_tokenizer_native_arguments(
+                signature_owner, method_name, bound_args, context, values)?;
             if let Some(result) = eval_tokenizer_static_method(signature_owner, method_name,
-                called_class_scope.unwrap_or(class_name), &native_bound_arg_values(&bound_args),
+                called_class_scope.unwrap_or(class_name), &native_bound_arg_values(bound_args),
                 context, values) {
                 return result;
             }
@@ -457,19 +456,19 @@ pub(super) fn eval_native_static_method_with_evaluated_args_unchecked_bridge_sco
                     called_class_scope,
                     class_name,
                     method_name,
-                    native_bound_arg_values(&bound_args),
+                    native_bound_arg_values(bound_args),
                     context,
                     values,
                 )
             } else {
-                values.static_method_call(class_name, method_name, native_bound_arg_values(&bound_args))
+                values.static_method_call(class_name, method_name, native_bound_arg_values(bound_args))
             }
         })();
         let result = finish_runtime_result(
             result,
             ResultErrorPrecedence::Operation,
             &mut (&mut *context, &mut *values),
-            |(context, values)| write_back_native_callable_ref_args(&bound_args, context, *values),
+            |(context, values)| write_back_native_callable_ref_args(bound_args, context, *values),
             |(context, values), result| release_expr_result(result, context, *values),
         )?;
         eval_declared_native_return_value(

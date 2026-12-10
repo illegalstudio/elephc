@@ -448,11 +448,7 @@ pub(in crate::interpreter) fn eval_match_expr(
                 let matched = with_eval_operands(&[pattern], context, scope, values, |patterns, _, _, values| {
                     values.compare(EvalBinOp::StrictEq, args[0], patterns[0])
                 })?;
-                let truthy = values.truthy(matched);
-                let released = values.release(matched);
-                let truthy = truthy?;
-                released?;
-                if truthy {
+                if consume_eval_truthiness(matched, values)? {
                     return eval_expr(&arm.value, context, scope, values);
                 }
             }

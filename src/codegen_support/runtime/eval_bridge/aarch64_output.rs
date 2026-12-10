@@ -129,30 +129,7 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     elephc_memoir::buffers::output::emit_handler_queries(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_string_bytes");
-    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for output pointers
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across string casting
-    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
-    emitter.instruction("str x1, [sp, #0]");                                    // save the caller's out_ptr storage address
-    emitter.instruction("str x2, [sp, #8]");                                    // save the caller's out_len storage address
-    emitter.instruction("str x0, [sp, #16]");                                   // preserve the source cell for non-string conversion
-    emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the final tag and borrow any existing string payload
-    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // string payloads are already stable while Rust copies their bytes
-    emitter.instruction("b.eq __elephc_eval_value_string_bytes_store");         // skip the allocating string cast for existing strings
-    emitter.instruction("ldr x0, [sp, #16]");                                   // restore non-string input for the borrowed scalar formatting path
-    emitter.instruction("bl __rt_mixed_cast_string");                           // cast the boxed eval value to a PHP string pair
-    emitter.label("__elephc_eval_value_string_bytes_store");
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the optional out_ptr storage address
-    emitter.instruction("cbz x9, __elephc_eval_value_string_bytes_len");        // skip pointer storage when the caller passed null
-    emitter.instruction("str x1, [x9]");                                        // store the string pointer for Rust to copy immediately
-    emitter.label("__elephc_eval_value_string_bytes_len");
-    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the optional out_len storage address
-    emitter.instruction("cbz x10, __elephc_eval_value_string_bytes_done");      // skip length storage when the caller passed null
-    emitter.instruction("str x2, [x10]");                                       // store the string byte length for Rust
-    emitter.label("__elephc_eval_value_string_bytes_done");
-    emitter.instruction("mov x0, #1");                                          // report successful string conversion to Rust
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the string-bytes wrapper frame
-    emitter.instruction("ret");                                                 // return the success flag to Rust
+    elephc_memoir::values::eval_raw_values::emit_borrowed_string_bytes(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_truthy");
     emitter.instruction("b __rt_mixed_cast_bool");                              // cast one boxed mixed value to PHP truthiness for eval

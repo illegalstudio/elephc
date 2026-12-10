@@ -1734,6 +1734,32 @@ echo implode(",", $w);
     assert_eq!(out, "d,c,b,a");
 }
 
+/// Static and instance callback frames retire Mixed boxes for borrowed string operands.
+#[test]
+fn test_usort_method_comparators_retire_boxed_string_operands() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class BoxedStringComparator {
+    public static function ascending(mixed $left, mixed $right): int {
+        return strcmp((string) $left, (string) $right);
+    }
+
+    public function descending(mixed $left, mixed $right): int {
+        return self::ascending($right, $left);
+    }
+}
+$ascending = ["c", "a", "b"];
+$descending = ["c", "a", "b"];
+$comparator = new BoxedStringComparator();
+usort($ascending, BoxedStringComparator::ascending(...));
+usort($descending, $comparator->descending(...));
+echo implode(",", $ascending), "|", implode(",", $descending);
+unset($ascending, $descending, $comparator);
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "a,b,c|c,b,a");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies typed first-class-callable callbacks over Mixed elements compile through the
 /// inline argument adapter, which must be minted as a real symbol for `label_global()`.
 #[test]

@@ -293,6 +293,36 @@ eval($code);
     assert_eq!(out.stderr.matches("Passing null to parameter").count(), 4, "{}", out.stderr);
 }
 
+/// Native tokenizer argument conversion keeps its leases during collector reentry and exceptions.
+#[test]
+fn test_tokenizer_eval_argument_owners_survive_conversion() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NativeMemoirToken extends PhpToken {}
+$source = $argc > 0 ? '
+class MemoirTokenizerSource {
+    public function __construct(private bool $fail) {}
+    public function __toString(): string {
+        gc_collect_cycles();
+        if ($this->fail) { throw new Exception("source"); }
+        return "memoir";
+    }
+}
+$tokens = NativeMemoirToken::tokenize(new MemoirTokenizerSource(false), "0");
+echo $tokens[0]->text, "|";
+unset($tokens);
+try {
+    NativeMemoirToken::tokenize(new MemoirTokenizerSource(true), "0");
+} catch (Exception $error) {
+    echo $error->getMessage();
+}
+' : '';
+eval($source);
+"#);
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "memoir|source");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies the literal loop-invariant token_get_all count hoist and a dynamic fallback.
 #[test]
 fn test_token_get_all_literal_count_hoist() {

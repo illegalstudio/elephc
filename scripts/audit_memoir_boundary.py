@@ -1111,13 +1111,36 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     **{
         path: {
-            "required": ("output::emit_load_slot_field(",),
-            "forbidden": ("output::emit_slot_field_address(",),
+            "required": (
+                "output::emit_load_slot_field(",
+                "eval_raw_values::emit_borrowed_string_bytes(emitter)",
+            ),
+            "forbidden": (
+                "output::emit_slot_field_address(",
+                "__elephc_eval_value_string_bytes_store",
+            ),
         }
         for path in (
             "src/codegen_support/runtime/eval_bridge/aarch64_output.rs",
             "src/codegen_support/runtime/eval_bridge/x86_64_output.rs",
-            "src/codegen_support/runtime/io/ob_status.rs",
+        )
+    },
+    "src/codegen_support/runtime/io/ob_status.rs": {
+        "required": ("output::emit_load_slot_field(",),
+        "forbidden": ("output::emit_slot_field_address(",),
+    },
+    "src/codegen/lower_inst/builtins/arrays/callback_wrapper_frame.rs": {
+        "required": ("MethodCallbackFrame::new(", "frame.emit_retire_boxed_arguments("),
+        "forbidden": ("NO_CALLBACK_BOX_OFFSET", "emit_decref_if_refcounted(", "align_callback_frame_bytes("),
+    },
+    **{
+        path: {
+            "required": ("eval_raw_values::emit_reversed_string_cell(emitter)",),
+            "forbidden": ("__elephc_eval_value_strrev_reverse",),
+        }
+        for path in (
+            "src/codegen_support/runtime/eval_bridge/aarch64_numeric.rs",
+            "src/codegen_support/runtime/eval_bridge/x86_64_numeric.rs",
         )
     },
     "src/codegen_support/runtime/io/ob_handler.rs": {
@@ -2378,6 +2401,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerBatch",
             "RuntimeOwnerSlot",
             "eval_owned_dynamic_class_name(",
+            "consume_eval_truthiness(matched, values)",
         ),
     },
     "crates/elephc-magician/src/interpreter/expressions/closures.rs": {
@@ -2506,6 +2530,24 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/interpreter/statements/native_method_execution.rs": {
         "required": ("finish_runtime_result(", "ResultErrorPrecedence::Operation"),
+        "required_regex": (
+            r"with_mutable_runtime_owners\(&mut bound_args, \|bound_args\| \{\s*"
+            r"let result = \(\|\| \{\s*normalize_tokenizer_native_arguments\(",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/tokenizer/arguments.rs": {
+        "required": (
+            "replace_published_runtime_cell(&mut code.value,",
+            "replace_published_runtime_cell(&mut flags.value,",
+            "with_consumed_runtime_cell(",
+        ),
+        "forbidden": ("std::mem::replace(",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/scalars/common.rs": {
+        "required": ("bytes, [integer], CleanupErrorPolicy::First, values, RuntimeValueOps::release,",),
+    },
+    "crates/elephc-magician/src/interpreter/statements/native_property_access.rs": {
+        "required": ("with_consumed_eval_cell(name, context, values,",),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/call_user_func.rs": {
         "required": ("RuntimeOwnerSlot", "callback.borrowed()"),
@@ -2707,6 +2749,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "eval_owned_dynamic_class_name(",
             "with_runtime_owners(&owner",
             "values.release(owner.take())",
+            "result, ResultErrorPrecedence::Operation, values,",
             "result.update(|values, owners, _|",
             "result.publish(rebuilt)",
         ),
@@ -3761,6 +3804,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "AtomicBorrowedPointer<EvalCurlCallbackFrame>",
             "ACTIVE_FRAME.publish_scoped(&raw mut frame)",
             "runtime_pointer::borrow_slice(spec.argv, argc)",
+            "with_consumed_eval_cell(result, context, values,",
         ),
         "forbidden": ("AtomicPtr<EvalCurlCallbackFrame>", "struct ActiveFrameGuard", "spec.argv.add("),
     },
