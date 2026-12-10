@@ -1282,6 +1282,9 @@ At program start, the OS passes `argc` (argument count) in `x0` and `argv` (poin
 | `__rt_php_uname` | Read target runtime system information via libc `uname()`; supports PHP modes `a`, `s`, `n`, `r`, `v`, and `m` | `x1`/`x2` = mode string | `x1`/`x2` = selected uname string |
 | `__rt_php_binary` | Resolve the running executable path for `PHP_BINARY`, using procfs on Linux or dyld and realpath on Apple targets | None | owned PHP string |
 | `__rt_shell_exec` | Execute shell command and capture output via libc `popen()`/`pclose()` | `x1`/`x2` = command string | `x1`/`x2` = output string |
+| `__rt_startup_locale` | Select PHP's startup `LC_CTYPE` like php-src's `zend_reset_lc_ctype_locale()`: `setlocale(LC_CTYPE, "C.UTF-8")`, then `"C"` when the libc rejects it. The CLI entry and the `--web` master call it once; library entries leave the host's locale alone | — | — |
+| `__rt_cmd_max_len` | `sysconf(_SC_ARG_MAX)`, or `_POSIX_ARG_MAX` (4096) when it answers `-1`, cached in `_rt_cmd_max_len` on first use | — | `x0` = limit |
+| `__rt_escapeshellarg` / `__rt_escapeshellcmd` | Port php-src's `php_escape_shell_arg()` / `php_escape_shell_cmd()`: bytes below `0x80` go straight to the escaping rules, other bytes are classified with libc `mblen()` under the active `LC_CTYPE` (invalid bytes dropped, multibyte characters copied). The output is reserved from the concat buffer at the worst-case size and published only on success | `x1`/`x2` = string | `x1`/`x2` = escaped string; `x0` = status: 0 ok, 1 NUL byte, 2 input past `ARG_MAX - 3`, 3 result past `ARG_MAX + 1` |
 
 ### Call-stack overflow guard
 

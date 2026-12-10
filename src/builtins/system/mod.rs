@@ -80,6 +80,8 @@ pub mod debug_print_backtrace;
 pub mod define;
 pub mod defined;
 pub mod error_reporting;
+pub mod escapeshellarg;
+pub mod escapeshellcmd;
 pub mod exec;
 pub mod extension_loaded;
 pub mod gc_collect_cycles;

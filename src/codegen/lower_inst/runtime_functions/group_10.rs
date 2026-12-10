@@ -428,6 +428,12 @@ pub(super) fn lower(
         RuntimeFnId::Strcoll => Some({
             crate::codegen::lower_inst::builtins::strings::lower_strcoll(ctx, inst)
         }),
+        RuntimeFnId::EscapeShellArg => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_escapeshell(ctx, inst, false)
+        }),
+        RuntimeFnId::EscapeShellCmd => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_escapeshell(ctx, inst, true)
+        }),
         RuntimeFnId::HttpBuildQuery => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_http_build_query(ctx, inst)
         }),
