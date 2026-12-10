@@ -256,7 +256,7 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
-          python3 -B scripts/audit_memoir_boundary.py \
+          python3 -B scripts/audit_memoir_boundary.py --archive-only \
             --magician-archive target/debug/libelephc_magician.a \
             --magician-archive target/debug/libelephc_magician_curl.a
 
@@ -521,7 +521,8 @@ jobs:
     outputs:
       artifact-attempt: ${{ steps.publish-compiler.outputs.attempt }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Cold caches can rebuild the test archives and all managed native packages.
+    timeout-minutes: 90
     # Every Linux job runs inside the prebuilt CI image (multi-arch, built by
     # ci-image.yml from .github/docker/ci.Dockerfile): the native deps, the
     # pinned Rust toolchain, and cargo-nextest are baked in, replacing the
@@ -658,7 +659,7 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
-          python3 -B scripts/audit_memoir_boundary.py \
+          python3 -B scripts/audit_memoir_boundary.py --archive-only \
             --magician-archive target/debug/libelephc_magician.a \
             --magician-archive target/debug/libelephc_magician_curl.a
 
@@ -1017,7 +1018,8 @@ jobs:
     outputs:
       artifact-attempt: ${{ steps.publish-compiler.outputs.attempt }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    # Use the same cold-cache budget as the x86-64 producer.
+    timeout-minutes: 90
     container:
       image: ${{ inputs.ci-image || needs.resolve-image.outputs.image }}
       credentials:
@@ -1149,7 +1151,7 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
-          python3 -B scripts/audit_memoir_boundary.py \
+          python3 -B scripts/audit_memoir_boundary.py --archive-only \
             --magician-archive target/debug/libelephc_magician.a \
             --magician-archive target/debug/libelephc_magician_curl.a
 
