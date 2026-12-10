@@ -383,25 +383,8 @@ fn try_lower_source_at_for_target_with_reachability(
         crate::types::check_with_target_and_bounds(program, target, bounds)
     })
     .expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        crate::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let ast = crate::optimize::propagate_constants(ast, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let ast = crate::optimize::prune_constant_control_flow(
-        ast,
-        check_result.local_binding_decision_spans(),
-    );
-    let ast = crate::optimize::normalize_control_flow(
-        ast,
-        check_result.local_binding_decision_spans(),
-    );
-    let ast = crate::optimize::eliminate_dead_code(
-        ast,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let ast = crate::optimize::optimize_checked_program(ast, &check_result, |_, _| {});
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter().collect();

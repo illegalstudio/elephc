@@ -1337,52 +1337,17 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         return Ok(PipelineOutcome::new(OutcomeMode::Checked, ProducedFiles::default(), &timings));
     }
 
-    crate::progress::phase("opt-prop");
-    let phase_started = Instant::now();
-    let post_typecheck_optimizer = optimize::PostTypecheckOptimizer::new_with_type_metadata(
-        &ast,
-        &check_result.functions,
-        &check_result.classes,
-        &check_result.interfaces,
-        // A call that binds a `mixed`/union argument to a declared scalar parameter can throw
-        // `TypeError` at run time even when its callee is pure; the optimizer installs these
-        // around its analyses and every phase.
-        &check_result.scalar_guard_arg_sites,
-    );
-    // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
-    // lowering a concrete type the checker never approved for that name, so the pass is told which
-    // names those are and refuses to record a fact for them.
-    let ast = post_typecheck_optimizer.propagate(
-        ast, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone(),
-    );
-    timings.record_since("opt-prop", phase_started);
-
-    crate::progress::phase("opt-post");
-    let phase_started = Instant::now();
-    // Pruning and normalization both run the single-case switch rewrite, which materializes the
-    // default body into BOTH branches of the synthesized `if` with the original's spans. The
-    // checker's local-binding decisions are keyed BY SPAN, so these phases are told which spans
-    // carry one and the rewrite vetoes itself rather than duplicating a decision.
-    let ast = post_typecheck_optimizer.prune(ast, check_result.local_binding_decision_spans());
-    timings.record_since("opt-post", phase_started);
-
-    crate::progress::phase("opt-norm");
-    let phase_started = Instant::now();
-    let ast = post_typecheck_optimizer.normalize(ast, check_result.local_binding_decision_spans());
-    timings.record_since("opt-norm", phase_started);
-
-    crate::progress::phase("dce");
-    let phase_started = Instant::now();
-    // Tail-sinking clones the tail of an `if`/`switch`/`try` into every branch, and a clone keeps
-    // the original's spans — the same span-keyed hazard, in the other pass that clones.
-    // A branch that boxes a local on one path only receives no tail: the tail was checked
-    // against the joined `mixed` type, which the path that skips the store does not hold.
-    let ast = post_typecheck_optimizer.eliminate_dead_code(
-        ast,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    timings.record_since("dce", phase_started);
+    // The post-typecheck optimizer runs through the same entry the test drivers use, so a checker
+    // fact one of its phases needs is wired once (`optimize::optimize_checked_program`).
+    let mut phase_started = Instant::now();
+    let ast = optimize::optimize_checked_program(ast, &check_result, |phase, starting| {
+        if starting {
+            crate::progress::phase(phase.label());
+            phase_started = Instant::now();
+        } else {
+            timings.record_since(phase.label(), phase_started);
+        }
+    });
 
     crate::progress::phase("decl-reach");
     let phase_started = Instant::now();
