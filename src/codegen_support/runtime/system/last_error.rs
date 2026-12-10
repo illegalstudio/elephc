@@ -13,9 +13,11 @@
 //!   no handler, a handler whose mask excludes the level, or a handler that returned
 //!   `false`. It stores it before `error_reporting` and `@` are consulted, so the callers
 //!   record before their own reporting checks.
-//! - The message and the file are copied into `malloc` blocks the runtime owns, because the
+//! - The message and the file are copied into raw heap blocks the runtime owns, because the
 //!   diagnostic buffer and an `eval()` file name do not outlive the diagnostic. An empty
-//!   file becomes php-src's `Unknown`.
+//!   file becomes php-src's `Unknown`. The copies live in the elephc heap, not in `malloc`
+//!   blocks, so a request reset that reclaims the heap (`--emit phpext` resets the whole
+//!   runtime state after every native call) reclaims them too.
 //! - `__rt_error_get_last` returns a fresh `Mixed` cell: boxed `null`, or a boxed
 //!   associative array with the keys `type`, `message`, `file` and `line` in PHP's order.
 
@@ -80,7 +82,6 @@ fn emit_record(emitter: &mut Emitter) {
     emitter.comment("--- runtime: last_error record ---");
     emitter.label_global("__rt_last_error_record");
     abi::emit_frame_prologue(emitter, RECORD_FRAME);
-    let malloc = emitter.target.extern_symbol("malloc");
     let memcpy = emitter.target.extern_symbol("memcpy");
     let mut a = Asm::new(emitter, "__rt_last_error_record");
     let [t0, ..] = a.t;
@@ -105,12 +106,9 @@ fn emit_record(emitter: &mut Emitter) {
         (R_FILE, R_FILE_LEN, "_rt_last_error_file", "_rt_last_error_file_len"),
     ] {
         a.note("-- keep an owned copy: the caller's bytes do not outlive the diagnostic --");
-        let size = a.arg(0);
-        a.load(size, length);
-        a.addi(size, 1);
-        a.call(&malloc);
-        let done = a.fresh("copy_failed");
-        a.branch_const(Cond::Eq, ret, 0, &done);
+        a.load(ret, length);
+        a.addi(ret, 1);
+        a.call("__rt_heap_alloc");
         a.store(ret, R_COPY);
         let (destination, from, count) = (a.arg(0), a.arg(1), a.arg(2));
         a.mov(destination, ret);
@@ -121,7 +119,6 @@ fn emit_record(emitter: &mut Emitter) {
         abi::emit_store_reg_to_symbol(a.e, t0, symbol, 0);
         a.load(t0, length);
         abi::emit_store_reg_to_symbol(a.e, t0, symbol_len, 0);
-        a.bind(&done);
     }
     a.load(t0, R_TYPE);
     abi::emit_store_reg_to_symbol(a.e, t0, "_rt_last_error_type", 0);
@@ -137,12 +134,11 @@ fn emit_clear(emitter: &mut Emitter) {
     emitter.comment("--- runtime: error_clear_last ---");
     emitter.label_global("__rt_error_clear_last");
     abi::emit_frame_prologue(emitter, CLEAR_FRAME);
-    let free = emitter.target.extern_symbol("free");
     let mut a = Asm::new(emitter, "__rt_error_clear_last");
     for symbol in ["_rt_last_error_message", "_rt_last_error_file"] {
-        let block = a.arg(0);
+        let block = a.ret;
         abi::emit_load_symbol_to_reg(a.e, block, symbol, 0);
-        a.call(&free);
+        a.call("__rt_heap_free_safe");
     }
     for symbol in LAST_ERROR_WORDS {
         abi::emit_store_zero_to_symbol(a.e, symbol, 0);
@@ -244,7 +240,7 @@ mod tests {
             for label in ["__rt_last_error_record:", "__rt_error_clear_last:", "__rt_error_get_last:"] {
                 assert!(assembly.contains(label), "{name}: {label}");
             }
-            for helper in ["malloc", "memcpy", "free", "__rt_hash_new", "__rt_hash_set", "__rt_str_persist", "__rt_mixed_from_value", "__rt_decref_hash"] {
+            for helper in ["__rt_heap_alloc", "memcpy", "__rt_heap_free_safe", "__rt_hash_new", "__rt_hash_set", "__rt_str_persist", "__rt_mixed_from_value", "__rt_decref_hash"] {
                 assert!(assembly.contains(helper), "{name}: {helper}");
             }
         }
