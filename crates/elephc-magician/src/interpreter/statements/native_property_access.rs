@@ -35,17 +35,13 @@ pub(in crate::interpreter) fn eval_native_magic_property_set(
     }
     let result = (|| {
         let name = values.string(property)?;
-        let call = eval_native_method_with_evaluated_args(
-            object,
-            &owner,
-            "__set",
-            positional_args(vec![name.borrowed(), value.borrowed()]),
-            context,
-            values,
-        );
-        let call = call.and_then(|result| release_expr_result(result, context, values));
-        let released = release_expr_result(name, context, values);
-        call.and(released)
+        with_consumed_eval_cell(name, context, values, |name, context, values| {
+            let result = eval_native_method_with_evaluated_args(
+                object, &owner, "__set", positional_args(vec![name, value.borrowed()]),
+                context, values,
+            )?;
+            release_expr_result(result, context, values)
+        })
     })();
     let popped = values.native_magic_set_guard_pop(native_node.as_ref());
     result.and(popped).map(|()| true)
