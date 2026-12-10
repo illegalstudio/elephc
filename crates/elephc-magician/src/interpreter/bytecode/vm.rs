@@ -25,7 +25,7 @@ use crate::interpreter::{
     eval_inc_dec_value, eval_output_value, finish_eval_argument_values, release_function_args,
     eval_pcntl_maybe_dispatch, eval_release_value, eval_unary_value,
     assign_owned_scope_cell, finish_activation_scope, visible_scope_cell, EvalControl, RuntimeValueOps,
-    warn_eval_discarded_function_call,
+    warn_eval_discarded_function_call, with_consumed_eval_cell,
 };
 use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerStack, RuntimeOwners, with_mutable_runtime_owners, with_runtime_owners,
@@ -274,14 +274,9 @@ fn step(
         Op::Jump(target) => set_ip(vm, target)?,
         Op::JumpIfFalse(target) => {
             let condition = pop(&mut vm.stack)?;
-            let truthy = match values.truthy(condition) {
-                Ok(truthy) => truthy,
-                Err(status) => {
-                    let _ = eval_release_value(context, values, condition);
-                    return Err(status);
-                }
-            };
-            eval_release_value(context, values, condition)?;
+            let truthy = with_consumed_eval_cell(condition, context, values, |condition, _, values| {
+                values.truthy(condition)
+            })?;
             if !truthy {
                 set_ip(vm, target)?;
             }

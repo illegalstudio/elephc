@@ -84,10 +84,18 @@ impl ResolvedEvalCallable {
         (self.callable, self.receiver_owner.take_optional())
     }
 
-    /// Hands the receiver to Closure::fromCallable's existing target ownership transfer.
-    pub(in crate::interpreter) fn into_callable_transferring_receiver(self) -> EvaluatedCallable {
-        let _ = self.receiver_owner.take_optional();
-        self.callable
+    /// Roots the original receiver until Closure::fromCallable installs its own runtime edge.
+    pub(in crate::interpreter) fn transfer_to_closure<V: RuntimeValueOps>(
+        self,
+        context: &mut ElephcEvalContext,
+        values: &mut V,
+        materialize: impl FnOnce(EvaluatedCallable, &mut ElephcEvalContext, &mut V)
+            -> Result<RuntimeCellHandle, EvalStatus>,
+    ) -> Result<RuntimeCellHandle, EvalStatus> {
+        with_runtime_owners(&self.receiver_owner, || {
+            let result = materialize(self.callable, context, values);
+            finish_eval_argument_values(result, self.receiver_owner.take_optional(), context, values)
+        })
     }
 }
 

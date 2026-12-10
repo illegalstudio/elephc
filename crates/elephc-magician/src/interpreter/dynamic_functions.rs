@@ -22,7 +22,7 @@ use super::*;
 use crate::runtime_hooks::owner_frames::{
     RuntimeOwnerSlot, StagedRuntimeOwners, with_mutable_runtime_owners, with_runtime_owners,
 };
-use elephc_memoir::runtime_owners::RuntimeOwnerBatch;
+use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch};
 
 pub(in crate::interpreter) use argument_owners::{
     capture_abandoned_reference_owners, eval_owned_call_arg_values,
@@ -202,15 +202,17 @@ fn eval_call_arg_value_with_selection(
                 let object = eval_call_argument_receiver(object, true, context, caller_scope, values)?;
                 return eval_property_call_arg_value(object, property, access_scope, selection, context, values);
             }
-            let object = eval_call_argument_receiver(object, by_reference, context, caller_scope, values)?;
-            let property = match eval_dynamic_member_name(property, context, caller_scope, values) {
-                Ok(property) => property,
-                Err(status) => {
-                    let _ = release_expr_result(object, context, values);
-                    return Err(status);
+            let object = RuntimeOwnerSlot::new(eval_call_argument_receiver(
+                object, by_reference, context, caller_scope, values,
+            )?);
+            let property = with_runtime_owners(&object, || {
+                let property = eval_dynamic_member_name(property, context, caller_scope, values);
+                if property.is_err() {
+                    let _ = release_expr_result(object.take(), context, values);
                 }
-            };
-            eval_property_call_arg_value(object, property, access_scope, selection, context, values)
+                property
+            })?;
+            eval_property_call_arg_value(object.take(), property, access_scope, selection, context, values)
         }
         EvalExpr::StaticPropertyGet {
             class_name,
@@ -270,57 +272,53 @@ fn eval_property_call_arg_value(
     selection: Option<elephc_builtin_contract::ObjectProperty>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
-    let mut persistent_native = false;
-    let selected = (|| {
-        if let Some(operation) = selection {
-            if let Some(value) = runtime_ops::simplexml_properties::invoke(values, object, &property,
-                operation, None)?
-            { return Ok(value); }
-        }
-        if selection.is_some() && values.supports_persistent_references() {
-            if let Some(reference) = eval_native_property_reference_for_access(
-                object, &property, context, values,
-            )? {
-                persistent_native = true;
-                return Ok(reference);
+    let receiver = RuntimeOwnerSlot::new(object);
+    let value = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&(&receiver, &value), || {
+        let result = (|| {
+            let object = receiver.borrowed();
+            if let Some(operation) = selection {
+                if let Some(selected) = runtime_ops::simplexml_properties::invoke(
+                    values, object, &property, operation, None,
+                )? {
+                    value.publish(selected);
+                }
             }
+            if value.is_empty() && selection.is_some() && values.supports_persistent_references() {
+                if let Some(reference) = eval_native_property_reference_for_access(
+                    object, &property, context, values,
+                )? {
+                    return argument_owners::finish_argument_reference_owners(
+                        Ok((reference, Some(EvalReferenceTarget::Cell { cell: reference.borrowed() }))),
+                        RuntimeOwnerBatch::new([receiver.take()]), context, values,
+                    );
+                }
+            }
+            if value.is_empty() {
+                value.publish(eval_property_get_result(object, &property, context, values)?);
+            }
+            if runtime_ops::simplexml_properties::is_native(values, object, &property)? {
+                let selected = promote_borrowed_result(value.take(), values).map(|value|
+                    (value, Some(EvalReferenceTarget::Cell { cell: value.borrowed() })));
+                return argument_owners::finish_argument_reference_owners(
+                    selected, RuntimeOwnerBatch::new([receiver.take()]), context, values,
+                );
+            }
+            validate_property_ref_target(object, &property, context, values)?;
+            Ok((value.take(), Some(EvalReferenceTarget::ObjectProperty {
+                object: receiver.take(), property, access_scope,
+            })))
+        })();
+        if result.is_err() {
+            let _ = retire_eval_owner_batch(
+                RuntimeOwnerBatch::new(
+                    [value.take(), receiver.take()].into_iter().filter(|cell| !cell.is_borrowed()),
+                ),
+                ReleaseOrder::Forward, CleanupErrorPolicy::Ignore, context, values,
+            );
         }
-        eval_property_get_result(object, &property, context, values)
-    })();
-    let value = match selected {
-        Ok(value) => value,
-        Err(status) => {
-            let _ = release_expr_result(object, context, values);
-            return Err(status);
-        }
-    };
-    if persistent_native {
-        return argument_owners::finish_argument_reference_owners(
-            Ok((value, Some(EvalReferenceTarget::Cell { cell: value.borrowed() }))),
-            RuntimeOwnerBatch::new([object]), context, values,
-        );
-    }
-    let native = match runtime_ops::simplexml_properties::is_native(values, object, &property) {
-        Ok(native) => native,
-        Err(status) => {
-            let _ = release_expr_result(value, context, values);
-            let _ = release_expr_result(object, context, values);
-            return Err(status);
-        }
-    };
-    if native {
-        let result = promote_borrowed_result(value, values).map(|value|
-            (value, Some(EvalReferenceTarget::Cell { cell: value.borrowed() })));
-        return argument_owners::finish_argument_reference_owners(
-            result, RuntimeOwnerBatch::new([object]), context, values,
-        );
-    }
-    if let Err(status) = validate_property_ref_target(object, &property, context, values) {
-        let _ = release_expr_result(value, context, values);
-        let _ = release_expr_result(object, context, values);
-        return Err(status);
-    }
-    Ok((value, Some(EvalReferenceTarget::ObjectProperty { object, property, access_scope })))
+        result
+    })
 }
 
 /// Keeps indexed argument receivers and keys alive until either selection or reference writeback ends.
@@ -436,20 +434,21 @@ pub(in crate::interpreter) fn eval_array_call_arg_values(
     let len = values.array_len(arg_array)?;
     let mut evaluated_args = Vec::with_capacity(len);
     let mut saw_named = false;
-    let unpacked = append_ordered_call_arg_values(
-        arg_array,
-        &mut evaluated_args,
-        &mut saw_named,
-        context,
-        values,
-        "Cannot use positional argument after named argument",
-    );
-    if let Err(status) = unpacked {
-        for argument in evaluated_args {
-            let _ = release_expr_result(argument.value, context, values);
+    with_mutable_runtime_owners(&mut evaluated_args, |arguments| {
+        let unpacked = append_ordered_call_arg_values(
+            arg_array, arguments, &mut saw_named, context, values,
+            "Cannot use positional argument after named argument",
+        );
+        if unpacked.is_err() {
+            let owners = RuntimeOwnerBatch::new(
+                arguments.drain(..).map(|argument| argument.value).filter(|cell| !cell.is_borrowed()),
+            );
+            let _ = retire_eval_owner_batch(
+                owners, ReleaseOrder::Forward, CleanupErrorPolicy::Ignore, context, values,
+            );
         }
-        return Err(status);
-    }
+        unpacked
+    })?;
     Ok(evaluated_args)
 }
 

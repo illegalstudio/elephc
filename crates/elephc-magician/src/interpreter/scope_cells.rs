@@ -222,13 +222,7 @@ pub(in crate::interpreter) fn assign_owned_scope_cell(
     cell: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<elephc_memoir::runtime_owners::RuntimeOwnerBatch, EvalStatus> {
-    let cell = match coerce_declared_scalar_local_contracts(scope, &name, cell, true, context, values) {
-        Ok(converted) => converted.unwrap_or(cell),
-        Err(status) => {
-            let _ = eval_release_value(context, values, cell);
-            return Err(status);
-        }
-    };
+    let cell = coerce_owned_declared_scalar_local_contracts(scope, &name, cell, context, values)?;
     set_owned_scope_cell(context, scope, name, cell, values)
 }
 
