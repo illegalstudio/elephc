@@ -7,6 +7,7 @@
 //! Key details:
 //! - The C wrappers lend payload words and retain independent owners when requested.
 //! - Managed heap kinds select the matching Mixed layout before boxing.
+//! - Borrowed byte views are copied by their caller before the backing storage can change.
 //! - PHP casting and reference-binding semantics remain with the host.
 
 use crate::{Arch, Emitter};
@@ -17,6 +18,132 @@ pub fn emit(emitter: &mut impl Emitter) {
         Arch::AArch64 => emit_aarch64(emitter),
         Arch::X86_64 => emit_x86_64(emitter),
     }
+}
+
+/// Emits the borrowed byte view of a Mixed cell into optional C pointer and length slots.
+pub fn emit_borrowed_string_bytes(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        Arch::AArch64 => emit_borrowed_string_bytes_aarch64(emitter),
+        Arch::X86_64 => emit_borrowed_string_bytes_x86_64(emitter),
+    }
+}
+
+/// Writes optional caller byte-view outputs on ARM64.
+fn emit_borrowed_string_bytes_aarch64(emitter: &mut impl Emitter) {
+    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for output pointers
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across string casting
+    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
+    emitter.instruction("str x1, [sp, #0]");                                    // save the caller's out_ptr storage address
+    emitter.instruction("str x2, [sp, #8]");                                    // save the caller's out_len storage address
+    emitter.instruction("str x0, [sp, #16]");                                   // preserve the source cell for non-string conversion
+    emit_borrowed_pair_aarch64(emitter, "[sp, #16]", "__elephc_eval_value_string_bytes_store");
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the optional out_ptr storage address
+    emitter.instruction("cbz x9, __elephc_eval_value_string_bytes_len");        // skip pointer storage when the caller passed null
+    emitter.instruction("str x1, [x9]");                                        // store the string pointer for Rust to copy immediately
+    emitter.label("__elephc_eval_value_string_bytes_len");
+    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the optional out_len storage address
+    emitter.instruction("cbz x10, __elephc_eval_value_string_bytes_done");      // skip length storage when the caller passed null
+    emitter.instruction("str x2, [x10]");                                       // store the string byte length for Rust
+    emitter.label("__elephc_eval_value_string_bytes_done");
+    emitter.instruction("mov x0, #1");                                          // report successful string conversion to Rust
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the string-bytes wrapper frame
+    emitter.instruction("ret");                                                 // return the success flag to Rust
+}
+
+/// Writes optional caller byte-view outputs on x86-64.
+fn emit_borrowed_string_bytes_x86_64(emitter: &mut impl Emitter) {
+    emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer across string casting
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
+    emitter.instruction("sub rsp, 32");                                         // reserve slots for output pointers and the borrowed source cell
+    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the caller's out_ptr storage address
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the caller's out_len storage address
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the source cell for non-string conversion
+    emit_borrowed_pair_x86_64(
+        emitter, "[rbp - 24]", "__elephc_eval_value_string_bytes_convert",
+        "__elephc_eval_value_string_bytes_store",
+    );
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the optional out_ptr storage address
+    emitter.instruction("test r10, r10");                                       // did the caller request the string pointer?
+    emitter.instruction("jz __elephc_eval_value_string_bytes_len");             // skip pointer storage when the caller passed null
+    emitter.instruction("mov QWORD PTR [r10], rax");                            // store the string pointer for Rust to copy immediately
+    emitter.label("__elephc_eval_value_string_bytes_len");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the optional out_len storage address
+    emitter.instruction("test r10, r10");                                       // did the caller request the string length?
+    emitter.instruction("jz __elephc_eval_value_string_bytes_done");            // skip length storage when the caller passed null
+    emitter.instruction("mov QWORD PTR [r10], rdx");                            // store the string byte length for Rust
+    emitter.label("__elephc_eval_value_string_bytes_done");
+    emitter.instruction("mov rax, 1");                                          // report successful string conversion to Rust
+    emitter.instruction("add rsp, 32");                                         // release the string-bytes wrapper slots
+    emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
+    emitter.instruction("ret");                                                 // return the success flag to Rust
+}
+
+/// Lends a boxed string to the native byte reversal and publishes an independent Mixed result.
+pub fn emit_reversed_string_cell(emitter: &mut impl Emitter) {
+    match emitter.arch() {
+        Arch::AArch64 => emit_reversed_string_cell_aarch64(emitter),
+        Arch::X86_64 => emit_reversed_string_cell_x86_64(emitter),
+    }
+}
+
+/// Lends and boxes the transform result on ARM64.
+fn emit_reversed_string_cell_aarch64(emitter: &mut impl Emitter) {
+    emitter.instruction("sub sp, sp, #32");                                     // reserve the borrowed input across tag inspection
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address across helper calls
+    emitter.instruction("add x29, sp, #16");                                    // establish a stable wrapper frame pointer
+    emitter.instruction("str x0, [sp]");                                        // preserve the source cell for non-string coercion
+    emit_borrowed_pair_aarch64(emitter, "[sp]", "__elephc_eval_value_strrev_reverse");
+    emitter.instruction("bl __rt_strrev");                                      // reverse the PHP byte string into concat storage
+    crate::emit_load_value_tag(emitter, "x0", crate::ValueTag::STRING);                                          // runtime tag 1 = string
+    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the reversed string for Rust
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the strrev wrapper frame
+    emitter.instruction("ret");                                                 // return the boxed reversed string to Rust
+}
+
+/// Lends and boxes the transform result on x86-64.
+fn emit_reversed_string_cell_x86_64(emitter: &mut impl Emitter) {
+    emitter.instruction("push rbp");                                            // align the stack and preserve the Rust caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
+    emitter.instruction("sub rsp, 16");                                         // reserve the borrowed input across tag inspection
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the source cell for non-string coercion
+    emit_borrowed_pair_x86_64(
+        emitter, "[rbp - 8]", "__elephc_eval_value_strrev_convert",
+        "__elephc_eval_value_strrev_reverse",
+    );
+    emitter.instruction("call __rt_strrev");                                    // reverse the PHP byte string into concat storage
+    emitter.instruction("mov rdi, rax");                                        // move the reversed string pointer into mixed value_lo
+    emitter.instruction("mov rsi, rdx");                                        // move the reversed string length into mixed value_hi
+    crate::emit_load_value_tag(emitter, "eax", crate::ValueTag::STRING);                                          // runtime tag 1 = string
+    emitter.instruction("call __rt_mixed_from_value");                          // persist and box the reversed string for Rust
+    emitter.instruction("add rsp, 16");                                         // retire the borrowed input spill without releasing its owner
+    emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
+    emitter.instruction("ret");                                                 // return the boxed reversed string to Rust
+}
+
+/// Selects existing bytes or borrowed scalar formatting on ARM64.
+fn emit_borrowed_pair_aarch64(emitter: &mut impl Emitter, source: &str, ready: &str) {
+    emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the final tag and borrow existing string payloads
+    crate::emit_compare_value_tag(emitter, "x0", crate::ValueTag::STRING);
+    emitter.instruction(&format!("b.eq {ready}"));                              // skip the allocating cast for existing strings
+    emitter.instruction(&format!("ldr x0, {source}"));                          // reload the cell for scalar formatting
+    emitter.instruction("bl __rt_mixed_cast_string");                           // obtain the borrowed scalar byte pair
+    emitter.label(ready);
+}
+
+/// Selects existing bytes or borrowed scalar formatting on x86-64.
+fn emit_borrowed_pair_x86_64(emitter: &mut impl Emitter, source: &str, convert: &str, ready: &str) {
+    emitter.instruction("mov rax, rdi");                                        // pass the borrowed cell to canonical unboxing
+    emitter.instruction("call __rt_mixed_unbox");                               // inspect the tag and borrow existing string payloads
+    crate::emit_compare_value_tag(emitter, "rax", crate::ValueTag::STRING);
+    emitter.instruction(&format!("jne {convert}"));                             // format only non-string values
+    emitter.instruction("mov rax, rdi");                                        // expose the existing pointer while keeping the length in rdx
+    emitter.instruction(&format!("jmp {ready}"));                               // skip the allocating cast for existing strings
+    emitter.label(convert);
+    emitter.instruction(&format!("mov rax, QWORD PTR {source}"));               // reload the cell for scalar formatting
+    emitter.instruction("call __rt_mixed_cast_string");                         // obtain the borrowed scalar byte pair
+    emitter.label(ready);
 }
 
 /// Publishes the platform spelling of a stable C ABI symbol.

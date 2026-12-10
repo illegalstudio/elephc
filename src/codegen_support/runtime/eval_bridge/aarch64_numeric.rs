@@ -57,22 +57,7 @@ pub(super) fn emit_aarch64_numeric(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the boxed sqrt result to Rust
 
     label_c_global(emitter, "__elephc_eval_value_strrev");
-    emitter.instruction("sub sp, sp, #32");                                     // reserve the borrowed input across tag inspection
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address across helper calls
-    emitter.instruction("add x29, sp, #16");                                    // establish a stable wrapper frame pointer
-    emitter.instruction("str x0, [sp]");                                        // preserve the source cell for non-string coercion
-    emitter.instruction("bl __rt_mixed_unbox");                                 // borrow the canonical tag and payload without copying strings
-    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // existing string payloads remain owned by the caller lease
-    emitter.instruction("b.eq __elephc_eval_value_strrev_reverse");             // reverse borrowed bytes without an unowned persisted copy
-    emitter.instruction("ldr x0, [sp]");                                        // reload non-string input for PHP scalar stringification
-    emitter.instruction("bl __rt_mixed_cast_string");                           // non-string arms return borrowed formatting or fixed storage
-    emitter.label("__elephc_eval_value_strrev_reverse");
-    emitter.instruction("bl __rt_strrev");                                      // reverse the PHP byte string into concat storage
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("bl __rt_mixed_from_value");                            // persist and box the reversed string for Rust
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the strrev wrapper frame
-    emitter.instruction("ret");                                                 // return the boxed reversed string to Rust
+    elephc_memoir::values::eval_raw_values::emit_reversed_string_cell(emitter);
 
     label_c_global(emitter, "__elephc_eval_value_fdiv");
     emitter.instruction("sub sp, sp, #32");                                     // allocate wrapper slots for the right operand and left double

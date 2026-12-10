@@ -8,6 +8,150 @@
 //! - Boxing holds its own reference, so both owners must be consumed.
 
 use crate::{abi, frame_owners, values::array_header, Arch, Emitter, FrameOffset, RecordOffset, ValueTag};
+use crate::values::mixed_transfer::{ResultShape, emit_discard_owned_box};
+
+/// Native representation of one borrowed method callback argument.
+#[derive(Clone, Copy)]
+pub enum MethodCallbackOperand {
+    /// One integer or pointer word.
+    Word,
+    /// A native string pointer and length.
+    String,
+}
+
+impl MethodCallbackOperand {
+    /// Counts the incoming native words.
+    fn words(self) -> usize {
+        match self { Self::Word => 1, Self::String => 2 }
+    }
+}
+
+/// Stack storage for a method callback's borrowed operands and independently boxed temporaries.
+pub struct MethodCallbackFrame {
+    raw_offsets: Vec<(usize, MethodCallbackOperand)>,
+    boxed_offsets: Vec<Option<usize>>,
+    return_offset: usize,
+    /// Saved link register on targets that keep the return address in a register.
+    pub return_address_offset: usize,
+    /// Total frame size rounded to the native stack alignment.
+    pub total_bytes: usize,
+}
+
+impl MethodCallbackFrame {
+    /// Lays out raw argument words, optional Mixed owners, and the result spill.
+    pub fn new(
+        arguments: impl ExactSizeIterator<Item = MethodCallbackOperand>,
+        boxed_arguments: impl Iterator<Item = bool>,
+    ) -> Self {
+        // The first word belongs to the receiver or called-class id.
+        let mut offset = 8;
+        let mut raw_offsets = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            raw_offsets.push((offset, argument));
+            offset += argument.words() * 8;
+        }
+        let boxed_offsets = boxed_arguments.map(|boxed| {
+            boxed.then(|| {
+                let slot = offset;
+                offset += 8;
+                slot
+            })
+        }).collect();
+        let return_offset = offset;
+        let return_address_offset = return_offset + 16;
+        Self {
+            raw_offsets,
+            boxed_offsets,
+            return_offset,
+            return_address_offset,
+            total_bytes: (return_address_offset + 8).next_multiple_of(16),
+        }
+    }
+
+    /// Returns the ABI word index of the environment after the visible arguments.
+    pub fn environment_index(&self) -> usize {
+        self.raw_offsets.iter().map(|(_, operand)| operand.words()).sum()
+    }
+
+    /// Saves the caller's visible arguments before any nested boxing calls.
+    pub fn emit_save_visible(&self, emitter: &mut impl Emitter) {
+        let mut reg_index = 0;
+        for &(offset, operand) in &self.raw_offsets {
+            for word in 0..operand.words() {
+                emitter.emit_store_to_sp(emitter.int_arg_reg_name(reg_index), offset + word * 8);
+                reg_index += 1;
+            }
+        }
+    }
+
+    /// Saves the receiver or the called-class id selected by the compiler.
+    pub fn emit_save_receiver(&self, emitter: &mut impl Emitter, register: &str) {
+        emitter.emit_store_to_sp(register, 0);
+    }
+
+    /// Loads each borrowed input that needs boxing, then publishes the independent Mixed owner.
+    pub fn emit_box_arguments<E: Emitter>(
+        &self, emitter: &mut E, mut box_argument: impl FnMut(&mut E, usize),
+    ) {
+        for (index, ((offset, operand), boxed)) in self.raw_offsets.iter().zip(&self.boxed_offsets).enumerate() {
+            let Some(boxed) = boxed else { continue; };
+            match operand {
+                MethodCallbackOperand::Word => {
+                    emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), *offset);
+                }
+                MethodCallbackOperand::String => {
+                    let (ptr, len) = emitter.string_result_regs();
+                    emitter.emit_load_temporary_stack_slot(ptr, *offset);
+                    emitter.emit_load_temporary_stack_slot(len, *offset + 8);
+                }
+            }
+            box_argument(emitter, index);
+            emitter.emit_store_to_sp(emitter.int_result_reg(), *boxed);
+        }
+    }
+
+    /// Reloads the receiver followed by boxed or borrowed visible arguments for the method call.
+    pub fn emit_load_target(&self, emitter: &mut impl Emitter) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), 0);
+        let mut reg_index = 1;
+        for (&(offset, operand), boxed) in self.raw_offsets.iter().zip(&self.boxed_offsets) {
+            let (offset, words) = boxed.map_or((offset, operand.words()), |slot| (slot, 1));
+            for word in 0..words {
+                emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(reg_index), offset + word * 8);
+                reg_index += 1;
+            }
+        }
+    }
+
+    /// Preserves a non-aliasing result while consuming the wrapper's boxed operands.
+    pub fn emit_retire_boxed_arguments(&self, emitter: &mut impl Emitter, result: ResultShape<'_>) {
+        let mut boxed = self.boxed_offsets.iter().flatten().peekable();
+        if boxed.peek().is_none() {
+            return;
+        }
+        let (low, high) = match result {
+            ResultShape::Word | ResultShape::OwnedWord => (emitter.int_result_reg(), None),
+            ResultShape::Float => (emitter.float_result_reg(), None),
+            ResultShape::String => {
+                let (ptr, len) = emitter.string_result_regs();
+                (ptr, Some(len))
+            }
+            ResultShape::Pair(low, high) => (low, Some(high)),
+        };
+        emitter.emit_store_to_sp(low, self.return_offset);
+        if let Some(high) = high {
+            emitter.emit_store_to_sp(high, self.return_offset + 8);
+        }
+        for &offset in boxed {
+            emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), offset);
+            emit_discard_owned_box(emitter);
+        }
+        emitter.emit_load_temporary_stack_slot(low, self.return_offset);
+        if let Some(high) = high {
+            emitter.emit_load_temporary_stack_slot(high, self.return_offset + 8);
+        }
+    }
+}
 
 /// Loads a native bridge argument's Mixed words into the boxing ABI registers.
 ///
