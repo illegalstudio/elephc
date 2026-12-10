@@ -2044,6 +2044,9 @@ pub(super) fn emit_runtime_callable_array_descriptor_value(
 }
 
 /// Materializes an instance-method descriptor selected from a mixed callable-array value.
+///
+/// The array resolves in the calling scope, like every other callable array: inside a class
+/// `preg_replace_callback('/x/', [$this, 'replace'], $s)` may name a private `replace`.
 pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
@@ -2059,7 +2062,7 @@ pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
         }
     }
 
-    let targets = runtime_array_instance_method_targets_for_descriptor(ctx);
+    let (targets, _) = scoped_array_descriptor_inventory(ctx);
     if targets.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "{} for runtime mixed callable array with no instance descriptor targets",
@@ -2088,13 +2091,15 @@ pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
 }
 
 /// Selects a callable descriptor from a mixed callable-array value.
+///
+/// PHP resolves the array in the calling scope, so inside a class it may name a method only
+/// that class can call (`set_error_handler([$this, 'onError'])` with a private `onError`).
 fn emit_mixed_callable_array_descriptor_value(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
     op_name: &str,
 ) -> Result<()> {
-    let instance_targets = runtime_array_instance_method_targets_for_descriptor(ctx);
-    let static_cases = runtime_static_method_descriptor_cases(ctx, None);
+    let (instance_targets, static_cases) = scoped_array_descriptor_inventory(ctx);
     if instance_targets.is_empty() && static_cases.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "{} for runtime mixed callable array with no descriptor targets",
@@ -2133,13 +2138,14 @@ fn emit_mixed_callable_array_descriptor_value(
     Ok(())
 }
 
-/// Selects a callable descriptor from a string-only static callable-array value.
+/// Selects a callable descriptor from a string-only static callable-array value, in the
+/// calling scope like the mixed form.
 fn emit_string_callable_array_descriptor_value(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
     op_name: &str,
 ) -> Result<()> {
-    let static_cases = runtime_static_method_descriptor_cases(ctx, None);
+    let (_, static_cases) = scoped_array_descriptor_inventory(ctx);
     if static_cases.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "{} for runtime string callable array with no static targets",
@@ -3522,7 +3528,7 @@ mod descriptor_producer_tests {
 }
 
 /// Emits a normalized boxed Mixed argument container for descriptor invokers.
-fn emit_normalized_invoker_arg_container(
+pub(in crate::codegen::lower_inst) fn emit_normalized_invoker_arg_container(
     ctx: &mut FunctionContext<'_>,
     arg_container: ValueId,
     emit_receiver_mixed_markers: bool,
