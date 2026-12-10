@@ -1,7 +1,20 @@
 {
   "schema": 1,
-  "checkpoint": "b4dd903d477000c9f5a411380b880020b63d8d9f",
-  "pending": {},
+  "checkpoint": "c88d272d14b5d40fb4636a89aab7c5496cfc4aa4",
+  "pending": {
+    "9c791486672db8703ee45f582c00b3e45754adb9": {
+      "first_seen": 1796945360,
+      "attempts": 0
+    },
+    "2f971b2e97cda72cd234b287836e3d5ed71e0eaf": {
+      "first_seen": 1796945360,
+      "attempts": 0
+    },
+    "c88d272d14b5d40fb4636a89aab7c5496cfc4aa4": {
+      "first_seen": 1796945360,
+      "attempts": 0
+    }
+  },
   "completed": [
     {
       "sha": "b2ccdbd5c08ed53e5a10fb92a35911c62a8bca77",
