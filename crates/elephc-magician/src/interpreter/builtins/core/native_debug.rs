@@ -43,27 +43,10 @@ pub(super) fn with_projection<V: RuntimeValueOps>(
         }
         Err(status) => return Err(status),
     };
-    let info = RuntimeOwnerSlot::new(info);
-    let hash = RuntimeOwnerSlot::empty();
-    with_runtime_owners(&(&info, &hash), || {
-        let projection = project_info(object, info.borrowed(), context, values);
-        if let Ok(value) = projection.as_ref() {
-            hash.replace(Some(*value));
-        }
-        let info_released = eval_release_value(context, values, info.take());
-        match (projection, info_released) {
-            (Err(status), _) => Err(status),
-            (Ok(_), Err(status)) => {
-                let _ = eval_release_value(context, values, hash.take());
-                Err(status)
-            }
-            (Ok(_), Ok(())) => {
-                let result = render(hash.borrowed(), context, values);
-                let released = eval_release_value(context, values, hash.take());
-                result.and(released)
-            }
-        }
-    })
+    let hash = with_eval_cell_replacement(info, context, values, |info, context, values| {
+        project_info(object, info, context, values).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)?;
+    with_consumed_eval_cell(hash, context, values, render)
 }
 
 /// Shares native warning formatting while retaining the original error until the fatal boundary.
@@ -95,27 +78,13 @@ fn warn_hook_failure(
 ) -> Result<(), EvalStatus> {
     let identity = super::print_r::eval_debug_object_identity(error, values);
     let name = super::print_r::eval_debug_object_class_name(error, identity, context, values)?;
-    let class = RuntimeOwnerSlot::new(values.string(&name)?);
-    let warning = RuntimeOwnerSlot::empty();
-    with_runtime_owners(&(&class, &warning), || {
-        let operation = values.operator_static_call(
-            "SimpleXMLElement",
-            "__elephc_debug_warning",
-            vec![error.borrowed(), class.borrowed()],
-        );
-        if let Ok(result) = operation.as_ref() {
-            warning.replace(Some(*result));
-        }
-        let class_released = eval_release_value(context, values, class.take());
-        match (operation, class_released) {
-            (Err(status), _) => Err(status),
-            (Ok(_), Err(status)) => {
-                let _ = eval_release_value(context, values, warning.take());
-                Err(status)
-            }
-            (Ok(_), Ok(())) => eval_release_value(context, values, warning.take()),
-        }
-    })
+    let class = values.string(&name)?;
+    let warning = with_eval_cell_replacement(class, context, values, |class, _, values| {
+        values.operator_static_call(
+            "SimpleXMLElement", "__elephc_debug_warning", vec![error.borrowed(), class],
+        ).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)?;
+    eval_release_value(context, values, warning)
 }
 
 /// Supplies the interpreter-visible class name for nullable hook diagnostics.
@@ -127,27 +96,12 @@ fn project_info(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let identity = super::print_r::eval_debug_object_identity(object, values);
     let class_name = super::print_r::eval_debug_object_class_name(object, identity, context, values)?;
-    let class = RuntimeOwnerSlot::new(values.string(&class_name)?);
-    let hash = RuntimeOwnerSlot::empty();
-    with_runtime_owners(&(&class, &hash), || {
-        let projection = values.operator_static_call(
-            "SimpleXMLElement",
-            "__elephc_debug_project",
-            vec![info.borrowed(), class.borrowed()],
-        );
-        if let Ok(result) = projection.as_ref() {
-            hash.replace(Some(*result));
-        }
-        let class_released = eval_release_value(context, values, class.take());
-        match (projection, class_released) {
-            (Err(status), _) => Err(status),
-            (Ok(_), Err(status)) => {
-                let _ = eval_release_value(context, values, hash.take());
-                Err(status)
-            }
-            (Ok(_), Ok(())) => Ok(hash.take()),
-        }
-    })
+    let class = values.string(&class_name)?;
+    with_eval_cell_replacement(class, context, values, |class, _, values| {
+        values.operator_static_call(
+            "SimpleXMLElement", "__elephc_debug_project", vec![info.borrowed(), class],
+        ).map(Some)
+    })?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Owns each acquired snapshot key and value until their nested rendering has finished.

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use super::*;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, with_mutable_runtime_owners, with_runtime_owners,
+    RuntimeOwnerSlot, with_consumed_runtime_cell, with_mutable_runtime_owners, with_runtime_owners,
 };
 use elephc_memoir::runtime_owners::{
     CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch,
@@ -62,26 +62,13 @@ pub(crate) fn value_contains_foreign_pcntl_callable(
                     }
                 };
                 for position in 0..len {
-                    let key = match values.array_iter_key(value, position) {
-                        Ok(key) => key,
-                        Err(status) => {
-                            release_walk_values(&current, pending, values);
-                            return Err(status)
-                        }
-                    };
-                    let nested = match array_walk_value(value, key, context, values) {
+                    let nested = match array_walk_entry(value, position, context, values) {
                         Ok(nested) => nested,
                         Err(status) => {
-                            let _ = values.release(key);
                             release_walk_values(&current, pending, values);
                             return Err(status)
                         }
                     };
-                    if let Err(status) = values.release(key) {
-                        let _ = values.release(nested);
-                        release_walk_values(&current, pending, values);
-                        return Err(status)
-                    }
                     pending.push(nested);
                 }
             }
@@ -137,6 +124,24 @@ pub(crate) fn value_contains_foreign_pcntl_callable(
         release_walk_value(&current, values);
         if !advance_walk_value(&current, pending) { return Ok(false); }
     }))
+}
+
+/// Keeps the key and its child visible until the child can enter the walk's pending inventory.
+fn array_walk_entry<V: RuntimeValueOps>(
+    array: RuntimeCellHandle,
+    position: usize,
+    context: &ElephcEvalContext,
+    values: &mut V,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let key = values.array_iter_key(array, position)?;
+    let nested = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&nested, || {
+        let read = with_consumed_runtime_cell(key, values, |values, key| {
+            nested.publish(array_walk_value(array, key, context, values)?);
+            Ok(())
+        }, V::release);
+        nested.finish(read, |value| values.release(value))
+    })
 }
 
 /// Reads the stored array cell when its pointer carries foreign-callable metadata.
