@@ -316,7 +316,9 @@ fn emit_pcntl_invoke_descriptor_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the raw siginfo array owner
     emitter.instruction("call __rt_decref_any");                                // transfer ownership to its Mixed box
     emitter.instruction("mov edi, 2");                                          // allocate two callback arguments
-    emitter.instruction("mov esi, 8");                                          // argument array element type = refcounted Mixed
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate the callback argument array
     emitter.instruction("mov rdi, rax");                                        // mutation arg0 = argument array
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // mutation arg1 = boxed signal

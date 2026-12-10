@@ -462,7 +462,9 @@ fn emit_ob_list_handlers_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_ob_list_handlers_cap_ok_x86");                // non-zero level count keeps its own capacity
     emitter.instruction("mov edi, 1");                                          // clamp the requested capacity to at least 1
     emitter.label("__rt_ob_list_handlers_cap_ok_x86");
-    emitter.instruction("mov esi, 16");                                         // elem_size = 16 (string ptr + len slots)
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate the result array
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the array pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // start the level cursor at the bottom slot

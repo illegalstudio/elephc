@@ -379,7 +379,10 @@ let e = cr##"crate::ir::RuntimeFnId"##;
         """Reject raw word and pair widths immediately feeding the packed allocator."""
         for source in (
             'emitter.instruction("mov x1, #8");\nemitter.instruction("bl __rt_array_new");',
+            'emitter.instruction("mov w1, #16");\nemitter.instruction("bl __rt_array_new");',
+            'emitter.instruction("mov esi, 8");\nemitter.instruction("call __rt_array_new");',
             'abi::emit_load_int_immediate(emitter, "rsi", 16);\nabi::emit_call_label(emitter, "__rt_array_new");',
+            'abi::emit_load_int_immediate(emitter, "esi", 8);\nabi::emit_call_label(emitter, "__rt_array_new");',
         ):
             with self.subTest(source=source):
                 findings = audit_packed_allocation_geometry("src/helper.rs", source)

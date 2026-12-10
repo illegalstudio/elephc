@@ -269,7 +269,9 @@ fn emit_str_word_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r9, 1");                                           // is the caller asking for the list of words?
     emitter.instruction("jne __rt_str_word_count_map_new_linux_x86_64");        // format 2 builds the byte-offset map instead
     emitter.instruction("mov edi, 16");                                         // seed the word list with room for sixteen entries
-    emitter.instruction("mov esi, 16");                                         // 16-byte slots hold the (pointer, length) string pairs
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate the indexed result array
     emitter.instruction("jmp __rt_str_word_count_ready_linux_x86_64");          // the list container is ready
     emitter.label("__rt_str_word_count_map_new_linux_x86_64");

@@ -330,7 +330,9 @@ pub(super) fn emit_phar_list_entries_buffer_to_array_x86_64(ctx: &mut FunctionCo
     ctx.emitter.instruction("add r10, rax");                                    // compute the end pointer for the serialized buffer
     ctx.emitter.instruction("mov QWORD PTR [rsp + 8], r10");                    // save the end pointer across array helper calls
     ctx.emitter.instruction("mov edi, 1");                                      // allocate at least one slot for the entry-name array
-    ctx.emitter.instruction("mov esi, 16");                                     // entry-name array stores 16-byte string slots
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        ctx.emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
     ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");                   // save the growing entry-name array pointer
     ctx.emitter.label(&loop_label);

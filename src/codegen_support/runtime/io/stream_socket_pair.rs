@@ -81,7 +81,9 @@ fn emit_stream_socket_pair_linux_x86_64(emitter: &mut Emitter) {
 
     // -- success: build a two-element descriptor array --
     emitter.instruction("mov edi, 2");                                          // result array capacity
-    emitter.instruction("mov esi, 8");                                          // element size = 8 bytes
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate the result array, rax = pointer
     emitter.instruction("mov rdi, rax");                                        // array pointer argument
     emitter.instruction("mov esi, DWORD PTR [rbp - 16]");                       // sv[0] = first socket descriptor
