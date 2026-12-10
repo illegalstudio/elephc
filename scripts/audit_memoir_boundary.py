@@ -427,14 +427,17 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ForeignOpaqueOwner::new(handle, provider.free)",
             "runtime_pointer::read_volatile_i64(slot)",
             "runtime_pointer::write_volatile_i64(slot, code)",
+            "NativeOffsetPairs::with_search_range(",
+            "offset_pairs.ranges().collect()",
         ),
         "forbidden": (
             "handle: *mut c_void", "impl Drop for Regex", ".read_volatile()", ".write_volatile(",
+            "offset_pairs[", "chunks_exact(2)",
         ),
     },
     "src/codegen_support/runtime/curl/callbacks.rs": {
-        "required": ("layout::MIXED_CELL_SIZE",),
-        "forbidden": ("const CALL_ARG_STRIDE",),
+        "required": ("argument_storage::emit_load_bridge_argument(emitter)",),
+        "forbidden": ("CALL_ARG_STRIDE", "MIXED_CELL_SIZE"),
     },
     "crates/elephc-memoir/src/pcntl_storage.rs": {
         "required": (
@@ -2958,12 +2961,18 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen_support/runtime/system/preg_match_all_capture_window.rs": {
-        "required": ("native_words::emit_release_stack_vector(",),
+        "required": (
+            "native_words::emit_release_stack_vector(",
+            "offset_pairs::emit_branch_if_indexed_start_nonnegative(",
+            "offset_pairs::emit_scale_index(",
+        ),
         "forbidden": ('bl_c("free")',),
     },
     "src/codegen_support/runtime/system/preg_match_all_capture.rs": {
         "required": (
             "native_words::emit_pack_array_owners(", "native_words::emit_close_and_release_stack_vector(",
+            "offset_pairs::Field::Start.emit_store(", "offset_pairs::Field::End.emit_load(",
+            "offset_pairs::emit_scale_index(",
         ),
         "forbidden": ('"__rt_pma_cap_finish_loop', '"__rt_pma_cap_finish_free'),
     },
@@ -3751,8 +3760,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_eval_resource_origin(table_id, context, values,",
             "AtomicBorrowedPointer<EvalCurlCallbackFrame>",
             "ACTIVE_FRAME.publish_scoped(&raw mut frame)",
+            "runtime_pointer::borrow_slice(spec.argv, argc)",
         ),
-        "forbidden": ("AtomicPtr<EvalCurlCallbackFrame>", "struct ActiveFrameGuard"),
+        "forbidden": ("AtomicPtr<EvalCurlCallbackFrame>", "struct ActiveFrameGuard", "spec.argv.add("),
     },
     "crates/elephc-magician/src/regex_provider.rs": {
         "required": (
@@ -4419,11 +4429,33 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "OwnedOutputWindow::new(", "output.emit_ensure(", "CallbackOwners::new(",
             "owners.emit_finish_matching(", "owners.emit_abort(",
+            "offset_pairs::emit_scale_index(", "offset_pairs::Field::End.emit_load(",
         ),
         "forbidden": (
             'instruction("bl __rt_preg_cb_ensure")',
             'instruction("call __rt_preg_cb_ensure")',
             "native_words::emit_release_stack_vector(",
+        ),
+    },
+    "src/codegen_support/runtime/system/preg_match.rs": {
+        "required": (
+            "offset_pairs::PAIR_SIZE", "offset_pairs::emit_scale_index(",
+            "offset_pairs::Field::Start.emit_zero(", "offset_pairs::Field::End.emit_load(",
+        ),
+    },
+    "src/codegen_support/runtime/system/preg_match_all.rs": {
+        "required": ("offset_pairs::PAIR_SIZE", "offset_pairs::Field::End.emit_store("),
+    },
+    "src/codegen_support/runtime/system/preg_replace.rs": {
+        "required": (
+            "offset_pairs::PAIR_SIZE", "offset_pairs::emit_load_stack_indexed(",
+            "offset_pairs::Field::End.stack_offset(",
+        ),
+    },
+    "src/codegen_support/runtime/system/preg_split.rs": {
+        "required": (
+            "offset_pairs::emit_scale_index(", "offset_pairs::Field::End.emit_store(",
+            "offset_pairs::Field::End.emit_load(",
         ),
     },
     "crates/elephc-magician/src/ffi/ob_handlers.rs": {
@@ -4967,7 +4999,7 @@ def audit_staged_owner_release(location: str, source: str) -> list[Finding]:
 
 
 def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding]:
-    """Keep Magician's production raw byte-slice construction inside Memoir."""
+    """Keep Magician's production raw byte-slice and C-string borrows inside Memoir."""
     if not location.startswith("crates/elephc-magician/src/"):
         return []
     if "/tests/" in location or location.endswith("tests.rs"):
@@ -4976,7 +5008,7 @@ def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding
         tokens = rust_tokens(without_cfg_test_items(source))
     except ValueError as error:
         return [Finding("rust-source", location, str(error))]
-    return [
+    findings = [
         Finding(
             "raw-slice-borrow",
             f"{location}:{token.line}",
@@ -4985,6 +5017,14 @@ def audit_raw_ffi_slice_construction(location: str, source: str) -> list[Finding
         for token in tokens
         if token.text in {"from_raw_parts", "from_raw_parts_mut", "slice_from_raw_parts"}
     ]
+    for index, token in enumerate(tokens[:-2]):
+        if token.text == "CStr" and [part.text for part in tokens[index + 1:index + 3]] == ["::", "from_ptr"]:
+            findings.append(Finding(
+                "raw-c-string-borrow",
+                f"{location}:{token.line}",
+                "CStr::from_ptr must use Memoir runtime_bytes",
+            ))
+    return findings
 
 
 def audit_raw_ffi_byte_writes(location: str, source: str) -> list[Finding]:

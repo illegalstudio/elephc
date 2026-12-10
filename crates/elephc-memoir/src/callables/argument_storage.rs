@@ -9,6 +9,31 @@
 
 use crate::{abi, frame_owners, values::array_header, Arch, Emitter, FrameOffset, RecordOffset, ValueTag};
 
+/// Loads a native bridge argument's Mixed words into the boxing ABI registers.
+///
+/// The argument index is in x9/r9 and the vector base is in x11/r11. The base is clobbered.
+pub fn emit_load_bridge_argument(emitter: &mut impl Emitter) {
+    use crate::layout::{emit_load_mixed_high, emit_load_mixed_low, MIXED_CELL_SIZE};
+
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("mov x12, #{MIXED_CELL_SIZE}"));       // stride of a native argument
+            emitter.instruction("mul x13, x9, x12");                            // byte offset of the indexed argument
+            emitter.instruction("add x11, x11, x13");                           // address of the indexed argument
+            emitter.instruction("ldr x0, [x11, #0]");                           // load the tag word
+            emit_load_mixed_low(emitter, "x1", "x11");
+            emit_load_mixed_high(emitter, "x2", "x11");
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("imul rax, r9, {MIXED_CELL_SIZE}"));   // byte offset of the indexed argument
+            emitter.instruction("add r11, rax");                                // address of the indexed argument
+            emit_load_mixed_low(emitter, "rdi", "r11");
+            emit_load_mixed_high(emitter, "rsi", "r11");
+            emitter.instruction("mov rax, QWORD PTR [r11 + 0]");                // load the tag word
+        }
+    }
+}
+
 /// Allocates an indexed argument array of boxed Mixed cells.
 ///
 /// The requested capacity must already be in the first native integer argument register.

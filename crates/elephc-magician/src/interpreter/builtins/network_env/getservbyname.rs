@@ -60,15 +60,10 @@ pub(in crate::interpreter) fn eval_servent_name_or_false(
     entry: *mut libc::servent,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if entry.is_null() {
-        return values.bool_value(false);
+    // SAFETY: libc's entry and canonical name remain readable until the next lookup.
+    let name = unsafe { entry.as_ref().and_then(|entry| copy_c_string(entry.s_name)) };
+    match name {
+        Some(name) => values.string_bytes_value(&name),
+        None => values.bool_value(false),
     }
-    let name = unsafe {
-        let name = (*entry).s_name;
-        if name.is_null() {
-            return values.bool_value(false);
-        }
-        CStr::from_ptr(name).to_bytes().to_vec()
-    };
-    values.string_bytes_value(&name)
 }

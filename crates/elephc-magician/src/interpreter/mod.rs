@@ -115,7 +115,7 @@ pub(crate) use output_handlers::eval_ob_handler_callback;
 pub(crate) use output_handlers::release_ob_handler_callbacks;
 use statements::*;
 use throwables::*;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::mem::MaybeUninit;
 use std::net::ToSocketAddrs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
