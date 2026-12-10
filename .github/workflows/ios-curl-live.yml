@@ -77,13 +77,19 @@ jobs:
           kind: ios
           attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)['ios-sim-arm64'] }}
 
+      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
+      - name: Stamp the native C toolchain
+        id: native-toolchain
+        shell: bash
+        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ios-sim-arm64 --github-output >> "$GITHUB_OUTPUT"
+
       - name: Cache managed native curl for iOS
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/elephc-native/artifacts
-          key: curl-native-ios-sim-arm64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          key: curl-native-ios-sim-arm64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-ios-sim-arm64-
+            curl-native-ios-sim-arm64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources

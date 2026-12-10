@@ -29,7 +29,7 @@
 //!   not a link-plan one, so `compile_and_run`'s bare `ld` invocation cannot produce the
 //!   binary this needs. The managed native packages therefore resolve through the
 //!   PRODUCTION resolver, which keys artifacts on the toolchain fingerprint — and that
-//!   fingerprint covers `PATH` and `TMPDIR`, not just the compiler
+//!   fingerprint covers `PATH`, not just the compiler
 //!   (`native_deps::toolchain::fingerprinted_environment`). `skip_without_curl_native`'s
 //!   structural discovery ignores all of it, so a cache that satisfies the gate can be
 //!   unusable here after nothing more than a shell change, and the local cure is a
@@ -190,10 +190,11 @@ echo ">>";
     if !compile.status.success() {
         let stderr = String::from_utf8_lossy(&compile.stderr);
         // The PRODUCTION resolver keys artifacts on the toolchain fingerprint — which
-        // includes `PATH` and `TMPDIR` (`native_deps::toolchain::fingerprinted_environment`)
-        // — while `skip_without_curl_native`'s structural discovery does not. So a cache
-        // that satisfies the gate above can still be unusable here, and on a developer
-        // machine the cure is a multi-minute from-source rebuild of the whole curl closure.
+        // includes `PATH` (`native_deps::toolchain::fingerprinted_environment`), not
+        // temporary directories — while `skip_without_curl_native`'s structural discovery
+        // does not. So a cache that satisfies the gate above can still be unusable here,
+        // and on a developer machine the cure is a multi-minute from-source rebuild of
+        // the whole curl closure.
         //
         // That is a skip, not a failure — but it is reported through the SAME marker the
         // gate above uses, so `scripts/ci/run_curl_codegen_shard.sh` turns it into a hard
