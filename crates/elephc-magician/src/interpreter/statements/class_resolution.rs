@@ -10,7 +10,7 @@
 
 use super::*;
 use super::property_write_receivers::release_receivers;
-use crate::runtime_hooks::owner_frames::{StagedRuntimeOwners, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
 
 /// Resolves a static method using private-method scope rules.
 pub(in crate::interpreter) fn eval_dynamic_static_method_for_call(
@@ -178,7 +178,7 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let object = eval_dynamic_class_allocate_object(class, context, caller_scope, values)?;
-    let initialized = (|| {
+    with_initialized_dynamic_object(object, context, values, |object, context, values| {
         if let Some((constructor_class, constructor)) =
             context.class_method(class.name(), "__construct")
         {
@@ -238,12 +238,24 @@ pub(super) fn eval_dynamic_class_new_object_with_ref_mode(
             }
         }
         Ok(())
-    })();
-    if let Err(status) = initialized {
-        discard_failed_dynamic_object(object, context, values);
-        return Err(status);
-    }
-    Ok(object)
+    })
+}
+
+/// Roots a partly initialized object until it is published or retired with failed-constructor semantics.
+pub(super) fn with_initialized_dynamic_object<V: RuntimeValueOps>(
+    object: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    initialize: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V) -> Result<(), EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = RuntimeOwnerSlot::new(object);
+    with_runtime_owners(&object, || {
+        let initialized = initialize(object.borrowed(), context, values);
+        object.finish(initialized, |object| {
+            discard_failed_dynamic_object(object, context, values);
+            Ok(())
+        })
+    })
 }
 
 /// Releases a partial receiver while preserving its error and suppressing its destructor.
@@ -745,7 +757,7 @@ fn eval_dynamic_class_allocate_object_inner(
         .class_native_parent_name(class.name())
         .unwrap_or_else(|| String::from("stdClass"));
     let object = values.new_object(&backing_class)?;
-    let initialized = (|| {
+    with_initialized_dynamic_object(object, context, values, |object, context, values| {
         let identity = values.object_identity(object)?;
         context.register_dynamic_object(identity, class.name());
         let object_class_name = class.name().to_string();
@@ -795,21 +807,16 @@ fn eval_dynamic_class_allocate_object_inner(
                 };
                 let storage_name = eval_instance_property_storage_name(class.name(), property);
                 if let Some(value) = value {
-                    let written = eval_with_native_property_storage_scope(
-                        class.name(), &storage_name, context, values,
-                        |values| values.property_set(object, &storage_name, value),
-                    );
-                    let released = release_expr_result(value, context, values);
-                    written.and(released)?;
+                    with_consumed_eval_cell(value, context, values, |value, context, values| {
+                        eval_with_native_property_storage_scope(
+                            class.name(), &storage_name, context, values,
+                            |values| values.property_set(object, &storage_name, value),
+                        )
+                    })?;
                     context.mark_dynamic_property_initialized(identity, &storage_name);
                 }
             }
         }
         Ok(())
-    })();
-    if let Err(status) = initialized {
-        discard_failed_dynamic_object(object, context, values);
-        return Err(status);
-    }
-    Ok(object)
+    })
 }

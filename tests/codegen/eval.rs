@@ -21526,6 +21526,41 @@ echo get_class($instance) . ":" . $instance->summary();');
     assert_eq!(out.stdout, "EvalRoute:/home:-7:T");
 }
 
+/// Eval reflection retires materialized attribute arguments after a constructor returns or throws.
+#[test]
+fn test_eval_reflection_attribute_constructor_retires_temporary_owners() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+class MemoirAuditAttribute {
+    public function __construct($label, $items, $fail) {
+        echo $label, ":", count($items), "|";
+        gc_collect_cycles();
+        if ($fail) { throw new RuntimeException("constructor"); }
+    }
+}
+#[MemoirAuditAttribute("first", ["key" => "value"], false)]
+class MemoirAuditAttributeSuccess {}
+#[MemoirAuditAttribute("second", ["key" => "value"], true)]
+class MemoirAuditAttributeFailure {}
+$attrs = class_get_attributes("MemoirAuditAttributeSuccess");
+$instance = $attrs[0]->newInstance();
+unset($instance, $attrs);
+$attrs = class_get_attributes("MemoirAuditAttributeFailure");
+try {
+    $attrs[0]->newInstance();
+} catch (RuntimeException $error) { echo $error->getMessage(), "|"; }
+unset($attrs, $error);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "first:1|second:1|constructor|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies eval ReflectionClass/Method/Property expose eval-declared attributes.
 #[test]
 fn test_eval_reflection_member_attributes() {

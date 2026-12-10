@@ -8,7 +8,6 @@
 //! - The host owns the result cursor. Magician owns the object and invokes its constructor.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 
 /// Handles runtime class declarations after native positional and named arguments are bound.
 pub(in crate::interpreter) fn eval_pgsql_fetch_object(
@@ -49,26 +48,20 @@ pub(in crate::interpreter) fn eval_pgsql_fetch_object(
             return eval_throw_error(&message, context, values);
         }
         let class = class.ok_or(EvalStatus::RuntimeFatal)?;
-        let object = RuntimeOwnerSlot::new(eval_dynamic_class_allocate_object(
+        let object = eval_dynamic_class_allocate_object(
             &class, context, &mut ElephcEvalScope::new(), values,
-        )?);
-        with_runtime_owners(&object, || {
-            let initialized = (|| {
-                write_fields(class.name(), object.borrowed(), row, context, values)?;
-                let returned = if let Some(&parameters) = args.get(3) {
-                    with_eval_array_call_arguments(parameters, context, values, |args, context, values| {
-                        call_constructor(class.name(), object.borrowed(), args, context, values)
-                    })?
-                } else {
-                    call_constructor(class.name(), object.borrowed(), Vec::new(), context, values)?
-                };
-                release_expr_result(returned, context, values)
-            })();
-            object.finish(initialized, |object| {
-                discard_failed_dynamic_object(object, context, values);
-                Ok(())
-            }).map(Some)
-        })
+        )?;
+        with_initialized_dynamic_object(object, context, values, |object, context, values| {
+            write_fields(class.name(), object, row, context, values)?;
+            let returned = if let Some(&parameters) = args.get(3) {
+                with_eval_array_call_arguments(parameters, context, values, |args, context, values| {
+                    call_constructor(class.name(), object, args, context, values)
+                })?
+            } else {
+                call_constructor(class.name(), object, Vec::new(), context, values)?
+            };
+            release_expr_result(returned, context, values)
+        }).map(Some)
     })
 }
 

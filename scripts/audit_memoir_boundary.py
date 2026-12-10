@@ -2135,7 +2135,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
     },
     "crates/elephc-magician/src/interpreter/statements/class_resolution.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
+        "required": (
+            "StagedRuntimeOwners", "with_runtime_owners(", "release_receivers(",
+            "with_initialized_dynamic_object(object,", "object.finish(initialized,",
+            "with_consumed_eval_cell(value,",
+        ),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/owned_arguments.rs": {
         "required": (
@@ -2464,7 +2468,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerSlot", "with_runtime_scope_owners"),
     },
     "crates/elephc-magician/src/interpreter/statements/reflection_instantiation.rs": {
-        "required": ("with_collection_cells", "RuntimeOwnerSlot"),
+        "required": (
+            "with_collection_cells", "RuntimeOwnerSlot", "with_collection_call(",
+            "owners.stage(eval_reflection_attribute_arg_value(", "object.publish(values.new_object(",
+        ),
     },
     "crates/elephc-magician/src/interpreter/operands.rs": {
         "required": (
@@ -2534,7 +2541,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("release_expr_result(", "finish_eval_argument_values("),
     },
     "crates/elephc-magician/src/interpreter/statements/pgsql_hydration.rs": {
-        "required": ("with_eval_cell_replacement(row,", "object.finish(initialized,"),
+        "required": ("with_eval_cell_replacement(row,", "with_initialized_dynamic_object(object,"),
         "forbidden": ("finish_eval_argument_values(result, [row]",),
     },
     "crates/elephc-magician/src/interpreter/statements/property_dispatch.rs": {
@@ -3645,7 +3652,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         for name in ("path_ops", "options", "metadata")
     },
     "crates/elephc-magician/src/interpreter/builtins/core/backtrace_runtime.rs": {
-        "required": ("owners.stage(eval_current_function_arg(", "values.echo_bytes("),
+        "required": (
+            "owners.stage(eval_current_function_arg(", "values.echo_bytes(",
+            "result.with_values(|values| values.runtime_backtrace_entry(",
+            "with_eval_cell_replacement(value,", 'object.publish(values.new_object("SensitiveParameterValue")?)',
+        ),
         "forbidden": ("values.release(value)?",),
     },
     "src/codegen_support/runtime/io/user_filter.rs": {
