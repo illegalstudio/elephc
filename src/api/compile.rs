@@ -86,6 +86,16 @@ impl Compiler {
         &self.options
     }
 
+    /// Checks that the tools a build with these options needs (assembler, linker, archiver,
+    /// Apple SDK, PHP SDK) are present, without compiling anything. A ready preflight does not
+    /// guarantee the build: a present tool can still be the wrong one.
+    pub fn preflight(&self) -> super::Preflight {
+        super::preflight::check(
+            self.options.configured_target(),
+            self.options.configured_artifact(),
+        )
+    }
+
     /// Parses and type-checks `source` without writing anything.
     pub fn check(&self, source: &Source) -> Result<CompileOutput, CompileFailure> {
         self.compile(source, Mode::Check)
@@ -167,7 +177,7 @@ fn internal_failure(detail: String, collected: Vec<Diagnostic>) -> CompileFailur
         &format!("error: internal compiler error: {detail}; please report it"),
     )];
     diagnostics.extend(collected);
-    CompileFailure { kind: FailureKind::Internal, diagnostics }
+    CompileFailure::new(FailureKind::Internal, diagnostics)
 }
 
 /// Configures and runs the pipeline for one source, with the collector already installed.
@@ -181,17 +191,28 @@ fn run(options: &CompileOptions, source: &Source, mode: Mode) -> Result<Pipeline
     crate::entry::emit_ini_override_warnings(&config);
     let output_dir = options.output_directory();
     if let Some(dir) = output_dir.filter(|_| matches!(mode, Mode::Assembly | Mode::Build)) {
-        std::fs::create_dir_all(dir).map_err(|error| CompileFailure {
-            kind: FailureKind::Io,
-            diagnostics: vec![Diagnostic::from_text(
-                Severity::Error,
-                &format!("error: cannot create the output directory '{}': {error}", dir.display()),
-            )],
+        std::fs::create_dir_all(dir).map_err(|error| {
+            CompileFailure::new(
+                FailureKind::Io,
+                vec![Diagnostic::from_text(
+                    Severity::Error,
+                    &format!("error: cannot create the output directory '{}': {error}", dir.display()),
+                )],
+            )
         })?;
     }
     let output = output_dir.map(|dir| entry_output(dir, source.path()));
-    crate::pipeline::run_for_library(config, source.code_text(), output.as_deref())
-        .map_err(failure_from_pipeline)
+    crate::pipeline::run_for_library(config, source.code_text(), output.as_deref()).map_err(|failure| {
+        let mut failure = failure_from_pipeline(failure);
+        if failure.kind == FailureKind::MissingBridge {
+            failure.diagnostics.push(Diagnostic::from_text(
+                Severity::Note,
+                "note: give the archives built for the compilation's target with \
+                 CompileOptions::bridges(Bridges::directory(..))",
+            ));
+        }
+        failure
+    })
 }
 
 /// The output base the pipeline derives every output name from: the source's file name inside
@@ -210,7 +231,9 @@ fn failure_from_pipeline(failure: PipelineFailure) -> CompileFailure {
             failure.library_text().unwrap_or_default(),
         ),
     };
-    CompileFailure { kind: failure.kind(), diagnostics: vec![diagnostic] }
+    let mut public = CompileFailure::new(failure.kind(), vec![diagnostic]);
+    public.recovery = failure.recovery().cloned();
+    public
 }
 
 /// Converts a pipeline outcome and the collected messages into the public output.

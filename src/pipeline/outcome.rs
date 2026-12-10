@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::api::FailureKind;
+use crate::api::{FailureKind, Recovery};
 use crate::errors::{self, CompileError};
 
 /// Why a compilation stopped.
@@ -32,6 +32,9 @@ pub(crate) enum PipelineFailure {
         /// The text library callers receive when it differs from `text`, for example
         /// without the command line's usage hint.
         plain: Option<String>,
+        /// The command that resolves the failure, for library callers; the command line
+        /// prints it inside `text`.
+        recovery: Option<Recovery>,
     },
 }
 
@@ -43,7 +46,7 @@ impl PipelineFailure {
 
     /// Wraps a verbatim message of the given category.
     pub(crate) fn message(kind: FailureKind, text: impl Into<String>) -> Self {
-        Self::Message { kind, text: text.into(), plain: None }
+        Self::Message { kind, text: text.into(), plain: None, recovery: None }
     }
 
     /// Wraps a message whose command-line text carries terminal-only context (a usage hint),
@@ -53,7 +56,23 @@ impl PipelineFailure {
         text: impl Into<String>,
         plain: impl Into<String>,
     ) -> Self {
-        Self::Message { kind, text: text.into(), plain: Some(plain.into()) }
+        Self::Message { kind, text: text.into(), plain: Some(plain.into()), recovery: None }
+    }
+
+    /// Attaches the command that resolves a verbatim message, as data for library callers.
+    pub(crate) fn with_recovery(mut self, command: Option<(String, Option<PathBuf>)>) -> Self {
+        if let Self::Message { recovery, .. } = &mut self {
+            *recovery = command.map(|(command, directory)| Recovery { command, directory });
+        }
+        self
+    }
+
+    /// The command that resolves this failure, when one is known.
+    pub(crate) fn recovery(&self) -> Option<&Recovery> {
+        match self {
+            Self::Compile(_) => None,
+            Self::Message { recovery, .. } => recovery.as_ref(),
+        }
     }
 
     /// The category of this failure.

@@ -191,3 +191,90 @@ fn parallel_compilations_stay_separate() {
         }
     }
 }
+
+/// A program that needs a bridge library fails with `MissingBridge` when bridges are disabled,
+/// and an explicit directory without the archive is named in the error.
+#[test]
+fn missing_bridges_are_reported_with_where_they_were_looked_for() {
+    let dir = test_dir("missing_bridge");
+    let source = Source::code_at("<?php echo hash('sha256', 'abc');", dir.join("digest.php"));
+    let disabled = Compiler::with_options(
+        CompileOptions::new()
+            .output_dir(dir.join("out"))
+            .bridges(elephc::Bridges::Disabled),
+    )
+    .build(&source)
+    .expect_err("the crypto bridge is unavailable");
+    assert_eq!(disabled.kind, FailureKind::MissingBridge);
+    assert!(disabled.to_string().contains("libelephc_crypto.a"), "{disabled}");
+
+    let empty = dir.join("no-bridges-here");
+    fs::create_dir_all(&empty).expect("create the empty bridge directory");
+    let missing = Compiler::with_options(
+        CompileOptions::new()
+            .output_dir(dir.join("out"))
+            .bridges(elephc::Bridges::directory(&empty)),
+    )
+    .build(&source)
+    .expect_err("the directory has no crypto bridge");
+    assert_eq!(missing.kind, FailureKind::MissingBridge);
+    assert!(missing.to_string().contains(&empty.display().to_string()), "{missing}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Preflight for the host lists the assembler and linker a build runs, finds them on a machine
+/// that runs these tests, and adds the archiver only for a static library.
+#[test]
+fn preflight_reports_the_tools_a_build_needs() {
+    let executable = Compiler::new().preflight();
+    assert!(executable.is_ready(), "missing: {:?}", executable.problems().collect::<Vec<_>>());
+    let roles: Vec<&str> = executable.checks.iter().map(|check| check.role.as_str()).collect();
+    assert!(roles.starts_with(&["assembler", "linker"]), "{roles:?}");
+    assert!(!roles.contains(&"archiver"));
+
+    let library = Compiler::with_options(
+        CompileOptions::new().artifact(elephc::ArtifactKind::StaticLibrary),
+    )
+    .preflight();
+    assert!(library.checks.iter().any(|check| check.role == "archiver"));
+}
+
+/// With the default `Bridges::Auto`, a compiler built from its source tree links a program that
+/// needs a bridge (hashing, through `elephc_crypto`) from that tree's build output.
+#[test]
+fn auto_bridges_link_from_the_compiler_source_tree() {
+    let dir = test_dir("auto_bridges");
+    let source = Source::code_at("<?php echo hash('crc32b', 'elephc');", dir.join("digest.php"));
+    let output = Compiler::with_options(CompileOptions::new().output_dir(dir.join("out")))
+        .build(&source)
+        .unwrap_or_else(|failure| panic!("the crypto bridge should link: {failure}"));
+    let binary = output.artifact.expect("an executable");
+    let run = std::process::Command::new(&binary).output().expect("run the program");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "94af1b2a");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A managed native package the program needs but no project declares fails as
+/// `NativeDependency`, with the `elephc native add` command and its directory as data.
+#[test]
+fn missing_native_packages_carry_their_recovery_command() {
+    let dir = test_dir("native_recovery");
+    let source = Source::code_at(
+        "<?php echo preg_match('/a+/', 'caat');",
+        dir.join("match.php"),
+    );
+    let failure = Compiler::with_options(
+        CompileOptions::new()
+            .output_dir(dir.join("out"))
+            .native_cache_dir(dir.join("native-cache")),
+    )
+    .build(&source)
+    .expect_err("no project declares pcre2");
+    assert_eq!(failure.kind, FailureKind::NativeDependency, "{failure}");
+    let recovery = failure.recovery.expect("a recovery command");
+    assert_eq!(recovery.command, "elephc native add pcre2");
+    let directory = recovery.directory.clone().expect("the directory to run it in");
+    assert_eq!(directory, fs::canonicalize(&dir).expect("canonical test dir"));
+    assert!(recovery.to_string().ends_with("&& elephc native add pcre2"), "{recovery}");
+    let _ = fs::remove_dir_all(&dir);
+}

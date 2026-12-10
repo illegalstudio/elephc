@@ -15,8 +15,9 @@ pub use elephc_chopper::syntax::{compiler_stack, lexer, names, parser, span};
 /// The stable library API; its items are re-exported at the crate root.
 pub mod api;
 pub use api::{
-    ArtifactKind, CompileFailure, CompileOptions, CompileOutput, Compiler, Diagnostic, FailureKind,
-    Instrument, Mode, Severity, Source, Target, WebIsolation,
+    ArtifactKind, Bridges, CompileFailure, CompileOptions, CompileOutput, Compiler, Diagnostic,
+    FailureKind, Instrument, Mode, Preflight, Recovery, Severity, Source, Target, ToolCheck,
+    WebIsolation,
 };
 
 pub mod autoload;

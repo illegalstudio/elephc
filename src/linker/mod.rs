@@ -22,6 +22,7 @@ pub mod libsystem_stub;
 #[allow(dead_code)]
 mod inhouse;
 mod object_compare;
+mod locator;
 mod native_packages;
 mod pdo;
 mod sdk;
@@ -35,6 +36,7 @@ use crate::link_plan::{LinkItem, LinkPlan};
 
 use self::command::{LinkPaths, MacSdk};
 pub(crate) use self::command::status_capturing_when_collecting;
+pub(crate) use self::locator::{set_active as set_bridge_locator, source_tree_has_bridges, BridgeLocator};
 
 /// Structured failure produced while preparing typed linker inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,7 +265,7 @@ pub(crate) fn assemble_runtime_file(
         let mut assembler = assembler_command(target)?;
         assembler.arg("-o").arg(out).arg(asm_path);
         // The library API keeps the assembler's own output out of the host's terminal.
-        let (status, output) = status_capturing_when_collecting(&mut assembler).map_err(|err| {
+        let (status, output) = command::status_capturing_when_collecting(&mut assembler).map_err(|err| {
             format!(
                 "failed to run runtime assembler '{}' for '{}': {}",
                 target.assembler_cmd(),
@@ -280,6 +282,12 @@ pub(crate) fn assemble_runtime_file(
         }
     };
     in_tree::assemble_file(target, asm_path, obj_path, &system).map(|_| ())
+}
+
+/// The Apple SDK an Apple `target` assembles and links against, or the diagnostic naming how
+/// to install it. Used by the library's preflight; the link resolves the same path itself.
+pub(crate) fn apple_sdk_path(target: Target) -> Result<String, String> {
+    sdk::macos_sdk_path(target.apple_sdk_name())
 }
 
 /// Invokes the target's system assembler for one generated assembly source file, through the
@@ -335,9 +343,9 @@ pub(crate) fn strip_symbols(target: Target, emit: Emit, bin_path: &Path) -> Resu
         return Ok(());
     }
     let tool = target.strip_cmd();
-    match Command::new(tool).arg(bin_path).status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("{tool} exited with {status}")),
+    match status_capturing_when_collecting(Command::new(tool).arg(bin_path)) {
+        Ok((status, _)) if status.success() => Ok(()),
+        Ok((status, _)) => Err(format!("{tool} exited with {status}")),
         Err(error) => Err(format!("could not run {tool}: {error}")),
     }
 }

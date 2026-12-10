@@ -452,6 +452,15 @@ pub(crate) struct CliConfig {
     /// from mbstring directives and effective core encoding defaults. General INI routing
     /// remains separate; unknown keys are retained without becoming compiler errors.
     pub(crate) ini_overrides: Vec<(String, String)>,
+    /// Where bridge archives are looked for. The command line always discovers them; the
+    /// library API chooses from its options.
+    pub(crate) bridge_locator: crate::linker::BridgeLocator,
+    /// The runtime-object cache directory, replacing `ELEPHC_RUNTIME_CACHE_DIR` and the user
+    /// cache. Only the library API sets it.
+    pub(crate) runtime_cache_dir: Option<std::path::PathBuf>,
+    /// The managed native-package cache root, replacing `ELEPHC_NATIVE_CACHE` and the user
+    /// cache. Only the library API sets it.
+    pub(crate) native_cache_dir: Option<std::path::PathBuf>,
 }
 
 /// One `elephc run` invocation: a build configuration plus the launched program's arguments.
@@ -1173,6 +1182,9 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         apm_exclude: Vec::new(),
         quiet,
         ini_overrides,
+        bridge_locator: crate::linker::BridgeLocator::Discover,
+        runtime_cache_dir: None,
+        native_cache_dir: None,
     };
     apply_startup_memory_limit(&mut config, false);
     config

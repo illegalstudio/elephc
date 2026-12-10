@@ -88,3 +88,27 @@ The project manifest (`elephc.toml`, and the PHP version a project declares) is 
 library only when `project_manifest(true)` is set; the command line always reads it. Both use
 `entry::try_apply_project_ini`, `entry::try_apply_project_monitoring` and
 `cli::resolve_project_php_profile`.
+
+## Locating bridge archives
+
+`linker::locator` holds the compilation's `BridgeLocator` in a thread-local the pipeline sets
+from `CliConfig::bridge_locator` before any link work. Every lookup in `linker::bridges`
+(`BridgeStaticlib::archive_path`, the curl-aware magician archive, `bridge_archive` for hosted
+extensions) consults it first:
+
+| Locator | Set by | Lookup |
+|---|---|---|
+| `Discover` | the command line | the `ELEPHC_<NAME>_LIB_DIR` override, the executable's directory and `lib/`, the build tree, then `cargo build` in a checkout found from `CARGO_MANIFEST_DIR`, the working directory or the executable |
+| `SourceTree` | `Bridges::Auto`, host target, compiler built from a tree with its bridge crates | the tree's `target/{debug,release}` (or `CARGO_TARGET_DIR`), then `cargo build` in that tree only; no environment override, working directory or executable path |
+| `Directories` | `Bridges::Directories` | the given directories in order; no override, no build |
+| `Unavailable` | `Bridges::Disabled`, or `Auto` without a usable tree | none: `LinkError::MissingBridge` without searching |
+
+The runtime-object directory (`runtime_cache::set_object_dir_override`) and the native-package
+cache root (`BackendInputs::native_cache_dir`, resolved through
+`native_deps::resolve_for_compilation_in_cache`) follow the same rule: `None` on the command
+line, which keeps the environment-derived defaults.
+
+`Compiler::preflight` (`src/api/preflight.rs`) looks up the tools a build would start, on `PATH`
+and without running them: the target's assembler (`clang` for iOS) and link driver, `ar` for a
+static library, the Apple SDK through `linker::apple_sdk_path` (the same `xcrun` lookup the link
+uses), and `php-config` plus the C compiler for a PHP extension.

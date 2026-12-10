@@ -242,6 +242,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         apm_exclude,
         quiet,
         ini_overrides,
+        bridge_locator,
+        runtime_cache_dir,
+        native_cache_dir,
     } = config;
     let filename = filename.as_str();
     crate::progress::init(quiet);
@@ -270,6 +273,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     codegen::set_compile_profile(php_version, web);
     codegen::set_compile_target(target);
     codegen::set_ini_overrides(ini_overrides.clone());
+    crate::linker::set_bridge_locator(bridge_locator);
+    crate::runtime_cache::set_object_dir_override(runtime_cache_dir);
     crate::superglobals::set_compiling_for_web(web);
     crate::strict_php::set_enabled(strict_php);
     let parent = Path::new(filename).parent().unwrap_or(Path::new("."));
@@ -1566,6 +1571,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         output_paths: &output_paths,
         emit_source_map,
         emit_asm,
+        native_cache_dir: native_cache_dir.as_deref(),
         timings: &mut timings,
     })
 }

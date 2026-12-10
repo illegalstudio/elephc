@@ -24,6 +24,7 @@ use elephc_monitoring_contract::{
 use crate::codegen::platform::Platform;
 use crate::link_plan::{LinkItem, LinkOrigin, LinkPlan};
 
+use super::locator::{self, BridgeLocator};
 use super::LinkError;
 
 /// A Rust `staticlib` bridge that can be linked into generated programs.
@@ -998,6 +999,9 @@ impl BridgeStaticlib {
 
     /// Locates this bridge archive, auto-building it in a source checkout if needed.
     fn archive_path(&self) -> Result<PathBuf, LinkError> {
+        if let Some(located) = self.locate_outside_discovery(&self.archive_filename()) {
+            return located;
+        }
         if let Some(env_dir) = self.override_dir() {
             return self.validate_override_archive(&self.archive_filename(), Path::new(&env_dir));
         }
@@ -1076,6 +1080,9 @@ impl BridgeStaticlib {
     fn magician_curl_archive_path(&self) -> Result<PathBuf, LinkError> {
         debug_assert_eq!(self.lib_name, "elephc_magician");
         let filename = self.magician_curl_archive_filename();
+        if let Some(located) = self.locate_outside_discovery(&filename) {
+            return located;
+        }
 
         if let Some(env_dir) = self.override_dir() {
             return self.validate_override_archive(&filename, Path::new(&env_dir));
@@ -1107,6 +1114,60 @@ impl BridgeStaticlib {
         };
         self.build_magician_curl_staticlib(&workspace, &filename)?;
         self.validate_archive(self.magician_curl_missing_error_if_absent(&filename)?)
+    }
+
+    /// Resolves `filename` without the command line's discovery when the compilation's locator
+    /// asks for that: from explicit directories, or as unavailable. `None` leaves the lookup to
+    /// discovery (the command line, or the compiler's own source tree).
+    fn locate_outside_discovery(&self, filename: &str) -> Option<Result<PathBuf, LinkError>> {
+        match locator::active() {
+            BridgeLocator::Discover | BridgeLocator::SourceTree => None,
+            BridgeLocator::Directories(directories) => {
+                Some(self.archive_in_directories(filename, &directories))
+            }
+            BridgeLocator::Unavailable => Some(Err(LinkError::MissingBridge {
+                name: self.lib_name.to_string(),
+                archive: Some(filename.to_string()),
+                env_var: None,
+                searched: Vec::new(),
+                override_dir: None,
+            })),
+        }
+    }
+
+    /// Finds `filename` in the first of `directories` that has an entry for it, which must be a
+    /// usable archive. No environment override, no auto-build: the directories are the answer.
+    fn archive_in_directories(
+        &self,
+        filename: &str,
+        directories: &[PathBuf],
+    ) -> Result<PathBuf, LinkError> {
+        let searched = |count: usize| -> Vec<String> {
+            directories[..count]
+                .iter()
+                .map(|directory| directory.display().to_string())
+                .collect()
+        };
+        let found = directories
+            .iter()
+            .position(|directory| std::fs::symlink_metadata(directory.join(filename)).is_ok());
+        let Some(index) = found else {
+            return Err(LinkError::MissingBridge {
+                name: self.lib_name.to_string(),
+                archive: Some(filename.to_string()),
+                env_var: None,
+                searched: searched(directories.len()),
+                override_dir: None,
+            });
+        };
+        let archive = directories[index].join(filename);
+        validate_archive_path(self.lib_name, archive.clone()).map_err(|_| LinkError::MissingBridge {
+            name: self.lib_name.to_string(),
+            archive: Some(archive.display().to_string()),
+            env_var: None,
+            searched: searched(index + 1),
+            override_dir: None,
+        })
     }
 
     /// The curl-aware magician archive's own filename — distinct from
@@ -1371,7 +1432,7 @@ impl BridgeStaticlib {
     /// the whole environment-derived lookup, so an override inherited from the developer's
     /// shell cannot short-circuit the discovery it sets up.
     fn override_dir(&self) -> Option<String> {
-        if test_archive_search_dirs().is_some() {
+        if test_archive_search_dirs().is_some() || locator::active() == BridgeLocator::SourceTree {
             return None;
         }
         std::env::var(self.env_var).ok().filter(|directory| !directory.is_empty())
@@ -1389,6 +1450,9 @@ impl BridgeStaticlib {
     fn archive_search_dirs(&self) -> Vec<PathBuf> {
         if let Some(directories) = test_archive_search_dirs() {
             return directories;
+        }
+        if locator::active() == BridgeLocator::SourceTree {
+            return locator::source_tree_output_dirs(&locator::compiler_source_tree());
         }
         let Some(executable_dir) = std::env::current_exe()
             .ok()
@@ -1551,9 +1615,14 @@ impl BridgeStaticlib {
     /// no ancestor carrying elephc's crates, so nothing tries to run cargo on a user's machine.
     fn find_workspace(&self) -> Option<PathBuf> {
         let manifest = format!("crates/{}/Cargo.toml", self.crate_name);
-        let compiled_from = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let compiled_from = locator::compiler_source_tree();
         if compiled_from.join(&manifest).exists() {
             return Some(compiled_from);
+        }
+        // A library compilation builds only from the tree it was compiled from: the working
+        // directory and the executable belong to the program embedding the compiler.
+        if locator::active() == BridgeLocator::SourceTree {
+            return None;
         }
         let from_cwd = std::env::current_dir()
             .ok()
@@ -1595,6 +1664,11 @@ impl BridgeStaticlib {
 
 /// Returns whether this compiler runs from a Cargo `release` output directory.
 fn compiler_runs_from_release_profile() -> bool {
+    // In the library the executable is the embedding program, whose profile says nothing
+    // about which bridge build to use; the debug profile builds fastest.
+    if locator::active() == BridgeLocator::SourceTree {
+        return false;
+    }
     std::env::current_exe()
         .ok()
         .and_then(|executable| executable.parent().map(Path::to_path_buf))
@@ -1728,6 +1802,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create scratch dir");
         dir
+    }
+
+    /// Restores the command line's locator on this test thread when dropped.
+    struct ActiveLocator;
+
+    impl ActiveLocator {
+        /// Installs `locator` for the rest of the test.
+        fn install(locator: BridgeLocator) -> Self {
+            locator::set_active(locator);
+            Self
+        }
+    }
+
+    impl Drop for ActiveLocator {
+        /// Puts back the command line's discovery.
+        fn drop(&mut self) {
+            locator::set_active(BridgeLocator::Discover);
+        }
+    }
+
+    /// Explicit directories replace discovery: the first one holding the archive answers, and a
+    /// missing archive is reported with exactly those directories and no override advice.
+    #[test]
+    fn explicit_bridge_directories_replace_discovery() {
+        let root = scratch("explicit_directories");
+        let (first, second) = (root.join("first"), root.join("second"));
+        std::fs::create_dir_all(&first).expect("create first");
+        std::fs::create_dir_all(&second).expect("create second");
+        let archive = second.join("libelephc_crypto.a");
+        std::fs::write(&archive, b"!<arch>\n").expect("write archive");
+        let _locator = ActiveLocator::install(BridgeLocator::Directories(vec![first.clone(), second.clone()]));
+
+        let crypto = bridge_for_library("elephc_crypto").expect("crypto bridge");
+        assert_eq!(crypto.archive_path().expect("found in the second directory"), archive);
+
+        let tls = bridge_for_library("elephc_tls").expect("tls bridge");
+        let error = tls.archive_path().expect_err("tls is in neither directory");
+        let LinkError::MissingBridge { archive, env_var, searched, .. } = &error else {
+            panic!("expected a missing-bridge error, got {error}");
+        };
+        assert_eq!(archive.as_deref(), Some("libelephc_tls.a"));
+        assert!(env_var.is_none(), "a library compilation has no environment override to suggest");
+        assert_eq!(searched, &vec![first.display().to_string(), second.display().to_string()]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With bridges unavailable every lookup fails without searching, naming the archive.
+    #[test]
+    fn unavailable_bridges_fail_without_searching() {
+        let _locator = ActiveLocator::install(BridgeLocator::Unavailable);
+        let crypto = bridge_for_library("elephc_crypto").expect("crypto bridge");
+        let error = crypto.archive_path().expect_err("bridges are unavailable");
+        let LinkError::MissingBridge { archive, searched, .. } = &error else {
+            panic!("expected a missing-bridge error, got {error}");
+        };
+        assert_eq!(archive.as_deref(), Some("libelephc_crypto.a"));
+        assert!(searched.is_empty());
+    }
+
+    /// The source-tree locator searches only the compiler's own Cargo output directories and
+    /// ignores the per-bridge environment override.
+    #[test]
+    fn source_tree_locator_searches_only_the_compiler_tree() {
+        let _locator = ActiveLocator::install(BridgeLocator::SourceTree);
+        let crypto = bridge_for_library("elephc_crypto").expect("crypto bridge");
+        assert!(crypto.override_dir().is_none());
+        let tree = locator::compiler_source_tree();
+        assert!(crypto
+            .archive_search_dirs()
+            .iter()
+            .all(|directory| directory.starts_with(&tree)));
+        assert_eq!(crypto.find_workspace(), Some(tree));
     }
 
     /// The checkout root is found from a nested starting point, and absent trees answer `None`.

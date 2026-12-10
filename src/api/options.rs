@@ -93,6 +93,44 @@ pub enum ArtifactKind {
     PhpExtension,
 }
 
+/// Where a build finds the bridge libraries (the Rust archives behind PDO, cURL, XML, hashing
+/// and the other optional capabilities) a program needs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Bridges {
+    /// Let the compiler find them: when this compiler was built from its source tree (a
+    /// checkout or a git dependency) and the target is the host, the tree's Cargo build
+    /// output, built on demand.
+    #[default]
+    Auto,
+    /// Only these directories, in order; each holds archives built for the compilation's
+    /// target.
+    Directories(Vec<PathBuf>),
+    /// No bridge library: a program that needs one fails with [`FailureKind::MissingBridge`].
+    Disabled,
+}
+
+impl Bridges {
+    /// Only `dir`, which holds archives built for the compilation's target.
+    pub fn directory(dir: impl Into<PathBuf>) -> Self {
+        Self::Directories(vec![dir.into()])
+    }
+
+    /// The compiler's locator for this choice and `target`.
+    fn locator(&self, target: crate::codegen::platform::Target) -> crate::linker::BridgeLocator {
+        use crate::linker::BridgeLocator;
+        match self {
+            Self::Auto if target == crate::codegen::platform::Target::detect_host()
+                && crate::linker::source_tree_has_bridges() =>
+            {
+                BridgeLocator::SourceTree
+            }
+            Self::Auto | Self::Disabled => BridgeLocator::Unavailable,
+            Self::Directories(directories) => BridgeLocator::Directories(directories.clone()),
+        }
+    }
+}
+
 /// How a web server build (`web(true)`) isolates requests (`--web-isolation`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -179,6 +217,9 @@ pub struct CompileOptions {
     apm_transactions: Vec<String>,
     strict_opcache: bool,
     report_generics: bool,
+    bridges: Bridges,
+    cache_dir: Option<PathBuf>,
+    native_cache_dir: Option<PathBuf>,
 }
 
 impl Default for CompileOptions {
@@ -218,6 +259,9 @@ impl Default for CompileOptions {
             apm_transactions: Vec::new(),
             strict_opcache: false,
             report_generics: false,
+            bridges: Bridges::Auto,
+            cache_dir: None,
+            native_cache_dir: None,
         }
     }
 }
@@ -429,6 +473,36 @@ impl CompileOptions {
         self
     }
 
+    /// The target a compilation produces code for: the configured one, else the host.
+    pub fn configured_target(&self) -> Target {
+        self.target.unwrap_or_else(Target::host)
+    }
+
+    /// The artifact kind a build produces.
+    pub fn configured_artifact(&self) -> ArtifactKind {
+        self.artifact
+    }
+
+    /// Chooses where bridge libraries are found; see [`Bridges`].
+    pub fn bridges(mut self, bridges: Bridges) -> Self {
+        self.bridges = bridges;
+        self
+    }
+
+    /// Keeps prepared runtime objects in `dir` instead of `ELEPHC_RUNTIME_CACHE_DIR` or the
+    /// user cache (`~/.cache/elephc`). The directory is created, owner-only, when missing.
+    pub fn cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.cache_dir = Some(dir.into());
+        self
+    }
+
+    /// Looks for managed native packages (`elephc native`) under `dir` instead of
+    /// `ELEPHC_NATIVE_CACHE` or the user cache.
+    pub fn native_cache_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.native_cache_dir = Some(dir.into());
+        self
+    }
+
     /// Reports the monomorphized generic instantiations as notes (`--report-generics`).
     pub fn report_generics(mut self, enabled: bool) -> Self {
         self.report_generics = enabled;
@@ -572,6 +646,9 @@ impl CompileOptions {
             // and `quiet` would also drop the manifest's notes the caller should receive.
             quiet: false,
             ini_overrides: self.ini.clone(),
+            bridge_locator: self.bridges.locator(target),
+            runtime_cache_dir: self.cache_dir.clone(),
+            native_cache_dir: self.native_cache_dir.clone(),
         })
     }
 }
@@ -579,10 +656,10 @@ impl CompileOptions {
 /// A configuration failure carrying `message` as its only error.
 pub(crate) fn configuration_failure(message: impl Into<String>) -> CompileFailure {
     let message = message.into();
-    CompileFailure {
-        kind: FailureKind::Configuration,
-        diagnostics: vec![Diagnostic::from_text(Severity::Error, &format!("error: {message}"))],
-    }
+    CompileFailure::new(
+        FailureKind::Configuration,
+        vec![Diagnostic::from_text(Severity::Error, &format!("error: {message}"))],
+    )
 }
 
 #[cfg(test)]
@@ -733,6 +810,43 @@ mod tests {
             panic!("--web-isolation without --web must be refused");
         };
         assert!(failure.to_string().contains("--web-isolation requires --web"));
+    }
+
+    /// The bridge choice becomes the compiler's locator: the source tree only for the host,
+    /// explicit directories as given, nothing when disabled; the cache roots pass through.
+    #[test]
+    fn bridge_and_cache_choices_reach_the_configuration() {
+        use crate::linker::BridgeLocator;
+        let config = |options: CompileOptions| {
+            options
+                .to_cli_config("main.php".to_string(), Mode::Check)
+                .unwrap_or_else(|failure| panic!("valid options were refused: {failure}"))
+        };
+        // A CI shard runs tests away from the tree they were built in, so the source tree may
+        // be absent there; the host default then has nothing to fall back to.
+        let host_default = if crate::linker::source_tree_has_bridges() {
+            BridgeLocator::SourceTree
+        } else {
+            BridgeLocator::Unavailable
+        };
+        assert_eq!(config(CompileOptions::new()).bridge_locator, host_default);
+        let other = if Target::host().name() == "linux-x86_64" { "linux-aarch64" } else { "linux-x86_64" };
+        let cross = config(CompileOptions::new().target(Target::parse(other).expect("target")));
+        assert_eq!(cross.bridge_locator, BridgeLocator::Unavailable);
+        let explicit = config(
+            CompileOptions::new()
+                .bridges(Bridges::directory("/opt/bridges"))
+                .cache_dir("/tmp/runtime")
+                .native_cache_dir("/tmp/native"),
+        );
+        assert_eq!(
+            explicit.bridge_locator,
+            BridgeLocator::Directories(vec![PathBuf::from("/opt/bridges")])
+        );
+        assert_eq!(explicit.runtime_cache_dir, Some(PathBuf::from("/tmp/runtime")));
+        assert_eq!(explicit.native_cache_dir, Some(PathBuf::from("/tmp/native")));
+        let disabled = config(CompileOptions::new().bridges(Bridges::Disabled));
+        assert_eq!(disabled.bridge_locator, BridgeLocator::Unavailable);
     }
 
     /// Options land in the matching configuration fields.

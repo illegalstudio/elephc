@@ -52,6 +52,9 @@ pub(super) struct BackendInputs<'a> {
     pub(super) output_paths: &'a OutputPaths,
     pub(super) emit_source_map: bool,
     pub(super) emit_asm: bool,
+    /// The managed native-package cache root a library compilation chose, `None` for the
+    /// command line's environment-derived root.
+    pub(super) native_cache_dir: Option<&'a Path>,
     pub(super) timings: &'a mut CompileTimings,
 }
 
@@ -102,6 +105,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         output_paths,
         emit_source_map,
         emit_asm,
+        native_cache_dir,
         timings,
     } = inputs;
 
@@ -400,14 +404,24 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             .into_iter()
             .map(NativeRequirement::package),
     );
-    let mut resolved_native = match crate::native_deps::resolve_for_compilation(
-        Path::new(filename),
-        target,
-        &native_requirements,
-    ) {
+    let resolved_native = match native_cache_dir {
+        Some(cache_root) => crate::native_deps::resolve_for_compilation_in_cache(
+            Path::new(filename),
+            target,
+            &native_requirements,
+            cache_root,
+        ),
+        None => crate::native_deps::resolve_for_compilation(
+            Path::new(filename),
+            target,
+            &native_requirements,
+        ),
+    };
+    let mut resolved_native = match resolved_native {
         Ok(resolved) => resolved,
         Err(error) => {
-            return Err(PipelineFailure::message(FailureKind::NativeDependency, error.to_string()));
+            return Err(PipelineFailure::message(FailureKind::NativeDependency, error.to_string())
+                .with_recovery(error.recovery_parts()));
         }
     };
     if let Some(hosted) = hosted_php_ext {

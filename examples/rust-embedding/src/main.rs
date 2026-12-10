@@ -1,6 +1,6 @@
 //! Purpose:
-//! Shows a Rust program compiling PHP with the elephc library API: a check that reports a
-//! source error, an executable built from in-memory code, and a static library built from a
+//! Shows a Rust program compiling PHP with the elephc library API: a toolchain preflight, a
+//! check that reports a source error, an executable built from in-memory code, and a static library built from a
 //! file.
 //!
 //! Called from:
@@ -31,8 +31,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// Checks broken code, builds and runs an executable, then builds a static library.
+/// Checks the toolchain and broken code, builds and runs an executable, then builds a static
+/// library.
 fn run(example_dir: &Path, out_dir: &Path) -> Result<(), CompileFailure> {
+    // 0. The tools a build needs, checked before compiling anything.
+    let preflight = Compiler::new().preflight();
+    if !preflight.is_ready() {
+        for problem in preflight.problems() {
+            println!("missing {} ({}): {:?}", problem.role, problem.tool, problem.problem);
+        }
+    }
+    println!("toolchain for {}: ready = {}", preflight.target, preflight.is_ready());
+
     // 1. A source error comes back as a value with its location.
     let broken = Source::code_at("<?php\necho 'missing semicolon'\necho 2;\n", example_dir.join("broken.php"));
     match Compiler::new().check(&broken) {

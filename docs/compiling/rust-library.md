@@ -23,9 +23,18 @@ elephc = { git = "https://github.com/illegalstudio/elephc" }
 ```
 
 The machine that runs the compilation needs the same tools as the command line: the system
-assembler and C toolchain (`as`, `cc`/`ld`, or Xcode's tools on macOS). Programs that use a
-bridge library (PDO, cURL, XML and the other `--with-<name>` capabilities) look for its archive
-in the same places the command line does (see [linking](linking-and-conditional-compilation.md)).
+assembler and C toolchain (`as`, `cc`/`ld`, or Xcode's tools on macOS). `Compiler::preflight()`
+reports whether they are present for the configured target and artifact kind, without compiling:
+
+```rust
+let preflight = elephc::Compiler::new().preflight();
+for problem in preflight.problems() {
+    eprintln!("{} ({}): {}", problem.role, problem.tool, problem.problem.as_deref().unwrap_or(""));
+}
+```
+
+A present tool can still be the wrong one (another architecture, a broken install), so a ready
+preflight means a build can start, not that it will succeed.
 
 ## A first compilation
 
@@ -104,6 +113,9 @@ method sets one option.
 | `strict_opcache(true)` | `--strict-opcache` |
 | `report_generics(true)` | `--report-generics` (the report lands in `diagnostics` as notes) |
 | `project_manifest(true)` | (read the project as the command line does; see below) |
+| `bridges(Bridges::...)` | (where bridge libraries are found; see below) |
+| `cache_dir(dir)` | `ELEPHC_RUNTIME_CACHE_DIR` (prepared runtime objects) |
+| `native_cache_dir(dir)` | `ELEPHC_NATIVE_CACHE` (managed native packages) |
 
 `--null-repr` and `--regalloc` are codegen experiments with no library option, and the
 presentation flags (`--quiet`, `--color`, `--ascii`) have nothing to control: a library
@@ -116,6 +128,31 @@ The command line reads the project around the source: `elephc.toml` (`[ini]`, `[
 compilation reads none of them unless `project_manifest(true)` is set, so its result depends
 only on its options. Without it, and without `php_version`, the compiler uses the profile the
 command line falls back to when a project declares none.
+
+### Bridge libraries
+
+Programs that use PDO, cURL, XML, hashing and the other `--with-<name>` capabilities link a
+bridge library: a Rust static archive (`libelephc_<name>.a`) built for the target. The command
+line finds them next to its executable or in its build tree. A library compilation never looks
+there, nor at the `ELEPHC_<NAME>_LIB_DIR` variables: the program embedding the compiler is not
+the compiler, and what it links must not depend on where it runs from. Instead
+`CompileOptions::bridges` chooses:
+
+| Choice | Where archives come from |
+|---|---|
+| `Bridges::Auto` (default) | When the compiler was built from its source tree (a git or path dependency) and the target is the host: that tree's Cargo output, built on demand like the command line does in a checkout. Otherwise none. |
+| `Bridges::directory(dir)`, `Bridges::Directories(dirs)` | Only these directories, in order. They hold the archives for the compilation's target; nothing is built. |
+| `Bridges::Disabled` | None. |
+
+A program that needs a bridge that is not available fails with `FailureKind::MissingBridge`,
+naming the archive and the directories searched. Programs that use no bridge never look for one.
+
+The two caches the compiler writes default to the command line's: prepared runtime objects under
+`ELEPHC_RUNTIME_CACHE_DIR` or `~/.cache/elephc`, managed native packages (`elephc native`) under
+`ELEPHC_NATIVE_CACHE` or `~/.cache/elephc/native`. `cache_dir` and `native_cache_dir` replace
+them for one compilation.
+
+### Option checks
 
 Options the command line refuses together are refused here with the same message, as a
 `FailureKind::Configuration` failure. The command line's test-harness environment overrides
@@ -139,6 +176,11 @@ A failure is a `CompileFailure` with a `kind` and the `diagnostics` raised befor
 first. `failure.error()` returns that error; its `file`, `line` and `column` locate it in the PHP
 source, and `rendered()` (or `Display`) gives the text the command line prints.
 
+When the compiler knows the command that fixes the failure, `failure.recovery` carries it as
+data: a managed native package the program needs and the project does not declare gives
+`Recovery { command: "elephc native add pcre2", directory: Some(<project or source dir>) }`.
+Its `Display` is the paste-ready form, `cd -- <directory> && <command>`.
+
 | `FailureKind` | Cause |
 |---|---|
 | `Source` | The PHP source is invalid. |
@@ -160,6 +202,6 @@ output location, as two builds writing the same files would overwrite each other
 ## Stability
 
 Only the items exported at the crate root (`Compiler`, `CompileOptions`, `Source`, `Target`,
-`ArtifactKind`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`, `CompileFailure`,
-`FailureKind`) follow semantic versioning. The other public modules of the crate are compiler
+`ArtifactKind`, `Bridges`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`, `CompileFailure`,
+`FailureKind`, `Recovery`, `Preflight`, `ToolCheck`) follow semantic versioning. The other public modules of the crate are compiler
 internals, public for the compiler's own integration tests, and change in any release.

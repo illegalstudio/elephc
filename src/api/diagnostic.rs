@@ -157,6 +157,27 @@ pub enum FailureKind {
     Internal,
 }
 
+/// A command that resolves a failure, such as `elephc native add pcre2` for a managed native
+/// package the program needs and the project does not declare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Recovery {
+    /// The command line, starting with `elephc`.
+    pub command: String,
+    /// The directory to run it in: the project's root, or where the project search started.
+    pub directory: Option<PathBuf>,
+}
+
+impl fmt::Display for Recovery {
+    /// Writes the command as the command line suggests it, prefixed with the `cd` it needs.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.directory {
+            Some(directory) => formatter.write_str(&crate::native_deps::recovery_from_project(directory, &self.command)),
+            None => formatter.write_str(&self.command),
+        }
+    }
+}
+
 /// Why [`crate::api::Compiler::compile`] failed.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -165,9 +186,16 @@ pub struct CompileFailure {
     pub kind: FailureKind,
     /// The error, followed by any warnings and notes raised before it.
     pub diagnostics: Vec<Diagnostic>,
+    /// The command that resolves the failure, when the compiler knows one.
+    pub recovery: Option<Recovery>,
 }
 
 impl CompileFailure {
+    /// A failure of `kind` with its diagnostics and no known recovery.
+    pub(crate) fn new(kind: FailureKind, diagnostics: Vec<Diagnostic>) -> Self {
+        Self { kind, diagnostics, recovery: None }
+    }
+
     /// Returns the first error diagnostic, which is the reason the compilation stopped.
     pub fn error(&self) -> Option<&Diagnostic> {
         self.diagnostics.iter().find(|diagnostic| diagnostic.severity == Severity::Error)

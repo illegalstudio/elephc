@@ -18,9 +18,11 @@
 mod compile;
 mod diagnostic;
 mod options;
+mod preflight;
 mod source;
 
 pub use compile::{CompileOutput, Compiler, Mode};
-pub use diagnostic::{CompileFailure, Diagnostic, FailureKind, Severity};
-pub use options::{ArtifactKind, CompileOptions, Instrument, Target, WebIsolation};
+pub use diagnostic::{CompileFailure, Diagnostic, FailureKind, Recovery, Severity};
+pub use options::{ArtifactKind, Bridges, CompileOptions, Instrument, Target, WebIsolation};
+pub use preflight::{Preflight, ToolCheck};
 pub use source::Source;

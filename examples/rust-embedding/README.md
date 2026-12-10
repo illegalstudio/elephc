@@ -19,6 +19,7 @@ cargo run
 The outputs are written to `out/`. Expected output (paths shortened):
 
 ```text
+toolchain for linux-x86_64: ready = true
 check reported Source at line Some(3): Expected ';'
 .../out/square printed: square(12) = 144
 static library .../out/libgreet.a with header .../out/libgreet.h
