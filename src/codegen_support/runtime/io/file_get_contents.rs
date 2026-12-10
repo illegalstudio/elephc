@@ -10,6 +10,7 @@
 //! - A `read()` that fails (a directory opens and then answers EISDIR) takes the failure path:
 //!   its result is an error, never a byte count to hand back as the string length.
 
+use elephc_memoir::buffers::owned_bytes;
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -103,7 +104,7 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd of the unreadable file
     emitter.syscall(6);
     emitter.instruction(&format!("ldr x0, [sp, #{}]", heap_off));               // reload the buffer nothing was read into
-    emitter.instruction("bl __rt_heap_free");                                   // release it before reporting the failure
+    owned_bytes::emit_release(emitter, "x0");
     emitter.instruction("b __rt_file_get_contents_fail");                       // warn and return the failure result
     emitter.label("__rt_file_get_contents_read_ok");
     emitter.instruction(&format!("str x0, [sp, #{}]", bread_off));              // save actual bytes read
@@ -189,7 +190,7 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", fd_off));     // reload the descriptor of the unreadable file
     emitter.instruction("call close");                                          // close it before reporting the failure
     emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", heap_off));   // reload the buffer nothing was read into
-    emitter.instruction("call __rt_heap_free");                                 // release it before reporting the failure
+    owned_bytes::emit_release(emitter, "rax");
     emitter.instruction("jmp __rt_file_get_contents_fail");                     // warn and return the failure result
     emitter.label("__rt_file_get_contents_read_ok");
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", bread_off));  // preserve the actual read byte count for the final elephc string result pair

@@ -8,7 +8,8 @@
 //! - Feature emitters choose buffer contents and capacity, while Memoir owns the heap lifetime.
 //! - Prefix-preserving growth adopts the replacement before retiring the displaced block.
 
-use crate::{Arch, Emitter};
+use crate::activation_records::{GUARD_BYTES, GUARD_OWNER};
+use crate::{Arch, Emitter, RecordOffset, frame_owners, guarded_owners};
 
 /// Target registers used while replacing a byte buffer and preserving its initialized prefix.
 pub struct PrefixGrowth<'a> {
@@ -27,6 +28,28 @@ pub fn emit_allocate(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_heap_alloc");
 }
 
+/// Allocates one native word per prefix, including the empty prefix, within the row size bound.
+/// The count remains in its source register and must differ from the allocator's result register.
+pub fn emit_allocate_prefix_row(emitter: &mut impl Emitter, count: &str, overflow: &str) {
+    let result = emitter.int_result_reg();
+    assert_ne!(count, result);
+    match emitter.arch() {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("lsr x9, {count}, #59"));              // check the row size before adding the empty prefix
+            emitter.instruction(&format!("cbnz x9, {overflow}"));               // report the allocation overflow
+            emitter.instruction(&format!("add x0, {count}, #1"));               // reserve the empty prefix's cell
+            emitter.instruction("lsl x0, x0, #3");                              // convert the word count to bytes
+        }
+        Arch::X86_64 => {
+            emitter.emit_reg_move(result, count);
+            emitter.instruction("shr rax, 59");                                 // check the row size before computing the byte count
+            emitter.instruction(&format!("jnz {overflow}"));                    // report the allocation overflow
+            emitter.instruction(&format!("lea rax, [{count} * 8 + 8]"));        // count the prefixes including the empty one
+        }
+    }
+    emit_allocate(emitter);
+}
+
 /// Releases one definitely owned byte buffer.
 pub fn emit_release(emitter: &mut impl Emitter, pointer: &str) {
     let result = emitter.int_result_reg();
@@ -34,6 +57,32 @@ pub fn emit_release(emitter: &mut impl Emitter, pointer: &str) {
         emitter.emit_reg_move(result, pointer);
     }
     emitter.emit_call_label("__rt_heap_free");
+}
+
+/// Guards the raw buffer in the result register while a PHP callback may unwind.
+pub fn emit_guard(emitter: &mut impl Emitter, cleanup: &str) {
+    emitter.emit_reserve_temporary_stack(GUARD_BYTES);
+    guarded_owners::emit_publish_at_stack(
+        emitter, emitter.int_result_reg(), cleanup, emitter.secondary_scratch_reg(),
+        RecordOffset::new(0), RecordOffset::new(GUARD_OWNER),
+    );
+}
+
+/// Retires a raw buffer on normal return from a guarded callback.
+pub fn emit_guarded_release(emitter: &mut impl Emitter) {
+    guarded_owners::emit_detach_at_stack(emitter, RecordOffset::new(0));
+    frame_owners::emit_take_stack(emitter, RecordOffset::new(GUARD_OWNER));
+    emitter.emit_release_temporary_stack(GUARD_BYTES);
+    emit_release(emitter, emitter.int_result_reg());
+}
+
+/// Emits the exceptional cleanup for a guard over an untyped byte allocation.
+pub fn emit_unwind_release(emitter: &mut impl Emitter, cleanup: &str) {
+    emitter.label_global(cleanup);
+    let record = emitter.secondary_scratch_reg();
+    emitter.emit_reg_move(record, emitter.int_arg_reg_name(0));
+    frame_owners::emit_take_addressed(emitter, record, RecordOffset::new(GUARD_OWNER));
+    emitter.emit_jump("__rt_heap_free");
 }
 
 /// Releases a byte buffer only when it is a live heap allocation.
@@ -97,7 +146,7 @@ pub fn emit_grow_preserving_prefix(
             ));                                                                 // preserve the logical cursor in the replacement
             emitter.label(&copy);
             emitter.instruction(&format!("test {}, {}", registers.count, registers.count)); // has the whole initialized prefix moved?
-            emitter.instruction(&format!("jz {done}"));                        // finish once no byte remains
+            emitter.instruction(&format!("jz {done}"));                         // finish once no byte remains
             emitter.instruction(&format!(
                 "movzx {}, BYTE PTR [{}]",
                 registers.byte, registers.source
@@ -106,9 +155,9 @@ pub fn emit_grow_preserving_prefix(
                 "mov BYTE PTR [{}], {}",
                 registers.destination, registers.byte_low
             ));                                                                 // append it to the replacement
-            emitter.instruction(&format!("add {}, 1", registers.source));      // advance the old cursor
-            emitter.instruction(&format!("add {}, 1", registers.destination)); // advance the replacement cursor
-            emitter.instruction(&format!("sub {}, 1", registers.count));       // one fewer initialized byte remains
+            emitter.instruction(&format!("add {}, 1", registers.source));       // advance the old cursor
+            emitter.instruction(&format!("add {}, 1", registers.destination));  // advance the replacement cursor
+            emitter.instruction(&format!("sub {}, 1", registers.count));        // one fewer initialized byte remains
             emitter.emit_jump(copy);
             emitter.label(done);
             emitter.instruction(&format!("xchg {result}, {}", registers.base)); // adopt the replacement and select the old block

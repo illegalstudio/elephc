@@ -50,12 +50,12 @@ pub(super) fn eval_native_magic_property_unset(
         return Ok(false);
     }
     let name = values.string(property)?;
-    let result = eval_native_method_with_evaluated_args(
-        object, &native_class, "__unset", positional_args(vec![name.borrowed()]), context, values,
-    );
-    let result = result.and_then(|result| release_expr_result(result, context, values));
-    let released = release_expr_result(name, context, values);
-    result.and(released).map(|()| true)
+    with_consumed_eval_cell(name, context, values, |name, context, values| {
+        let result = eval_native_method_with_evaluated_args(
+            object, &native_class, "__unset", positional_args(vec![name]), context, values,
+        )?;
+        release_expr_result(result, context, values)
+    }).map(|()| true)
 }
 
 /// Unsets a native property after validating its PHP metadata, returning false for absent slots.

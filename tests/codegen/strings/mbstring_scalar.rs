@@ -104,6 +104,35 @@ var_dump(mb_http_output("pass"));
     );
 }
 
+/// Delivers mbstring engine diagnostics on normal return and while unwinding.
+#[test]
+fn test_mbstring_mime_warning_retains_foreign_result_until_handler_returns() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function(int $severity, string $message): bool {
+    echo $severity, "|", str_contains($message, "UTF7-IMAP") ? "mime" : "unexpected", "|";
+    return true;
+});
+echo mb_preferred_mime_name("UTF7-IMAP") === false ? "false|" : "unexpected|";
+restore_error_handler();
+set_error_handler(function(int $_severity, string $_message): bool {
+    gc_collect_cycles();
+    throw new RuntimeException("wire");
+});
+try {
+    mb_preferred_mime_name("UTF7-IMAP");
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+restore_error_handler();
+echo mb_preferred_mime_name("UTF-8");
+"#,
+    );
+    assert_eq!(output.stdout, "2|mime|false|wire|UTF-8");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies named/spread and first-class calls preserve null, boolean, and integer arguments.
 #[test]
 fn test_mbstring_scalar_callable_contracts() {

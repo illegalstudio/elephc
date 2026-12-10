@@ -2347,6 +2347,23 @@ elephc uses a **free-list allocator with reference counting plus a targeted cycl
 10. **Resource scope-cleanup** — Mixed-boxed resources (tag 9) carry a resource-kind subtype in the high payload word, and `__rt_mixed_free_deep` runs the matching destructor when the box is released: kind 1 = native stream fd (`close()`), kind 2 = HashContext handle (`elephc_crypto_free` through `__rt_hash_ctx_free`), kind 3 = `popen` pipe (`__rt_pclose`, which closes the `FILE*` and reaps the child), kind 4 = `opendir` stream (`__rt_closedir`). Kind 0 resources (generic resources) are skipped, and every fd-backed kind also skips handles `>= 0x40000000` — synthetic wrapper handles and the `-1` sentinel that an explicit `fclose`/`pclose`/`closedir` stamps into the box so the descriptor is never released twice (even if its fd number was reused). Alias safety comes from the Mixed box refcount — `$b = $a` increfs the box, so only the last release triggers the destructor
 11. **Process exit** — all memory reclaimed by the OS
 
+### Temporary owners during native callbacks
+
+Memoir allocates and retires the native work buffers used by string and file
+helpers. When a buffer supplies bytes to a PHP warning handler, the runtime
+registers its raw owner before dispatch. Ordinary return detaches the guard
+and frees the buffer. Exception unwinding takes and frees the same owner.
+
+The temporary receiver for a user stream wrapper path operation is a managed
+object. Its Memoir guard keeps it live through the callback and releases it
+during unwinding if the wrapper throws. Partial results from `unpack()` and
+`array_count_values()` use the same guard while a warning handler can
+interrupt array construction.
+
+The mbstring and iconv adapters guard their foreign result records while
+delivering diagnostics. On unwind, Memoir passes each record to its bridge's
+release entry to retire the foreign buffers and any associated lease.
+
 ### JSON decoder construction owners
 
 The native JSON parser builds an acyclic graph of fresh Mixed cells and

@@ -60,7 +60,9 @@ pub(in crate::interpreter) fn eval_reflection_class_get_reflection_constants_res
     let names = eval_reflection_constant_names(&reflected_name, context, values)?;
     let mut result = EvalArrayBuilder::objects(values, names.len())?;
     for name in &names {
-        if !eval_reflection_constant_matches_filter(reflected_name.as_str(), name, filter, context, result.values())?
+        if !result.with_values(|values| {
+            eval_reflection_constant_matches_filter(reflected_name.as_str(), name, filter, context, values)
+        })?
         {
             continue;
         }

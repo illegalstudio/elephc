@@ -39,6 +39,34 @@ MEMOIR = ROOT / "crates/elephc-memoir"
 MAGICIAN = ROOT / "crates/elephc-magician"
 
 
+class RawHeapCallTests(unittest.TestCase):
+    """Keep both assembly syntaxes and the portable call adapter on Memoir's buffer API."""
+
+    def test_direct_allocator_and_retirement_calls_are_rejected(self):
+        body = """
+            e.instruction("bl __rt_heap_alloc");
+            a.call("__rt_heap_free");
+            abi::emit_call_label(e, "__rt_heap_alloc");
+            emit(r#"mov rax, rbx
+                jmp __rt_heap_free"#);
+        """
+        findings = audit_centralized_memory_access("src/runtime.rs", body)
+        self.assertEqual([finding.code for finding in findings], ["raw-heap-call"] * 4)
+
+    def test_memoir_release_descriptors_and_test_assembly_are_permitted(self):
+        body = """
+            frame_owners::emit_release(e, offset, "__rt_heap_free");
+            #[cfg(test)]
+            mod tests {
+                fn check() {
+                    a.call("__rt_heap_free");
+                    assert!(assembly.contains("bl __rt_heap_alloc"));
+                }
+            }
+        """
+        self.assertEqual(audit_centralized_memory_access("src/runtime.rs", body), [])
+
+
 def package(name, directory, dependencies=()):
     """Construct the fields Cargo metadata exposes to the boundary audit."""
     return {"id": name, "name": name, "manifest_path": str(directory / "Cargo.toml"),
@@ -1269,7 +1297,7 @@ for symbol in [
             "crates/elephc-magician/src/context/reference_metadata.rs": "impl RuntimeOwners for EvalReferenceTarget",
             "crates/elephc-magician/src/interpreter/pcntl_escape.rs": "pending.pop_into(current)",
             "crates/elephc-magician/src/interpreter/builtins/registry/callable/execution.rs": "arguments.finish(",
-            "crates/elephc-magician/src/interpreter/return_values.rs": "RuntimeOwnerReplacement",
+            "crates/elephc-magician/src/interpreter/return_values.rs": "with_eval_cell_replacement(value,",
             "crates/elephc-magician/src/interpreter/builtins/core/call_user_func.rs": "callback.borrowed()",
             "crates/elephc-magician/src/interpreter/builtins/raw_memory/buffer_free.rs": "RuntimeOwnerSlot",
             "crates/elephc-magician/src/interpreter/statements/loop_statements.rs": "retire_replaced_scope_cells(",

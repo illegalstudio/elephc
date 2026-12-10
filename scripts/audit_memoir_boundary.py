@@ -870,8 +870,41 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "emit_load_user_wrapper_method_slot(",
             "UserWrapperMethod::Rename",
+            "PATH_OWNER.emit_publish(",
+            "PATH_OWNER.emit_retire(",
+            "RENAME_OWNER.emit_publish(",
+            "RENAME_OWNER.emit_retire(",
         ),
-        "forbidden": ("const VTABLE_RENAME_SLOT", "const VTABLE_RENAME_OFFSET"),
+        "forbidden": (
+            "const VTABLE_RENAME_SLOT",
+            "const VTABLE_RENAME_OFFSET",
+            'emitter.instruction("bl __rt_decref_any")',
+            'emitter.instruction("call __rt_decref_any")',
+        ),
+    },
+    "src/codegen_support/runtime/strings/unpack.rs": {
+        "required": (
+            "RESULT_GUARD.emit_publish(",
+            "RESULT_GUARD.emit_detach(",
+        ),
+    },
+    "src/codegen_support/runtime/arrays/array_count_values.rs": {
+        "required": (
+            "TALLY_OWNER.emit_publish(",
+            "TALLY_OWNER.emit_detach(",
+        ),
+    },
+    "src/codegen_support/runtime/strings/mbstring.rs": {
+        "required": (
+            "foreign_release::emit_foreign_record_diagnostic(",
+            "foreign_release::emit_foreign_record_cleanup(",
+        ),
+    },
+    "src/codegen_support/runtime/strings/iconv/call.rs": {
+        "required": (
+            "foreign_release::emit_foreign_record_diagnostic(",
+            "foreign_release::emit_foreign_record_cleanup(",
+        ),
     },
     "src/codegen_support/runtime/io/user_wrapper_dir.rs": {
         "required": (
@@ -2100,7 +2133,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("RuntimeOwnerBatch::new(update(", "debug_assert!(result_owner.replace("),
     },
     "crates/elephc-magician/src/interpreter/generics/locals.rs": {
-        "required": ("with_eval_cell_replacement(value,", "value = coerce_owned_declared_scalar_local("),
+        "required": (
+            "with_eval_cell_replacement(value,",
+            "value = coerce_owned_declared_scalar_local(",
+            "with_consumed_runtime_cell(",
+        ),
         "forbidden": ("eval_release_value(context, values, source)",),
     },
     "crates/elephc-magician/src/interpreter/statements/property_write_receivers.rs": {
@@ -2200,7 +2237,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("owners.take_all().transfer()",),
     },
     "crates/elephc-memoir/src/runtime_owner_frame.rs": {
-        "required": ("with_mutable_owner_frame", "visit_mutable::<T>", "retire_owner_batch"),
+        "required": (
+            "with_mutable_owner_frame", "visit_mutable::<T>", "retire_owner_batch",
+            "RuntimeOwnerReplacement::new(source)", "owner.finish_optional(result,",
+        ),
     },
     "crates/elephc-memoir/src/runtime_owners.rs": {
         "required": (
@@ -2223,7 +2263,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "with_mutable_runtime_owners", "with_mutable_owner_frame(",
             "with_mutable_runtime_owners(scope, consume)", "retire_owner_batch(",
-            "RuntimeOwnerReplacement::new(value)",
+            "replace_runtime_cell(source, hooks,", "with_replaced_runtime_cell(value, values,",
         ),
         "production_forbidden": ("struct RuntimeScopeOwners",),
     },
@@ -2303,7 +2343,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ("let mut result = std::ptr::null_mut()",),
     },
     "crates/elephc-magician/src/interpreter/builtins/collection_builder.rs": {
-        "required": ("self.cell.complete_receiver_update(", "RuntimeOwnerSlot", "with_collection_cells("),
+        "required": (
+            "self.cell.complete_receiver_update(", "RuntimeOwnerSlot", "with_collection_cells(",
+            "with_runtime_owners(&self.cell, || use_values(self.values))",
+        ),
+        "forbidden": ("fn values(&mut self)",),
     },
     **{
         f"crates/elephc-magician/src/interpreter/builtins/filesystem/{name}.rs": {
@@ -2366,7 +2410,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("surplus: Vec<RuntimeCellHandle>",),
     },
     "crates/elephc-magician/src/interpreter/return_values.rs": {
-        "required": ("RuntimeOwnerReplacement", "owner.finish("),
+        "required": ("with_eval_cell_replacement(value,",),
+        "forbidden": ("RuntimeOwnerReplacement",),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/closure_execution.rs": {
         "required": ("with_runtime_scope_owners", "result.as_ref().ok()"),
@@ -2442,13 +2487,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("eval_expr(callback,", "evaluated_arrays.push(eval_expr("),
     },
     "crates/elephc-magician/src/interpreter/builtins/class_metadata.rs": {
-        "required": ("with_collection_cells", "owners.stage(values.array_get("),
+        "required": ("with_collection_cells", "owners.stage(values.array_get(", "with_consumed_runtime_cell("),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/object_inventory.rs": {
         "required": ("with_collection_cells", "owners.stage(values.reflection_property_names("),
     },
     "crates/elephc-magician/src/interpreter/builtins/symbols/is_a.rs": {
-        "required": ("with_collection_cells", "owners.stage(values.array_get("),
+        "required": ("with_collection_cells", "owners.stage(values.array_get(", "with_consumed_runtime_cell("),
     },
     "crates/elephc-magician/src/interpreter/builtins/symbols/get_object_vars.rs": {
         "required": ("with_collection_cells", "result.with_values("),
@@ -2463,7 +2508,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("EvalArrayBuilder", "RuntimeOwnerSlot"),
     },
     "crates/elephc-magician/src/interpreter/runtime_ops/object_operators.rs": {
-        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "owners.finish("),
+        "required": ("StagedRuntimeOwners", "RuntimeOwnerSlot", "owners.finish(", "with_consumed_runtime_cell("),
     },
     "crates/elephc-magician/src/interpreter/generics/types.rs": {
         "required": ("with_collection_cells", "owners.stage(values.array_iter_value("),
@@ -2511,8 +2556,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_consumed_runtime_cell(value, &mut (context, values)",
             "initialize(owner.borrowed(), context, values)",
             "owner.finish(initialized, |cell| eval_release_value(",
-            "RuntimeOwnerReplacement::new(value)",
-            "owner.finish_optional(result,",
+            "with_replaced_runtime_cell(",
         ),
         "forbidden": (
             "receiver_owners.into_iter().map(RuntimeOwnerSlot::new)",
@@ -2583,6 +2627,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "eval_owned_dynamic_class_name(",
             "with_runtime_owners(&owner",
             "values.release(owner.take())",
+            "result.update(|values, owners, _|",
+            "result.publish(rebuilt)",
         ),
     },
     "crates/elephc-magician/src/interpreter/statements/const_declarations.rs": {
@@ -4073,8 +4119,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": ("Box::new(", "Box::into_raw(", "Box::from_raw("),
     },
     "crates/elephc-magician/src/ffi/callables.rs": {
-        "required": ("RuntimeOwnerOut::prepare(", "out.publish(bound)"),
+        "required": ("RuntimeOwnerOut::prepare(", "out.publish(bound)", "with_replaced_runtime_cell("),
         "forbidden_regex": (r"\*out\s*=",),
+    },
+    "crates/elephc-magician/src/ffi/object_introspection.rs": {
+        "required": ("with_replaced_runtime_cell(", "with_consumed_runtime_cell(",),
+        "forbidden": ("eval_object_class_name_inner(context, boxed.as_ptr()",),
     },
     "crates/elephc-magician/src/ffi/dynamic_destructors.rs": {
         "required": (
@@ -4995,6 +5045,8 @@ PRIVATE_HASH_LIFETIME_SYMBOLS = frozenset({
     "__rt_hash_write_guard_pop",
     "__rt_hash_grow_owned",
 })
+RAW_HEAP_CALL_SYMBOLS = frozenset({"__rt_heap_alloc", "__rt_heap_free"})
+RAW_HEAP_EMITTERS = (".call(", "emit_call_label(", "emit_jump(")
 
 
 def audit_centralized_memory_access(
@@ -5021,7 +5073,7 @@ def audit_centralized_memory_access(
                     f"hash lifetime operation {symbol} must use a Memoir transaction",
                 ))
                 continue
-            if symbol not in symbols:
+            if symbol not in symbols and symbol not in RAW_HEAP_CALL_SYMBOLS:
                 continue
             offset = body_offset + match.start()
             line_number = source.count("\n", 0, offset) + 1
@@ -5034,6 +5086,15 @@ def audit_centralized_memory_access(
             statement = source[statement_start:]
             if statement_end >= 0:
                 statement = source[statement_start:statement_end + 1]
+            if symbol in RAW_HEAP_CALL_SYMBOLS:
+                # Inline assembly templates and direct call emitters bypass the buffer owner API.
+                inline_call = re.search(r"\b(?:bl|call|b|jmp)[ \t]+$", body[:match.start()])
+                if inline_call or any(primitive in statement for primitive in RAW_HEAP_EMITTERS):
+                    findings.append(Finding(
+                        "raw-heap-call", f"{location}:{line_number}",
+                        f"direct call to {symbol} must use a Memoir buffer or owner API",
+                    ))
+                continue
             if not any(primitive in statement for primitive in DIRECT_MEMORY_PRIMITIVES):
                 continue
             findings.append(Finding(

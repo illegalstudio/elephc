@@ -203,10 +203,10 @@ pub fn emit_branch_if_indexed_record_present(
         abi::emit_symbol_address(emitter, table, symbol);
         emit_load_indexed_owner(emitter, table, index, owner);
         match emitter.arch() {
-            Arch::AArch64 => emitter.instruction(&format!("cbnz {owner}, {present}")),
+            Arch::AArch64 => emitter.instruction(&format!("cbnz {owner}, {present}")),// stop at the first occupied owner slot
             Arch::X86_64 => {
                 emitter.instruction(&format!("test {owner}, {owner}"));         // inspect one independently owned record word
-                emitter.instruction(&format!("jnz {present}"));
+                emitter.instruction(&format!("jnz {present}"));                 // stop at the first occupied owner slot
             }
         }
     }
@@ -229,6 +229,45 @@ pub fn emit_clear_indexed_record(
 /// Registers the native result-register owner in a 32-byte stack record at the supplied offsets.
 pub fn emit_publish_in_frame(emitter: &mut impl Emitter, arm: usize, x86: usize) {
     emit_publish_frame_owner(emitter, "x0", arm, x86);
+}
+
+/// One managed owner in a native frame, available until normal or exceptional retirement.
+pub struct FrameOwnerGuard {
+    arm_stack: usize,
+    x86_frame: usize,
+}
+
+impl FrameOwnerGuard {
+    /// Selects the guard start relative to sp on ARM64 and below rbp on x86_64.
+    pub const fn new(arm_stack: usize, x86_frame: usize) -> Self {
+        assert!(x86_frame >= GUARD_BYTES);
+        Self { arm_stack, x86_frame }
+    }
+
+    /// Publishes the owner in the integer result register before a callback.
+    pub fn emit_publish(&self, emitter: &mut impl Emitter) {
+        emit_publish_in_frame(emitter, self.arm_stack, self.x86_frame);
+    }
+
+    /// Borrows the receiver from its live guard for callback dispatch.
+    pub fn emit_load(&self, emitter: &mut impl Emitter, destination: &str) {
+        match emitter.arch() {
+            Arch::AArch64 => emitter.emit_load_from_address(destination, "sp", self.arm_stack + GUARD_OWNER),
+            Arch::X86_64 => emitter.load_at_offset(destination, self.x86_frame - GUARD_OWNER),
+        }
+    }
+
+    /// Returns cleanup responsibility to the caller after a callback completes.
+    pub fn emit_detach(&self, emitter: &mut impl Emitter) {
+        emit_detach_in_frame(emitter, self.arm_stack, self.x86_frame);
+    }
+
+    /// Detaches the guard before releasing the receiver, whose destructor can reenter PHP.
+    pub fn emit_retire(&self, emitter: &mut impl Emitter) {
+        self.emit_detach(emitter);
+        self.emit_load(emitter, emitter.int_result_reg());
+        emitter.emit_call_label("__rt_decref_any");
+    }
 }
 
 /// Publishes a frame guard for an ARM64 owner register or the x86-64 result register.

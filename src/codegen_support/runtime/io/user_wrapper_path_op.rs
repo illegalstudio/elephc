@@ -16,8 +16,8 @@
 //!
 //! Key details:
 //! - The scheme scan / slot match mirrors `__rt_path_is_wrapper` and
-//!   `__rt_user_wrapper_url_stat`. The throwaway wrapper instance is freed with
-//!   `__rt_decref_any` after the method returns.
+//!   `__rt_user_wrapper_url_stat`. Memoir guards the temporary wrapper
+//!   instance until the callback returns or throws.
 //! - `__rt_new_by_name` takes the class name in x1/x2 (AArch64) or rax/rdx
 //!   (x86_64), NOT the SysV argument registers.
 //! - A missing class or missing method returns 0 (`false`), matching PHP's
@@ -27,9 +27,13 @@
 //!   arguments (`$mode`/`$options` for `mkdir`, `$options` for `rmdir`).
 
 use elephc_memoir::buffers::stream_tables::{self, UserWrapperMethod};
+use elephc_memoir::guarded_owners::FrameOwnerGuard;
 
 use super::MIN_WRAPPER_SCHEME_LEN;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+
+const PATH_OWNER: FrameOwnerGuard = FrameOwnerGuard::new(64, 96);
+const RENAME_OWNER: FrameOwnerGuard = FrameOwnerGuard::new(64, 80);
 
 /// Emits `__rt_user_wrapper_path_op(path_ptr, path_len, slot, a3, a4) -> 1/0`.
 ///
@@ -55,9 +59,9 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_path_op ---");
     emitter.label_global("__rt_user_wrapper_path_op");
 
-    // Frame: 64 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
-    //   len, [sp,#32] slot, [sp,#40] a3, [sp,#48] a4, [sp,#56] obj.
-    emitter.instruction("sub sp, sp, #64");                                     // helper frame for the path-op dispatch
+    // Frame: 96 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
+    //   len, [sp,#32] slot, [sp,#40] a3, [sp,#48] a4, [sp,#64..96] owner guard.
+    emitter.instruction("sub sp, sp, #96");                                     // helper frame for the path-op dispatch
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the path pointer across the helper calls
@@ -122,7 +126,8 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     stream_tables::emit_load_registration_field(emitter, "x2", "x12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("bl __rt_new_by_name");                                 // instantiate the wrapper class → x0 = obj, or 0 when unknown
     emitter.instruction("cbz x0, __rt_uwpo_false");                             // unknown class → false
-    emitter.instruction("str x0, [sp, #56]");                                   // save the throwaway wrapper instance
+    PATH_OWNER.emit_publish(emitter);
+    PATH_OWNER.emit_load(emitter, "x0");
 
     // -- look up the method in the per-class vtable at the requested slot --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
@@ -134,7 +139,7 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.instruction("lsr x13, x13, x9");                                    // the slot is a runtime argument: shift its mask bit to position 0
 
     // -- call method($this, path_ptr, path_len, a3, a4) → x0 = bool --
-    emitter.instruction("ldr x0, [sp, #56]");                                   // $this = wrapper object
+    PATH_OWNER.emit_load(emitter, "x0");
     emitter.instruction("ldr x1, [sp, #16]");                                   // path ptr → string-arg pair
     emitter.instruction("ldr x2, [sp, #24]");                                   // path len → string-arg pair
     emitter.instruction("ldr x3, [sp, #40]");                                   // extra arg 3 (mode/options)
@@ -147,20 +152,18 @@ fn emit_user_wrapper_path_op_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_wrapper_unbox_int");                           // x0 = the boolean, reference released
     emitter.label("__rt_uwpo_called");
     emitter.instruction("str x0, [sp, #40]");                                   // stash the bool result across the instance release
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the throwaway wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free the throwaway wrapper instance
+    PATH_OWNER.emit_retire(emitter);
     emitter.instruction("ldr x0, [sp, #40]");                                   // reload the wrapper method's bool result
     emitter.instruction("b __rt_uwpo_ret");                                     // share the common return path
 
     emitter.label("__rt_uwpo_false_obj");
-    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the throwaway wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free it before returning false
+    PATH_OWNER.emit_retire(emitter);
     emitter.label("__rt_uwpo_false");
     emitter.instruction("mov x0, #0");                                          // false: no scheme / unknown class / missing method
 
     emitter.label("__rt_uwpo_ret");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
+    emitter.instruction("add sp, sp, #96");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the bool result
 }
 
@@ -171,11 +174,10 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_user_wrapper_path_op");
 
     // Frame: [rbp-8] path ptr, [rbp-16] path len, [rbp-24] slot, [rbp-32] a3,
-    //   [rbp-40] a4, [rbp-48] obj, [rbp-56] boxed-result flag. push rbp then
-    //   sub rsp,64 keeps rsp aligned.
+    //   [rbp-40] a4, [rbp-96..rbp-64] owner guard.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 64");                                         // spill slots for path/slot/args/obj/boxed flag
+    emitter.instruction("sub rsp, 96");                                         // spill slots and owner guard for the path dispatch
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the path pointer across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the path length across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the vtable slot index
@@ -242,7 +244,8 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_new_by_name");                               // instantiate the wrapper class → rax = obj, or 0 when unknown
     emitter.instruction("test rax, rax");                                       // unknown class?
     emitter.instruction("jz __rt_uwpo_false_x86");                              // unknown class → false
-    emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the throwaway wrapper instance
+    PATH_OWNER.emit_publish(emitter);
+    PATH_OWNER.emit_load(emitter, "rax");
 
     // -- look up the method in the per-class vtable at the requested slot --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
@@ -258,7 +261,7 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uwpo_false_obj_x86");                          // missing method → false
 
     // -- call method($this, path_ptr, path_len, a3, a4) → rax = bool --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // $this = wrapper object
+    PATH_OWNER.emit_load(emitter, "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // path ptr → string-arg pair
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // path len → string-arg pair
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // extra arg 3 (mode/options)
@@ -273,19 +276,17 @@ fn emit_user_wrapper_path_op_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_wrapper_unbox_int");                         // rax = the boolean, reference released
     emitter.label("__rt_uwpo_called_x86");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // stash the bool result across the instance release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the throwaway wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free the throwaway wrapper instance
+    PATH_OWNER.emit_retire(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the wrapper method's bool result
     emitter.instruction("jmp __rt_uwpo_ret_x86");                               // share the common return path
 
     emitter.label("__rt_uwpo_false_obj_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the throwaway wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free it before returning false
+    PATH_OWNER.emit_retire(emitter);
     emitter.label("__rt_uwpo_false_x86");
     emitter.instruction("xor eax, eax");                                        // false: no scheme / unknown class / missing method
 
     emitter.label("__rt_uwpo_ret_x86");
-    emitter.instruction("add rsp, 64");                                         // release the helper frame
+    emitter.instruction("add rsp, 96");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the bool result
 }
@@ -315,9 +316,9 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_rename ---");
     emitter.label_global("__rt_user_wrapper_rename");
 
-    // Frame: 64 bytes. [sp,#0..16] x29/x30, [sp,#16] from ptr, [sp,#24] from
-    //   len, [sp,#32] to ptr, [sp,#40] to len, [sp,#48] obj.
-    emitter.instruction("sub sp, sp, #64");                                     // helper frame for the rename dispatch
+    // Frame: 96 bytes. [sp,#0..16] x29/x30, [sp,#16] from ptr, [sp,#24] from
+    //   len, [sp,#32] to ptr, [sp,#40] to len, [sp,#64..96] owner guard.
+    emitter.instruction("sub sp, sp, #96");                                     // helper frame for the rename dispatch
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the from-path pointer across the helper calls
@@ -381,7 +382,8 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     stream_tables::emit_load_registration_field(emitter, "x2", "x12", stream_tables::RegistrationField::ClassLength);
     emitter.instruction("bl __rt_new_by_name");                                 // instantiate the wrapper class → x0 = obj, or 0 when unknown
     emitter.instruction("cbz x0, __rt_uwrn_false");                             // unknown class → false
-    emitter.instruction("str x0, [sp, #48]");                                   // save the throwaway wrapper instance
+    RENAME_OWNER.emit_publish(emitter);
+    RENAME_OWNER.emit_load(emitter, "x0");
 
     // -- look up rename in the per-class user-wrapper vtable (slot 16) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x9", "x0");
@@ -396,7 +398,7 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbz x11, __rt_uwrn_false_obj");                        // class did not implement rename → false
 
     // -- call rename($this, from_ptr, from_len, to_ptr, to_len) → x0 = bool --
-    emitter.instruction("ldr x0, [sp, #48]");                                   // $this = wrapper object
+    RENAME_OWNER.emit_load(emitter, "x0");
     emitter.instruction("ldr x1, [sp, #16]");                                   // from ptr → first string-arg pair
     emitter.instruction("ldr x2, [sp, #24]");                                   // from len → first string-arg pair
     emitter.instruction("ldr x3, [sp, #32]");                                   // to ptr → second string-arg pair
@@ -409,20 +411,18 @@ fn emit_user_wrapper_rename_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_wrapper_unbox_int");                           // x0 = the boolean, reference released
     emitter.label("__rt_uwrn_called");
     emitter.instruction("str x0, [sp, #16]");                                   // stash the bool result across the instance release
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the throwaway wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free the throwaway wrapper instance
+    RENAME_OWNER.emit_retire(emitter);
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the wrapper's bool result
     emitter.instruction("b __rt_uwrn_ret");                                     // share the common return path
 
     emitter.label("__rt_uwrn_false_obj");
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the throwaway wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free it before returning false
+    RENAME_OWNER.emit_retire(emitter);
     emitter.label("__rt_uwrn_false");
     emitter.instruction("mov x0, #0");                                          // false: no scheme / unknown class / missing method
 
     emitter.label("__rt_uwrn_ret");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
+    emitter.instruction("add sp, sp, #96");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the bool result
 }
 
@@ -433,10 +433,10 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_user_wrapper_rename");
 
     // Frame: [rbp-8] from ptr, [rbp-16] from len, [rbp-24] to ptr, [rbp-32] to
-    //   len, [rbp-40] obj. push rbp then sub rsp,48 keeps rsp aligned.
+    //   len, [rbp-80..rbp-48] owner guard.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 48");                                         // spill slots for from/to paths and obj
+    emitter.instruction("sub rsp, 80");                                         // spill slots and owner guard for the rename dispatch
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the from-path pointer across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the from-path length across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the to-path pointer across the helper calls
@@ -502,7 +502,8 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_new_by_name");                               // instantiate the wrapper class → rax = obj, or 0 when unknown
     emitter.instruction("test rax, rax");                                       // unknown class?
     emitter.instruction("jz __rt_uwrn_false_x86");                              // unknown class → false
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the throwaway wrapper instance
+    RENAME_OWNER.emit_publish(emitter);
+    RENAME_OWNER.emit_load(emitter, "rax");
 
     // -- look up rename in the per-class user-wrapper vtable (slot 16) --
     elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "rax");
@@ -518,7 +519,7 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_uwrn_false_obj_x86");                          // missing method → false
 
     // -- call rename($this, from_ptr, from_len, to_ptr, to_len) → rax = bool --
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // $this = wrapper object
+    RENAME_OWNER.emit_load(emitter, "rdi");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // from ptr → first string-arg pair
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // from len → first string-arg pair
     emitter.instruction("mov rcx, QWORD PTR [rbp - 24]");                       // to ptr → second string-arg pair
@@ -532,19 +533,17 @@ fn emit_user_wrapper_rename_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_wrapper_unbox_int");                         // rax = the boolean, reference released
     emitter.label("__rt_uwrn_called_x86");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // stash the bool result across the instance release
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the throwaway wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free the throwaway wrapper instance
+    RENAME_OWNER.emit_retire(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the wrapper's bool result
     emitter.instruction("jmp __rt_uwrn_ret_x86");                               // share the common return path
 
     emitter.label("__rt_uwrn_false_obj_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the throwaway wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free it before returning false
+    RENAME_OWNER.emit_retire(emitter);
     emitter.label("__rt_uwrn_false_x86");
     emitter.instruction("xor eax, eax");                                        // false: no scheme / unknown class / missing method
 
     emitter.label("__rt_uwrn_ret_x86");
-    emitter.instruction("add rsp, 48");                                         // release the helper frame
+    emitter.instruction("add rsp, 80");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the bool result
 }

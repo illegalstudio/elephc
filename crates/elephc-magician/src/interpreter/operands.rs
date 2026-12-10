@@ -10,12 +10,12 @@
 
 use super::*;
 use crate::runtime_hooks::owner_frames::{
-    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_consumed_runtime_cell, with_runtime_owners,
+    RuntimeOwnerSlot, RuntimeOwners, StagedRuntimeOwners, with_consumed_runtime_cell,
+    with_replaced_runtime_cell, with_runtime_owners,
 };
 
 use elephc_memoir::runtime_owners::{
-    RuntimeOwnerReplacement, release_staged_cells, with_runtime_operand_owners,
-    with_runtime_operand_slots,
+    release_staged_cells, with_runtime_operand_owners, with_runtime_operand_slots,
 };
 
 /// Routes a pinned resource into its origin and reports exceptions to the caller.
@@ -232,13 +232,12 @@ pub(in crate::interpreter) fn with_eval_cell_replacement<V: RuntimeValueOps>(
     transform: impl FnOnce(RuntimeCellHandle, &mut ElephcEvalContext, &mut V)
         -> Result<Option<RuntimeCellHandle>, EvalStatus>,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let owner = RuntimeOwnerReplacement::new(value);
-    with_runtime_owners(&owner, || {
-        let result = transform(owner.borrowed(), context, values);
-        owner.finish_optional(result, &mut (context, values),
-            |(_, values), value| promote_borrowed_result(value, *values),
-            |(context, values), value| eval_release_value(context, *values, value))
-    })
+    with_replaced_runtime_cell(
+        value, &mut (context, values),
+        |(context, values), value| transform(value, context, *values),
+        |(_, values), value| promote_borrowed_result(value, *values),
+        |(context, values), value| eval_release_value(context, *values, value),
+    )
 }
 
 /// Retains a borrowed result before its source owner is released.

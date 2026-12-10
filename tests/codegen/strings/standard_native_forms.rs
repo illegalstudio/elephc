@@ -148,6 +148,32 @@ echo digest(get_html_translation_table(HTML_ENTITIES, ENT_COMPAT, "no-such-chars
     assert!(output.stderr.contains("get_html_translation_table(): Charset \"no-such-charset\" is not supported, assuming UTF-8"), "stderr: {}", output.stderr);
 }
 
+/// A throwing charset warning handler retires the native warning buffer during unwind.
+#[test]
+fn test_standard_html_translation_warning_retires_buffer_on_throw() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function ($severity, $message) {
+    gc_collect_cycles();
+    throw new RuntimeException("charset");
+});
+$encoding = $argc > 0 ? str_repeat("bogus", 5) : "UTF-8";
+try {
+    get_html_translation_table(HTML_SPECIALCHARS, ENT_QUOTES, $encoding);
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+restore_error_handler();
+unset($encoding);
+echo "done";
+"#,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(output.stdout, "charset|done", "stderr: {}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies `unpack()` with named, repeated and numbered elements, the position codes,
 /// the offset argument, the warning and `false` for short input, the `ValueError` cases and
 /// the dynamic call forms.
@@ -172,4 +198,27 @@ echo open("e", pack("e", 1.5)), "|", json_encode($unpack("n2", "\0\1\0\2")), "|"
     assert!(output.stderr.contains("unpack(): Type N: not enough input values, need 4 values but only 2 were provided"), "stderr: {}", output.stderr);
     assert!(output.stderr.contains("unpack(): Type C: not enough input values, need 1 values but only 0 were provided"), "stderr: {}", output.stderr);
     assert!(output.stderr.contains("unpack(): Type x: not enough input values"), "stderr: {}", output.stderr);
+}
+
+/// Retires a partially populated unpack result when the warning handler throws.
+#[test]
+fn test_standard_unpack_warning_retires_partial_result_on_throw() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function(int $_severity, string $_message): bool {
+    gc_collect_cycles();
+    throw new RuntimeException("unpack");
+});
+try {
+    unpack("Cfirst/Nsecond", "\x01");
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+restore_error_handler();
+echo "done";
+"#,
+    );
+    assert_eq!(output.stdout, "unpack|done");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

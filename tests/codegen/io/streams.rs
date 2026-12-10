@@ -7279,6 +7279,39 @@ echo rename("nm://a", "nm://b") ? "1" : "0";
     assert_eq!(out, "100");
 }
 
+/// Keeps each temporary wrapper alive through its callback and retires it during a throw.
+#[test]
+fn test_stream_wrapper_path_callbacks_retire_receiver_on_throw() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class MemoirThrowingPathWrapper {
+    public function unlink(string $path): bool {
+        gc_collect_cycles();
+        throw new RuntimeException("unlink");
+    }
+    public function rename(string $from, string $to): bool {
+        gc_collect_cycles();
+        throw new RuntimeException("rename");
+    }
+    public function __destruct() {
+        echo "retired|";
+    }
+}
+stream_wrapper_register("memoir", MemoirThrowingPathWrapper::class);
+try { unlink("memoir://old"); } catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+try { rename("memoir://old", "memoir://new"); } catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+stream_wrapper_unregister("memoir");
+echo "done";
+"#);
+    assert_eq!(out.stdout, "retired|unlink|retired|rename|done");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies flock() on a userspace-wrapper stream dispatches into the wrapper's
 /// stream_lock(), threading the lock operation through, and returns its bool
 /// result; a wrapper that does not implement stream_lock yields false.

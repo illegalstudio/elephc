@@ -17,6 +17,8 @@ use crate::abi::{ElephcEvalContext, ElephcEvalResult, ABI_VERSION};
 use crate::errors::EvalStatus;
 use crate::interpreter;
 use crate::interpreter::RuntimeValueOps;
+#[cfg(not(test))]
+use crate::runtime_hooks::owner_frames::with_replaced_runtime_cell;
 use crate::runtime_hooks::ElephcRuntimeOps;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 
@@ -118,21 +120,20 @@ unsafe fn eval_closure_bind_this_inner(
     if context.abi_version() != ABI_VERSION || closure.is_null() || new_this.is_null() {
         return 0;
     }
-    let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
+    let values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     let Ok(receiver) = ElephcRuntimeOps::object_from_raw(new_this) else {
         return 0;
     };
-    let bound = interpreter::execute_context_closure_bind_this(
-        context,
-        RuntimeCellHandle::from_raw(closure).borrowed(),
-        receiver,
-        &mut values,
+    let bound = with_replaced_runtime_cell(
+        receiver, &mut (context, values),
+        |(context, values), receiver| interpreter::execute_context_closure_bind_this(
+            context, RuntimeCellHandle::from_raw(closure).borrowed(), receiver, values,
+        ).map(Some),
+        |(_, values), bound| values.retain(bound),
+        |(_, values), cell| values.release(cell),
     );
-    // The bound closure retains the receiver as its own child, so this bridge's boxed owner
-    // must not outlive the call; keeping it pinned the receiver and the closure's metadata.
-    let released = values.release(receiver);
-    match (bound, released) {
-        (Ok(bound), Ok(())) => {
+    match bound {
+        Ok(Some(bound)) => {
             out.publish(bound);
             1
         }

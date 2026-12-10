@@ -19,7 +19,8 @@ pub(crate) use elephc_memoir::runtime_owners::{
 #[cfg(not(test))]
 use std::ffi::c_void;
 use elephc_memoir::runtime_owner_frame::{
-    OwnerFrameHooks, consume_runtime_cell, finish_result_with_cleanup, retire_owner_batch,
+    OwnerFrameHooks, consume_runtime_cell, finish_result_with_cleanup, replace_runtime_cell,
+    retire_owner_batch,
 };
 pub(crate) use elephc_memoir::runtime_owner_frame::ResultErrorPrecedence;
 #[cfg(not(test))]
@@ -110,6 +111,22 @@ pub(crate) fn with_consumed_runtime_cell<R, E, S>(
     unsafe { consume_runtime_cell(cell, hooks, state, consume, release) }
 }
 
+/// Applies the current host activation to Memoir's source and replacement transaction.
+pub(crate) fn with_replaced_runtime_cell<E, S>(
+    source: RuntimeCellHandle,
+    state: &mut S,
+    transform: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<Option<RuntimeCellHandle>, E>,
+    acquire: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
+    release: impl FnMut(&mut S, RuntimeCellHandle) -> Result<(), E>,
+) -> Result<Option<RuntimeCellHandle>, E> {
+    #[cfg(not(test))]
+    let hooks = Some(OWNER_FRAME_HOOKS);
+    #[cfg(test)]
+    let hooks = None;
+    // The host hooks use the live activation layout, and release consumes each detached cell.
+    unsafe { replace_runtime_cell(source, hooks, state, transform, acquire, release) }
+}
+
 /// Publishes an interpreted method's actual scope while its body can enter native suspension.
 pub(crate) fn with_runtime_scope_owners<R>(
     scope: &mut crate::scope::ElephcEvalScope,
@@ -134,14 +151,10 @@ pub(crate) fn detach_container_read_owner(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let owner = elephc_memoir::runtime_owners::RuntimeOwnerReplacement::new(value);
-    with_runtime_owners(&owner, || {
-        let borrowed = owner.borrowed();
-        let result = values.is_reference(borrowed).and_then(|is_reference| {
-            if is_reference { values.copy_value(borrowed) } else { Ok(borrowed) }
-        });
-        owner.finish(result, values, |values, cell| values.retain(cell), |values, cell| values.release(cell))
-    })
+    with_replaced_runtime_cell(value, values, |values, borrowed| {
+        let value = if values.is_reference(borrowed)? { values.copy_value(borrowed)? } else { borrowed };
+        Ok(Some(value))
+    }, RuntimeValueOps::retain, RuntimeValueOps::release)?.ok_or(EvalStatus::RuntimeFatal)
 }
 
 #[cfg(not(test))]
