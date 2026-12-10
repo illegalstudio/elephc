@@ -2095,11 +2095,23 @@ MIGRATED_SOURCE_CONTRACTS = {
             "result_owner.publish(result)",
             ") -> elephc_memoir::runtime_owners::RuntimeOwnerBatch",
             "Ok(update(scope, name))",
+            "coerce_owned_declared_scalar_local_contracts(scope,",
         ),
         "forbidden": ("RuntimeOwnerBatch::new(update(", "debug_assert!(result_owner.replace("),
     },
+    "crates/elephc-magician/src/interpreter/generics/locals.rs": {
+        "required": ("with_eval_cell_replacement(value,", "value = coerce_owned_declared_scalar_local("),
+        "forbidden": ("eval_release_value(context, values, source)",),
+    },
     "crates/elephc-magician/src/interpreter/statements/property_write_receivers.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(", ".release_with_policy("),
+        "required": (
+            "StagedRuntimeOwners", "with_runtime_owners(", ".release_with_policy(",
+            "finish_runtime_result(", "produced.publish(", "produced.finish_optional(",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/statements/closure_binding.rs": {
+        "required": ("callable.transfer_to_closure(",),
+        "forbidden": ("into_callable_transferring_receiver(",),
     },
     "crates/elephc-magician/src/interpreter/statements/property_dimension_writes.rs": {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "take_at("),
@@ -2120,7 +2132,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "owners.stage("),
     },
     "crates/elephc-magician/src/interpreter/statements/instance_property_access.rs": {
-        "required": ("Option<&StagedRuntimeOwners>",),
+        "required": (
+            "Option<&StagedRuntimeOwners>", "with_magic_property_name(property_name,",
+            "with_eval_cell_replacement(property,", "with_consumed_eval_cell(property,",
+        ),
+    },
+    "crates/elephc-magician/src/interpreter/constant_eval.rs": {
+        "required": ("with_runtime_owners(&owner", "owner.finish(reported,"),
     },
     "crates/elephc-magician/src/interpreter/statements/static_property_access.rs": {
         "required": ("Option<&StagedRuntimeOwners>",),
@@ -2164,6 +2182,9 @@ MIGRATED_SOURCE_CONTRACTS = {
             "owners.stage(",
             "owners.take_first(",
             "eval_owned_dynamic_class_name(",
+            "with_runtime_owners(&(&receiver, &value)",
+            "with_mutable_runtime_owners(&mut evaluated_args,",
+            "arguments.drain(..).map(|argument| argument.value).filter(",
         ),
     },
     "crates/elephc-magician/src/interpreter/dynamic_functions/builtin_arguments.rs": {
@@ -2310,8 +2331,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("RuntimeOwnerBatch", "arguments.finish(", "result.publish(value)"),
     },
     "crates/elephc-magician/src/interpreter/pcntl_escape.rs": {
-        "required": ("RuntimeOwnerBatch", "with_mutable_runtime_owners", "pending.pop_into(current)"),
-        "forbidden": ("Vec<(RuntimeCellHandle, bool)>", "debug_assert!(current.replace("),
+        "required": (
+            "RuntimeOwnerBatch", "with_mutable_runtime_owners", "pending.pop_into(current)",
+            "with_consumed_runtime_cell(key,", "nested.finish(read,",
+        ),
+        "forbidden": ("Vec<(RuntimeCellHandle, bool)>", "debug_assert!(current.replace(", "values.release(key)"),
     },
     "crates/elephc-magician/src/interpreter/bytecode/vm.rs": {
         "required": (
@@ -2320,6 +2344,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerStack::empty()",
             "impl RuntimeOwners for Vm",
             "with_mutable_runtime_owners",
+            "with_consumed_eval_cell(condition,",
         ),
         "forbidden": ("stack: Vec<RuntimeCellHandle>", "Vec<Box<ElephcEvalScope>>"),
     },
@@ -2385,7 +2410,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("finish_runtime_result(", "with_runtime_owners(&thrown"),
     },
     "crates/elephc-magician/src/interpreter/statements/property_dimension_guards.rs": {
-        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&current"),
+        "required": ("RuntimeOwnerSlot", "with_runtime_owners(&current", "with_initialized_eval_cell(current,"),
     },
     "crates/elephc-magician/src/interpreter/statements/constant_evaluation.rs": {
         "required": ("RuntimeOwnerSlot", "with_runtime_owners(&equal", "with_runtime_owners(&value"),
@@ -2469,7 +2494,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-magician/src/interpreter/statements/reflection_instantiation.rs": {
         "required": (
-            "with_collection_cells", "RuntimeOwnerSlot", "with_collection_call(",
+            "with_collection_cells", "with_initialized_eval_cell(", "with_collection_call(",
             "owners.stage(eval_reflection_attribute_arg_value(", "object.publish(values.new_object(",
         ),
     },
@@ -2484,6 +2509,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ReleaseOrder::Reverse",
             "context.resource_context_mut(id)",
             "with_consumed_runtime_cell(value, &mut (context, values)",
+            "initialize(owner.borrowed(), context, values)",
+            "owner.finish(initialized, |cell| eval_release_value(",
             "RuntimeOwnerReplacement::new(value)",
             "owner.finish_optional(result,",
         ),
@@ -2494,7 +2521,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/native_debug.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(&owners", "values.echo_bytes("),
+        "required": (
+            "StagedRuntimeOwners", "with_runtime_owners(&owners", "values.echo_bytes(",
+            "with_eval_cell_replacement(info,", "with_eval_cell_replacement(class,",
+            "with_consumed_eval_cell(hash,",
+        ),
     },
     "crates/elephc-magician/src/interpreter/builtins/core/print_r.rs": {
         "required": ("values.echo_bytes(", "StagedRuntimeOwners"),
@@ -2571,7 +2602,14 @@ MIGRATED_SOURCE_CONTRACTS = {
             "RuntimeOwnerSlot",
             "with_runtime_owners(&closure",
             "with_eval_value_lease",
+            "with_initialized_eval_cell(object?",
+            "with_initialized_eval_cell(object, context, values,",
         ),
+        "forbidden": ("let _ = eval_release_value(context, values, object)",),
+    },
+    "crates/elephc-magician/src/interpreter/reflection/function_construction.rs": {
+        "required": ("with_initialized_eval_cell(object, context, values,",),
+        "forbidden": ("let _ = eval_release_value(context, values, object)",),
     },
     "crates/elephc-magician/src/interpreter/statements/reference_writeback.rs": {
         "required": (
@@ -3944,7 +3982,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET",),
     },
     "crates/elephc-magician/src/interpreter/builtins/registry/callable/ownership.rs": {
-        "required": ("receiver_owner: RuntimeOwnerSlot",),
+        "required": ("receiver_owner: RuntimeOwnerSlot", "fn transfer_to_closure(",),
         "forbidden": (
             "callable: EvaluatedCallable,\n    receiver_owner: Option<RuntimeCellHandle>",
         ),
@@ -3953,6 +3991,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": (
             "args.take_at(index)",
             "runtime_opaque_owner::allocate(ElephcEvalScope::new())",
+            "finish_runtime_result(",
         ),
         "forbidden": ("Box::new(ElephcEvalScope::new())",),
     },

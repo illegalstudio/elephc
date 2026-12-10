@@ -379,72 +379,40 @@ pub(in crate::interpreter) fn execute_stmt(
             Ok(EvalControl::None)
         }
         EvalStmt::TypedVar { name, declared, value } => {
-            let value = RuntimeOwnerSlot::new(eval_owned_expr(value, context, scope, values)?);
-            with_runtime_owners(&value, || {
-                // A declared scalar converts its initializer like a parameter of that type.
-                let converted = match coerce_declared_scalar_local(
-                    declared,
-                    value.borrowed(),
-                    context,
-                    values,
-                ) {
-                    Ok(converted) => converted,
-                    Err(status) => {
-                        let _ = eval_release_value(context, values, value.take());
-                        return Err(status);
+            let value = eval_owned_expr(value, context, scope, values)?;
+            // A declared scalar converts its initializer like a parameter of that type.
+            let value = coerce_owned_declared_scalar_local(declared, value, context, values)?;
+            let value = with_initialized_eval_cell(value, context, values, |value, context, values| {
+                validate_generic_local(declared, name, value, context, values)
+            })?;
+            let previous = scope.local_type(name).cloned();
+            scope.declare_local_type(name.clone(), declared.clone());
+            let replaced = match set_owned_scope_cell(
+                context,
+                scope,
+                name.clone(),
+                value,
+                values,
+            ) {
+                Ok(replaced) => replaced,
+                Err(status) => {
+                    if let Some(previous) = previous {
+                        scope.declare_local_type(name.clone(), previous);
+                    } else {
+                        scope.clear_local_type(name);
                     }
-                };
-                if let Some(converted) = converted {
-                    let converted = RuntimeOwnerSlot::new(converted);
-                    with_runtime_owners(&converted, || {
-                        if let Err(status) = eval_release_value(context, values, value.take()) {
-                            let _ = eval_release_value(context, values, converted.take());
-                            return Err(status);
-                        }
-                        debug_assert!(value.replace(Some(converted.take())).is_none());
-                        Ok(())
-                    })?;
+                    return Err(status);
                 }
-                let checked = validate_generic_local(
-                    declared,
-                    name,
-                    value.borrowed(),
-                    context,
-                    values,
-                );
-                if let Err(error) = checked {
-                    let _ = eval_release_value(context, values, value.take());
-                    return Err(error);
+            };
+            crate::interpreter::scope_cells::retire_replaced_scope_cells(
+                replaced, context, values,
+            )?;
+            if let Some(cell) = visible_scope_cell(context, scope, name) {
+                if values.is_reference(cell)? {
+                    context.bind_local_reference_types(cell, &[declared.clone()]);
                 }
-                let previous = scope.local_type(name).cloned();
-                scope.declare_local_type(name.clone(), declared.clone());
-                let replaced = match set_owned_scope_cell(
-                    context,
-                    scope,
-                    name.clone(),
-                    value.take(),
-                    values,
-                ) {
-                    Ok(replaced) => replaced,
-                    Err(status) => {
-                        if let Some(previous) = previous {
-                            scope.declare_local_type(name.clone(), previous);
-                        } else {
-                            scope.clear_local_type(name);
-                        }
-                        return Err(status);
-                    }
-                };
-                crate::interpreter::scope_cells::retire_replaced_scope_cells(
-                    replaced, context, values,
-                )?;
-                if let Some(cell) = visible_scope_cell(context, scope, name) {
-                    if values.is_reference(cell)? {
-                        context.bind_local_reference_types(cell, &[declared.clone()]);
-                    }
-                }
-                Ok(EvalControl::None)
-            })
+            }
+            Ok(EvalControl::None)
         }
         EvalStmt::StoreVar { name, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;

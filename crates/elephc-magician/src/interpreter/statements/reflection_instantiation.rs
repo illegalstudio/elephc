@@ -11,7 +11,7 @@ use super::*;
 use crate::interpreter::builtins::collection_builder::{
     EvalArrayBuilder, with_collection_call, with_collection_cells, with_collection_result,
 };
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, StagedRuntimeOwners, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::StagedRuntimeOwners;
 
 /// Returns the runtime-visible class name for a non-eval object receiver.
 pub(in crate::interpreter) fn runtime_object_class_name(
@@ -109,20 +109,18 @@ fn eval_reflection_class_instantiate(
         let by_ref_mode = EvalByRefBindingMode::WarnByValue {
             callable_name: &constructor_name,
         };
-        let instance = RuntimeOwnerSlot::new(values.new_object(&class_name)?);
-        with_runtime_owners(&instance, || {
-            let operation = eval_native_constructor_with_evaluated_args_and_ref_mode(
+        let instance = values.new_object(&class_name)?;
+        with_initialized_eval_cell(instance, context, values, |instance, context, values| {
+            eval_native_constructor_with_evaluated_args_and_ref_mode(
                 &class_name,
-                instance.borrowed(),
+                instance,
                 constructor_args,
                 by_ref_mode,
                 context,
                 values,
-            );
-            instance
-                .finish(operation, |cell| eval_release_value(context, values, cell))
-                .map(Some)
+            )
         })
+        .map(Some)
     })
 }
 

@@ -113,13 +113,13 @@ fn eval_report_found_constant_deprecation(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    if let Err(status) = eval_report_constant_deprecation(name, context, values) {
-        if !value.is_borrowed() {
-            let _ = values.release(value);
-        }
-        return Err(status);
-    }
-    Ok(Some(value))
+    use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
+
+    let owner = RuntimeOwnerSlot::new(value);
+    with_runtime_owners(&owner, || {
+        let reported = eval_report_constant_deprecation(name, context, values);
+        owner.finish(reported, |cell| values.release(cell)).map(Some)
+    })
 }
 
 /// Throws PHP's `Error: Undefined constant "NAME"`.

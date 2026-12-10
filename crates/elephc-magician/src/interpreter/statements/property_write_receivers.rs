@@ -11,7 +11,10 @@
 
 use super::*;
 use super::property_dimension_writes::DimensionProperty;
-use crate::runtime_hooks::owner_frames::{StagedRuntimeOwners, with_runtime_owners};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, StagedRuntimeOwners, finish_runtime_result,
+    with_runtime_owners,
+};
 
 /// A receiver traversal with computed operands captured before the assignment RHS.
 pub(super) enum PreparedWriteReceiver<'a> {
@@ -124,16 +127,12 @@ fn finish_receiver(
                 else { eval_write_property_get_result(parent, &property, context, values) };
             // A property-name temporary expires at this traversal step. Its destructor can
             // change the selected object's fields before the outer write reads them.
-            let selected = selected.and_then(|value| if value.is_borrowed() { values.retain(value) } else { Ok(value) });
-            let released = retire_name_source(name_owner, owners, context, values);
-            return match (selected, released) {
-                (Ok(value), Ok(())) => Ok(value),
-                (Ok(value), Err(status)) => {
-                    let _ = eval_release_value(context, values, value);
-                    Err(status)
-                }
-                (Err(status), _) => Err(status),
-            };
+            let selected = selected.and_then(|value| promote_borrowed_result(value, values));
+            return finish_runtime_result(
+                selected, ResultErrorPrecedence::Operation, &mut (context, values),
+                |(context, values)| retire_name_source(name_owner, owners, context, *values),
+                |(context, values), value| eval_release_value(context, *values, value),
+            );
         }
         PreparedWriteReceiver::Index(parent, index) => {
             let parent = finish_receiver(*parent, owners, context, scope, values, unset, false)?;
@@ -262,20 +261,18 @@ pub(super) fn with_eval_named_property_write_result<V: RuntimeValueOps>(
     consume: impl FnOnce(&[RuntimeCellHandle], &str, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V)
         -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut produced = None;
-    let status = with_eval_named_property_write_operands(object, property, args, context, scope, values,
-        |args, property, context, scope, values| {
-            produced = Some(consume(args, property, context, scope, values)?);
-            Ok(())
-        });
-    match (status, produced) {
-        (Ok(()), Some(value)) => Ok(value),
-        (Err(status), value) => {
-            if let Some(value) = value { let _ = release_expr_result(value, context, values); }
-            Err(status)
-        }
-        (Ok(()), None) => Err(EvalStatus::RuntimeFatal),
-    }
+    let produced = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&produced, || {
+        let status = with_eval_named_property_write_operands(
+            object, property, args, context, scope, values,
+            |args, property, context, scope, values| {
+                produced.publish(consume(args, property, context, scope, values)?);
+                Ok(())
+            },
+        );
+        produced.finish_optional(status, |value| release_expr_result(value, context, values))?
+            .ok_or(EvalStatus::RuntimeFatal)
+    })
 }
 
 /// Shares receiver preparation and reverse cleanup for literal and runtime-name mutations.

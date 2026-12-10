@@ -10,6 +10,8 @@
 //! - Slow calls keep source arguments for the shared dispatcher and its reference modes.
 
 use super::*;
+use crate::interpreter::release_expr_result;
+use crate::runtime_hooks::owner_frames::{ResultErrorPrecedence, finish_runtime_result};
 
 /// Resolves a call before argument effects, retaining a fast body or dispatching source arguments.
 pub(super) fn prepare_call(
@@ -146,13 +148,14 @@ pub(super) fn leave_frame(
     _scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let stack_base = vm.frames.last().ok_or(EvalStatus::RuntimeFatal)?.stack_base;
-    if let Err(status) = release_span(&mut vm.stack, stack_base, context, values) {
-        if let Some(value) = value {
-            let _ = eval_release_value(context, values, value);
-        }
-        return Err(status);
-    }
+    let value = finish_runtime_result(
+        Ok(value), ResultErrorPrecedence::Operation, &mut (&mut *context, &mut *values),
+        |(context, values)| {
+            let stack_base = vm.frames.last().ok_or(EvalStatus::RuntimeFatal)?.stack_base;
+            release_span(&mut vm.stack, stack_base, context, *values)
+        },
+        |(context, values), value| value.map_or(Ok(()), |value| release_expr_result(value, context, *values)),
+    )?;
     let frame = vm.frames.pop().ok_or(EvalStatus::RuntimeFatal)?;
     let returned = if frame.pushed_activation {
         let mut function_scope = vm.scopes.pop().ok_or(EvalStatus::RuntimeFatal)?;

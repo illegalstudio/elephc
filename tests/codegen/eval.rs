@@ -29583,6 +29583,41 @@ return $value;');
     assert_eq!(out, "39");
 }
 
+/// A throwing destructor retires a typed-local conversion without replacing the old value.
+#[test]
+fn test_eval_typed_local_retires_conversion_if_source_destructor_throws() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$source = $argc > 0 ? '
+class MemoirTypedLocalString {
+    public function __toString(): string {
+        gc_collect_cycles();
+        return "converted";
+    }
+    public function __destruct() {
+        gc_collect_cycles();
+        throw new RuntimeException("retired");
+    }
+}
+string $text = "original";
+try {
+    $text = new MemoirTypedLocalString();
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+echo $text, "|";
+unset($text);
+' : '';
+eval($source);
+echo "done";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "retired|original|done", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies eval dispatches generated/AOT constructors with typed scalar by-reference params.
 #[test]
 fn test_eval_dynamic_new_runs_constructor_with_typed_by_ref_arg() {
