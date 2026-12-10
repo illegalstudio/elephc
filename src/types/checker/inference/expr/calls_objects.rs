@@ -113,6 +113,10 @@ impl Checker {
                 if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
                     return Ok(PhpType::Mixed);
                 }
+                // `~` on a string flips every byte (`crate::ir_lower::string_bitwise`).
+                if ty == PhpType::Str {
+                    return Ok(PhpType::Str);
+                }
                 if !matches!(ty, PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Void) {
                     return Err(CompileError::new(
                         expr.span,

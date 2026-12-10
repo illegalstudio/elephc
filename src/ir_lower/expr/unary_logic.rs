@@ -108,6 +108,9 @@ pub(super) fn int_unary_result_type(ir_type: IrType) -> PhpType {
 pub(super) fn lower_int_unary(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, op: Op, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
     if op == Op::IBitNot {
+        if let Some(result) = crate::ir_lower::string_bitwise::lower_not(ctx, value, expr) {
+            return result;
+        }
         if let Some(result) = object_operators::lower_object_bitnot(ctx, value, expr) {
             return result;
         }
