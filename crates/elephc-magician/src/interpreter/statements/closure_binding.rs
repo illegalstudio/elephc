@@ -262,7 +262,7 @@ pub(super) fn eval_closure_target_arg(
 /// The generated code knows the closure only as a callback-adapter descriptor, so it hands the
 /// boxed `Closure` object back here. The scope stays the closure's own: the runtime has no
 /// class-scope operand to forward yet, which is the same limit its native `$this`-only rebinding
-/// has. The receiver is an OWNED boxed object the bound closure takes over.
+/// has. The bridge owns the boxed receiver until the bound closure retains its own edge.
 pub(in crate::interpreter) fn eval_closure_bind_this_for_ffi(
     closure: RuntimeCellHandle,
     new_this: RuntimeCellHandle,

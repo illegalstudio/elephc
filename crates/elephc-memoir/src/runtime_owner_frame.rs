@@ -11,7 +11,7 @@
 use crate::owner_layout::ExtendedActivation;
 use crate::runtime_owners::{
     CleanupErrorPolicy, ReleaseOrder, RuntimeCell, RuntimeCellHandle, RuntimeOwnerBatch,
-    RuntimeOwnerSlot, RuntimeOwners,
+    RuntimeOwnerReplacement, RuntimeOwnerSlot, RuntimeOwners,
 };
 use std::{cell::UnsafeCell, ffi::c_void, marker::{PhantomData, PhantomPinned}, pin::Pin};
 
@@ -172,6 +172,30 @@ pub unsafe fn consume_runtime_cell<R, E, S>(
     result.and_then(|value| cleanup.map(|()| value))
 }
 
+/// Lends a source cell to a callback and keeps its replacement visible through source retirement.
+///
+/// # Safety
+/// If supplied, hooks must satisfy `with_owner_frame`. The release callback owns each detached
+/// cell and must keep it live during any subsequent runtime calls.
+pub unsafe fn replace_runtime_cell<E, S>(
+    source: RuntimeCellHandle,
+    hooks: Option<OwnerFrameHooks>,
+    state: &mut S,
+    transform: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<Option<RuntimeCellHandle>, E>,
+    acquire: impl FnOnce(&mut S, RuntimeCellHandle) -> Result<RuntimeCellHandle, E>,
+    release: impl FnMut(&mut S, RuntimeCellHandle) -> Result<(), E>,
+) -> Result<Option<RuntimeCellHandle>, E> {
+    let owner = RuntimeOwnerReplacement::new(source);
+    let run = || {
+        let result = transform(state, owner.borrowed());
+        owner.finish_optional(result, state, acquire, release)
+    };
+    match hooks {
+        Some(hooks) => unsafe { with_owner_frame(&owner, hooks, run) },
+        None => run(),
+    }
+}
+
 /// Publishes an inventory whose contents may change between runtime suspension points.
 ///
 /// # Safety
@@ -276,6 +300,43 @@ mod tests {
         let data = ACTIVE_DATA.get();
         unsafe { visitor(data, std::ptr::from_mut(&mut seen).cast()); }
         seen
+    }
+
+    /// A failed receiver release observes the rooted successor and retires it exactly once.
+    #[test]
+    fn replacement_is_rooted_and_discarded_when_source_release_fails() {
+        let source = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        let successor = RuntimeCellHandle::from_raw(16usize as *mut RuntimeCell);
+        let hooks = OwnerFrameHooks {
+            enter: enter_test_frame,
+            leave: leave_test_frame,
+            visit_slot: record_test_slot,
+        };
+        let mut released = Vec::new();
+        let result = unsafe {
+            replace_runtime_cell(
+                source, Some(hooks), &mut released,
+                |_, source| {
+                    assert!(source.is_borrowed());
+                    assert_eq!(collect_test_slots(), [8]);
+                    Ok(Some(successor))
+                },
+                |_, _| panic!("the successor already carries an owner"),
+                |released, cell| {
+                    released.push(cell);
+                    if cell == source {
+                        assert_eq!(collect_test_slots(), [16]);
+                        Err("source release")
+                    } else {
+                        assert!(collect_test_slots().is_empty());
+                        Ok(())
+                    }
+                },
+            )
+        };
+        assert_eq!(result, Err("source release"));
+        assert_eq!(released, [source, successor]);
+        assert!(ACTIVE_VISITOR.get().is_none());
     }
 
     /// A mutable owner frame exposes additions and removals made between traversals.

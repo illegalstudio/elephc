@@ -16,6 +16,7 @@
 //! - A null input pointer (the read already failed) passes straight through untouched, so the
 //!   original "Failed to open stream" warning stays the only diagnostic.
 
+use elephc_memoir::buffers::owned_bytes;
 use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -90,7 +91,7 @@ pub fn emit_file_get_contents_range(emitter: &mut Emitter) {
     // -- php-src's unreachable-seek warning, then PHP false --
     emitter.label("__rt_fgc_range_seek_failed");
     emitter.instruction("mov x0, x1");                                          // release the fully read buffer the caller will never see
-    emitter.instruction("bl __rt_heap_free");                                   // return the read storage before answering with false
+    owned_bytes::emit_release(emitter, "x0");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the requested seek position for the message
     emitter.instruction("bl __rt_itoa");                                        // render the requested position as decimal digits
     emitter.instruction("mov x3, x1");                                          // move the digits into the concat right operand
@@ -158,7 +159,7 @@ fn emit_file_get_contents_range_x86_64(emitter: &mut Emitter) {
 
     // -- php-src's unreachable-seek warning, then PHP false --
     emitter.label("__rt_fgc_range_seek_failed_x86");
-    emitter.instruction("call __rt_heap_free");                                 // release the fully read buffer the caller will never see
+    owned_bytes::emit_release(emitter, "rax");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the requested seek position for the message
     emitter.instruction("call __rt_itoa");                                      // render the requested position as decimal digits
     emitter.instruction("mov rdi, rax");                                        // move the digits into the concat right operand

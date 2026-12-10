@@ -65,6 +65,30 @@ fn test_iconv_reports_an_unknown_charset() {
     );
 }
 
+/// Keeps the bridge result live during a warning and resumes after its handler throws.
+#[test]
+fn test_iconv_warning_retires_foreign_result_on_throw() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function(int $severity, string $message): bool {
+    echo $severity, "|", str_contains($message, "NOPEENC") ? "charset" : "unexpected", "|";
+    gc_collect_cycles();
+    throw new RuntimeException("iconv");
+});
+try {
+    iconv("NOPEENC", "UTF-8", "x");
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "|";
+    unset($error);
+}
+restore_error_handler();
+echo iconv("UTF-8", "UTF-8", "done");
+"#,
+    );
+    assert_eq!(output.stdout, "2|charset|iconv|done");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies a malformed byte sequence produces php-src's notice and PHP `false`.
 #[test]
 fn test_iconv_reports_malformed_input() {

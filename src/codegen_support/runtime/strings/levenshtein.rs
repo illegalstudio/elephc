@@ -56,11 +56,7 @@ fn emit_levenshtein_aarch64(e: &mut Emitter) {
     e.instruction("stp x3, x4, [sp, #16]");                                     // save the second string across the allocation
     e.instruction("stp x5, x6, [sp, #32]");                                     // save the insertion and replacement costs
     e.instruction("str x7, [sp, #48]");                                         // save the deletion cost
-    e.instruction("lsr x9, x4, #59");                                           // would the row size wrap?
-    e.instruction("cbnz x9, __rt_levenshtein_overflow");                        // report the allocation overflow
-    e.instruction("add x0, x4, #1");                                            // one cell per second-string prefix
-    e.instruction("lsl x0, x0, #3");                                            // eight bytes per cell
-    e.instruction("bl __rt_heap_alloc");                                        // allocate the row
+    elephc_memoir::buffers::owned_bytes::emit_allocate_prefix_row(e, "x4", "__rt_levenshtein_overflow");
     e.instruction("ldp x1, x2, [sp]");                                          // reload the first string
     e.instruction("ldp x3, x4, [sp, #16]");                                     // reload the second string
     e.instruction("ldp x5, x6, [sp, #32]");                                     // reload the insertion and replacement costs
@@ -110,7 +106,7 @@ fn emit_levenshtein_aarch64(e: &mut Emitter) {
     // -- the last cell is the distance --
     e.instruction("ldr x9, [x0, x4, lsl #3]");                                  // distance between the full strings
     e.instruction("str x9, [sp]");                                              // keep it across the release
-    e.instruction("bl __rt_heap_free");                                         // release the row
+    elephc_memoir::buffers::owned_bytes::emit_release(e, "x0");
     e.instruction("ldr x0, [sp]");                                              // return the distance
     e.instruction("ldp x29, x30, [sp, #64]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #80");                                           // release the helper frame
@@ -157,11 +153,9 @@ fn emit_levenshtein_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 56], rsi");                             // first-string length
     e.instruction("mov QWORD PTR [rbp - 64], rdx");                             // second-string pointer
     e.instruction("mov QWORD PTR [rbp - 72], rcx");                             // second-string length
-    e.instruction("mov rax, rcx");                                              // copy the second-string length
-    e.instruction("shr rax, 59");                                               // would the row size wrap?
-    e.instruction("jnz __rt_levenshtein_overflow_linux_x86_64");                // report the allocation overflow
-    e.instruction("lea rax, [rcx * 8 + 8]");                                    // one eight-byte cell per second-string prefix
-    e.instruction("call __rt_heap_alloc");                                      // allocate the row
+    elephc_memoir::buffers::owned_bytes::emit_allocate_prefix_row(
+        e, "rcx", "__rt_levenshtein_overflow_linux_x86_64",
+    );
     e.instruction("mov rdi, QWORD PTR [rbp - 48]");                             // first-string cursor
     e.instruction("mov rsi, QWORD PTR [rbp - 56]");                             // first-string length
     e.instruction("add rsi, rdi");                                              // first-string end
@@ -211,7 +205,7 @@ fn emit_levenshtein_linux_x86_64(e: &mut Emitter) {
 
     // -- the last cell is the distance --
     e.instruction("mov rbx, QWORD PTR [rax + rcx * 8]");                        // distance, kept in a callee-saved register
-    e.instruction("call __rt_heap_free");                                       // release the row
+    elephc_memoir::buffers::owned_bytes::emit_release(e, "rax");
     e.instruction("mov rax, rbx");                                              // return the distance
     e.instruction("add rsp, 64");                                               // release the spill slots
     e.instruction("pop r12");                                                   // restore the callee-saved candidate register

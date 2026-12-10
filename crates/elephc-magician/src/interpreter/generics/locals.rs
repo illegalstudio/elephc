@@ -164,9 +164,15 @@ pub(in crate::interpreter) fn validate_generic_local_element(declared: Option<&E
             .map(|index| values.int(index)).transpose()?,
         _ => None,
     };
-    let accepted = array_write_accepts(&ty, array, normalized.unwrap_or(index), value, context, values);
-    let released = normalized.map_or(Ok(()), |key| values.release(key));
-    if accepted.and_then(|accepted| released.map(|()| accepted))? { return Ok(()); }
+    let accepted = match normalized {
+        Some(key) => crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+            key, values,
+            |values, key| array_write_accepts(&ty, array, key, value, context, values),
+            RuntimeValueOps::release,
+        ),
+        None => array_write_accepts(&ty, array, index, value, context, values),
+    }?;
+    if accepted { return Ok(()); }
     eval_throw_type_error(&format!("Array write violates typed local {ty}"), context, values)
 }
 
