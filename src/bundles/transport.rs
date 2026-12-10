@@ -10,6 +10,9 @@
 //!   for transport failures and server errors. A 404 is final: the release has no such asset.
 //! - `file://` serves mirrors on a shared disk and air-gapped hosts, and the tests.
 //! - The destination is created new; the caller owns its removal.
+//! - Certificates are checked against the bundled WebPKI roots. Only the tests build a client
+//!   that trusts anything, to reach their loopback server with the shared self-signed identity
+//!   in `tests/fixtures/tls/`.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -52,15 +55,28 @@ pub(crate) fn fetch(url: &str, destination: &Path, limit: u64) -> Result<Fetched
             format!("'{url}' is neither an https:// nor a file:// location"),
         ));
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    fetch_https(&agent(ureq::tls::TlsConfig::default()), url, destination, limit)
+}
+
+/// The HTTPS client: redirects stay on HTTPS, time is bounded, and HTTP statuses are returned
+/// rather than raised so `fetch_https` can tell a missing asset from a failing server. `tls`
+/// decides which certificates it accepts.
+fn agent(tls: ureq::tls::TlsConfig) -> ureq::Agent {
+    ureq::Agent::config_builder()
         .https_only(true)
         .max_redirects(5)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_body(Some(Duration::from_secs(120)))
         .timeout_global(Some(Duration::from_secs(60 * 60)))
         .http_status_as_error(false)
+        .tls_config(tls)
         .build()
-        .into();
+        .into()
+}
+
+/// Downloads `url` with `agent` into `destination`: a 404 is final, transport failures, server
+/// errors and 429 are retried up to [`ATTEMPTS`] times, other statuses fail at once.
+fn fetch_https(agent: &ureq::Agent, url: &str, destination: &Path, limit: u64) -> Result<Fetched, BundleError> {
     let mut last = None;
     for attempt in 1..=ATTEMPTS {
         if attempt > 1 {
@@ -161,6 +177,99 @@ mod tests {
         let large = fetch(&url, &dir.join("small"), 2).expect_err("over the limit");
         assert_eq!(large.kind, BundleErrorKind::Corrupt);
         assert!(fetch("http://example.invalid/x", &dir.join("y"), 3).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Starts a loopback HTTPS server presenting the shared test identity and answering
+    /// `/asset` with `abc`, `/large` with `abcd`, `/missing` with 404, `/forbidden` with 403,
+    /// and `/flaky` with 503 once and `abc` afterwards. Returns its base URL.
+    fn spawn_https_server() -> String {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let certs = rustls_pemfile::certs(&mut include_str!("../../tests/fixtures/tls/elephc-test.crt").as_bytes())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("parse the test certificate");
+        let key = rustls_pemfile::private_key(&mut include_str!("../../tests/fixtures/tls/elephc-test.key").as_bytes())
+            .expect("read the test key")
+            .expect("a test key");
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("server identity");
+        let config = Arc::new(config);
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
+        let port = listener.local_addr().expect("local address").port();
+        let flaky = Arc::new(AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let Ok(connection) = rustls::ServerConnection::new(config.clone()) else { continue };
+                let mut tls = rustls::StreamOwned::new(connection, stream);
+                let mut request = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match tls.read(&mut byte) {
+                        Ok(1) => request.push(byte[0]),
+                        _ => break,
+                    }
+                }
+                let line = String::from_utf8_lossy(&request);
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body): (&str, &[u8]) = match path.as_str() {
+                    "/asset" => ("200 OK", b"abc"),
+                    "/large" => ("200 OK", b"abcd"),
+                    "/forbidden" => ("403 Forbidden", b""),
+                    "/flaky" if flaky.fetch_add(1, Ordering::SeqCst) == 0 => ("503 Service Unavailable", b""),
+                    "/flaky" => ("200 OK", b"abc"),
+                    _ => ("404 Not Found", b""),
+                };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = tls.write_all(head.as_bytes());
+                let _ = tls.write_all(body);
+                let _ = tls.flush();
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        format!("https://127.0.0.1:{port}")
+    }
+
+    /// Over real TLS, an asset is downloaded with its size and digest, a 404 is final and
+    /// unavailable, a 503 is retried, a 403 fails without retry, and an oversized body is
+    /// refused. The client skips certificate checks, which are WebPKI's and not under test.
+    #[test]
+    fn https_assets_follow_the_status_rules() {
+        let dir = scratch("https");
+        let base = spawn_https_server();
+        let client = agent(ureq::tls::TlsConfig::builder().disable_verification(true).build());
+        let fetched = fetch_https(&client, &format!("{base}/asset"), &dir.join("asset"), 3).expect("download");
+        assert_eq!(fetched.size, 3);
+        assert_eq!(fetched.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(std::fs::read(dir.join("asset")).expect("read download"), b"abc");
+        let missing = fetch_https(&client, &format!("{base}/missing"), &dir.join("missing"), 3).expect_err("404");
+        assert_eq!(missing.kind, BundleErrorKind::Unavailable, "{}", missing.message);
+        let flaky = fetch_https(&client, &format!("{base}/flaky"), &dir.join("flaky"), 3).expect("retried");
+        assert_eq!(flaky.size, 3);
+        let forbidden = fetch_https(&client, &format!("{base}/forbidden"), &dir.join("forbidden"), 3).expect_err("403");
+        assert_eq!(forbidden.kind, BundleErrorKind::Network);
+        assert!(forbidden.message.contains("HTTP 403"), "{}", forbidden.message);
+        let large = fetch_https(&client, &format!("{base}/large"), &dir.join("large"), 3).expect_err("too large");
+        assert_eq!(large.kind, BundleErrorKind::Corrupt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The production client refuses the loopback server's self-signed certificate: only the
+    /// WebPKI roots are trusted.
+    #[test]
+    fn https_rejects_untrusted_certificates() {
+        let dir = scratch("untrusted");
+        let base = spawn_https_server();
+        let error = fetch(&format!("{base}/asset"), &dir.join("asset"), 3).expect_err("untrusted");
+        assert_eq!(error.kind, BundleErrorKind::Network, "{}", error.message);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

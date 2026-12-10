@@ -65,6 +65,18 @@ pub struct CompileOutput {
 }
 
 /// Compiles PHP programs with one set of options.
+///
+/// ```no_run
+/// use elephc::{CompileOptions, Compiler, Source};
+///
+/// let compiler = Compiler::with_options(CompileOptions::new().output_dir("build"));
+/// let output = compiler.build(&Source::code("<?php echo 'hello';"))?;
+/// println!("built {}", output.artifact.expect("an executable").display());
+/// for warning in &output.diagnostics {
+///     eprintln!("{}", warning.rendered());
+/// }
+/// # Ok::<(), elephc::CompileFailure>(())
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct Compiler {
     options: CompileOptions,
@@ -93,6 +105,7 @@ impl Compiler {
         super::preflight::check(
             self.options.configured_target(),
             self.options.configured_artifact(),
+            self.options.configured_php_config(),
         )
     }
 

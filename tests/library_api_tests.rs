@@ -389,5 +389,115 @@ fn release_bundles_link_programs_from_a_mirror() {
     assert_eq!(offline.kind, FailureKind::MissingBridge, "{offline}");
     let recovery = offline.recovery.expect("a recovery command");
     assert_eq!(recovery.command, format!("elephc bridges fetch --target {host}"));
+
+    // The same index over a bundle whose bytes changed: the download is refused before any file
+    // is installed.
+    let corrupt_mirror = dir.join("corrupt-mirror");
+    fs::create_dir_all(&corrupt_mirror).expect("create the corrupt mirror");
+    for entry in fs::read_dir(&mirror).expect("read mirror") {
+        let path = entry.expect("entry").path();
+        fs::copy(&path, corrupt_mirror.join(path.file_name().expect("name"))).expect("copy asset");
+    }
+    let corrupt_bundle = corrupt_mirror.join(bundle.file_name().expect("bundle name"));
+    let mut bytes = fs::read(&corrupt_bundle).expect("read bundle");
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&corrupt_bundle, bytes).expect("write corrupt bundle");
+    let corrupt = Compiler::with_options(
+        CompileOptions::new()
+            .output_dir(dir.join("out"))
+            .bridges(elephc::Bridges::Release)
+            .bridge_cache_dir(dir.join("corrupt-cache"))
+            .bridge_bundle_url(format!("file://{}", corrupt_mirror.display())),
+    )
+    .build(&source)
+    .expect_err("a corrupt bundle is refused");
+    assert_eq!(corrupt.kind, FailureKind::MissingBridge, "{corrupt}");
+    assert!(corrupt.to_string().contains("SHA-256"), "{corrupt}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `Bridges::directory` links from exactly the given directory: a program that hashes links the
+/// crypto bridge copied there and runs.
+#[test]
+fn explicit_bridge_directories_link_programs() {
+    let dir = test_dir("explicit_bridges");
+    let bridges = dir.join("bridges");
+    fs::create_dir_all(&bridges).expect("create the bridge directory");
+    fs::copy(host_crypto_archive(), bridges.join("libelephc_crypto.a")).expect("copy crypto");
+    let output = Compiler::with_options(
+        CompileOptions::new()
+            .output_dir(dir.join("out"))
+            .bridges(elephc::Bridges::directory(&bridges)),
+    )
+    .build(&Source::code_at("<?php echo hash('crc32b', 'elephc');", dir.join("digest.php")))
+    .unwrap_or_else(|failure| panic!("the directory provides the crypto bridge: {failure}"));
+    let run = Command::new(output.artifact.expect("an executable")).output().expect("run");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "94af1b2a");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A shared library build reports the library under the platform's name for it.
+#[test]
+fn build_shared_library_reports_the_library() {
+    let dir = test_dir("build_cdylib");
+    let options = CompileOptions::new()
+        .artifact(ArtifactKind::SharedLibrary)
+        .output_dir(dir.join("lib"));
+    let source = Source::code_at(
+        "<?php #[Export] function add(int $a, int $b): int { return $a + $b; }",
+        dir.join("math.php"),
+    );
+    let output = Compiler::with_options(options).build(&source).expect("the library builds");
+    let library = output.artifact.expect("the library path is reported");
+    let extension = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+    assert_eq!(library, dir.join("lib").join(format!("libmath.{extension}")));
+    assert!(library.is_file());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Both iOS targets compile through the API as far as their assembly on any host: the
+/// target-aware backend needs no iOS toolchain before the assembler runs.
+#[test]
+fn ios_targets_emit_assembly_through_the_api() {
+    let dir = test_dir("ios_asm");
+    for target in ["ios-arm64", "ios-sim-arm64"] {
+        let out = dir.join(target);
+        let options = CompileOptions::new()
+            .target(Target::parse(target).expect("an iOS target"))
+            .artifact(ArtifactKind::StaticLibrary)
+            .output_dir(&out);
+        let source = Source::code_at(
+            "<?php #[Export] function greet(string $name): string { return 'hi ' . $name; }",
+            dir.join("greet.php"),
+        );
+        let output = Compiler::with_options(options)
+            .emit_assembly(&source)
+            .unwrap_or_else(|failure| panic!("{target} assembly: {failure}"));
+        let assembly = output.assembly.expect("the assembly path is reported");
+        let text = fs::read_to_string(&assembly).expect("read the assembly");
+        assert!(text.contains("greet"), "{target}: no exported symbol in {}", assembly.display());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A PHP extension builds against the PHP SDK chosen with `php_config`. Ignored by default:
+/// it needs a PHP 8.5 development SDK, like `tests/phpext_tests.rs`, selected the same way
+/// (`ELEPHC_PHPEXT_PHP_CONFIG`, else `php-config` on `PATH`) and passed as an option.
+#[test]
+#[ignore = "requires a real PHP 8.5 development SDK"]
+fn build_php_extension_with_the_host_sdk() {
+    let dir = test_dir("phpext");
+    let php_config = std::env::var_os("ELEPHC_PHPEXT_PHP_CONFIG").unwrap_or_else(|| "php-config".into());
+    let options = CompileOptions::new()
+        .artifact(ArtifactKind::PhpExtension)
+        .php_config(php_config)
+        .output_dir(dir.join("ext"));
+    let source = Source::code_at("<?php #[Export] function elephc_twice(int $n): int { return $n * 2; }", dir.join("twice.php"));
+    let output = Compiler::with_options(options)
+        .build(&source)
+        .unwrap_or_else(|failure| panic!("the extension builds: {failure}"));
+    let module = output.artifact.expect("the module path is reported");
+    assert!(module.is_file(), "{}", module.display());
     let _ = fs::remove_dir_all(&dir);
 }

@@ -95,6 +95,16 @@ pub enum ArtifactKind {
 
 /// Where a build finds the bridge libraries (the Rust archives behind PDO, cURL, XML, hashing
 /// and the other optional capabilities) a program needs.
+///
+/// ```no_run
+/// use elephc::{Bridges, CompileOptions};
+///
+/// // Archives built or unpacked somewhere else, for the compilation's target.
+/// let options = CompileOptions::new().bridges(Bridges::directory("/opt/elephc/lib"));
+/// // The release bundle from the cache only, for a machine without network access.
+/// let offline = CompileOptions::new().bridges(Bridges::Offline);
+/// # let _ = (options, offline);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Bridges {
@@ -198,6 +208,19 @@ impl ArtifactKind {
 
 /// The settings of a compilation. Every setting has the default `elephc build` uses when the
 /// matching flag is absent.
+///
+/// ```no_run
+/// use elephc::{ArtifactKind, Bridges, CompileOptions, Compiler, Source, Target};
+///
+/// let options = CompileOptions::new()
+///     .target(Target::parse("linux-aarch64")?)
+///     .artifact(ArtifactKind::StaticLibrary)
+///     .php_version("8.4")
+///     .output_dir("target/php")
+///     .bridges(Bridges::Release);
+/// Compiler::with_options(options).build(&Source::file("src/greet.php"))?;
+/// # Ok::<(), elephc::CompileFailure>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct CompileOptions {
     target: Option<Target>,
@@ -238,6 +261,7 @@ pub struct CompileOptions {
     native_cache_dir: Option<PathBuf>,
     bridge_cache_dir: Option<PathBuf>,
     bridge_bundle_url: Option<String>,
+    php_config: Option<PathBuf>,
 }
 
 impl Default for CompileOptions {
@@ -282,6 +306,7 @@ impl Default for CompileOptions {
             native_cache_dir: None,
             bridge_cache_dir: None,
             bridge_bundle_url: None,
+            php_config: None,
         }
     }
 }
@@ -556,6 +581,18 @@ impl CompileOptions {
         self
     }
 
+    /// Builds PHP extensions against the SDK of this `php-config` instead of
+    /// `ELEPHC_PHPEXT_PHP_CONFIG` or the `php-config` on `PATH`.
+    pub fn php_config(mut self, path: impl Into<PathBuf>) -> Self {
+        self.php_config = Some(path.into());
+        self
+    }
+
+    /// The `php-config` set with [`CompileOptions::php_config`], if any.
+    pub(crate) fn configured_php_config(&self) -> Option<&std::path::Path> {
+        self.php_config.as_deref()
+    }
+
     /// Reports the monomorphized generic instantiations as notes (`--report-generics`).
     pub fn report_generics(mut self, enabled: bool) -> Self {
         self.report_generics = enabled;
@@ -702,6 +739,7 @@ impl CompileOptions {
             bridge_locator: self.bridges.locator(target, self.bundle_settings()),
             runtime_cache_dir: self.cache_dir.clone(),
             native_cache_dir: self.native_cache_dir.clone(),
+            php_config: self.php_config.clone(),
         })
     }
 }
@@ -905,7 +943,8 @@ mod tests {
             CompileOptions::new()
                 .bridges(Bridges::directory("/opt/bridges"))
                 .cache_dir("/tmp/runtime")
-                .native_cache_dir("/tmp/native"),
+                .native_cache_dir("/tmp/native")
+                .php_config("/opt/php/bin/php-config"),
         );
         assert_eq!(
             explicit.bridge_locator,
@@ -913,6 +952,7 @@ mod tests {
         );
         assert_eq!(explicit.runtime_cache_dir, Some(PathBuf::from("/tmp/runtime")));
         assert_eq!(explicit.native_cache_dir, Some(PathBuf::from("/tmp/native")));
+        assert_eq!(explicit.php_config, Some(PathBuf::from("/opt/php/bin/php-config")));
         let disabled = config(CompileOptions::new().bridges(Bridges::Disabled));
         assert_eq!(disabled.bridge_locator, BridgeLocator::Unavailable);
     }

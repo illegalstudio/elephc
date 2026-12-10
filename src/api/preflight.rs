@@ -11,7 +11,7 @@
 //! - A tool that is present can still fail at link time (a wrong architecture, a broken
 //!   install); preflight answers whether a build can start, not whether it will succeed.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::options::{ArtifactKind, Target};
 use crate::codegen::platform::Platform;
@@ -37,6 +37,13 @@ impl ToolCheck {
 }
 
 /// The requirements of a build for one target and artifact kind.
+///
+/// ```no_run
+/// let preflight = elephc::Compiler::new().preflight();
+/// for problem in preflight.problems() {
+///     eprintln!("{} ({}): {}", problem.role, problem.tool, problem.problem.as_deref().unwrap_or(""));
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Preflight {
@@ -58,8 +65,9 @@ impl Preflight {
     }
 }
 
-/// Checks the tools a build of `artifact` for `target` needs.
-pub(crate) fn check(target: Target, artifact: ArtifactKind) -> Preflight {
+/// Checks the tools a build of `artifact` for `target` needs; `php_config` is the SDK the
+/// options chose for a PHP extension.
+pub(crate) fn check(target: Target, artifact: ArtifactKind, php_config: Option<&Path>) -> Preflight {
     let internal = target.internal();
     let mut checks = Vec::new();
     let assembler = if internal.is_ios() { "clang" } else { internal.assembler_cmd() };
@@ -77,9 +85,7 @@ pub(crate) fn check(target: Target, artifact: ArtifactKind) -> Preflight {
         });
     }
     if artifact == ArtifactKind::PhpExtension {
-        let php_config = std::env::var_os("ELEPHC_PHPEXT_PHP_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("php-config"));
+        let php_config = crate::phpext::php_config_path(php_config);
         checks.push(command_check("PHP SDK", &php_config.to_string_lossy()));
         let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
         let compiler = compiler.split_whitespace().next().unwrap_or("cc").to_string();
@@ -140,7 +146,7 @@ mod tests {
     fn checks_follow_the_artifact_kind() {
         let target = Target::parse("linux-x86_64").expect("target");
         let roles = |artifact| -> Vec<String> {
-            check(target, artifact).checks.into_iter().map(|check| check.role).collect()
+            check(target, artifact, None).checks.into_iter().map(|check| check.role).collect()
         };
         assert_eq!(roles(ArtifactKind::Executable), ["assembler", "linker"]);
         assert_eq!(roles(ArtifactKind::StaticLibrary), ["assembler", "linker", "archiver"]);

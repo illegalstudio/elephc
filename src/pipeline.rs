@@ -245,6 +245,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         bridge_locator,
         runtime_cache_dir,
         native_cache_dir,
+        php_config,
     } = config;
     let filename = filename.as_str();
     crate::progress::init(quiet);
@@ -1572,6 +1573,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         emit_source_map,
         emit_asm,
         native_cache_dir: native_cache_dir.as_deref(),
+        php_config: php_config.as_deref(),
         timings: &mut timings,
     })
 }

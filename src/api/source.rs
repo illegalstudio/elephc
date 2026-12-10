@@ -16,6 +16,15 @@ use std::path::{Path, PathBuf};
 const DEFAULT_CODE_PATH: &str = "main.php";
 
 /// A PHP program to compile.
+///
+/// ```
+/// use elephc::Source;
+///
+/// let file = Source::file("app/main.php");
+/// // In-memory code resolves includes, `__FILE__` and `__DIR__` against the path it is given.
+/// let code = Source::code_at("<?php require __DIR__ . '/lib.php';", "app/main.php");
+/// assert_eq!(file.path(), code.path());
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Source {
     kind: SourceKind,

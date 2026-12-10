@@ -104,12 +104,14 @@ extensions) consults it first:
 | `Directories` | `Bridges::Directories` | the given directories in order; no override, no build |
 | `Unavailable` | `Bridges::Disabled` | none: `LinkError::MissingBridge` without searching |
 
-The runtime-object directory (`runtime_cache::set_object_dir_override`) and the native-package
+The runtime-object directory (`runtime_cache::set_object_dir_override`), the native-package
 cache root (`BackendInputs::native_cache_dir`, resolved through
-`native_deps::resolve_for_compilation_in_cache`) follow the same rule: `None` on the command
-line, which keeps the environment-derived defaults.
+`native_deps::resolve_for_compilation_in_cache`) and the PHP SDK of an extension build
+(`BackendInputs::php_config`, resolved by `phpext::php_config_path`) follow the same rule:
+`None` on the command line, which keeps the environment-derived defaults.
 
 `Compiler::preflight` (`src/api/preflight.rs`) looks up the tools a build would start, on `PATH`
 and without running them: the target's assembler (`clang` for iOS) and link driver, `ar` for a
 static library, the Apple SDK through `linker::apple_sdk_path` (the same `xcrun` lookup the link
-uses), and `php-config` plus the C compiler for a PHP extension.
+uses), and `php-config` (the `php_config` option, else the same environment lookup) plus the C compiler
+for a PHP extension.

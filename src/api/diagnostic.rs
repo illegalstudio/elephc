@@ -179,6 +179,25 @@ impl fmt::Display for Recovery {
 }
 
 /// Why [`crate::api::Compiler::compile`] failed.
+///
+/// ```no_run
+/// use elephc::{Compiler, FailureKind, Source};
+///
+/// match Compiler::new().check(&Source::file("broken.php")) {
+///     Ok(_) => println!("ok"),
+///     Err(failure) if failure.kind == FailureKind::Source => {
+///         for diagnostic in &failure.diagnostics {
+///             eprintln!("{}", diagnostic.rendered());
+///         }
+///     }
+///     Err(failure) => {
+///         eprintln!("{failure}");
+///         if let Some(recovery) = &failure.recovery {
+///             eprintln!("run: {recovery}");
+///         }
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct CompileFailure {

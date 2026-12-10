@@ -32,6 +32,17 @@ impl Compiler {
     /// Makes sure the release bridge bundle of the configured target is in the bundle cache,
     /// downloading and verifying it when it is not (unless the options choose
     /// [`Bridges::Offline`]), and returns where it is.
+    ///
+    /// A `build.rs` that compiles PHP into a static library links the bridges it needs from here:
+    ///
+    /// ```no_run
+    /// use elephc::{ArtifactKind, CompileOptions, Compiler};
+    ///
+    /// let compiler = Compiler::with_options(CompileOptions::new().artifact(ArtifactKind::StaticLibrary));
+    /// let bundle = compiler.fetch_bridges()?;
+    /// println!("cargo:rustc-link-search=native={}", bundle.directory.display());
+    /// # Ok::<(), elephc::CompileFailure>(())
+    /// ```
     pub fn fetch_bridges(&self) -> Result<BridgeBundle, CompileFailure> {
         let target = self.options().configured_target();
         let mut settings = self.options().bundle_settings();

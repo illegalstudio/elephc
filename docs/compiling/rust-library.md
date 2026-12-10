@@ -128,6 +128,7 @@ method sets one option.
 | `native_cache_dir(dir)` | `ELEPHC_NATIVE_CACHE` (managed native packages) |
 | `bridge_cache_dir(dir)` | `ELEPHC_BRIDGE_CACHE` (bridge bundles) |
 | `bridge_bundle_url(url)` | `ELEPHC_BRIDGE_BUNDLE_URL` (where bundles are downloaded from) |
+| `php_config(path)` | `ELEPHC_PHPEXT_PHP_CONFIG` (the PHP SDK of a PHP extension build) |
 
 `--null-repr` and `--regalloc` are codegen experiments with no library option, and the
 presentation flags (`--quiet`, `--color`, `--ascii`) have nothing to control: a library
@@ -239,4 +240,15 @@ Only the items exported at the crate root (`Compiler`, `CompileOptions`, `Source
 `ArtifactKind`, `Bridges`, `BridgeBundle`, `Mode`, `CompileOutput`, `Diagnostic`, `Severity`,
 `CompileFailure`, `FailureKind`, `Recovery`, `Preflight`, `ToolCheck`) follow semantic
 versioning. The other public modules of the crate are compiler
-internals, public for the compiler's own integration tests, and change in any release.
+internals, public for the compiler's own integration tests, and change in any release; they are
+hidden from the crate's generated documentation.
+
+## Examples
+
+Two standalone Cargo projects in the repository use the library:
+
+- `examples/rust-embedding/` runs a toolchain preflight, reports a source error as a value,
+  builds and runs an executable from in-memory code, and builds a static library from a file.
+- `examples/rust-embedding-staticlib/` compiles a PHP file into a static library from its
+  `build.rs` and calls the exported function from Rust through the generated C ABI
+  (`elephc_init`, the export, `elephc_shutdown`), with `elephc` only as a build dependency.

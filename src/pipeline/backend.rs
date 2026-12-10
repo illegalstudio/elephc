@@ -55,6 +55,9 @@ pub(super) struct BackendInputs<'a> {
     /// The managed native-package cache root a library compilation chose, `None` for the
     /// command line's environment-derived root.
     pub(super) native_cache_dir: Option<&'a Path>,
+    /// The `php-config` a library compilation chose for a PHP extension, `None` for the
+    /// environment's.
+    pub(super) php_config: Option<&'a Path>,
     pub(super) timings: &'a mut CompileTimings,
 }
 
@@ -106,6 +109,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         emit_source_map,
         emit_asm,
         native_cache_dir,
+        php_config,
         timings,
     } = inputs;
 
@@ -349,7 +353,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     if emit == Emit::Phpext {
         crate::progress::phase("php-extension-link");
         let phase_started = Instant::now();
-        if let Err(error) = crate::phpext::build::link(&user_asm, exported_functions, exported_constants, exported_classes, target, &output_paths.bin) {
+        if let Err(error) = crate::phpext::build::link(&user_asm, exported_functions, exported_constants, exported_classes, target, &output_paths.bin, php_config) {
             return Err(PipelineFailure::message(
                 FailureKind::Toolchain,
                 format!("PHP extension error: {error}"),

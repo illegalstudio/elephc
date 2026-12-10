@@ -462,6 +462,9 @@ pub(crate) struct CliConfig {
     /// The managed native-package cache root, replacing `ELEPHC_NATIVE_CACHE` and the user
     /// cache. Only the library API sets it.
     pub(crate) native_cache_dir: Option<std::path::PathBuf>,
+    /// The `php-config` of a PHP extension build, replacing `ELEPHC_PHPEXT_PHP_CONFIG` and
+    /// `PATH`. Only the library API sets it.
+    pub(crate) php_config: Option<std::path::PathBuf>,
 }
 
 /// One `elephc run` invocation: a build configuration plus the launched program's arguments.
@@ -1199,6 +1202,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         bridge_locator: crate::linker::BridgeLocator::Discover,
         runtime_cache_dir: None,
         native_cache_dir: None,
+        php_config: None,
     };
     apply_startup_memory_limit(&mut config, false);
     config
