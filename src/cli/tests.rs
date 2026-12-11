@@ -931,6 +931,7 @@ fn help_topics_cover_every_command() {
         "capabilities",
         "doctor",
         "init",
+        "attest",
     ] {
         assert!(help_for(Some(topic)).is_some(), "missing help topic {topic}");
     }
@@ -941,9 +942,13 @@ fn help_topics_cover_every_command() {
     assert!(help_for(Some("trace")).unwrap().contains("monitor --stitch"));
     assert!(help_for(Some("capabilities")).unwrap().contains("--print-capabilities"));
     assert!(help_for(Some("init")).unwrap().contains("--force"));
+    assert!(help_for(Some("attest")).unwrap().contains("keygen"));
+    assert!(help_for(Some("keygen")).is_none());
+    assert!(help_for(Some("verify")).is_none());
+    assert!(help_for(Some("verify-statement")).is_none());
     for topic in [
         "build", "run", "check", "native", "extension", "repl", "test", "monitor", "apm",
-        "trace", "capabilities", "doctor", "init",
+        "trace", "capabilities", "doctor", "init", "attest",
     ] {
         let default = help_for_with(Some(topic), false).expect("default help");
         let all = help_for_with(Some(topic), true).expect("advanced help");
@@ -1400,6 +1405,64 @@ fn style_flags_keep_the_build_configuration_intact() {
     assert_eq!(styled.filename, plain.filename);
     assert_eq!(styled.emit, plain.emit);
     assert_eq!(styled.quiet, plain.quiet);
+}
+
+/// `--sign=KEY` implies the build record and `--attestation` selects its path.
+#[test]
+fn sign_key_and_attestation_imply_the_record() {
+    let config = compile_config(&[
+        "elephc".to_string(),
+        "--sign=build.key".to_string(),
+        "--attestation=signed.json".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert_eq!(
+        config.signing_key.as_ref().and_then(|key| key.path()),
+        Some(std::path::Path::new("build.key"))
+    );
+    assert_eq!(config.sign_out.as_deref(), Some("signed.json"));
+    assert!(config.sign_requested);
+    assert!(config.emit_record);
+}
+
+/// A bare `--sign` is accepted at parse time; the key resolves before the build.
+#[test]
+fn bare_sign_defers_the_key_to_the_environment_or_project() {
+    let config = compile_config(&[
+        "elephc".to_string(),
+        "--sign".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert!(config.sign_requested);
+    assert!(config.signing_key.is_none());
+    assert!(config.emit_record);
+}
+
+/// `--attestation` and `--allow-insecure-key-permissions` require `--sign`.
+#[test]
+fn signing_only_flags_require_sign() {
+    let error = validate_signing_flags(false, Some("signed.json"), false)
+        .expect_err("--attestation requires sign");
+    assert!(error.contains("--attestation requires --sign"), "{error}");
+    let error = validate_signing_flags(false, None, true)
+        .expect_err("--allow-insecure-key-permissions requires sign");
+    assert!(
+        error.contains("--allow-insecure-key-permissions requires --sign"),
+        "{error}"
+    );
+    assert!(validate_signing_flags(true, Some("signed.json"), true).is_ok());
+}
+
+/// `--sign` never consumes the following source file, which stays the positional source.
+#[test]
+fn sign_without_equals_leaves_the_source_positional() {
+    let config = compile_config(&[
+        "elephc".to_string(),
+        "--sign".to_string(),
+        "app.php".to_string(),
+    ]);
+    assert_eq!(config.filename, "app.php");
+    assert!(config.sign_requested && config.signing_key.is_none());
 }
 
 /// A legacy compile invocation is answered with the full rewritten `build` command.

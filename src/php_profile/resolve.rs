@@ -138,7 +138,7 @@ enum Manifest {
 /// project that pins nothing hits all three. Doing the I/O per QUESTION rather than per FILE
 /// put three reads and three parses on every compilation of an ordinary project.
 fn read_manifest(path: &Path) -> Manifest {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = crate::attestation::input_hash::read_config_to_string(path) else {
         return Manifest::Absent;
     };
     match serde_json::from_str(&text) {
@@ -181,7 +181,7 @@ fn resolve_in(dir: &Path, notes: &mut Vec<String>) -> Option<(PhpVersion, Proven
     }
 
     let toolchain = dir.join(".php-version");
-    if let Ok(raw) = std::fs::read_to_string(&toolchain) {
+    if let Ok(raw) = crate::attestation::input_hash::read_config_to_string(&toolchain) {
         if let Some(profile) = apply(raw.trim(), ".php-version", notes) {
             return Some((profile, Provenance::PhpVersionFile));
         }

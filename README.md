@@ -351,6 +351,11 @@ elephc init
 elephc build -o build/hello hello.php
 elephc build --emit ir hello.php
 
+# Generate a build-attestation key, paste the printed [attestation] snippet into
+# elephc.toml, then sign an artifact in one build (or pass --sign=KEY)
+elephc attest keygen
+elephc build --sign hello.php
+
 # Start the Magician-powered PHP REPL with multiline input and cached startup
 elephc repl
 elephc repl --php-version 8.4 --no-history
@@ -730,6 +735,8 @@ elephc build --keep-symbols hello.php
 ```
 
 If you add `--source-map`, elephc also writes `hello.map`, a compact JSON sidecar that maps emitted assembly lines back to PHP line/column pairs. If you add `--timings`, the compiler prints per-phase durations such as lexing, parsing, early optimization, type checking, constant propagation, post-check pruning, control-flow normalization, dead-code elimination, declaration reachability, runtime-cache preparation, code generation, assembling, and linking. For a program that uses generics, `--report-generics` instead prints how its monomorphized instantiations are distributed across templates, one line per template.
+
+For release artifacts, `elephc attest keygen` creates an ML-DSA-87 (FIPS 204) pair in a private per-user key directory and prints a ready-to-paste `[attestation]` snippet, `elephc build --emit-record` writes a deterministic `<binary>.build.json` record of the compiled sources, non-PHP build inputs, compiler identity, target, options, runtime and linked dependency digests. `elephc attest sign <binary>` signs the final artifact with DSSE/ML-DSA-87 using `--key`, `ELEPHC_SIGNING_KEY` (path or inline PEM), or `[attestation] key`, and `elephc attest verify <binary>` checks it offline using `--trust`, `ELEPHC_TRUST`, or `[attestation] trust`, without executing it. `build --sign[=KEY]` is the one-shot path, with an explicit warning that later codesign/notarization invalidates it. The command line wins over the environment, which wins over `elephc.toml`; lists are never merged. Trusted-key rotation and expiry use `--trust keys.toml` (or a public key PEM, detected by content); `attest verify --require-algorithm ML-DSA-87` requires every named algorithm to be declared and verified (all-of), while `--require-key` is any-of over the verified signers, and `attest verify --in-toto statement.json` plus `attest verify-statement` verifies a raw ML-DSA-87 statement signature. New v3 records and attestations carry both SHA-256 and SHA-384; SHA-384 is the authoritative digest (CNSA 2.0, collision margin aligned with ML-DSA-87), while SHA-256 is retained for in-toto/SLSA interoperability. Key ids are `ML-DSA-87:SHA384:<96 hex>` over the encoded FIPS 204 verifying key; v1/v2 records remain verifiable. See [Signed build attestations](docs/compiling/attestation.md).
 
 ### Current optimization passes
 

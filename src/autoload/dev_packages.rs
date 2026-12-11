@@ -35,7 +35,7 @@ const PHPUNIT: &str = "phpunit/phpunit";
 pub fn phpunit_closure(project_root: &Path) -> HashSet<String> {
     let only_phpunit = HashSet::from([PHPUNIT.to_string()]);
     let installed = project_root.join("vendor/composer/installed.json");
-    let Ok(content) = std::fs::read_to_string(&installed) else {
+    let Ok(content) = crate::attestation::input_hash::read_config_to_string(&installed) else {
         return only_phpunit;
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {
@@ -110,7 +110,7 @@ fn package_requires(package: &serde_json::Value) -> Vec<String> {
 
 /// The project's own `require` and `require-dev` package names from its `composer.json`.
 fn project_requires(project_root: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(project_root.join("composer.json")) else {
+    let Ok(content) = crate::attestation::input_hash::read_config_to_string(&project_root.join("composer.json")) else {
         return Vec::new();
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) else {

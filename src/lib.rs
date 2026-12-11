@@ -176,6 +176,8 @@ pub mod web_prelude;
 
 /// Top-level command dispatch the `elephc` binary runs.
 pub mod entry;
+/// Signed build attestations: records, DSSE/ML-DSA-87, keygen, and offline verification.
+pub(crate) mod attestation;
 /// The elephc mark, inlined as a `data:` URI for self-contained generated pages.
 pub(crate) mod brand;
 /// Aggregated PHP-level call-graph rendering for `elephc monitor`.
@@ -198,6 +200,8 @@ pub(crate) mod pipeline;
 pub(crate) mod pprof_encode;
 /// Compile-time build-key material for `--probe`.
 pub(crate) mod probe_key;
+/// The `[attestation]` table of the project's `elephc.toml`.
+pub(crate) mod project_attestation;
 /// The `[ini]` table of the project's `elephc.toml`.
 pub(crate) mod project_ini;
 /// The `[monitoring]` and `[apm]` tables of the project's `elephc.toml`.

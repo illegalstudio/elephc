@@ -280,16 +280,24 @@ pub(crate) fn build_identity(entry: &Path) -> String {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_secs())
         });
-    let label = std::env::var("ELEPHC_BUILD_ID")
-        .ok()
-        .or_else(|| git_commit(entry))
-        .map(|label| clean_build_label(&label))
-        .unwrap_or_default();
+    let label = build_label(entry).unwrap_or_default();
     if label.is_empty() {
         seconds.to_string()
     } else {
         format!("{seconds} {label}")
     }
+}
+
+/// Returns the build label alone (`ELEPHC_BUILD_ID`, else the short git commit).
+///
+/// Unlike [`build_identity`], this carries no timestamp, so it can identify the
+/// compiler in a deterministic build record.
+pub(crate) fn build_label(entry: &Path) -> Option<String> {
+    std::env::var("ELEPHC_BUILD_ID")
+        .ok()
+        .or_else(|| git_commit(entry))
+        .map(|label| clean_build_label(&label))
+        .filter(|label| !label.is_empty())
 }
 
 /// The short commit of the git checkout holding `entry`, when there is one.

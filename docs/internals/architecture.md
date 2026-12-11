@@ -385,18 +385,22 @@ iOS device and Simulator, and Linux.
 src/
 ├── lib.rs                     Module tree: the compiler API, plus the crate-private CLI modules
 ├── main.rs                    CLI binary entry point: calls `entry::run`, declares no modules
-├── entry.rs                   Top-level command dispatch (build/run/check, help, repl, native, extension, monitor/apm/trace, test, doctor, init)
+├── entry.rs                   Top-level command dispatch (build/run/check, attest, help, repl, native, extension, monitor/apm/trace, test, doctor, init)
 ├── cli.rs                     Command-line option parsing
 ├── repl/                      Interactive `elephc repl` session: parsing, cached native host, and history
 ├── pipeline.rs                Frontend/backend compilation pipeline
-│   └── artifact_io.rs         Generated-artifact write policy: preflight destination
-│                              validation and O_EXCL-staged atomic replacement
+│   ├── artifact_io.rs         Generated-artifact write policy: preflight destination
+│   │                          validation and O_EXCL-staged atomic replacement
+│   └── build_record.rs        Canonical build-record assembly: input hashing,
+│                              provenance, and dependency enrichment
 ├── exports.rs                 #[Export] collection and boundary validation for library outputs
 ├── phpext/                    PHP 8.5 SDK discovery, Zend adapter, registration, transport, and linking
 ├── php_ext/                   Hosted PHP extension commands, project declarations, builds, and wrapper injection
 ├── link_plan.rs               Ordered typed archives, libraries, paths, frameworks, and Linux link mode
 ├── link_planning.rs           Compile/runtime/user/managed inputs to one final ordered link plan
 ├── linker/                    Link-plan rendering, bridge discovery, SDK lookup, and archive handling
+├── attestation/               Signed build records, DSSE/ML-DSA-87 attestations, `attest keygen`,
+│                              trusted keyrings, offline verification, and in-toto export
 ├── native_deps/               Curated native package subsystem
 │   ├── orchestration.rs       Slim native-command state-transition coordinator
 │   ├── materialize.rs         Locked download/extract/build/receipt/publication path

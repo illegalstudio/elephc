@@ -32,8 +32,9 @@ use crate::{
 };
 
 mod artifact_io;
-pub(crate) use artifact_io::write_artifact;
+pub(crate) use artifact_io::{stage_artifact, stage_public_artifact, write_artifact};
 mod backend;
+mod build_record;
 mod eir_output;
 mod frontend;
 mod output;
@@ -135,16 +136,45 @@ impl<'a> EntryKind<'a> {
 
 /// Shares every compiler pass while separating generated host storage from project discovery.
 fn compile_inner(config: CliConfig, entry: EntryKind<'_>) {
+    if config.emit_record && entry.generated_source().is_some() {
+        eprintln!(
+            "error: --emit-record requires a physical source file; generated REPL/test hosts cannot be attested"
+        );
+        process::exit(1);
+    }
     optimize::with_hosted_output(config.emit == Emit::Phpext, || compile_config(config, entry));
 }
 
 /// Runs compiler passes with the output kind's host-callback profile installed.
 fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
+    // A direct pipeline caller (or a test) can request a record without going
+    // through the CLI parser; make sure the read-time collector is live before
+    // the frontend touches the entry file.
+    if config.emit_record {
+        if config.check_only || config.emit_ir || config.emit_asm {
+            eprintln!(
+                "error: --emit-record requires a linked artifact (not --check, --emit-ir or --emit-asm)"
+            );
+            process::exit(1);
+        }
+        if config.emit == Emit::Phpext {
+            eprintln!("error: --emit-record is not supported with --emit phpext yet");
+            process::exit(1);
+        }
+        crate::attestation::input_hash::ensure_started();
+    }
     // A direct pipeline caller may hand us a config whose project `[ini]` table was merged
     // without the CLI helper. Reapply the floor, quantity parse, and arena sizing here so the
     // emitted `_heap_limit` always reflects the final merged list. Main's earlier application
     // is idempotent: refused values are already gone and a valid limit never shrinks the arena.
     crate::cli::apply_startup_memory_limit(&mut config, true);
+    // Capture the record options after the INI reapplication so the record reports the
+    // effective heap size and INI digest, not the pre-normalization values.
+    let record_options = if config.emit_record {
+        crate::attestation::record::options_from_config(&config)
+    } else {
+        Vec::new()
+    };
     let CliConfig {
         filename,
         heap_size,
@@ -159,6 +189,12 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         emit_asm,
         emit,
         output,
+        emit_record,
+        source_root,
+        sign_requested,
+        signing_key,
+        sign_out,
+        sign_allow_insecure_key_permissions,
         export_constants,
         check_only,
         emit_timings,
@@ -189,6 +225,20 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         ini_overrides,
     } = config;
     let filename = filename.as_str();
+    if let Some(key) = signing_key.as_ref() {
+        if let Err((code, message)) = crate::attestation::attest::preflight_key(
+            key,
+            sign_allow_insecure_key_permissions,
+        ) {
+            let hint = crate::attestation::report::hint_for_key_failure(
+                code,
+                &message,
+                key.path(),
+            );
+            crate::attestation::report::print_failure(&message, &hint, &[]);
+            process::exit(code);
+        }
+    }
     crate::progress::init(quiet);
     // ext/uri ships with PHP 8.5. Force-linking its bridge on an older profile would make
     // `extension_loaded('uri')` true while every URI class stays undeclared, so reject the
@@ -241,6 +291,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         emit_asm,
         emit_source_map,
         with_crates.contains("probe"),
+        emit_record,
     );
     if let Err(error) = artifact_io::reject_unsafe_destinations(&output_paths, &artifact_plan) {
         eprintln!("error: {error}");
@@ -256,11 +307,62 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
             process::exit(1);
         }
     }
+    if sign_requested {
+        // `attest sign` writes the envelope after the link, so the build preflight must
+        // cover it separately: never the source, never a planned output or the record,
+        // never through a symlink, and never over a file that is not an elephc attestation.
+        let attestation = sign_out
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::attestation::record::attestation_path(&output_paths.bin));
+        if let Err(error) = artifact_io::reject_attestation_destination(
+            &attestation,
+            &output_paths,
+            &artifact_plan,
+            (!entry.is_virtual()).then_some(Path::new(filename)),
+        ) {
+            eprintln!("error: {error}");
+            process::exit(crate::attestation::EXIT_USAGE);
+        }
+        if let Err(error) = crate::attestation::attest::ensure_replaceable_output(&attestation) {
+            crate::attestation::report::print_failure(
+                &error,
+                "choose a different --attestation path",
+                &[],
+            );
+            process::exit(crate::attestation::EXIT_USAGE);
+        }
+    }
     if let Err(error) =
         artifact_io::create_linked_destination_parents(&output_paths, &artifact_plan)
     {
         eprintln!("error: {error}");
         process::exit(1);
+    }
+    if let Some(key_path) = signing_key.as_ref().and_then(|key| key.path()) {
+        let mut protected: Vec<PathBuf> =
+            artifact_io::planned_destinations(&output_paths, &artifact_plan)
+                .into_iter()
+                .map(|destination| destination.path)
+                .collect();
+        protected.push(
+            sign_out
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    crate::attestation::record::attestation_path(&output_paths.bin)
+                }),
+        );
+        if protected
+            .iter()
+            .any(|destination| crate::attestation::record::same_destination(key_path, destination))
+        {
+            eprintln!(
+                "error: refusing to use the signing key '{}' as a build output",
+                key_path.display()
+            );
+            process::exit(crate::attestation::EXIT_USAGE);
+        }
     }
     let mut timings = CompileTimings::new(emit_timings);
 
@@ -1519,6 +1621,54 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         rules.push_str(&format!("@{build}\n"));
         ir_module.apm_rules = Some(rules);
     }
+
+    let record_draft = if emit_record {
+        let snapshot = match crate::attestation::input_hash::finish() {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        };
+        let config_paths = snapshot.config.keys().cloned().collect::<Vec<_>>();
+        let record_source_root = match crate::attestation::record::source_root_for_snapshot(
+            Path::new(filename),
+            source_root.as_deref().map(Path::new),
+            &config_paths,
+        ) {
+            Ok(root) => root,
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        };
+        let (compiler_sha256, compiler_sha384) =
+            crate::attestation::record::compiler_digests();
+        match build_record::build(build_record::RecordInputs {
+            filename,
+            source_root: &record_source_root,
+            manifest: &opcache_manifest,
+            snapshot,
+            compiler_build_id: crate::project_monitoring::build_label(Path::new(filename)),
+            compiler_sha256,
+            compiler_sha384,
+            target: target.as_str(),
+            emit: crate::attestation::record::emit_name(emit),
+            php_version: php_version.as_str(),
+            options: record_options,
+        }) {
+            Ok(draft) => Some(draft),
+            Err(error) => {
+                crate::progress::clear();
+                eprintln!("error: {error}");
+                process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     backend::emit_and_link(backend::BackendInputs {
         repl_build: entry.is_repl_host(),
         announce_success: !entry.is_test_suite(),
@@ -1528,6 +1678,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) {
         linked_php_surfaces: &linked_php_surfaces,
         hosted_php_ext: hosted_php_ext.as_ref(),
         ir_module,
+        record: record_draft,
+        sign_key: signing_key.as_ref(),
+        sign_out: sign_out.as_deref(),
+        sign_allow_insecure: sign_allow_insecure_key_permissions,
         web,
         web_isolation,
         extra_link_libs: &extra_link_libs,
