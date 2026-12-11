@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
+use elephc_memoir::values::array_write_owners::GuardedArrayWriteValue;
 use elephc_memoir::values::mixed_transfer::{self, ResultShape};
 use super::*;
 
@@ -91,12 +92,12 @@ pub(super) fn lower_mixed_property_array_runtime_set_aarch64(
     } else {
         emit_box_current_value_as_mixed(ctx.emitter, &value_ty);
     }
-    abi::emit_push_reg(ctx.emitter, "x0");
+    let value_owner = GuardedArrayWriteValue::emit_stage(ctx.emitter);
     hashes::materialize_hash_key_aarch64(ctx, key)?;
     abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
     emit_property_array_target_get_aarch64(ctx, object, property, getter_label)?;
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
-    abi::emit_pop_reg(ctx.emitter, "x3");
+    value_owner.emit_transfer(ctx.emitter, "x3");
     emit_owned_property_cell_set(ctx);
     Ok(())
 }
@@ -116,13 +117,13 @@ pub(super) fn lower_mixed_property_array_runtime_set_x86_64(
     } else {
         emit_box_current_value_as_mixed(ctx.emitter, &value_ty);
     }
-    abi::emit_push_reg(ctx.emitter, "rax");
+    let value_owner = GuardedArrayWriteValue::emit_stage(ctx.emitter);
     hashes::materialize_hash_key_x86_64(ctx, key)?;
     abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
     emit_property_array_target_get_x86_64(ctx, object, property, getter_label)?;
     ctx.emitter.instruction("mov rdi, rax");                                    // pass the property Mixed cell as the array-write target
     abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-    abi::emit_pop_reg(ctx.emitter, "rcx");
+    value_owner.emit_transfer(ctx.emitter, "rcx");
     emit_owned_property_cell_set(ctx);
     Ok(())
 }

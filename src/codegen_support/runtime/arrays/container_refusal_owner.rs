@@ -13,19 +13,9 @@
 
 use crate::codegen_support::{abi, emit::Emitter};
 
-/// Shared setter frame locations for the independently acquired destination lease.
-pub(super) const SETTER_LAYOUT: elephc_memoir::conditional_owner::Layout =
-    elephc_memoir::conditional_owner::Layout {
-        aarch64_mode: elephc_memoir::RecordOffset::new(56),
-        aarch64_payload: elephc_memoir::RecordOffset::new(0),
-        x86_64_mode: elephc_memoir::FrameOffset::new(64),
-        x86_64_payload: elephc_memoir::FrameOffset::new(8),
-        owner_bit: 1,
-    };
-
 /// Retires the extra container owner using the compiler's setter-frame layout.
 pub(super) fn emit_release(emitter: &mut Emitter) {
-    elephc_memoir::conditional_owner::emit(emitter, SETTER_LAYOUT);
+    elephc_memoir::conditional_owner::emit(emitter, elephc_memoir::conditional_owner::SETTER_LAYOUT);
 }
 
 /// Consumes the boxed rejected value and optional extra destination owner before propagating Error.
