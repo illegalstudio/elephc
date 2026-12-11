@@ -346,6 +346,34 @@ fn test_strpbrk_empty_characters_value_error() {
     assert_eq!(output.stdout, "strpbrk(): Argument #2 ($characters) must be a non-empty string");
 }
 
+/// `strpbrk` keeps the heap balanced across borrowed property subjects, temporary operands and
+/// the caught `ValueError`, and behaves the same through callables, named arguments and an
+/// integer subject. Expected output is verbatim PHP 8.6 output for the same program.
+#[test]
+fn test_strpbrk_callable_forms_and_clean_heap() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class Box { public string $s = "key=value;x"; }
+function pick(int $i): string { return $i % 2 ? "=;" : ";"; }
+$b = new Box();
+$acc = 0;
+for ($i = 0; $i < 200; $i++) {
+    $r = strpbrk($b->s, pick($i));
+    if ($r !== false) { $acc += strlen($r); }
+    $acc += strlen((string) strpbrk(str_repeat("a", $i % 7) . "z", "z" . $i));
+    try { strpbrk("abc" . $i, $i > 5000 ? "x" : ""); } catch (ValueError $e) { $acc++; }
+}
+echo $acc, ":";
+$f = strpbrk(...);
+echo $f("abcabc", "cb"), ":", call_user_func("strpbrk", "hello", "l"), ":";
+echo call_user_func_array("strpbrk", ["string" => "key=value", "characters" => "=:"]), ":";
+echo STRPBRK(characters: "=", string: "k=v"), ":", strpbrk(123456, 45), ":";
+echo strlen(strpbrk("x\0y\xFFz", "\xFF\0"));
+"#);
+    assert!(output.success, "{}: {}", output.status, output.stderr);
+    assert_eq!(output.stdout, "1400:bcabc:llo:=value:=v:456:4");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies strcmp returns 0 when two identical strings compare equal.
 #[test]
 fn test_strcmp_equal() {
