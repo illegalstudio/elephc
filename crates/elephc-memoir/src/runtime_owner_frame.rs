@@ -11,11 +11,12 @@
 use crate::owner_layout::ExtendedActivation;
 use crate::runtime_owners::{
     CleanupErrorPolicy, ReleaseOrder, RuntimeCell, RuntimeCellHandle, RuntimeOwnerBatch,
-    RuntimeOwnerReplacement, RuntimeOwnerSlot, RuntimeOwners,
+    RuntimeOwnerReplacement, RuntimeOwnerSlot, RuntimeOwners, with_runtime_operand_slots,
 };
 use std::{cell::UnsafeCell, ffi::c_void, marker::{PhantomData, PhantomPinned}, pin::Pin};
 
 /// Native operations for publishing, visiting and detaching an owner inventory.
+#[derive(Clone, Copy)]
 pub struct OwnerFrameHooks {
     /// Links the activation with its pure visitor and inventory address.
     pub enter: unsafe extern "C" fn(*mut c_void, unsafe extern "C" fn(*const c_void, *mut c_void), *const c_void),
@@ -70,6 +71,52 @@ pub unsafe fn with_owner_frame<T: RuntimeOwners, R>(
     let inventory = Inventory { owners, visit_slot: hooks.visit_slot };
     let _guard = NativeOwnerFrameGuard::link(frame.as_mut(), &inventory, hooks);
     consume()
+}
+
+/// Stages operands in source order and keeps the initialized prefix visible during evaluation.
+/// An already evaluated leading operand joins the same batch and is retired in caller order.
+///
+/// # Safety
+/// If supplied, hooks must satisfy `with_owner_frame`. Evaluation transfers an independent
+/// owner per operand. `consume` borrows the operands, and `finish` retires their owners.
+pub unsafe fn with_evaluated_runtime_operands<A, R, E, S>(
+    arguments: impl ExactSizeIterator<Item = A>,
+    leading: Option<RuntimeCellHandle>,
+    hooks: Option<OwnerFrameHooks>,
+    state: &mut S,
+    mut evaluate: impl FnMut(&mut S, A) -> Result<RuntimeCellHandle, E>,
+    consume: impl FnOnce(&mut S, &[RuntimeCellHandle]) -> Result<R, E>,
+    finish: impl FnOnce(&mut S, Result<R, E>, &[RuntimeCellHandle]) -> Result<R, E>,
+) -> Result<R, E> {
+    with_runtime_operand_slots(arguments.len() + usize::from(leading.is_some()), |slots| {
+        let mut initialized = 0;
+        if let Some(leading) = leading {
+            slots[0] = leading;
+            initialized = 1;
+        }
+        let prepared = (|| {
+            for argument in arguments {
+                let prefix = &slots[..initialized];
+                let value = match (hooks, prefix.is_empty()) {
+                    (Some(hooks), false) => unsafe {
+                        with_owner_frame(&prefix, hooks, || evaluate(state, argument))
+                    },
+                    _ => evaluate(state, argument),
+                }?;
+                slots[initialized] = value;
+                initialized += 1;
+            }
+            Ok(())
+        })();
+        let operands = &slots[..initialized];
+        let result = prepared.and_then(|()| match (hooks, operands.is_empty()) {
+            (Some(hooks), false) => unsafe {
+                with_owner_frame(&operands, hooks, || consume(state, operands))
+            },
+            _ => consume(state, operands),
+        });
+        finish(state, result, operands)
+    })
 }
 
 /// Retires a batch while keeping its not-yet-released slots collector-visible.
@@ -355,6 +402,51 @@ mod tests {
         let data = ACTIVE_DATA.get();
         unsafe { visitor(data, std::ptr::from_mut(&mut seen).cast()); }
         seen
+    }
+
+    /// A leading owner stays visible during evaluation and joins successful and partial cleanup.
+    #[test]
+    fn evaluated_runtime_operands_publish_and_retire_the_initialized_prefix() {
+        let hooks = OwnerFrameHooks {
+            enter: enter_test_frame,
+            leave: leave_test_frame,
+            visit_slot: record_test_slot,
+        };
+        let leading = RuntimeCellHandle::from_raw(8usize as *mut RuntimeCell);
+        for fail in [false, true] {
+            let mut retired = Vec::new();
+            let result = unsafe {
+                with_evaluated_runtime_operands(
+                    [16usize, 24].into_iter(), Some(leading), Some(hooks), &mut retired,
+                    |_, address| {
+                        if address == 16 {
+                            assert_eq!(collect_test_slots(), [8]);
+                        } else {
+                            assert_eq!(collect_test_slots(), [8, 16]);
+                            if fail { return Err("operand failed"); }
+                        }
+                        Ok(RuntimeCellHandle::from_raw(address as *mut RuntimeCell))
+                    },
+                    |_, operands| {
+                        assert!(!fail);
+                        assert_eq!(collect_test_slots(), [8, 16, 24]);
+                        Ok(operands.len())
+                    },
+                    |retired, result, operands| {
+                        assert!(ACTIVE_VISITOR.get().is_none());
+                        retired.extend(operands.iter().map(|operand| operand.as_ptr() as usize));
+                        result
+                    },
+                )
+            };
+            if fail {
+                assert_eq!(result, Err("operand failed"));
+                assert_eq!(retired, [8, 16]);
+            } else {
+                assert_eq!(result, Ok(3));
+                assert_eq!(retired, [8, 16, 24]);
+            }
+        }
     }
 
     /// A failed receiver release observes the rooted successor and retires it exactly once.

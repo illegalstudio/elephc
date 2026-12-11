@@ -42,9 +42,9 @@ pub(in crate::interpreter) fn eval_builtin_addcslashes(
     let [value, characters] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    let characters = eval_expr(characters, context, scope, values)?;
-    eval_addcslashes_result(value, characters, values)
+    with_eval_operands(&[value, characters], context, scope, values, |operands, _, _, values| {
+        eval_addcslashes_result(operands[0], operands[1], values)
+    })
 }
 
 /// Escapes bytes selected by a literal character list and ascending ranges.

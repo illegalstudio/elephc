@@ -35,7 +35,7 @@ const OWNER_FRAME_HOOKS: OwnerFrameHooks = OwnerFrameHooks {
 };
 
 /// Supplies the activation hooks for Memoir's owner transactions, including tests without a native runtime.
-pub(super) fn host_owner_frame_hooks() -> Option<OwnerFrameHooks> {
+pub(crate) fn host_owner_frame_hooks() -> Option<OwnerFrameHooks> {
     #[cfg(not(test))]
     { Some(OWNER_FRAME_HOOKS) }
     #[cfg(test)]

@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_stripslashes(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_stripslashes_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_stripslashes_result(operands[0], values)
+    })
 }
 
 /// Removes backslash quoting using PHP `stripslashes()` byte semantics.

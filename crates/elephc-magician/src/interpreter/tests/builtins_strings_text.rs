@@ -173,6 +173,65 @@ fn substring_search_direct_hooks_retire_their_inputs() {
     }
 }
 
+/// Eager string hooks transfer the result and retire all source operands.
+#[test]
+fn eager_string_builtin_direct_hooks_retire_their_inputs() {
+    let string = |value: &str| EvalConst::String(value.into());
+    let cases: [(&str, Vec<EvalConst>, &[u8]); 6] = [
+        ("base64_encode", vec![string("abc")], b"YWJj"),
+        ("base64_decode", vec![string("YWJj"), EvalConst::Bool(true)], b"abc"),
+        ("substr", vec![string("hello"), EvalConst::Int(1), EvalConst::Int(3)], b"ell"),
+        ("htmlspecialchars", vec![string("&"), EvalConst::Int(0), string("UTF-8")], b"&amp;"),
+        (
+            "str_pad",
+            vec![string("x"), EvalConst::Int(3), string("0"), EvalConst::Int(0)],
+            b"00x",
+        ),
+        (
+            "wordwrap",
+            vec![string("ab cd"), EvalConst::Int(2), string("|"), EvalConst::Bool(true)],
+            b"ab|cd",
+        ),
+    ];
+    for (name, args, expected) in cases {
+        let hook = eval_declared_builtin_spec(name).unwrap().direct.unwrap();
+        let args = args.into_iter().map(EvalExpr::Const).collect::<Vec<_>>();
+        let mut context = ElephcEvalContext::new();
+        let mut scope = ElephcEvalScope::new();
+        let mut values = FakeOps::default();
+        let result = hook.call(name, &args, &mut context, &mut scope, &mut values).unwrap();
+        assert_eq!(values.string_bytes(result).unwrap(), expected, "{name}");
+        assert_eq!(values.cell_owners.values().sum::<usize>(), 1, "{name}");
+        values.release(result).unwrap();
+        assert!(values.cell_owners.values().all(|owners| *owners == 0), "{name}");
+    }
+}
+
+/// A later failure retires the already evaluated string argument before returning.
+#[test]
+fn eager_string_builtin_direct_hook_retires_prefix_on_argument_error() {
+    let hook = eval_declared_builtin_spec("substr").unwrap().direct.unwrap();
+    let input = "temporary substring input";
+    let args = [
+        EvalExpr::Const(EvalConst::String(input.into())),
+        EvalExpr::DeferredDefaultError("expected argument failure".into()),
+    ];
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    assert!(hook.call("substr", &args, &mut context, &mut scope, &mut values).is_err());
+    assert!(!values.cell_owners.iter().any(|(identity, owners)| {
+        if *owners == 0 {
+            return false;
+        }
+        match values.values.get(identity) {
+            Some(FakeValue::String(value)) => value == input,
+            Some(FakeValue::Bytes(value)) => value == input.as_bytes(),
+            _ => false,
+        }
+    }));
+}
+
 /// Verifies eval prefix/suffix string search builtins use byte-string semantics.
 #[test]
 fn execute_program_dispatches_string_boundary_builtins() {

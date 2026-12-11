@@ -26,13 +26,14 @@ pub(in crate::interpreter) fn eval_builtin_str_split(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_str_split_result(value, None, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_str_split_result(operands[0], None, values)
+            })
         }
         [value, length] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_str_split_result(value, Some(length), values)
+            with_eval_operands(&[value, length], context, scope, values, |operands, _, _, values| {
+                eval_str_split_result(operands[0], Some(operands[1]), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
