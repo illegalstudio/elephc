@@ -146,37 +146,11 @@ pub(super) fn install_boxed_array_payload(
     array: ValueId,
     tag: elephc_memoir::ValueTag,
 ) -> Result<()> {
-    debug_assert!(matches!(
-        tag,
-        elephc_memoir::ValueTag::INDEXED_ARRAY | elephc_memoir::ValueTag::ASSOC_ARRAY
-    ));
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.load_value_to_reg(array, "x9")?;
-            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "x0", "x9");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", 0);
-            elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "x10", "x9");
-            elephc_memoir::layout::emit_store_mixed_tag_immediate(
-                ctx.emitter,
-                tag,
-                "x9",
-            );
-            elephc_memoir::layout::emit_clear_mixed_high(ctx.emitter, "x9");
-        }
-        Arch::X86_64 => {
-            ctx.load_value_to_reg(array, "r10")?;
-            elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, "rax", "r10");
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", 0);
-            elephc_memoir::layout::emit_store_mixed_low(ctx.emitter, "r11", "r10");
-            elephc_memoir::layout::emit_store_mixed_tag_immediate(
-                ctx.emitter,
-                tag,
-                "r10",
-            );
-            elephc_memoir::layout::emit_clear_mixed_high(ctx.emitter, "r10");
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    use elephc_memoir::values::boxed_array;
+
+    let destination = boxed_array::replacement_cell_register(ctx.emitter);
+    ctx.load_value_to_reg(array, destination)?;
+    boxed_array::emit_install_stacked_payload(ctx.emitter, tag);
     Ok(())
 }
 

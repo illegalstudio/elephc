@@ -2043,12 +2043,16 @@ MIGRATED_SOURCE_CONTRACTS = {
             "reference_cells::emit_writeback_to_local(",
             "reference_cells::emit_retire_stacked_lease_if_live(",
             "array_writeback::emit_owned_indexed_array(",
+            ".emit_publish_empty(",
+            ".emit_guard_result(",
+            ".emit_unlink(",
         ),
         "production_forbidden": (
             '"__rt_reference_cell_new"',
             '"__rt_reference_cell_release"',
             '"__rt_array_unbox_slots"',
             '"__rt_array_to_mixed"',
+            '"__rt_cleanup_call_operand_descriptor"',
         ),
     },
     "src/codegen/lower_inst/call_cleanup.rs": {
@@ -2909,6 +2913,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "packed_slots::emit_load_length(",
             "layout::emit_load_mixed_tag(",
             "layout::emit_load_mixed_low(",
+            "packed_marker_writeback::emit_write(",
         ),
         "forbidden": (
             "add x0, x4, #24",
@@ -4724,11 +4729,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/builtins/arrays/boxed_mutation.rs": {
-        "required": ("layout::emit_load_mixed_low(",),
+        "required": ("layout::emit_load_mixed_low(", "boxed_array::emit_install_stacked_payload("),
+        "production_forbidden": ('"__rt_decref_any"',),
         "forbidden": (
             'instruction("ldr x0, [x0, #8]")',
             'instruction("mov rax, QWORD PTR [rax + 8]")',
         ),
+    },
+    "src/codegen/lower_inst/builtins/arrays/sort_dispatch.rs": {
+        "required": ("mixed_transfer::emit_owned_callback_box_cast_to_int(",),
+        "production_forbidden": ('"__rt_decref_mixed"',),
     },
     "src/codegen/lower_inst/builtins/json.rs": {
         "required": ("object_storage::emit_load_dynamic_hash(",),

@@ -45,6 +45,22 @@ pub fn emit_discard_owned_box(emitter: &mut impl Emitter) {
     emitter.emit_call_label("__rt_decref_mixed");
 }
 
+/// Casts and retires an owned callback result after preserving the integer.
+pub fn emit_owned_callback_box_cast_to_int(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    let argument = emitter.int_arg_reg_name(0);
+    if result != argument {
+        emitter.instruction(&format!("mov {argument}, {result}"));              // adapt the result to the runtime cast argument register
+    }
+    emitter.emit_push_reg(result);
+    emitter.emit_push_reg(argument);
+    emitter.emit_call_label("__rt_mixed_cast_int");
+    emitter.emit_store_to_sp(result, RESULT_SPILL);
+    emitter.emit_pop_reg(result);
+    emit_discard_owned_box(emitter);
+    emitter.emit_pop_reg(result);
+}
+
 /// Moves a private string result's byte owner into the uniform release argument.
 pub fn emit_move_string_owner_to_result(emitter: &mut impl Emitter) {
     let (pointer, _) = emitter.string_result_regs();

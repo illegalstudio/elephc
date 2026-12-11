@@ -19,6 +19,7 @@ use elephc_memoir::cleanup::NativeOwnerRelease;
 use elephc_memoir::reference_cells::{ArgumentCellSlot, PushedPayload};
 
 use super::*;
+use elephc_memoir::owner_records::StackOperandOwner;
 
 /// Loads lexical instance-call arguments using local `this`, tracking coercion owners for cleanup.
 pub(super) fn materialize_method_call_args_with_receiver_local_and_refs(
@@ -538,11 +539,7 @@ pub(super) fn emit_ref_arg_cell_block(
     if guard {
         // The result guard is linked first, so it sits beneath every cell record: the
         // writebacks retire theirs innermost first and the guard is detached last.
-        let scratch = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
-        abi::emit_store_to_sp(ctx.emitter, scratch, cell_bytes);
-        abi::emit_temporary_stack_address(ctx.emitter, scratch, cell_bytes);
-        abi::emit_link_call_operand_owner_at_stack(ctx.emitter, scratch, false, cell_bytes + 16);
+        StackOperandOwner::new(cell_bytes).emit_publish_empty(ctx.emitter);
     }
     for (index, writeback) in writebacks.iter_mut().enumerate() {
         // A managed Mixed reference cell holding the boxed value: the callee may capture the
@@ -725,13 +722,7 @@ fn emit_publish_guarded_call_result(
     } else {
         ctx.load_value_to_reg(result, reg)?;
     }
-    abi::emit_store_to_sp(ctx.emitter, reg, guard_offset);
-    if callable {
-        // The record's cleanup entry follows its chain link.
-        let scratch = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_symbol_address(ctx.emitter, scratch, "__rt_cleanup_call_operand_descriptor");
-        abi::emit_store_to_sp(ctx.emitter, scratch, guard_offset + 16 + 8);
-    }
+    StackOperandOwner::new(guard_offset).emit_guard_result(ctx.emitter, callable);
     ctx.emitter.label(&skip);
     Ok(())
 }
@@ -811,7 +802,7 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
     let mut block_bytes = cell_bytes;
     if guard {
         // Every writeback is done: the result is the caller's again.
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, cell_bytes + 16);
+        StackOperandOwner::new(cell_bytes).emit_unlink(ctx.emitter);
         block_bytes += CALL_ARG_TEMP_CLEANUP_BYTES;
     }
     abi::emit_release_temporary_stack(ctx.emitter, block_bytes);

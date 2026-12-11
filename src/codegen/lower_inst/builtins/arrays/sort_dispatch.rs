@@ -636,7 +636,7 @@ pub(super) fn emit_sort_callback_mixed_return_int_adapter(
             ctx.emitter.instruction("sub sp, sp, #16");                         // reserve wrapper spill space for the runtime sort return address
             ctx.emitter.instruction("str x30, [sp, #8]");                       // preserve the runtime sort return address across nested callback work
             abi::emit_call_label(ctx.emitter, inner_label);
-            emit_owned_mixed_result_cast_to_int(ctx);
+            elephc_memoir::values::mixed_transfer::emit_owned_callback_box_cast_to_int(ctx.emitter);
             ctx.emitter.instruction("ldr x30, [sp, #8]");                       // restore the runtime sort return address after result coercion
             ctx.emitter.instruction("add sp, sp, #16");                         // release wrapper spill space before returning to the sort helper
             ctx.emitter.instruction("ret");                                     // return the integer comparator result to the sort helper
@@ -645,44 +645,13 @@ pub(super) fn emit_sort_callback_mixed_return_int_adapter(
             ctx.emitter.instruction("push rbp");                                // preserve the runtime sort frame pointer across nested callback work
             ctx.emitter.instruction("mov rbp, rsp");                            // establish an aligned frame for nested runtime calls
             abi::emit_call_label(ctx.emitter, inner_label);
-            emit_owned_mixed_result_cast_to_int(ctx);
+            elephc_memoir::values::mixed_transfer::emit_owned_callback_box_cast_to_int(ctx.emitter);
             ctx.emitter.instruction("pop rbp");                                 // restore the runtime sort frame pointer before returning
             ctx.emitter.instruction("ret");                                     // return the integer comparator result to the sort helper
         }
     }
     ctx.emitter.label(&done_label);
     wrapper_label
-}
-
-/// Casts the current owned Mixed result to int and releases the consumed Mixed cell.
-pub(super) fn emit_owned_mixed_result_cast_to_int(ctx: &mut FunctionContext<'_>) {
-    move_sort_callback_int_result_to_first_arg(ctx);
-    let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_push_reg(ctx.emitter, arg_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp, #16]");                       // save the coerced integer above the saved Mixed pointer
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the coerced integer above the saved Mixed pointer
-        }
-    }
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-}
-
-/// Moves the integer result register into the first argument register when required.
-pub(super) fn move_sort_callback_int_result_to_first_arg(ctx: &mut FunctionContext<'_>) {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    if result_reg == arg_reg {
-        return;
-    }
-    ctx.emitter.instruction(&format!("mov {}, {}", arg_reg, result_reg));       // move the callback result into the runtime cast argument register
 }
 
 /// Calls the key-sort helper for array-like values.
