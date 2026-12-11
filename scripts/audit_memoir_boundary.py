@@ -2342,7 +2342,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
     },
     "crates/elephc-magician/src/interpreter/statements/property_dimension_unset.rs": {
-        "required": ("StagedRuntimeOwners", "with_runtime_owners(", "release_receivers("),
+        "required": (
+            "StagedRuntimeOwners", "with_runtime_owners(", "release_receivers(",
+            "with_replaced_runtime_cell(", "with_initialized_eval_cell(value,",
+        ),
+        "production_forbidden": ("normalized.map_or(Ok(())",),
     },
     "crates/elephc-magician/src/interpreter/expressions/owned.rs": {
         "required": (
@@ -2766,6 +2770,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "ReleaseOrder::Reverse",
             "context.resource_context_mut(id)",
             "with_consumed_runtime_cell(value, &mut (context, values)",
+            "with_consumed_runtime_cell(value, values, |values, value| Ok(read(values, value))",
             "initialize(owner.borrowed(), context, values)",
             "owner.finish(initialized, |cell| eval_release_value(",
             "with_replaced_runtime_cell(",
@@ -2864,6 +2869,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "with_eval_value_lease",
             "with_initialized_eval_cell(object?",
             "with_initialized_eval_cell(object, context, values,",
+            "with_consumed_runtime_cell(null, &mut (context, values)",
         ),
         "forbidden": ("let _ = eval_release_value(context, values, object)",),
     },
@@ -4322,8 +4328,16 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-magician/src/interpreter/builtins/symbols/is_callable.rs": {
-        "required": ("Some(receiver) => with_consumed_runtime_cell(",),
-        "production_forbidden": ("values.release(receiver)",),
+        "required": ("Some(receiver) => with_consumed_runtime_cell(", "read_and_release_eval_cell(string,"),
+        "production_forbidden": ("values.release(receiver)", "values.release(string)"),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/symbols/get_class_vars.rs": {
+        "required": ("read_and_release_eval_cell(property_names,",),
+        "production_forbidden": ("values.release(property_names)",),
+    },
+    "crates/elephc-magician/src/interpreter/builtins/regex/preg_grep.rs": {
+        "required": ("read_and_release_eval_cell(converted,",),
+        "production_forbidden": ("values.release(converted)",),
     },
     "crates/elephc-magician/src/interpreter/bytecode/vm/activation.rs": {
         "required": (

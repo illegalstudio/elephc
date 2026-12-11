@@ -18964,7 +18964,7 @@ eval('class EvalDynamicPropertyArrayUnset {
 $dyn = new EvalDynamicPropertyArrayUnset();
 unset($dyn->items[0]);
 $name = "items";
-unset($dyn->{$name}[1]);
+unset($dyn->{$name}["1"]);
 echo isset($dyn->items[0]) ? "bad" : "d0"; echo ":";
 echo isset($dyn->items[1]) ? "bad" : "d1"; echo "|";
 unset(EvalDynamicPropertyArrayUnset::$staticItems[0]);

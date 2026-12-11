@@ -161,7 +161,5 @@ fn eval_preg_grep_subject(
     } else {
         values.cast_string(value)?
     };
-    let bytes = values.string_bytes(converted);
-    values.release(converted)?;
-    bytes
+    read_and_release_eval_cell(converted, values, RuntimeValueOps::string_bytes)
 }
