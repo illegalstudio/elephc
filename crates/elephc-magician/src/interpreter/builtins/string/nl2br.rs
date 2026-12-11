@@ -25,14 +25,17 @@ pub(in crate::interpreter) fn eval_builtin_nl2br(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_nl2br_result(value, true, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_nl2br_result(operands[0], true, values)
+            })
         }
         [value, use_xhtml] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let use_xhtml = eval_expr(use_xhtml, context, scope, values)?;
-            let use_xhtml = values.truthy(use_xhtml)?;
-            eval_nl2br_result(value, use_xhtml, values)
+            with_eval_operands(&[value, use_xhtml], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let use_xhtml = operands[1];
+                let use_xhtml = values.truthy(use_xhtml)?;
+                eval_nl2br_result(value, use_xhtml, values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

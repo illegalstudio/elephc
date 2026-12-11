@@ -45,8 +45,9 @@ pub(in crate::interpreter) fn eval_builtin_stream_bool_predicate_named(
     let [stream] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let stream = eval_expr(stream, context, scope, values)?;
-    eval_stream_bool_predicate_named_result(name, stream, values)
+    with_eval_operands(&[stream], context, scope, values, |operands, _, _, values| {
+        eval_stream_bool_predicate_named_result(name, operands[0], values)
+    })
 }
 
 /// Returns elephc's fixed stream-locality and lock-support predicate values.

@@ -30,13 +30,14 @@ pub(in crate::interpreter) fn eval_builtin_count_chars(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [subject] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            eval_count_chars_result(subject, None, context, values)
+            with_eval_operands(&[subject], context, scope, values, |operands, context, _, values| {
+                eval_count_chars_result(operands[0], None, context, values)
+            })
         }
         [subject, mode] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let mode = eval_expr(mode, context, scope, values)?;
-            eval_count_chars_result(subject, Some(mode), context, values)
+            with_eval_operands(&[subject, mode], context, scope, values, |operands, context, _, values| {
+                eval_count_chars_result(operands[0], Some(operands[1]), context, values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

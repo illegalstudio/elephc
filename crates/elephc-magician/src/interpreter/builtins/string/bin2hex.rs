@@ -26,8 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_bin2hex(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_bin2hex_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_bin2hex_result(operands[0], values)
+    })
 }
 
 /// Converts one eval value through PHP string conversion and returns lowercase hex bytes.

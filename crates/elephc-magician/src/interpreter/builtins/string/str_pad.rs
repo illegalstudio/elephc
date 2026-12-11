@@ -25,22 +25,26 @@ pub(in crate::interpreter) fn eval_builtin_str_pad(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value, length] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_str_pad_result(value, length, None, None, values)
+            with_eval_operands(&[value, length], context, scope, values, |operands, _, _, values| {
+                eval_str_pad_result(operands[0], operands[1], None, None, values)
+            })
         }
         [value, length, pad_string] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            let pad_string = eval_expr(pad_string, context, scope, values)?;
-            eval_str_pad_result(value, length, Some(pad_string), None, values)
+            with_eval_operands(&[value, length, pad_string], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let length = operands[1];
+                let pad_string = operands[2];
+                eval_str_pad_result(value, length, Some(pad_string), None, values)
+            })
         }
         [value, length, pad_string, pad_type] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            let pad_string = eval_expr(pad_string, context, scope, values)?;
-            let pad_type = eval_expr(pad_type, context, scope, values)?;
-            eval_str_pad_result(value, length, Some(pad_string), Some(pad_type), values)
+            with_eval_operands(&[value, length, pad_string, pad_type], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let length = operands[1];
+                let pad_string = operands[2];
+                let pad_type = operands[3];
+                eval_str_pad_result(value, length, Some(pad_string), Some(pad_type), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

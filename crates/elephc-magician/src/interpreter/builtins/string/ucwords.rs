@@ -25,13 +25,14 @@ pub(in crate::interpreter) fn eval_builtin_ucwords(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value] => {
-            let value = eval_expr(value, context, scope, values)?;
-            eval_ucwords_result(value, None, values)
+            with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+                eval_ucwords_result(operands[0], None, values)
+            })
         }
         [value, separators] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let separators = eval_expr(separators, context, scope, values)?;
-            eval_ucwords_result(value, Some(separators), values)
+            with_eval_operands(&[value, separators], context, scope, values, |operands, _, _, values| {
+                eval_ucwords_result(operands[0], Some(operands[1]), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
