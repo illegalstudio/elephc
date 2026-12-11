@@ -96,31 +96,11 @@ pub(super) fn emit_owned_reference_property_cell(
     php_type: &PhpType,
     starts_uninitialized: bool,
 ) {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let cell_reg = if object_reg == abi::secondary_scratch_reg(ctx.emitter) {
-        abi::tertiary_scratch_reg(ctx.emitter)
-    } else {
-        abi::secondary_scratch_reg(ctx.emitter)
-    };
-    abi::emit_push_reg(ctx.emitter, object_reg);
-    elephc_memoir::emit_load_value_tag(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0),
-        crate::codegen_support::runtime::reference_cells::payload_tag(php_type));
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-    if starts_uninitialized {
-        let marker_reg = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            marker_reg,
-            UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
-        );
-        abi::emit_store_to_address(ctx.emitter, marker_reg, result_reg, 0);     // mark the owned reference payload as typed-uninitialized
-    } else {
-        abi::emit_store_zero_to_address(ctx.emitter, result_reg, 0);            // zero the cell value word
-    }
-    abi::emit_store_zero_to_address(ctx.emitter, result_reg, 8);               // zero the cell tag/length word
-    abi::emit_reg_move(ctx.emitter, cell_reg, result_reg);                      // preserve the cell pointer across the object restore
-    abi::emit_pop_reg(ctx.emitter, object_reg);
-    abi::emit_store_to_address(ctx.emitter, cell_reg, object_reg, offset);      // store the cell pointer in the reference-property slot
+    elephc_memoir::reference_cells::property::emit_initialize_owned_property(
+        ctx.emitter, object_reg, offset,
+        crate::codegen_support::runtime::reference_cells::payload_tag(php_type),
+        starts_uninitialized,
+    );
 }
 
 /// Returns the byte offset of the dynamic-property hash pointer for this layout.
