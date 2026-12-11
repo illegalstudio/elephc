@@ -162,34 +162,12 @@ pub(super) fn emit_reference_property_bind_pointer(
     slot: &PropertySlot,
     base_reg: &str,
 ) -> Result<()> {
-    let pointer_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, pointer_reg);
-    abi::emit_push_reg(ctx.emitter, base_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     let safe = ctx.next_label("reference_property_bind_safe");
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &safe);
-    abi::emit_pop_reg(ctx.emitter, base_reg);
-    abi::emit_pop_reg(ctx.emitter, pointer_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_unmanaged_reference_escape_error");
-    ctx.emitter.label(&safe);
-    abi::emit_pop_reg(ctx.emitter, base_reg);
-    abi::emit_pop_reg(ctx.emitter, pointer_reg);
     let owns_cell = ctx.module.class_infos.get(&slot.class_name)
         .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
-    if owns_cell {
-        abi::emit_push_reg(ctx.emitter, base_reg);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_retain_mixed");
-        abi::emit_pop_reg(ctx.emitter, base_reg);
-        let previous = reference_pointer_reg(ctx, base_reg);
-        abi::emit_load_from_address(ctx.emitter, previous, base_reg, slot.offset);
-        abi::emit_store_to_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
-        abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
-        abi::emit_reg_move(ctx.emitter, pointer_reg, previous);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-        return Ok(());
-    }
-    abi::emit_store_to_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
-    abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
+    elephc_memoir::reference_cells::property::emit_bind_property(
+        ctx.emitter, base_reg, slot.offset, owns_cell, &safe,
+    );
     Ok(())
 }
 

@@ -147,6 +147,67 @@ pub fn emit_new(emitter: &mut impl Emitter) {
     }
 }
 
+/// Installs a newly allocated reference cell as the owner of one declared property.
+pub fn emit_initialize_owned_property(
+    emitter: &mut impl Emitter, object: &str, offset: usize, tag: crate::ValueTag,
+    starts_uninitialized: bool,
+) {
+    let result = emitter.int_result_reg();
+    let scratch = emitter.secondary_scratch_reg();
+    let cell = if object == scratch { emitter.tertiary_scratch_reg() } else { scratch };
+    emitter.emit_push_reg(object);
+    super::emit_allocate_managed(emitter, tag);
+    if starts_uninitialized {
+        let marker = emitter.tertiary_scratch_reg();
+        emitter.emit_load_int_immediate(marker, emitter.uninitialized_property_sentinel());
+        emitter.emit_store_to_address(marker, result, 0);
+    } else {
+        emitter.emit_store_zero_to_address(result, 0);
+    }
+    emitter.emit_store_zero_to_address(result, 8);
+    emitter.emit_reg_move(cell, result);
+    emitter.emit_pop_reg(object);
+    emitter.emit_store_to_address(cell, object, offset);
+}
+
+/// Binds a property to the reference in the result register after checking that it can escape.
+/// An owning slot acquires the replacement before retiring the displaced cell.
+pub fn emit_bind_property(
+    emitter: &mut impl Emitter, object: &str, offset: usize, owns_cell: bool, safe: &str,
+) {
+    let result = emitter.int_result_reg();
+    emitter.emit_push_reg(result);
+    emitter.emit_push_reg(object);
+    emitter.emit_call_label("__rt_reference_cell_is_unmanaged_borrow");
+    emitter.emit_branch_if_int_result_zero(safe);
+    emitter.emit_pop_reg(object);
+    emitter.emit_pop_reg(result);
+    emitter.emit_call_label("__rt_unmanaged_reference_escape_error");
+    emitter.label(safe);
+    emitter.emit_pop_reg(object);
+    emitter.emit_pop_reg(result);
+
+    if owns_cell {
+        emitter.emit_push_reg(object);
+        emitter.emit_call_label("__rt_reference_cell_retain_mixed");
+        emitter.emit_pop_reg(object);
+        let symbol_scratch = emitter.symbol_scratch_reg();
+        let previous = if object == symbol_scratch {
+            emitter.secondary_scratch_reg()
+        } else {
+            symbol_scratch
+        };
+        emitter.emit_load_from_address(previous, object, offset);
+        emitter.emit_store_to_address(result, object, offset);
+        emitter.emit_store_zero_to_address(object, offset + 8);
+        emitter.emit_reg_move(result, previous);
+        emitter.emit_call_label("__rt_reference_cell_release");
+    } else {
+        emitter.emit_store_to_address(result, object, offset);
+        emitter.emit_store_zero_to_address(object, offset + 8);
+    }
+}
+
 /// Stores the persisted string pair into one object slot, through a fresh reference cell when
 /// the slot owns one.
 ///

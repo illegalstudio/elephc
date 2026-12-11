@@ -15,6 +15,8 @@
 //! - Constructor-promoted borrowed properties still use the separate persistent-cell fallback.
 
 use elephc_memoir::{hash_layout::{self, EntryField, HeaderField}, values::packed_slots};
+use elephc_memoir::cleanup::NativeOwnerRelease;
+use elephc_memoir::reference_cells::{ArgumentCellSlot, PushedPayload};
 
 use super::*;
 
@@ -551,45 +553,19 @@ pub(super) fn emit_ref_arg_cell_block(
         ctx.load_local_to_result(writeback.source_slot)?;
         emit_box_current_value_as_mixed(ctx.emitter, &writeback.source_ty);
         abi::emit_push_result_value(ctx.emitter, &PhpType::Mixed);
-        elephc_memoir::emit_load_value_tag(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            crate::codegen_support::runtime::reference_cells::payload_tag(&PhpType::Mixed),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-        let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_pop_reg(ctx.emitter, cell_reg);
-        store_pushed_value_to_ref_cell(ctx, cell_reg, &PhpType::Mixed);
         writeback.cell_offset = index * CALL_ARG_TEMP_CLEANUP_BYTES;
-        abi::emit_store_to_sp(ctx.emitter, cell_reg, writeback.cell_offset);
         // A throwing callee leaves no writeback: the unwind releases the cell lease instead.
-        let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_temporary_stack_address(ctx.emitter, owner_address, writeback.cell_offset);
-        abi::emit_link_call_operand_owner_at_stack(
+        ArgumentCellSlot::new(writeback.cell_offset).emit_publish_new(
             ctx.emitter,
-            owner_address,
-            false,
-            writeback.cell_offset + 16,
+            elephc_memoir::ValueTag::MIXED,
+            PushedPayload::Word(None),
         );
     }
     for (index, cell) in temp_cells.iter_mut().enumerate() {
         cell.cell_offset = writeback_bytes + index * CALL_ARG_TEMP_CLEANUP_BYTES;
         if cell.retain_existing {
             ctx.load_value_to_reg(cell.source_value, abi::int_result_reg(ctx.emitter))?;
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
-            let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-            abi::emit_pop_reg(ctx.emitter, cell_reg);
-            abi::emit_store_to_sp(ctx.emitter, cell_reg, cell.cell_offset);
-            let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
-            abi::emit_temporary_stack_address(ctx.emitter, owner_address, cell.cell_offset);
-            abi::emit_link_call_operand_owner_at_stack(
-                ctx.emitter,
-                owner_address,
-                false,
-                cell.cell_offset + 16,
-            );
+            ArgumentCellSlot::new(cell.cell_offset).emit_publish_retained(ctx.emitter);
             continue;
         }
         let source_ty = ctx.load_value_to_result(cell.source_value)?;
@@ -614,21 +590,10 @@ pub(super) fn emit_ref_arg_cell_block(
             }
         }
         abi::emit_push_result_value(ctx.emitter, &cell.cell_ty);
-        elephc_memoir::emit_load_value_tag(
+        ArgumentCellSlot::new(cell.cell_offset).emit_publish_new(
             ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
             crate::codegen_support::runtime::reference_cells::payload_tag(&cell.cell_ty),
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-        let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_pop_reg(ctx.emitter, cell_reg);
-        store_pushed_value_to_ref_cell(ctx, cell_reg, &cell.cell_ty);
-        abi::emit_store_to_sp(ctx.emitter, cell_reg, cell.cell_offset);
-        let owner_address = abi::tertiary_scratch_reg(ctx.emitter);
-        abi::emit_temporary_stack_address(ctx.emitter, owner_address, cell.cell_offset);
-        abi::emit_link_call_operand_owner_at_stack(
-            ctx.emitter, owner_address, false, cell.cell_offset + 16,
+            pushed_reference_payload(&cell.cell_ty),
         );
     }
     Ok(())
@@ -694,49 +659,18 @@ pub(super) fn materialize_temporary_ref_arg_cell(
     abi::emit_push_result_value(ctx.emitter, &target_ty);
     let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
     elephc_memoir::reference_cells::emit_allocate_argument_pair(ctx.emitter, cell_reg);
-    store_pushed_value_to_ref_cell(ctx, cell_reg, &target_ty);
+    pushed_reference_payload(&target_ty).emit_store(ctx.emitter, cell_reg);
     move_reg_to_int_result(ctx, cell_reg);
     Ok(())
 }
 
-/// Stores the pushed argument value into a freshly allocated by-reference cell.
-pub(super) fn store_pushed_value_to_ref_cell(ctx: &mut FunctionContext<'_>, cell_reg: &str, val_ty: &PhpType) {
-    let temp_reg = if cell_reg == abi::temp_int_reg(ctx.emitter.target) {
-        abi::symbol_scratch_reg(ctx.emitter)
-    } else {
-        abi::temp_int_reg(ctx.emitter.target)
-    };
+/// Selects the native stack representation of a pushed PHP reference argument.
+fn pushed_reference_payload(val_ty: &PhpType) -> PushedPayload {
     match val_ty.codegen_repr() {
-        PhpType::Str => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
-            elephc_memoir::reference_cells::emit_store_low(ctx.emitter, ptr_reg, cell_reg);
-            elephc_memoir::reference_cells::emit_store_high(ctx.emitter, len_reg, cell_reg);
-        }
-        PhpType::TaggedScalar => {
-            let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            abi::emit_pop_reg_pair(ctx.emitter, abi::int_result_reg(ctx.emitter), tag_reg);
-            elephc_memoir::reference_cells::emit_store_low(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                cell_reg,
-            );
-            elephc_memoir::reference_cells::emit_store_high(ctx.emitter, tag_reg, cell_reg);
-        }
-        PhpType::Float => {
-            abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
-            abi::emit_store_to_address(
-                ctx.emitter,
-                abi::float_result_reg(ctx.emitter),
-                cell_reg,
-                0,
-            );
-        }
-        _ => {
-            abi::emit_pop_reg(ctx.emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(ctx.emitter, temp_reg, cell_reg);
-            elephc_memoir::reference_cells::emit_clear_high(ctx.emitter, cell_reg);
-        }
+        PhpType::Str => PushedPayload::String,
+        PhpType::TaggedScalar => PushedPayload::TaggedScalar,
+        PhpType::Float => PushedPayload::Float { tagged: false },
+        _ => PushedPayload::Word(None),
     }
 }
 
@@ -833,23 +767,13 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
         }
     }
     for cell in call_args.ref_temp_cells.iter().rev() {
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, cell.cell_offset + 16);
-        abi::emit_load_temporary_stack_slot(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            cell.cell_offset,
-        );
+        ArgumentCellSlot::new(cell.cell_offset).emit_take(ctx.emitter);
         abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
     }
     // Writeback owner records were published before the temporary cells' ones, so they are
     // retired after them, innermost first.
     for writeback in call_args.ref_writebacks.iter().rev() {
-        abi::emit_unlink_call_operand_owner_at_stack(ctx.emitter, writeback.cell_offset + 16);
-        abi::emit_load_temporary_stack_slot(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            writeback.cell_offset,
-        );
+        ArgumentCellSlot::new(writeback.cell_offset).emit_take(ctx.emitter);
         // The cell stays on the stack until its lease is released below (a heap writeback
         // releases it itself, before the old value, and leaves 0 there).
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
@@ -1069,38 +993,32 @@ fn emit_heap_ref_writeback(ctx: &mut FunctionContext<'_>, writeback: &RefArgWrit
     let source_ty = writeback.source_ty.codegen_repr();
     emit_ref_writeback_tag_guard(ctx, crate::codegen_support::runtime_value_tag(&source_ty));
     move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
-    match &source_ty {
-        PhpType::Array(element) => emit_owned_typed_array_from_borrowed(ctx, element),
+    let release = match &source_ty {
+        PhpType::Array(element) => {
+            emit_owned_typed_array_from_borrowed(ctx, element);
+            NativeOwnerRelease::IndexedArray
+        }
         PhpType::Object(class_name) => {
             emit_object_writeback_class_guard(ctx, class_name);
             abi::emit_incref_if_refcounted(ctx.emitter, &source_ty);
+            NativeOwnerRelease::Object
         }
         PhpType::AssocArray { value, .. } => {
             if let Some(tag) = hash_scalar_value_tag(&value.codegen_repr()) {
                 emit_hash_entries_writeback_guard(ctx, tag);
             }
             abi::emit_incref_if_refcounted(ctx.emitter, &source_ty);
+            NativeOwnerRelease::Hash
         }
-        _ => abi::emit_incref_if_refcounted(ctx.emitter, &source_ty),
-    }
-    // The result register holds an owned reference to the new value, and the caller pushed
-    // the cell. Release the cell lease first (nothing of the old value runs yet), publish the
-    // new value in the local, and only then release the old one: its destructor may throw,
-    // and the local must not point to freed storage, nor the cell leak, when it does.
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-    let zero = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, zero, 0);
-    abi::emit_store_to_sp(ctx.emitter, zero, 16);
-    ctx.load_local_to_result(writeback.source_slot)?;
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
-    store_current_scalar_result_to_ref_source(ctx, writeback)?;
-    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_decref_if_refcounted(ctx.emitter, &source_ty);
-    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    Ok(())
+        _ => unreachable!("heap reference writeback requires an array, hash, or object"),
+    };
+    elephc_memoir::reference_cells::emit_writeback_to_local(
+        ctx,
+        |ctx| ctx.emitter,
+        |ctx| ctx.load_local_to_result(writeback.source_slot).map(|_| ()),
+        |ctx| store_current_scalar_result_to_ref_source(ctx, writeback),
+        release,
+    )
 }
 
 /// The fatal raised when a callee replaced a typed object argument (or an element of a typed

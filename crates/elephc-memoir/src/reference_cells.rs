@@ -41,6 +41,173 @@ pub fn emit_clear_high(emitter: &mut impl crate::TargetAbi, cell: &str) {
     emitter.emit_store_zero_to_address(cell, 8);
 }
 
+/// A value staged on the native argument stack for publication into a reference cell.
+pub enum PushedPayload {
+    /// One low word with a high word that is cleared or holds the supplied tag.
+    Word(Option<crate::ValueTag>),
+    /// Two words in native pointer and length registers.
+    String,
+    /// Two words in the native tagged scalar registers.
+    TaggedScalar,
+    /// A native float. Managed descriptor cells carry a tag in the high word.
+    Float {
+        /// Whether the high word stores the float tag.
+        tagged: bool,
+    },
+}
+
+impl PushedPayload {
+    /// Transfers the stack payload to its low and high words in the specified reference cell.
+    pub fn emit_store(self, emitter: &mut impl Emitter, cell: &str) {
+        let scratch = if cell == emitter.secondary_scratch_reg() {
+            emitter.symbol_scratch_reg()
+        } else {
+            emitter.secondary_scratch_reg()
+        };
+        match self {
+            Self::Word(tag) => {
+                emitter.emit_pop_reg(scratch);
+                emit_store_low(emitter, scratch, cell);
+                if let Some(tag) = tag {
+                    crate::emit_load_value_tag(emitter, scratch, tag);
+                    emit_store_high(emitter, scratch, cell);
+                } else {
+                    emit_clear_high(emitter, cell);
+                }
+            }
+            Self::String | Self::TaggedScalar => {
+                let (low, high) = match self {
+                    Self::String => emitter.string_result_regs(),
+                    _ => (
+                        emitter.int_result_reg(),
+                        crate::values::scalar_storage::tagged_scalar_tag_reg(emitter),
+                    ),
+                };
+                emitter.emit_pop_reg_pair(low, high);
+                emit_store_low(emitter, low, cell);
+                emit_store_high(emitter, high, cell);
+            }
+            Self::Float { tagged } => {
+                let float = emitter.float_result_reg();
+                emitter.emit_pop_float_reg(float);
+                if tagged {
+                    emitter.emit_reg_move(scratch, float);
+                    emit_store_low(emitter, scratch, cell);
+                    crate::emit_load_value_tag(emitter, scratch, crate::ValueTag::FLOAT);
+                    emit_store_high(emitter, scratch, cell);
+                } else {
+                    emit_store_low(emitter, float, cell);
+                }
+            }
+        }
+    }
+}
+
+/// Allocates a managed reference cell with no payload and returns its address in the result register.
+pub fn emit_allocate_managed(emitter: &mut impl Emitter, tag: crate::ValueTag) {
+    crate::emit_load_value_tag(emitter, emitter.int_arg_reg_name(0), tag);
+    emitter.emit_call_label("__rt_reference_cell_new");
+}
+
+/// Stack slot holding a reference argument's lease and its unwind owner record.
+#[derive(Clone, Copy)]
+pub struct ArgumentCellSlot(usize);
+
+impl ArgumentCellSlot {
+    /// Bytes between the cell lease and the beginning of its aligned unwind record.
+    const RECORD_OFFSET: usize = 16;
+
+    /// Selects the slot by its offset from the native call's temporary stack base.
+    pub fn new(offset: usize) -> Self {
+        Self(offset)
+    }
+
+    /// Allocates a managed cell, transfers the staged payload, and registers the call's lease.
+    pub fn emit_publish_new(
+        self, emitter: &mut impl Emitter, tag: crate::ValueTag, payload: PushedPayload,
+    ) {
+        emit_allocate_managed(emitter, tag);
+        let cell = Self::emit_move_cell_to_scratch(emitter);
+        payload.emit_store(emitter, cell);
+        self.emit_publish(emitter, cell);
+    }
+
+    /// Acquires a lease of the existing cell in the result register and registers it for unwinding.
+    pub fn emit_publish_retained(self, emitter: &mut impl Emitter) {
+        emitter.emit_call_label("__rt_incref");
+        let cell = Self::emit_move_cell_to_scratch(emitter);
+        self.emit_publish(emitter, cell);
+    }
+
+    /// Removes the unwind record and moves its cell lease to the result register.
+    pub fn emit_take(self, emitter: &mut impl Emitter) {
+        let head = crate::exception_state::CALL_FRAME_CHAIN.symbol();
+        let record = emitter.secondary_scratch_reg();
+        emitter.comment("detach temporary call operand owner");
+        emitter.emit_temporary_stack_address(record, self.0 + Self::RECORD_OFFSET);
+        crate::owner_records::unlink_record(emitter, head);
+        emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.0);
+    }
+
+    /// Copies the cell address to the register used by the native argument stack.
+    fn emit_move_cell_to_scratch(emitter: &mut impl Emitter) -> &'static str {
+        let cell = emitter.symbol_scratch_reg();
+        emitter.emit_push_reg(emitter.int_result_reg());
+        emitter.emit_pop_reg(cell);
+        cell
+    }
+
+    /// Stores the lease before linking the unwind record to it.
+    fn emit_publish(self, emitter: &mut impl Emitter, cell: &str) {
+        emitter.emit_store_to_sp(cell, self.0);
+        let address = emitter.tertiary_scratch_reg();
+        emitter.emit_temporary_stack_address(address, self.0);
+        crate::owner_records::publish_stack(
+            emitter,
+            address,
+            self.0 + Self::RECORD_OFFSET,
+            crate::owner_records::Context {
+                head: crate::exception_state::CALL_FRAME_CHAIN.symbol(),
+                cleanup: "__rt_cleanup_call_operand_owner",
+                visitor: "__rt_gc_operand_frame_owners",
+            },
+        );
+    }
+}
+
+/// Releases the staged cell lease, publishes a fresh local owner, then retires its displaced value.
+///
+/// The caller has already acquired the replacement in the result register and pushed the cell.
+/// The caller's stack slot remains in place and is cleared to prevent a second release.
+pub fn emit_writeback_to_local<E, S, Err>(
+    state: &mut S,
+    emitter: fn(&mut S) -> &mut E,
+    load_previous: impl FnOnce(&mut S) -> Result<(), Err>,
+    publish: impl FnOnce(&mut S) -> Result<(), Err>,
+    release: crate::cleanup::NativeOwnerRelease,
+) -> Result<(), Err>
+where
+    E: Emitter,
+{
+    const STACK_WORD: usize = 16;
+    let result = emitter(state).int_result_reg();
+    emitter(state).emit_push_reg(result);
+    emitter(state).emit_load_temporary_stack_slot(result, STACK_WORD);
+    emitter(state).emit_call_label("__rt_reference_cell_release");
+    let zero = emitter(state).secondary_scratch_reg();
+    emitter(state).emit_load_int_immediate(zero, 0);
+    emitter(state).emit_store_to_sp(zero, STACK_WORD);
+    load_previous(state)?;
+    emitter(state).emit_push_reg(result);
+    emitter(state).emit_load_temporary_stack_slot(result, STACK_WORD);
+    publish(state)?;
+    let emitter = emitter(state);
+    emitter.emit_pop_reg(result);
+    emitter.emit_call_label(release.entry());
+    emitter.emit_pop_reg(result);
+    Ok(())
+}
+
 /// Allocates a zeroed two-word cell; C argument zero supplies its payload descriptor tag.
 pub fn emit_new(emitter: &mut impl Emitter) {
     let result = abi::int_result_reg(emitter);

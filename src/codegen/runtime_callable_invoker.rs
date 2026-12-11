@@ -1939,8 +1939,9 @@ fn push_current_result_ref_arg_address(
 
 /// Stores a just-pushed value into a heap reference cell.
 fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty: &PhpType) {
-    let temp_reg = abi::temp_int_reg(emitter.target);
-    match val_ty.codegen_repr() {
+    use elephc_memoir::{ValueTag, reference_cells::PushedPayload};
+
+    let payload = match val_ty.codegen_repr() {
         PhpType::Bool
         | PhpType::False
         | PhpType::Int
@@ -1948,68 +1949,21 @@ fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty:
         | PhpType::Pointer(_)
         | PhpType::Buffer(_)
         | PhpType::Packed(_)
-        | PhpType::Narrow(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::reference_cells::emit_clear_high(emitter, cell_reg);
-        }
-        PhpType::Float => {
-            abi::emit_pop_float_reg(emitter, abi::float_result_reg(emitter));
-            match emitter.target.arch {
-                Arch::AArch64 => {
-                    emitter.instruction("fmov x10, d0");                        // move the float payload into an integer register for the store
-                    elephc_memoir::reference_cells::emit_store_low(emitter, "x10", cell_reg);
-                }
-                Arch::X86_64 => {
-                    emitter.instruction("movq r10, xmm0");                      // move the float payload into an integer register for the store
-                    elephc_memoir::reference_cells::emit_store_low(emitter, "r10", cell_reg);
-                }
-            }
-            elephc_memoir::emit_load_value_tag(emitter, temp_reg, elephc_memoir::ValueTag::FLOAT);
-            elephc_memoir::reference_cells::emit_store_high(emitter, temp_reg, cell_reg);
-        }
-        PhpType::Str | PhpType::TaggedScalar => {
-            let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
-            abi::emit_pop_reg_pair(emitter, ptr_reg, len_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, ptr_reg, cell_reg);
-            elephc_memoir::reference_cells::emit_store_high(emitter, len_reg, cell_reg);
-        }
+        | PhpType::Narrow(_)
+        | PhpType::Void
+        | PhpType::Never => PushedPayload::Word(None),
+        PhpType::Float => PushedPayload::Float { tagged: true },
+        // The invoker stages both representations in the same pair of registers.
+        PhpType::Str | PhpType::TaggedScalar => PushedPayload::String,
         PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::Iterable => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::emit_load_value_tag(emitter, temp_reg, elephc_memoir::ValueTag::MIXED);
-            elephc_memoir::reference_cells::emit_store_high(emitter, temp_reg, cell_reg);
+            PushedPayload::Word(Some(ValueTag::MIXED))
         }
-        PhpType::Array(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::emit_load_value_tag(emitter, temp_reg, elephc_memoir::ValueTag::INDEXED_ARRAY);
-            elephc_memoir::reference_cells::emit_store_high(emitter, temp_reg, cell_reg);
-        }
-        PhpType::AssocArray { .. } => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::emit_load_value_tag(emitter, temp_reg, elephc_memoir::ValueTag::ASSOC_ARRAY);
-            elephc_memoir::reference_cells::emit_store_high(emitter, temp_reg, cell_reg);
-        }
-        PhpType::Object(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::emit_load_value_tag(emitter, temp_reg, elephc_memoir::ValueTag::OBJECT);
-            elephc_memoir::reference_cells::emit_store_high(emitter, temp_reg, cell_reg);
-        }
-        PhpType::Resource(_) => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::emit_load_value_tag(emitter, temp_reg, elephc_memoir::ValueTag::RESOURCE);
-            elephc_memoir::reference_cells::emit_store_high(emitter, temp_reg, cell_reg);
-        }
-        PhpType::Void | PhpType::Never => {
-            abi::emit_pop_reg(emitter, temp_reg);
-            elephc_memoir::reference_cells::emit_store_low(emitter, temp_reg, cell_reg);
-            elephc_memoir::reference_cells::emit_clear_high(emitter, cell_reg);
-        }
-    }
+        PhpType::Array(_) => PushedPayload::Word(Some(ValueTag::INDEXED_ARRAY)),
+        PhpType::AssocArray { .. } => PushedPayload::Word(Some(ValueTag::ASSOC_ARRAY)),
+        PhpType::Object(_) => PushedPayload::Word(Some(ValueTag::OBJECT)),
+        PhpType::Resource(_) => PushedPayload::Word(Some(ValueTag::RESOURCE)),
+    };
+    payload.emit_store(emitter, cell_reg);
 }
 
 /// Rejects a raw argument container no signature binding can accept.

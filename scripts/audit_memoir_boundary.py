@@ -2021,11 +2021,28 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/codegen/lower_inst/objects/property_stores.rs": {
-        "required": ("symbol_owners::emit_publish_address_owner(",),
-        "forbidden": ("release_previous_property_value(",),
+        "required": ("symbol_owners::emit_publish_address_owner(", "property::emit_bind_property("),
+        "forbidden": ("release_previous_property_value(", '"__rt_reference_cell_retain_mixed"'),
+    },
+    "src/codegen/lower_inst/reference_arguments.rs": {
+        "required": ("PushedPayload::TaggedScalar", ".emit_publish_new(", ".emit_publish_retained(",
+                     ".emit_take(", "reference_cells::emit_writeback_to_local("),
+        "production_forbidden": ('"__rt_reference_cell_new"',),
+    },
+    "src/codegen/runtime_callable_invoker/reference_args.rs": {
+        "required": ("reference_cells::emit_allocate_managed(",),
+        "production_forbidden": ('"__rt_reference_cell_new"',),
     },
     "src/codegen/eval_property_helpers/replacement.rs": {
         "required": ("symbol_owners::emit_publish_owner(",),
+    },
+    "src/codegen/eval_ref_arg_helpers.rs": {
+        "required": ("ArgumentWriteback::new(", ".emit_acquire_mixed(", ".emit_mixed(", ".emit_typed("),
+        "production_forbidden": ('"__rt_incref"', '"__rt_decref_mixed"', '"__rt_reference_is"'),
+    },
+    "src/codegen/lower_inst/objects/allocation_clone.rs": {
+        "required": ("property::emit_initialize_owned_property(", "object_clone_slots::"),
+        "production_forbidden": ('"__rt_reference_cell_new"',),
     },
     "src/codegen/lower_inst/builtins/eval/scope_reload.rs": {
         "required": ("symbol_owners::emit_publish_staged_owner(", "state.emit_branch_if_attached("),
@@ -3611,6 +3628,7 @@ MIGRATED_SOURCE_CONTRACTS = {
             "emit_retire_stacked_owned_box_preserving_result(",
             "emit_retire_stacked_owned_box_to_null(",
             "argument_storage::emit_insert_borrowed_argument_entry(",
+            "payload.emit_store(",
         ),
         "forbidden": (
             "fn restore_pushed_value_after_release(",

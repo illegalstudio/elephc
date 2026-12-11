@@ -39,11 +39,10 @@ pub(super) fn push_owned_cell(
     owner_index: usize,
     ty: &PhpType,
 ) {
-    elephc_memoir::emit_load_value_tag(
-        emitter, abi::int_arg_reg_name(emitter.target, 0),
+    elephc_memoir::reference_cells::emit_allocate_managed(
+        emitter,
         crate::codegen_support::runtime::reference_cells::payload_tag(ty),
     );
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
     let cell = abi::symbol_scratch_reg(emitter);
     abi::emit_reg_move(emitter, cell, abi::int_result_reg(emitter));
     super::store_pushed_value_to_ref_cell(emitter, cell, ty);

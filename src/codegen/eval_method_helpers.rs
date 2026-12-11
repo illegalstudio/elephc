@@ -34,7 +34,7 @@ use crate::types::{ClassInfo, PhpType};
 use super::eval_ref_arg_helpers::{
     EvalRefArgSlot, eval_abi_param_types_for_refs, eval_arg_temp_slot_size,
     eval_normalized_ref_params, eval_ref_arg_slots, eval_signature_ref_params_supported,
-    emit_aarch64_write_back_ref_args, emit_acquire_mixed_ref_args, emit_x86_64_write_back_ref_args,
+    emit_acquire_mixed_ref_args, emit_write_back_ref_args,
 };
 use super::eval_callable_helpers::EvalCallableDescriptorSupport;
 use super::eval_argument_helpers::emit_borrowed_string_arg;
@@ -1494,7 +1494,7 @@ fn emit_aarch64_method_bodies(
         emitter.label(&escape_label);
         abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
         let escape_writeback_label = format!("{}_throw", body_label);
-        emit_aarch64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+        emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
         abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
         emit_aarch64_method_exception_boundary_pop(emitter, METHOD_HELPER_HANDLER_OFFSET - 48);
         emitter.instruction(&format!("b {}", fail_label));                      // return failure after preserving by-reference writes
@@ -1565,7 +1565,7 @@ fn emit_x86_64_method_bodies(
         emitter.label(&escape_label);
         abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
         let escape_writeback_label = format!("{}_throw", body_label);
-        emit_x86_64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+        emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
         abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
         emit_x86_64_method_exception_boundary_pop(emitter, METHOD_HELPER_FRAME_SIZE);
         emitter.instruction(&format!("jmp {}", fail_label));                    // return failure after preserving by-reference writes
@@ -1631,7 +1631,7 @@ fn emit_aarch64_static_method_bodies(
         emitter.label(&escape_label);
         abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
         let escape_writeback_label = format!("{}_throw", body_label);
-        emit_aarch64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+        emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
         abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
         emit_aarch64_method_exception_boundary_pop(
             emitter,
@@ -1697,7 +1697,7 @@ fn emit_x86_64_static_method_bodies(
         emitter.label(&escape_label);
         abi::emit_release_temporary_stack(emitter, arg_temp_bytes);
         let escape_writeback_label = format!("{}_throw", body_label);
-        emit_x86_64_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
+        emit_write_back_ref_args(emitter, &ref_slots, 0, &escape_writeback_label);
         abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
         emit_x86_64_method_exception_boundary_pop(emitter, STATIC_METHOD_HELPER_FRAME_SIZE);
         emitter.instruction(&format!("jmp {}", fail_label));                    // return failure after preserving by-reference writes
@@ -2105,7 +2105,7 @@ fn preserve_result_and_write_back_aarch64_ref_args(
         return;
     }
     abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
-    emit_aarch64_write_back_ref_args(emitter, ref_slots, 16, label_prefix);
+    emit_write_back_ref_args(emitter, ref_slots, 16, label_prefix);
     abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));
     abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
 }
@@ -2120,7 +2120,7 @@ fn preserve_result_and_write_back_x86_64_ref_args(
         return;
     }
     abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
-    emit_x86_64_write_back_ref_args(emitter, ref_slots, 16, label_prefix);
+    emit_write_back_ref_args(emitter, ref_slots, 16, label_prefix);
     abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));
     abi::emit_release_temporary_stack(emitter, ref_slots.len() * 32);
 }
