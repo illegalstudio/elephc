@@ -26,7 +26,7 @@ echo $box::class, "\n";
 var_dump($box instanceof Box);
 var_dump(get_class($box) === Box::class);
 "#;
-    for flags in [&[][..], &["--strict-php"][..]] {
+    for flags in [&[][..], &["--php-only"][..]] {
         assert_eq!(
             compile_cli_file_and_run_with_flags(source, flags),
             "Box\nBox\nbool(true)\nbool(true)\n",
@@ -220,7 +220,7 @@ function untyped($box = new Box()): string
 echo get_class((new Holder())->box), "|", (new Holder())->take(), "|", Holder::maybe(), "|",
     take(), "|", untyped(), "|", take(new Box()), "\n";
 "#;
-    for flags in [&[][..], &["--strict-php"][..]] {
+    for flags in [&[][..], &["--php-only"][..]] {
         assert_eq!(
             compile_cli_file_and_run_with_flags(source, flags),
             "Box|Box|Box|Box|Box|Box\n",

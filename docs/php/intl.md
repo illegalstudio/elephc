@@ -68,7 +68,7 @@ Current focus order:
   packed; a nullable scalar packed into a `mixed` array loses its tag.
 - Intl functions are effectful: ICU keeps process-wide default locale and error state, and the
   bridge's handle table is mutex-protected for compiled web programs.
-- `--strict-php` hides elephc-only extensions but not PHP's own `ext/intl` names.
+- `--php-only` hides elephc-only extensions but not PHP's own `ext/intl` names.
 - Invalid argument types that PHP rejects at runtime may be rejected at compile time by
   elephc's checker. Runtime weak-mode TypeError parity is tracked separately.
 

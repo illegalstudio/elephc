@@ -44,19 +44,11 @@ pub(in crate::interpreter) fn eval_sodium_values_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let function = eval_sodium_host_function(name, context, values)?;
     let strict = values.bool_value(false)?;
-    let mut arguments = Vec::with_capacity(evaluated_args.len() + 1);
-    arguments.push(EvaluatedCallArg {
-        evaluation_owner: None,
-        name: None,
-        value: strict.borrowed(),
-        ref_target: None,
-    });
-    arguments.extend(evaluated_args.iter().copied().map(|value| EvaluatedCallArg {
-        evaluation_owner: None,
-        name: None,
-        value: value.borrowed(),
-        ref_target: None,
-    }));
+    let arguments = positional_args(
+        std::iter::once(strict.borrowed())
+            .chain(evaluated_args.iter().copied().map(|value| value.borrowed()))
+            .collect(),
+    );
     let result = (|| {
         let bound =
             bind_evaluated_native_function_args(&function, arguments, context, values)?;

@@ -10,13 +10,19 @@
 //! - Keep this surface small: runtime codegen imports these re-exports instead of reaching into leaf emitters directly.
 
 mod arrays;
+pub(crate) use arrays::numeric_aggregate_source_message;
 pub(crate) use arrays::emit_native_frame_owners;
+pub(crate) use arrays::numeric_unary::symbol as numeric_unary_symbol;
+pub(crate) mod checked_numeric_cast;
 /// Mode bits of `__rt_array_udiff_uintersect`, combined by the comparator set lowerings.
 pub(crate) use arrays::{
-    SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_CHECKED_COMPARISON, SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
     SET_VALUES_IGNORED,
 };
 mod buffers;
+pub(crate) mod semantic_guards;
+pub(crate) mod strict_comparators;
+pub(crate) mod strict_numeric;
 mod callables;
 /// PHP loose-equality (`==`) walkers for boxed Mixed values, arrays, and objects.
 mod compare;

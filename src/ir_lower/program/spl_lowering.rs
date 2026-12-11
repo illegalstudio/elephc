@@ -15,7 +15,7 @@ pub(super) fn lower_builtin_spl_method(
     method_key: &str,
     module: &mut Module,
     check_result: &CheckResult,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
 ) {
     // PHAR-backed method bodies reference the optional phar bridge. Dynamic `instanceof`

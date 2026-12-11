@@ -9,7 +9,7 @@
 //! - The names stay short because the prelude is a direct transcription of php-src's
 //!   sodium adapters, and long constructors would bury the control flow being reviewed.
 
-use crate::parser::ast::{BinOp, CastType, Expr, Stmt};
+use crate::parser::ast::{BinOp, CastType, Expr, Stmt, TypeExpr};
 use crate::synthetic_class::*;
 
 /// A variable read.
@@ -80,6 +80,11 @@ pub(crate) fn concat_all(parts: Vec<Expr>) -> Expr {
 /// A PHP indexed array literal.
 pub(crate) fn array(items: Vec<Expr>) -> Expr {
     e_array(items)
+}
+
+/// The packed mixed-element array ABI used by sodium's fixed-size results.
+pub(super) fn packed_mixed_array_type() -> TypeExpr {
+    TypeExpr::Array(Box::new(t_mixed()))
 }
 
 /// A PHP associative array literal.

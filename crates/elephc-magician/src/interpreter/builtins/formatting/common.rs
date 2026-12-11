@@ -17,5 +17,7 @@ pub(in crate::interpreter) fn eval_float_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
     let value = values.cast_float(value)?;
-    Ok(f64::from_bits(values.raw_value_word(value)?))
+    let result = values.raw_value_word(value).map(f64::from_bits);
+    let released = values.release(value);
+    result.and_then(|result| released.map(|()| result))
 }

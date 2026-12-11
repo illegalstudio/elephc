@@ -91,9 +91,12 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
     let callable = super::declared_callables::normalize_declared_callable(ctx, callable, expr.span);
     let result_type = result_type
         .or_else(|| {
-            descriptor_signature
-                .as_ref()
-                .map(|sig| descriptor_invoker_result_type(Some(sig)))
+            // An inferred parameter signature can come from another caller's callback.
+            // Preserve the descriptor's boxed result under exact value semantics.
+            (!ctx.semantic_profile.contains(elephc_semantics::StrictFeature::Coercions))
+                .then(|| descriptor_signature.as_ref()
+                    .map(|sig| descriptor_invoker_result_type(Some(sig))))
+                .flatten()
         })
         .unwrap_or_else(|| dynamic_callable_result_type(ctx, callable.value, expr));
     if tracked_instance_descriptor_spread {
@@ -253,7 +256,7 @@ fn lower_ffi_cdata_direct_call(
 ) -> Option<LoweredValue> {
     if !super::callable_probes::is_ffi_cdata_expr(ctx, callee)
         || !ctx.classes.contains_key("FFI\\CData")
-        || crate::types::call_args::has_named_args(args)
+        || crate::types::call_args::has_named_args(args, ctx.semantic_profile)
         || args.iter().any(is_spread_arg)
     {
         return None;
@@ -422,7 +425,7 @@ pub(super) fn lower_dynamic_method_expr_call(
     let method_name = ctx.declare_hidden_temp(method_type.clone());
     store_value_into_temp(ctx, &method_name, method_type, method, expr.span);
     if cdata_receiver
-        && crate::strict_php::current_source_mode() != crate::source::SourceMode::Internal
+        && crate::php_only::current_source_mode() != crate::source::SourceMode::Internal
     {
         crate::ir_lower::expr::nullable_method_calls::release_owning_receiver_temporary(
             ctx,
@@ -439,7 +442,7 @@ pub(super) fn lower_dynamic_method_expr_call(
     let method_expr = Expr::new(ExprKind::Variable(method_name), expr.span);
     if may_hold_cdata
         && ctx.classes.contains_key("FFI\\CData")
-        && crate::strict_php::current_source_mode() != crate::source::SourceMode::Internal
+        && crate::php_only::current_source_mode() != crate::source::SourceMode::Internal
     {
         return lower_mixed_cdata_dynamic_method_call(ctx, object, &method_expr, args, expr);
     }

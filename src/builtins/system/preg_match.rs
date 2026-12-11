@@ -72,8 +72,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
 ///
 /// Such calls run through the boxed-Mixed capture helper, so `$matches` becomes
 /// `array<mixed>` instead of the typed three-argument form.
-pub(crate) fn uses_extended_capture(args: &[crate::parser::ast::Expr]) -> bool {
-    passes_parameter_from(args, &["flags", "offset"], 3)
+pub(crate) fn uses_extended_capture(
+    args: &[crate::parser::ast::Expr], profile: elephc_semantics::SemanticProfile,
+) -> bool {
+    passes_parameter_from(args, &["flags", "offset"], 3, profile)
 }
 
 /// Returns true when a source-order `preg_match()` argument list writes the boxed
@@ -82,9 +84,9 @@ pub(crate) fn uses_extended_capture(args: &[crate::parser::ast::Expr]) -> bool {
 /// That is a call that passes `$flags` or `$offset`, or one that passes `$matches` with a
 /// pattern that may report a mark: `MARK` is a string key, so a marked match returns hash
 /// storage, which only the boxed form's consumers dispatch on at run time.
-pub(crate) fn preg_match_uses_boxed_capture(args: &[crate::parser::ast::Expr]) -> bool {
-    uses_extended_capture(args)
-        || (passes_parameter_from(args, &["matches"], 2) && pattern_may_report_mark(args))
+pub(crate) fn preg_match_uses_boxed_capture(args: &[crate::parser::ast::Expr], profile: elephc_semantics::SemanticProfile) -> bool {
+    uses_extended_capture(args, profile)
+        || (passes_parameter_from(args, &["matches"], 2, profile) && pattern_may_report_mark(args, profile))
 }
 
 /// Returns true unless the `$pattern` argument is a string literal without a backtracking
@@ -95,10 +97,11 @@ pub(crate) fn preg_match_uses_boxed_capture(args: &[crate::parser::ast::Expr]) -
 /// `(*` for another reason (an escaped parenthesis, a start-of-pattern option) only takes
 /// the boxed form without need. Every non-literal pattern, and a pattern passed through a
 /// spread, may carry a verb.
-pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr]) -> bool {
-    let positional = crate::types::call_args::expand_planned_positional_spreads(args);
+pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr], profile: elephc_semantics::SemanticProfile) -> bool {
+    let positional = crate::types::call_args::expand_planned_positional_spreads(args, profile);
     let args = crate::types::call_args::expand_static_assoc_spread_args(
         positional.as_deref().unwrap_or(args),
+        profile,
     );
     let pattern = args.iter().enumerate().find_map(|(index, arg)| match &arg.kind {
         ExprKind::NamedArg { name, value } if name.as_str() == "pattern" => Some(value.as_ref()),
@@ -120,10 +123,11 @@ pub(crate) fn pattern_may_report_mark(args: &[crate::parser::ast::Expr]) -> bool
 pub(crate) fn capture_output_type(
     canonical: &str,
     args: &[crate::parser::ast::Expr],
+    profile: elephc_semantics::SemanticProfile,
 ) -> Option<PhpType> {
     let element = match canonical {
-        "preg_match" if preg_match_uses_boxed_capture(args) => PhpType::Mixed,
-        "preg_match_all" if uses_extended_capture(args) => PhpType::Mixed,
+        "preg_match" if preg_match_uses_boxed_capture(args, profile) => PhpType::Mixed,
+        "preg_match_all" if uses_extended_capture(args, profile) => PhpType::Mixed,
         "preg_match" => PhpType::Str,
         "preg_match_all" => PhpType::Array(Box::new(PhpType::Str)),
         _ => return None,
@@ -146,10 +150,12 @@ pub(crate) fn passes_parameter_from(
     args: &[crate::parser::ast::Expr],
     named: &[&str],
     first_index: usize,
+    profile: elephc_semantics::SemanticProfile,
 ) -> bool {
-    let positional = crate::types::call_args::expand_planned_positional_spreads(args);
+    let positional = crate::types::call_args::expand_planned_positional_spreads(args, profile);
     let args = crate::types::call_args::expand_static_assoc_spread_args(
         positional.as_deref().unwrap_or(args),
+        profile,
     );
     args.iter().enumerate().any(|(index, arg)| match &arg.kind {
         ExprKind::NamedArg { name, .. } => named.contains(&name.as_str()),
@@ -178,6 +184,7 @@ mod tests {
     use super::*;
     use crate::parser::ast::Expr;
     use crate::span::Span;
+    use elephc_semantics::SemanticProfile;
 
     /// Builds a positional string-literal argument.
     fn literal(text: &str) -> Expr {
@@ -196,7 +203,7 @@ mod tests {
 
     /// Returns the `$matches` type of a `preg_match()` call with these arguments.
     fn output(args: &[Expr]) -> PhpType {
-        capture_output_type("preg_match", args).expect("preg_match has a capture type")
+        capture_output_type("preg_match", args, SemanticProfile::PERMISSIVE).expect("preg_match has a capture type")
     }
 
     /// A literal pattern without a backtracking verb keeps the typed `array<string>` capture.
@@ -231,22 +238,26 @@ mod tests {
     /// move a count-only call to the boxed helper; `$flags` and `$offset` still do.
     #[test]
     fn count_only_call_stays_off_the_boxed_helper() {
-        assert!(!preg_match_uses_boxed_capture(&[variable("regex"), variable("s")]));
-        assert!(!preg_match_uses_boxed_capture(&[literal("/a(*MARK:x)/"), variable("s")]));
-        assert!(preg_match_uses_boxed_capture(&[variable("regex"), variable("s"), variable("m")]));
+        assert!(!preg_match_uses_boxed_capture(&[variable("regex"), variable("s")], SemanticProfile::PERMISSIVE));
+        assert!(!preg_match_uses_boxed_capture(&[literal("/a(*MARK:x)/"), variable("s")], SemanticProfile::PERMISSIVE));
+        assert!(preg_match_uses_boxed_capture(&[variable("regex"), variable("s"), variable("m")], SemanticProfile::PERMISSIVE));
         assert!(preg_match_uses_boxed_capture(&[
             literal("/a/"),
             variable("s"),
             variable("m"),
             Expr::new(ExprKind::IntLiteral(0), Span::dummy()),
-        ]));
+        ], SemanticProfile::PERMISSIVE));
     }
 
     /// `preg_match_all()` does not report `MARK`, so its typed matrix does not depend on the
     /// pattern.
     #[test]
     fn preg_match_all_capture_type_ignores_the_pattern() {
-        let matrix = capture_output_type("preg_match_all", &[variable("regex"), variable("s"), variable("m")])
+        let matrix = capture_output_type(
+            "preg_match_all",
+            &[variable("regex"), variable("s"), variable("m")],
+            SemanticProfile::PERMISSIVE,
+        )
             .expect("preg_match_all has a capture type");
         assert!(is_capture_matrix(&matrix));
     }

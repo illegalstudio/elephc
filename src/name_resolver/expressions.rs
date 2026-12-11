@@ -73,7 +73,7 @@ fn global_constant_read_deprecation(
 /// read still yields it whichever way a user error handler answers. The branches are literals
 /// rather than the constant itself, which EIR lowering would report a second time.
 fn deprecated_constant_read(span: Span, message: &str, value: ExprKind) -> ExprKind {
-    let at = |kind| Expr { kind, span };
+    let at = |kind| Expr::new(kind, span);
     ExprKind::Ternary {
         condition: Box::new(at(ExprKind::FunctionCall {
             name: resolved_name("__elephc_builtin_deprecated".to_string()),
@@ -100,7 +100,7 @@ fn intl_deprecated_constant(name: &str) -> Option<(i64, &'static str)> {
 
 /// Builds the inline `trigger_error(...) ? value : value` read for one Intl deprecation.
 fn intl_deprecated_value_read(value: i64, message: &str, span: Span) -> ExprKind {
-    let at = |kind| Expr { kind, span };
+    let at = |kind| Expr::new(kind, span);
     ExprKind::Ternary {
         condition: Box::new(at(ExprKind::FunctionCall {
             name: resolved_name("trigger_error".to_string()),
@@ -181,6 +181,9 @@ pub(super) fn resolve_expr(
         ExprKind::Not(inner) => {
             ExprKind::Not(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
         }
+        ExprKind::UnaryPlus(inner) => {
+            ExprKind::UnaryPlus(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
+        }
         ExprKind::Negate(inner) => {
             ExprKind::Negate(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
         }
@@ -228,17 +231,11 @@ pub(super) fn resolve_expr(
                 {
                     if let Some((class, constant)) = name.split_once("::") {
                         if let Some(read) = intl_deprecated_class_constant_read(class, constant, expr.span) {
-                            return Expr {
-                                kind: read,
-                                span: expr.span,
-                            };
+                            return expr.with_kind(read);
                         }
                     }
                     if let Some(read) = intl_deprecated_constant_read(name, expr.span) {
-                        return Expr {
-                            kind: read,
-                            span: expr.span,
-                        };
+                        return expr.with_kind(read);
                     }
                 }
             }
@@ -268,15 +265,12 @@ pub(super) fn resolve_expr(
                     )
                 })
             {
-                return Expr {
-                    kind: ExprKind::FunctionCall {
+                return expr.with_kind(ExprKind::FunctionCall {
                         name: resolved_name(
                             "__elephc_intl_gregcal_create_instance_arity".to_string(),
                         ),
                         args: vec![Expr::new(ExprKind::ArrayLiteral(resolved_args), expr.span)],
-                    },
-                    span: expr.span,
-                };
+                });
             }
             // `var_export($v, true)` / `var_export($v)` desugar to the prelude helper that
             // matches the mode's PHP return type exactly. This arm runs BEFORE the
@@ -550,7 +544,7 @@ pub(super) fn resolve_expr(
                             expr.span,
                         )
                     {
-                        return Expr { kind: read, span: expr.span };
+                        return expr.with_kind(read);
                     }
                 }
             }
@@ -735,7 +729,7 @@ pub(super) fn resolve_expr(
         },
         _ => expr.kind.clone(),
     };
-    Expr::new(kind, expr.span)
+    expr.with_kind(kind)
 }
 
 /// Resolves the target of an instanceof expression.

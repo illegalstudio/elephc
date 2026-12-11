@@ -5,7 +5,7 @@
 //! - Injected prelude code (notably `pack_prelude`) through the builtin registry.
 //!
 //! Key details:
-//! - `internal: true`: never PHP-visible, so `--strict-php` keeps prelude code compiling.
+//! - `internal: true` keeps this alias available to preludes under `--php-only`.
 //! - Delegates the checker and lowering target to `ptr` so the names cannot drift.
 
 builtin! {

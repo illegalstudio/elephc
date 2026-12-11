@@ -43,7 +43,7 @@ use crate::types::PhpType;
 pub(crate) fn collect_constants(
     program: &Program,
     target: Target,
-) -> HashMap<String, (ExprKind, PhpType)> {
+) -> crate::types::GlobalConstants {
     let target_platform = target.platform;
     let mut constants = HashMap::new();
     for constant in registered_constants() {
@@ -53,20 +53,20 @@ pub(crate) fn collect_constants(
         if let Some(literal) = literal_of(value) {
             constants.insert(
                 constant.name.to_string(),
-                (literal, php_type_of(value)),
+                builtin_value(literal, php_type_of(value)),
             );
         }
     }
     // The runtime materializer replaces this metadata slot at every observable fetch.
-    constants.insert("PHP_BINARY".to_string(), (ExprKind::StringLiteral(String::new()), PhpType::Str));
+    constants.insert("PHP_BINARY".to_string(), builtin_value(ExprKind::StringLiteral(String::new()), PhpType::Str));
     let php_version = crate::codegen_support::compile_php_version();
     let (fnm_noescape, fnm_pathname) = match target_platform {
         Platform::MacOS => (1, 2),
         Platform::Linux => (2, 1),
         Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
     };
-    let str_const = |value: String| (ExprKind::StringLiteral(value), PhpType::Str);
-    let int_const = |value: i64| (ExprKind::IntLiteral(value), PhpType::Int);
+    let str_const = |value: String| builtin_value(ExprKind::StringLiteral(value), PhpType::Str);
+    let int_const = |value: i64| builtin_value(ExprKind::IntLiteral(value), PhpType::Int);
     let computed = [
         ("PHP_OS", str_const(target_platform.php_os_name().to_string())),
         ("PHP_OS_FAMILY", str_const(target_platform.php_os_family_name().to_string())),
@@ -115,12 +115,19 @@ pub(crate) fn collect_constants(
     for (name, value) in pcntl_int_constants(target) {
         constants.insert(
             (*name).to_string(),
-            (ExprKind::IntLiteral(*value), PhpType::Int),
+            builtin_value(ExprKind::IntLiteral(*value), PhpType::Int),
         );
     }
     collect_constant_decls(program, &mut constants);
     fold_const_ref_values(&mut constants);
     constants
+}
+
+/// Gives builtin values an explicit trusted producer instead of inheriting a calling parse scope.
+fn builtin_value(kind: ExprKind, ty: PhpType) -> (Expr, PhpType) {
+    let value = crate::source::with_parse_mode(crate::source::SourceProfile::new(crate::source::SourceMode::Internal),
+        || Expr::new(kind, crate::span::Span::dummy()));
+    (crate::types::constant_binding::bind_value(value, &PhpType::Mixed), ty)
 }
 
 /// Replaces `ConstRef` leaves in constant value expressions with the literal they name.
@@ -134,29 +141,29 @@ pub(crate) fn collect_constants(
 /// Folding happens after every declaration is registered, so aliases resolve regardless of
 /// declaration order. A reference cycle (`const A = B; const B = A;`) leaves the leaf in
 /// place, which keeps the previous (diagnostic) behaviour instead of looping.
-fn fold_const_ref_values(constants: &mut HashMap<String, (ExprKind, PhpType)>) {
+fn fold_const_ref_values(constants: &mut crate::types::GlobalConstants) {
     let snapshot = constants.clone();
     let folded = constants
         .iter()
         .filter_map(|(name, (value, _))| {
             let mut visiting = vec![name.clone()];
             let resolved = fold_constant_refs(value, &snapshot, &mut visiting);
-            (resolved != *value).then(|| (name.clone(), resolved))
+            (resolved.kind != value.kind).then(|| (name.clone(), resolved))
         })
         .collect::<Vec<_>>();
     for (name, value) in folded {
-        let ty = constant_expr_type(&value);
+        let ty = constant_expr_type(&value.kind);
         constants.insert(name, (value, ty));
     }
 }
 
-/// Recursively resolves `ConstRef` leaves, including inside negations and array literals.
+/// Resolves constant references without reconstructing the producer's source metadata.
 fn fold_constant_refs(
-    value: &ExprKind,
-    table: &HashMap<String, (ExprKind, PhpType)>,
+    value: &Expr,
+    table: &crate::types::GlobalConstants,
     visiting: &mut Vec<String>,
-) -> ExprKind {
-    match value {
+) -> Expr {
+    let kind = match &value.kind {
         ExprKind::ConstRef(name) => {
             let key = name.as_str().to_string();
             // `PHP_BINARY` must stay a REFERENCE: its metadata slot is a compile-time
@@ -173,22 +180,17 @@ fn fold_constant_refs(
                 return value.clone();
             };
             visiting.push(key);
-            let resolved = fold_constant_refs(target, table, visiting);
+            let mut resolved = fold_constant_refs(target, table, visiting);
             visiting.pop();
-            resolved
+            resolved.span = value.span;
+            return resolved;
         }
-        ExprKind::Negate(inner) => {
-            ExprKind::Negate(Box::new(Expr::new(
-                fold_constant_refs(&inner.kind, table, visiting),
-                inner.span,
-            )))
-        }
+        ExprKind::Negate(inner) => ExprKind::Negate(Box::new(fold_constant_refs(inner, table, visiting))),
+        ExprKind::UnaryPlus(inner) => ExprKind::UnaryPlus(Box::new(fold_constant_refs(inner, table, visiting))),
         ExprKind::ArrayLiteral(items) => ExprKind::ArrayLiteral(
             items
                 .iter()
-                .map(|item| {
-                    Expr::new(fold_constant_refs(&item.kind, table, visiting), item.span)
-                })
+                .map(|item| fold_constant_refs(item, table, visiting))
                 .collect(),
         ),
         ExprKind::ArrayLiteralAssoc(items) => ExprKind::ArrayLiteralAssoc(
@@ -196,14 +198,17 @@ fn fold_constant_refs(
                 .iter()
                 .map(|(key, value)| {
                     (
-                        Expr::new(fold_constant_refs(&key.kind, table, visiting), key.span),
-                        Expr::new(fold_constant_refs(&value.kind, table, visiting), value.span),
+                        fold_constant_refs(key, table, visiting),
+                        fold_constant_refs(value, table, visiting),
                     )
                 })
                 .collect(),
         ),
-        _ => value.clone(),
-    }
+        _ => return value.clone(),
+    };
+    let mut resolved = value.clone();
+    resolved.kind = kind;
+    resolved
 }
 
 /// Recursively scans statements for user-defined constant declarations.
@@ -214,7 +219,7 @@ fn fold_constant_refs(
 /// `IncludeOnceGuard`, synthetic bodies, or the `--web` catch-all `try`.
 fn collect_constant_decls(
     stmts: &[Stmt],
-    constants: &mut HashMap<String, (ExprKind, PhpType)>,
+    constants: &mut crate::types::GlobalConstants,
 ) {
     for stmt in stmts {
         match &stmt.kind {
@@ -237,19 +242,21 @@ fn collect_constant_decls(
                     {
                         constants
                             .get(reference.as_str().trim_start_matches('\\'))
-                            .cloned()
+                            .map(|(resolved, ty)| {
+                                alias_value(resolved.clone(), value, ty.clone())
+                            })
                             .unwrap_or_else(|| {
-                                (value.kind.clone(), constant_expr_type(&value.kind))
+                                (crate::types::constant_binding::bind_value(value.clone(), &PhpType::Mixed), constant_expr_type(&value.kind))
                             })
                     }
-                    _ => (value.kind.clone(), constant_expr_type(&value.kind)),
+                    _ => (crate::types::constant_binding::bind_value(value.clone(), &PhpType::Mixed), constant_expr_type(&value.kind)),
                 };
                 constants.entry(name.clone()).or_insert(resolved);
             }
             StmtKind::ExprStmt(_) => {
                 if let Some((const_name, value)) = literal_define(stmt) {
                     constants.entry(const_name.to_string()).or_insert((
-                        value.kind.clone(),
+                        crate::types::constant_binding::bind_value(value.clone(), &PhpType::Mixed),
                         constant_expr_type(&value.kind),
                     ));
                 }
@@ -267,6 +274,17 @@ fn collect_constant_decls(
             _ => {}
         }
     }
+}
+
+/// Reuses the prepared value producer while reporting failures at the alias declaration.
+///
+/// The alias span is observable diagnostic context, but its source profile is not a new
+/// evaluation policy. PHP stores the already evaluated constant value, so replaying a trusted
+/// producer for an alias written in user source must retain that producer's semantics.
+fn alias_value(resolved: Expr, alias: &Expr, ty: PhpType) -> (Expr, PhpType) {
+    let mut resolved = crate::optimize::fold_constant_expression(resolved);
+    resolved.span = alias.span;
+    (resolved, ty)
 }
 
 /// Returns the name and value of a `define("NAME", value)` statement the scan registers.
@@ -310,8 +328,8 @@ mod tests {
     use super::*;
 
     /// Implements the `int_constant` operation for this module.
-    fn int_constant(constants: &HashMap<String, (ExprKind, PhpType)>, name: &str) -> i64 {
-        match &constants[name].0 {
+    fn int_constant(constants: &crate::types::GlobalConstants, name: &str) -> i64 {
+        match &constants[name].0.kind {
             ExprKind::IntLiteral(value) => *value,
             _ => panic!("{name} is not an integer constant"),
         }
@@ -418,7 +436,7 @@ mod tests {
         let web = crate::web_prelude::wrap_resolved_catch_all(vec![define("WEB_PLUGIN_DIR", "/x/plugins")]);
         assert!(matches!(web.first().map(|stmt| &stmt.kind), Some(StmtKind::Try { .. })));
         let constants = collect_constants(&web, target);
-        assert!(matches!(&constants["WEB_PLUGIN_DIR"], (ExprKind::StringLiteral(value), PhpType::Str)
+        assert!(matches!(&constants["WEB_PLUGIN_DIR"], (Expr { kind: ExprKind::StringLiteral(value), .. }, PhpType::Str)
             if value == "/x/plugins"));
 
         let user_try = vec![Stmt::new(

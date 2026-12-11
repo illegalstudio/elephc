@@ -122,7 +122,8 @@ pub(super) fn compute_program_callable_effects(
                                 let body_effect = implicit_return_effect(function.implicit_return_may_throw, body_effect);
                                 let effect = never_declared_effect(
                                     function.declared_never,
-                                    parameter_guard_effect(function.parameter_guard_may_throw, body_effect),
+                                    parameter_binding_effect(function.parameter_guard_may_throw,
+                                        !function.reference_parameters.is_empty(), body_effect),
                                 );
                                 if function_effects.get(name).copied() != Some(effect) {
                                     function_updates.push((name.clone(), effect));
@@ -137,7 +138,8 @@ pub(super) fn compute_program_callable_effects(
                                 );
                                 let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
                                 let effect = never_declared_effect(method.declared_never,
-                                    parameter_guard_effect(method.parameter_guard_may_throw, effect));
+                                    parameter_binding_effect(method.parameter_guard_may_throw,
+                                        !method.reference_parameters.is_empty(), effect));
                                 if static_method_effects.get(name).copied() != Some(effect) {
                                     static_method_updates.push((name.clone(), effect));
                                 }
@@ -151,7 +153,8 @@ pub(super) fn compute_program_callable_effects(
                                 );
                                 let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
                                 let effect = never_declared_effect(method.declared_never,
-                                    parameter_guard_effect(method.parameter_guard_may_throw, effect));
+                                    parameter_binding_effect(method.parameter_guard_may_throw,
+                                        !method.reference_parameters.is_empty(), effect));
                                 if instance_method_effects.get(name).copied() != Some(effect) {
                                     instance_method_updates.push((name.clone(), effect));
                                 }
@@ -491,11 +494,8 @@ fn type_expr_is_builtin(ty: &TypeExpr) -> bool {
     }
 }
 
-/// Keeps call-boundary literal-type guards observable even when the callable body is pure.
-fn parameter_guard_effect(may_throw: bool, effect: Effect) -> Effect {
-    if may_throw {
-        effect.with_may_throw()
-    } else {
-        effect
-    }
+/// Preserves argument guards and caller reference formation independently of a pure callable body.
+pub(super) fn parameter_binding_effect(may_throw: bool, forms_references: bool, effect: Effect) -> Effect {
+    let effect = if forms_references { effect.with_side_effects() } else { effect };
+    if may_throw { effect.with_may_throw() } else { effect }
 }

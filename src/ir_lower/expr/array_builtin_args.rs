@@ -56,7 +56,7 @@ pub(super) fn lower_static_array_push(
     if php_symbol_key(name.trim_start_matches('\\')) != "array_push" || args.is_empty() {
         return None;
     }
-    if crate::types::call_args::has_named_args(args) || args.iter().any(is_spread_arg) {
+    if crate::types::call_args::has_named_args(args, ctx.semantic_profile) || args.iter().any(is_spread_arg) {
         return None;
     }
     let ExprKind::Variable(array_name) = &args[0].kind else {
@@ -120,6 +120,7 @@ pub(super) fn try_append_indexed_array_local_value(
         } else {
             crate::ir_lower::stmt::prepare_indexed_array_local_write(
                 ctx,
+                array_name,
                 array_value,
                 value,
                 span,
@@ -165,13 +166,18 @@ pub(super) fn lower_builtin_call_args(
         ctx.pending_receiver_layout.is_none(),
         "a builtin call path lowered renumbering arguments without restoring the receiver's hash"
     );
-    // The contract's structural callback metadata names the comparator parameters php-src
-    // does not call `$callback` (`$key_compare_func`, `$value_compare_func`).
-    let callback_positions = crate::builtins::registry::lookup(&php_symbol_key(
-        name.trim_start_matches('\\'),
-    ))
-    .map(crate::builtins::registry::callback_parameter_indices)
-    .unwrap_or_default();
+    let canonical = php_symbol_key(name.trim_start_matches('\\'));
+    let def = crate::builtins::registry::lookup(&canonical);
+    let checked_signature = super::builtin_input_contracts::checked_signature(ctx, def, sig);
+    let sig = checked_signature.as_ref().or(sig);
+    let prepared = super::prepared_builtin_refs::active(ctx, name);
+    let previous = ctx.call_argument_evaluation_scopes.last_mut().map(|scope| {
+        let previous = scope.prepared_builtin_reference_arguments;
+        scope.prepared_builtin_reference_arguments = prepared;
+        previous
+    });
+    let callback_positions = def.map(crate::builtins::registry::callback_parameter_indices)
+        .unwrap_or_default();
     let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
     let normalized =
@@ -179,9 +185,14 @@ pub(super) fn lower_builtin_call_args(
     let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
-    let canonical = php_symbol_key(name.trim_start_matches('\\'));
+    let operands = if let Some(signature) = checked_signature.as_ref() {
+        coerce_operands_to_params(ctx, signature, operands)
+    } else { operands };
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
-    let def = crate::builtins::registry::lookup(&canonical);
+    if let Some(definition) = def {
+        super::builtin_comparisons::validate(ctx, definition, sig, &operands,
+            args.first().map_or_else(Span::dummy, |arg| arg.span));
+    }
     let lowering = def.map(|def| def.spec.semantics.argument_lowering);
     let mut operands = match lowering {
         Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole }) => {
@@ -204,6 +215,10 @@ pub(super) fn lower_builtin_call_args(
     if let Some(def) = def {
         validate_array_chunk_element_layout(ctx, def, &operands,
             args.first().map_or_else(Span::dummy, |arg| arg.span));
+    }
+    if let Some(previous) = previous {
+        ctx.call_argument_evaluation_scopes.last_mut().expect("builtin argument scope")
+            .prepared_builtin_reference_arguments = previous;
     }
     let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
@@ -452,7 +467,7 @@ fn lower_planned_builtin_call_args(
 ) -> Vec<crate::ir::ValueId> {
     // The checker uses this shared projection for literal positional unpacks. Builtins consume
     // individual values, so a projected tail must not be packed as a user-function variadic array.
-    let expanded = crate::types::call_args::expand_planned_positional_spreads(args);
+    let expanded = crate::types::call_args::expand_planned_positional_spreads(args, ctx.semantic_profile);
     let args = expanded.as_deref().unwrap_or(args);
     if is_empty_static_indexed_spread_arg(args) && zero_arity_call_signature(name, sig) {
         return Vec::new();
@@ -462,7 +477,7 @@ fn lower_planned_builtin_call_args(
         return lower_eval_args(ctx, sig, args);
     }
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
-        .map(|def| def.spec.semantics.argument_lowering)
+        .map(|def| def.spec.semantics.argument_lowering.with_semantics(ctx.semantic_profile, ctx.builtin_source_mode()))
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
     // `proc_open()` boxes every operand for its prelude helper, which applies php-src's
     // strict or coercive conversions itself: binding a `string|false` cwd to the contract's
@@ -504,7 +519,7 @@ fn lower_planned_builtin_call_args(
             }
         }
     }
-    if !crate::types::call_args::has_named_args(args)
+    if !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
         && !capture_regex_output
         && !matches!(argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted
@@ -541,6 +556,8 @@ fn lower_planned_builtin_call_args(
         }
     }
     let lowered = match argument_lowering {
+        crate::builtins::semantics::BuiltinArgumentLowering::NumericParameters(_) =>
+            unreachable!("numeric argument preparation was resolved before source evaluation"),
         crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced => {
             let storage = sig.cloned().map(|mut sig| {
                 sig.declared_params.fill(false);
@@ -588,7 +605,7 @@ fn lower_planned_builtin_call_args(
             )
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PregReplaceCallback
-            if !crate::types::call_args::has_named_args(args)
+            if !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
                 && !args.iter().any(is_spread_arg) =>
         {
             lower_preg_replace_callback_args(ctx, sig, args)
@@ -600,11 +617,11 @@ fn lower_planned_builtin_call_args(
             // while preparing storage before earlier arguments have run.
             lower_args_with_signature_options_for_capture(
                 ctx, sig, args, true, false,
-                crate::builtins::preg_capture_output_type(&canonical, args).map(|ty| (2, ty)),
+                crate::builtins::preg_capture_output_type(&canonical, args, ctx.semantic_profile).map(|ty| (2, ty)),
             )
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PositionalRegex
-            if !crate::types::call_args::has_named_args(args)
+            if !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
                 && !args.iter().any(is_spread_arg) =>
         {
             args.iter()
@@ -628,7 +645,7 @@ fn lower_planned_builtin_call_args(
             // retyping the local, so a later `asort` still sees the int-keyed hash.
             let mut operands = if args.iter().any(is_spread_arg) {
                 lower_args_with_signature(ctx, sig, args)
-            } else if !crate::types::call_args::has_named_args(args) {
+            } else if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) {
                 lower_positional_builtin_args_with_signature(ctx, sig, args)
             } else {
                 lower_named_builtin_args_with_signature(ctx, sig, args)
@@ -646,7 +663,7 @@ fn lower_planned_builtin_call_args(
             });
             let mut operands = if args.iter().any(is_spread_arg) {
                 lower_args_with_signature(ctx, sig, args)
-            } else if !crate::types::call_args::has_named_args(args) {
+            } else if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) {
                 lower_positional_builtin_args_with_signature(ctx, sig, args)
             } else {
                 lower_named_builtin_args_with_signature(ctx, sig, args)
@@ -662,7 +679,7 @@ fn lower_planned_builtin_call_args(
         _ if matches!(canonical.as_str(), "array_slice" | "array_pad") => {
             let mut operands = if args.iter().any(is_spread_arg) {
                 lower_args_with_signature(ctx, sig, args)
-            } else if !crate::types::call_args::has_named_args(args) {
+            } else if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) {
                 lower_positional_builtin_args_with_signature(ctx, sig, args)
             } else {
                 lower_named_builtin_args_with_signature(ctx, sig, args)
@@ -692,7 +709,7 @@ fn lower_planned_builtin_call_args(
             // `usort` then renumbers, which the indexed backend only accepts as a packed list.
             let mut operands = if args.iter().any(is_spread_arg) {
                 lower_args_with_signature(ctx, sig, args)
-            } else if !crate::types::call_args::has_named_args(args) {
+            } else if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) {
                 lower_user_value_sort_args(ctx, sig, args)
             } else {
                 lower_named_builtin_args_with_signature(ctx, sig, args)
@@ -701,7 +718,7 @@ fn lower_planned_builtin_call_args(
             operands
         }
         crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort
-            if !crate::types::call_args::has_named_args(args)
+            if !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
                 && !args.iter().any(is_spread_arg) =>
         {
             lower_user_value_sort_args(ctx, sig, args)
@@ -712,7 +729,7 @@ fn lower_planned_builtin_call_args(
         }
         crate::builtins::semantics::BuiltinArgumentLowering::OpensslEncrypt => {
             prepare_openssl_encrypt_tag_local(ctx, args);
-            if !crate::types::call_args::has_named_args(args)
+            if !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
                 && !args.iter().any(is_spread_arg)
             {
                 lower_positional_builtin_args_with_signature(ctx, sig, args)
@@ -736,7 +753,7 @@ fn lower_planned_builtin_call_args(
         crate::builtins::semantics::BuiltinArgumentLowering::XmlHandlerSetter => {
             lower_xml_handler_setter_call(ctx, &canonical, sig, args)
         }
-        _ if !crate::types::call_args::has_named_args(args)
+        _ if !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
             && !args.iter().any(is_spread_arg) =>
         {
             lower_positional_builtin_args_with_signature(ctx, sig, args)
@@ -772,9 +789,9 @@ fn prepare_write_only_output_locals(
     args: &[Expr],
 ) -> Vec<(String, PhpType)> {
     let mut outputs = Vec::new();
-    let capture = crate::builtins::preg_capture_output_type(canonical, args);
+    let capture = crate::builtins::preg_capture_output_type(canonical, args, ctx.semantic_profile);
     let capture = capture.as_ref();
-    if !crate::types::call_args::has_named_args(args) && !args.iter().any(is_spread_arg) {
+    if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) && !args.iter().any(is_spread_arg) {
         for (index, arg) in args.iter().enumerate() {
             if let Some(output) = prepare_write_only_output_local(ctx, canonical, index, arg, capture) {
                 outputs.push(output);
@@ -798,6 +815,7 @@ fn prepare_write_only_output_locals(
         false,
         true,
         &assoc_spread_sources(ctx, args),
+        ctx.semantic_profile,
     ) else {
         return outputs;
     };
@@ -914,7 +932,7 @@ fn pcntl_output_type(canonical: &str, parameter_index: usize) -> Option<PhpType>
 
 /// Promotes the OpenSSL encrypt tag target to string-capable storage before lowering its load.
 fn prepare_openssl_encrypt_tag_local(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
-    let expanded = crate::types::call_args::expand_static_assoc_spread_args(args);
+    let expanded = crate::types::call_args::expand_static_assoc_spread_args(args, ctx.semantic_profile);
     let tag = expanded
         .iter()
         .find_map(|arg| match &arg.kind {
@@ -1001,7 +1019,7 @@ fn lower_builtin_args_preserving_values(
         return lower_args(ctx, args);
     };
     if name.eq_ignore_ascii_case("mb_convert_variables")
-        && !crate::types::call_args::has_named_args(args)
+        && !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
         && !args.iter().any(is_spread_arg)
     {
         return lower_live_mb_convert_variables_args(ctx, args);
@@ -1086,7 +1104,7 @@ fn lower_refined_nullable_args(
     if let Some(sig) = sig.as_mut() {
         target.refine_first_class_callable_sig(sig);
     }
-    if !crate::types::call_args::has_named_args(args) && !args.iter().any(is_spread_arg) {
+    if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) && !args.iter().any(is_spread_arg) {
         lower_positional_builtin_args_with_signature(ctx, sig.as_ref(), args)
     } else {
         lower_args_with_signature(ctx, sig.as_ref(), args)

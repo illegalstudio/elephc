@@ -708,6 +708,7 @@ fn expr_consumes_loop_variable(expr: &Expr, names: &[&str]) -> bool {
         }
         ExprKind::NamedArg { value, .. }
         | ExprKind::Negate(value)
+        | ExprKind::UnaryPlus(value)
         | ExprKind::Not(value)
         | ExprKind::BitNot(value)
         | ExprKind::Throw(value)

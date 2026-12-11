@@ -94,17 +94,7 @@ pub(in crate::interpreter) fn eval_ftp_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let evaluated = evaluated_args
-        .iter()
-        .copied()
-        .map(|value| EvaluatedCallArg {
-            evaluation_owner: None,
-            name: None,
-            value,
-            ref_target: None,
-        })
-        .collect();
-    forward(name, evaluated, context, values)
+    forward(name, positional_args(evaluated_args.to_vec()), context, values)
 }
 
 /// Evaluates a dynamic-callable ftp invocation, retaining captured callable shape.

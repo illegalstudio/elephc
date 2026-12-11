@@ -79,6 +79,8 @@ mod array_pad;
 mod array_pad_refcounted;
 mod array_product;
 mod array_numeric_aggregate;
+pub(in crate::codegen_support::runtime) mod array_numeric_policy;
+pub(in crate::codegen_support::runtime) mod array_numeric_source;
 mod array_map_sum_probe;
 mod array_sum_probe_small;
 mod array_sum_int;
@@ -219,7 +221,9 @@ mod nan_bool_coercion_warning;
 mod iterable_unsupported_kind;
 mod iterable_write_stdout;
 mod mixed_abs;
+pub(super) mod strict_abs;
 mod mixed_bit_not;
+pub(crate) mod numeric_unary;
 mod mixed_cast_array;
 mod mixed_clone;
 mod mixed_min_max;
@@ -239,6 +243,10 @@ mod mixed_numeric_binops;
 mod int_checked_binops;
 mod int_pow_checked;
 mod mixed_numeric_pow;
+mod strict_mixed_numeric;
+mod strict_numeric_div;
+mod strict_numeric_mod;
+pub(super) mod strict_numeric_operand;
 mod mixed_strict_eq;
 mod in_array_boxed;
 mod mixed_unbox;
@@ -378,6 +386,7 @@ pub use array_sum_int::emit_array_sum_int;
 pub use array_type_check::emit_array_type_check;
 pub use keyed_kernels::emit_keyed_kernels;
 pub use array_numeric_aggregate::{emit_array_numeric_aggregate, ARRAY_AGGREGATE_MESSAGES};
+pub use array_numeric_source::numeric_aggregate_source_message;
 /// Emit array product helper.
 pub use array_push_int::emit_array_push_int;
 /// Emit integer-optimized array push helper.
@@ -459,7 +468,7 @@ pub use array_change_key_case::emit_array_change_key_case;
 pub use array_udiff_uintersect::emit_array_udiff_uintersect;
 /// Mode bits of the comparator set helper, combined by the lowering of each set operation.
 pub use array_udiff_uintersect::{
-    SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
+    SET_CHECKED_COMPARISON, SET_INTERSECT, SET_KEYS_BY_CALLBACK, SET_KEYS_IDENTICAL, SET_VALUES_AS_STRINGS,
     SET_VALUES_IGNORED,
 };
 /// Emit array udiff/uintersect comparator helper.

@@ -44,6 +44,7 @@ builtin! {
         target_strategy: BuiltinTargetStrategy::EirGraph,
         target_support: BuiltinTargetSupport::All,
         runtime_functions: BuiltinRuntimeFunctions::One(RuntimeFnId::SimilarText),
+        array_key_input: None,
         argument_lowering: BuiltinArgumentLowering::WriteOnlyMixedOutputs(&[2]),
         callable: BuiltinCallablePolicy::StaticOnly(
             "similar_text() writes a by-reference output into a caller variable",

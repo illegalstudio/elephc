@@ -96,7 +96,7 @@ pub(in crate::ir_lower::expr) fn int_keyed_hash_receiver_type(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Option<PhpType> {
-    let receiver = visible_array_receiver(sig, args)?;
+    let receiver = visible_array_receiver(sig, args, ctx.semantic_profile)?;
     let ExprKind::Variable(name) = &receiver.kind else {
         return None;
     };
@@ -118,7 +118,7 @@ pub(in crate::ir_lower::expr) fn reindex_lowered_splice_receiver(
     args: &[Expr],
     operands: &mut [crate::ir::ValueId],
 ) {
-    let Some(receiver) = visible_array_receiver(sig, args) else {
+    let Some(receiver) = visible_array_receiver(sig, args, ctx.semantic_profile) else {
         return;
     };
     let ExprKind::Variable(name) = &receiver.kind else {
@@ -363,7 +363,7 @@ pub(super) fn int_keyed_hash_local(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Option<(String, PhpType, crate::span::Span)> {
-    let receiver = visible_array_receiver(sig, args)?;
+    let receiver = visible_array_receiver(sig, args, ctx.semantic_profile)?;
     let ExprKind::Variable(name) = &receiver.kind else {
         return None;
     };
@@ -396,9 +396,13 @@ pub(super) fn emit_array_values(
 }
 
 /// Returns the array variable passed as parameter 0 when it is not buried in a spread.
-pub(super) fn visible_array_receiver(sig: Option<&FunctionSig>, args: &[Expr]) -> Option<Expr> {
+pub(super) fn visible_array_receiver(
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    profile: elephc_semantics::SemanticProfile,
+) -> Option<Expr> {
     if let Some(sig) = sig {
-        if let Some(plan) = plan_key_sort_args(sig, args) {
+        if let Some(plan) = plan_key_sort_args(sig, args, profile) {
             return plan
                 .into_iter()
                 .find_map(|(slot, arg)| (slot == 0).then_some(arg))
@@ -450,7 +454,7 @@ pub(super) fn lower_array_walk_args(
     let Some(sig) = sig else {
         return lower_args(ctx, args);
     };
-    let Some(plan) = plan_key_sort_args(sig, args) else {
+    let Some(plan) = plan_key_sort_args(sig, args, ctx.semantic_profile) else {
         return lower_args_with_signature(ctx, Some(sig), args);
     };
     let mut bound = Vec::with_capacity(plan.len());
@@ -496,7 +500,7 @@ pub(super) fn lower_packed_key_preserving_sort_args(
     let Some(sig) = sig else {
         return lower_args(ctx, args);
     };
-    let Some(plan) = plan_key_sort_args(sig, args) else {
+    let Some(plan) = plan_key_sort_args(sig, args, ctx.semantic_profile) else {
         if let Some(operands) = lower_promoted_spread_key_sort(ctx, canonical, sig, args) {
             return operands;
         }
@@ -553,9 +557,13 @@ pub(super) fn lower_packed_key_preserving_sort_args(
 /// Anything the plan does not resolve to written arguments -- a spread that lands on the
 /// receiver slot, or a call the planner rejects outright -- returns `None` and falls back to
 /// the shared argument path, which owns those shapes and their diagnostics.
-pub(in crate::ir_lower::expr) fn plan_key_sort_args(sig: &FunctionSig, args: &[Expr]) -> Option<Vec<(usize, Expr)>> {
+pub(in crate::ir_lower::expr) fn plan_key_sort_args(
+    sig: &FunctionSig,
+    args: &[Expr],
+    profile: elephc_semantics::SemanticProfile,
+) -> Option<Vec<(usize, Expr)>> {
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false, profile).ok()?;
     // A spread has to be evaluated before anything can be said about which element lands on
     // the receiver slot, so it goes to the shared argument path whole.
     if plan.has_spread_args() {
@@ -769,7 +777,7 @@ pub(super) fn lower_user_or_plain_sort_args(
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     if canonical == "uasort"
-        && !crate::types::call_args::has_named_args(args)
+        && !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
         && !args.iter().any(is_spread_arg)
     {
         lower_user_value_sort_args(ctx, Some(sig), args)

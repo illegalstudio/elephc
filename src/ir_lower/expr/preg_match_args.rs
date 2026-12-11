@@ -32,12 +32,12 @@ pub(super) fn normalize_operands(
 ) -> Vec<crate::ir::ValueId> {
     let span = args.first().map_or_else(Span::dummy, |arg| arg.span);
     if canonical == "preg_match_all" {
-        let extended = crate::builtins::preg_match_uses_extended_capture(args);
+        let extended = crate::builtins::preg_match_uses_extended_capture(args, ctx.semantic_profile);
         if !extended {
             operands.truncate(3);
             return operands;
         }
-        if !crate::builtins::preg_passes_parameter_from(args, &["offset"], 4) {
+        if !crate::builtins::preg_passes_parameter_from(args, &["offset"], 4, ctx.semantic_profile) {
             operands.truncate(4);
         }
         if operands.len() == 3 {
@@ -49,7 +49,7 @@ pub(super) fn normalize_operands(
     if canonical != "preg_match" || operands.len() < 2 {
         return operands;
     }
-    if !crate::builtins::preg_match_uses_boxed_capture(args) {
+    if !crate::builtins::preg_match_uses_boxed_capture(args, ctx.semantic_profile) {
         operands.truncate(3);
         return operands;
     }

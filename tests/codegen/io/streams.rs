@@ -72,6 +72,29 @@ unlink("resource.txt");
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Keeps an inferred resource return typed when storing it in an object property.
+#[test]
+fn test_inferred_resource_return_stores_in_property() {
+    let out = compile_and_run(
+        r#"<?php
+class StreamHolder { public $stream; }
+function openStream() {
+    $stream = fopen('php://memory', 'w+');
+    if (!is_resource($stream)) {
+        throw new Exception('could not open stream');
+    }
+    return $stream;
+}
+$holder = new StreamHolder;
+$holder->stream = openStream();
+var_dump(is_resource($holder->stream));
+echo get_resource_type($holder->stream), "\n";
+var_dump(fclose($holder->stream));
+"#,
+    );
+    assert_eq!(out, "bool(true)\nstream\nbool(true)\n");
+}
+
 /// Verifies fopen() returns false with a warning when opening a non-existent file for reading.
 #[test]
 fn test_fopen_missing_returns_false_and_warns() {

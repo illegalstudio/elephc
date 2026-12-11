@@ -118,7 +118,7 @@ fn keep_symbols_is_documented_in_help() {
 #[test]
 fn empty_or_flag_like_define_symbol_is_rejected() {
     assert!(validate_define_symbol("").is_err());
-    assert!(validate_define_symbol("--strict-php").is_err());
+    assert!(validate_define_symbol("--php-only").is_err());
     assert!(validate_define_symbol("=FOO").is_err());
 }
 
@@ -554,34 +554,34 @@ fn ini_flags_accumulate_in_order() {
     assert!(no_ini.ini_overrides.is_empty());
 }
 
-/// Verifies `--strict-php` sets the strict-PHP flag on the parsed config.
+/// Verifies `--php-only` sets the strict-PHP flag on the parsed config.
 #[test]
-fn strict_php_flag_sets_strict() {
-    let args = vec!["elephc".into(), "--strict-php".into(), "app.php".into()];
+fn php_only_flag_sets_strict() {
+    let args = vec!["elephc".into(), "--php-only".into(), "app.php".into()];
     let config = compile_config(&args);
-    assert!(config.strict_php);
+    assert!(config.php_only);
 }
 
-/// Verifies the absence of `--strict-php` leaves strict mode off.
+/// Verifies the absence of `--php-only` leaves strict mode off.
 #[test]
-fn no_strict_php_flag_defaults_off() {
+fn no_php_only_flag_defaults_off() {
     let args = vec!["elephc".into(), "app.php".into()];
     let config = compile_config(&args);
-    assert!(!config.strict_php);
+    assert!(!config.php_only);
 }
 
 /// Verifies strict mode and conditional symbols may coexist for mixed PHP/LFC projects.
 #[test]
-fn strict_php_with_define_is_accepted() {
+fn php_only_with_define_is_accepted() {
     let args = vec![
         "elephc".into(),
-        "--strict-php".into(),
+        "--php-only".into(),
         "--define".into(),
         "FEATURE".into(),
         "app.lfc".into(),
     ];
     let config = compile_config(&args);
-    assert!(config.strict_php);
+    assert!(config.php_only);
     assert!(config.defines.contains("FEATURE"));
 }
 
@@ -590,7 +590,7 @@ fn strict_php_with_define_is_accepted() {
 fn strict_locals_flag_sets_strict_locals() {
     let args = vec!["elephc".into(), "--strict-locals".into(), "app.php".into()];
     let config = compile_config(&args);
-    assert!(config.strict_locals);
+    assert!(config.semantic_profile.contains(crate::semantics::StrictFeature::Locals));
 }
 
 /// Verifies the absence of `--strict-locals` defaults to permissive local retyping.
@@ -598,7 +598,7 @@ fn strict_locals_flag_sets_strict_locals() {
 fn no_strict_locals_flag_defaults_off() {
     let args = vec!["elephc".into(), "app.php".into()];
     let config = compile_config(&args);
-    assert!(!config.strict_locals);
+    assert!(!config.semantic_profile.contains(crate::semantics::StrictFeature::Locals));
 }
 
 /// Verifies `--quiet` sets the quiet flag.
@@ -1204,7 +1204,7 @@ fn instrumentation_and_diagnostic_flags_reach_the_config() {
         "app.php".to_string(),
     ]);
     assert!(config.gc_stats && config.counters && config.heap_debug);
-    assert!(config.strict_opcache && config.emit_timings && config.emit_source_map);
+    assert!(config.semantic_profile.contains(crate::semantics::StrictFeature::Opcache) && config.emit_timings && config.emit_source_map);
     assert!(config.report_generics && config.emit_debug_info && config.keep_symbols);
 }
 
@@ -1412,4 +1412,22 @@ fn legacy_invocation_suggests_the_build_command() {
     assert!(unknown_command_message(&source).contains("`elephc build main.lfc --web`"));
     let typo: Vec<String> = ["elephc", "buidl", "app.php"].map(str::to_string).to_vec();
     assert!(!unknown_command_message(&typo).contains("did you mean"));
+}
+
+/// Resolves strict overrides in either order while keeping PHP-only policy separate.
+#[test]
+fn strict_profile_cli_override_precedence_and_php_only_separation() {
+    use crate::semantics::{SemanticProfile, StrictFeature};
+    for flags in [
+        ["--strict", "--no-strict-overflow", "--php-only"],
+        ["--no-strict-overflow", "--php-only", "--strict"],
+    ] {
+        let args = ["elephc", flags[0], flags[1], flags[2], "app.php"].map(String::from);
+        let config = compile_config(&args);
+        assert_eq!(config.semantic_profile, SemanticProfile::all().with(StrictFeature::Overflow, false));
+        assert!(config.php_only);
+    }
+    let config = compile_config(&["elephc", "--strict", "app.php"].map(String::from));
+    assert!(!config.php_only);
+    assert!(config.semantic_profile.contains(StrictFeature::Opcache));
 }

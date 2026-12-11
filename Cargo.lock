@@ -810,6 +810,7 @@ dependencies = [
  "elephc-random",
  "elephc-readline",
  "elephc-reference",
+ "elephc-semantics",
  "elephc-sodium",
  "elephc-tidy",
  "elephc-tls",
@@ -855,6 +856,7 @@ name = "elephc-chopper"
 version = "0.1.0"
 dependencies = [
  "elephc-builtin-contract",
+ "elephc-semantics",
  "serde_json",
  "stacker",
 ]
@@ -979,6 +981,7 @@ dependencies = [
  "elephc-pcntl",
  "elephc-phar",
  "elephc-process-context",
+ "elephc-semantics",
  "flate2",
  "inventory",
  "libc",
@@ -1108,6 +1111,10 @@ dependencies = [
 
 [[package]]
 name = "elephc-reference"
+version = "0.1.0"
+
+[[package]]
+name = "elephc-semantics"
 version = "0.1.0"
 
 [[package]]

@@ -147,6 +147,7 @@ pub(in crate::interpreter) fn eval_readline_values_result(
         .iter()
         .copied()
         .map(|value| EvaluatedCallArg {
+            source_type: None,
             evaluation_owner: None,
             name: None,
             value,

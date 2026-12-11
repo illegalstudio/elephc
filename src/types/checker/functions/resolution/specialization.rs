@@ -382,6 +382,7 @@ impl Checker {
             caller_env,
             &self.reference_entry_locals,
             &self.active_external_ref_bindings,
+            self.semantic_profile,
         )
         {
             if let Some(variadic_name) = stored_sig.variadic.as_deref() {
@@ -441,6 +442,7 @@ fn function_variadic_tail_needs_iterable(
     env: &TypeEnv,
     reference_entry_locals: &HashSet<String>,
     external_ref_bindings: &HashSet<String>,
+    profile: elephc_semantics::SemanticProfile,
 ) -> bool {
     if sig.variadic.is_none() {
         return false;
@@ -454,6 +456,7 @@ fn function_variadic_tail_needs_iterable(
                     env,
                     reference_entry_locals,
                     external_ref_bindings,
+                    profile,
                 )
         )
     }) {
@@ -487,6 +490,7 @@ fn function_spread_source_keeps_runtime_keys(
     env: &TypeEnv,
     reference_entry_locals: &HashSet<String>,
     external_ref_bindings: &HashSet<String>,
+    profile: elephc_semantics::SemanticProfile,
 ) -> bool {
     match &expr.kind {
         ExprKind::Variable(name) => match env.get(name) {
@@ -501,7 +505,7 @@ fn function_spread_source_keeps_runtime_keys(
         },
         ExprKind::ArrayLiteralAssoc(_) => true,
         _ => matches!(
-            crate::types::checker::infer_expr_type_syntactic(expr),
+            crate::types::checker::infer_expr_type_syntactic(expr, profile),
             PhpType::AssocArray { .. } | PhpType::Iterable
         ),
     }
