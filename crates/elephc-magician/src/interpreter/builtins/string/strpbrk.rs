@@ -1,12 +1,25 @@
-//! Interpreter implementation of PHP `strpbrk`.
+//! Purpose:
+//! Declarative eval registry entry and implementation for `strpbrk`.
+//!
+//! Called from:
+//! - `crate::interpreter::builtins::string`.
+//!
+//! Key details:
+//! - The search is byte-wise over a 256-entry membership table, so NUL and high bytes are
+//!   ordinary set members, as in php-src.
+//! - An empty `$characters` is php-src's catchable `ValueError`, raised through eval's
+//!   pending-throw state so `catch (ValueError $e)` behaves as it does under the compiler.
+
 eval_builtin! {
     contract: "strpbrk",
     area: String,
     direct: Strpbrk,
     values: Strpbrk,
 }
+
 use super::super::super::*;
 
+/// Evaluates PHP `strpbrk(...)` over one subject and its character set.
 pub(in crate::interpreter) fn eval_builtin_strpbrk(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
@@ -19,6 +32,8 @@ pub(in crate::interpreter) fn eval_builtin_strpbrk(
     eval_strpbrk_result(subject, characters, context, values)
 }
 
+/// Returns the suffix of `subject` starting at its first byte found in `characters`, or
+/// `false` when none occurs. An empty `characters` schedules PHP's `ValueError`.
 pub(in crate::interpreter) fn eval_strpbrk_result(
     subject: RuntimeCellHandle,
     characters: RuntimeCellHandle,

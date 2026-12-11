@@ -187,7 +187,7 @@ sidebar:
 | [`strnatcmp()`](./string/strnatcmp.md) | `(string $string1, string $string2): int` | `int` | ✓ | ✓ |
 | [`strncasecmp()`](./string/strncasecmp.md) | `(string $string1, string $string2, int $length): int` | `int` | ✓ | ✓ |
 | [`strncmp()`](./string/strncmp.md) | `(string $string1, string $string2, int $length): int` | `int` | ✓ | ✓ |
-| [`strpbrk()`](./string/strpbrk.md) | `(string $string, string $characters): mixed` | `mixed` | ✓ | ✓ |
+| [`strpbrk()`](./string/strpbrk.md) | `(string $string, string $characters): string|false` | `string|false` | ✓ | ✓ |
 | [`strpos()`](./string/strpos.md) | `(string $haystack, string $needle, int $offset = 0): mixed` | `mixed` | ✓ | ✓ |
 | [`strrchr()`](./string/strrchr.md) | `(string $haystack, string $needle, bool $before_needle = false): string|false` | `string|false` | ✓ | ✓ |
 | [`strrev()`](./string/strrev.md) | `(string $string): string` | `string` | ✓ | ✓ |

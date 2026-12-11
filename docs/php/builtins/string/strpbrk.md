@@ -6,7 +6,7 @@ description: "Returns the suffix beginning at the first character from a byte se
 ## strpbrk()
 
 ```php
-function strpbrk(string $string, string $characters): mixed
+function strpbrk(string $string, string $characters): string|false
 ```
 
 Returns the suffix beginning at the first character from a byte set, or false if none occurs.
@@ -15,7 +15,7 @@ Returns the suffix beginning at the first character from a byte set, or false if
 - `$string` (`string`)
 - `$characters` (`string`)
 
-**Returns**: `mixed`
+**Returns**: `string|false`
 
 ## Availability
 

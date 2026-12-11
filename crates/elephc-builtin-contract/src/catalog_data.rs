@@ -37664,7 +37664,7 @@ echo memory_get_peak_usage();
         min_args: None,
         max_args: None,
         arity_error: None,
-        returns: TypeSpec::Mixed,
+        returns: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::False]),
         by_ref_return: false,
         summary: "Returns the suffix beginning at the first character from a byte set, or false if none occurs.",
         examples: &["```php\necho strpbrk(\"hello world\", \"ow\"); // o world\n```"],

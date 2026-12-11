@@ -1,14 +1,20 @@
-//! PHP `strpbrk`: return the suffix starting at the first byte in a character set.
-use crate::builtins::spec::BuiltinCheckCtx;
-use crate::errors::CompileError;
-use crate::types::PhpType;
+//! Purpose:
+//! Home of the PHP `strpbrk` builtin: its declaration and semantic metadata.
+//!
+//! Called from:
+//! - Checker, EIR, optimizer, ownership, and callable consumers through
+//!   `crate::builtins::registry`.
+//!
+//! Key details:
+//! - The result is `string|false` for every call, the type `strstr()` declares for the same
+//!   reason: the backend boxes both outcomes into one `Mixed` cell.
+//! - An empty `$characters` is PHP's catchable `ValueError`, raised by the lowering before
+//!   `__rt_strpbrk_pos` runs.
 
 builtin! {
     contract: "strpbrk",
-    check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::Strpbrk),
-}
-
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    Ok(cx.checker.normalize_union_type(vec![PhpType::Str, PhpType::False]))
+    check: super::strstr::check,
+    semantics: crate::builtins::semantics::runtime_fn_semantics(
+        crate::ir::RuntimeFnId::Strpbrk,
+    ),
 }

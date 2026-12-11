@@ -37,7 +37,7 @@ description: "Compiler internals for strpbrk(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function strpbrk(string $string, string $characters): mixed
+function strpbrk(string $string, string $characters): string|false
 ```
 
 ## What the type checker enforces

@@ -213425,7 +213425,7 @@
           "type": "string"
         }
       ],
-      "return_type": "mixed",
+      "return_type": "string|false",
       "variadic": null
     },
     "since": null,
