@@ -9,6 +9,7 @@
 //! - The JSON decoder is an emitted parser state machine; tags, array/hash construction, and failure paths must stay synchronized.
 
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_json_decode` and `__rt_json_decode_empty` runtime helper assembly
 /// for Linux x86_64.
@@ -99,7 +100,7 @@ pub(super) fn emit_json_decode_linux_x86_64(emitter: &mut Emitter) {
 
     // -- reserve the decoded result before the decode loop writes anything --
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the decoded string cannot exceed the trimmed quoted slice length
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or owned heap storage
     elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
         emitter, "__rt_json_decode_mark_done_x", ["r8", "r9", "r10"],
     );
@@ -338,7 +339,7 @@ pub(super) fn emit_json_decode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the decoded-string start pointer in the leading x86_64 string result register
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // reload the final write pointer before turning it into a slice length
     emitter.instruction("sub rdx, rax");                                        // compute the decoded-string length from write_end - write_start
-    emitter.instruction("call __rt_concat_publish");                            // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the scratch offset only for scratch-backed results
     emitter.instruction("jmp __rt_json_decode_ret");                            // return the decoded string slice through the shared epilogue
 
     // -- empty input decodes to the empty string slice --

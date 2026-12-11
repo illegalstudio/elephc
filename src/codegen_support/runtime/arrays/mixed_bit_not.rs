@@ -11,6 +11,7 @@
 
 use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// Prefix used by the shared target-aware TypeError constructor.
 pub(crate) const BIT_NOT_PREFIX: &str = "Cannot perform bitwise not on ";
@@ -68,7 +69,7 @@ fn emit_aarch64(e: &mut Emitter) {
     e.label("__rt_mixed_bit_not_string");
     e.instruction("stp x1, x2, [sp]");                                          // preserve the borrowed source slice
     e.instruction("mov x0, x2");                                                // reserve the original string length
-    abi::emit_call_label(e, "__rt_concat_reserve");
+    concat_scratch::emit_reserve(e);
     e.instruction("str x0, [sp, #16]");                                         // remember the reservation for conditional retirement
     e.instruction("ldp x9, x10, [sp]");                                         // reload source pointer and length
     e.instruction("mov x11, x0");                                               // initialize the destination cursor
@@ -175,7 +176,7 @@ fn emit_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 8], rdi");                              // preserve the borrowed source pointer
     e.instruction("mov QWORD PTR [rbp - 16], rdx");                             // preserve the source byte length
     e.instruction("mov rax, rdx");                                              // reserve the original string length
-    abi::emit_call_label(e, "__rt_concat_reserve");
+    concat_scratch::emit_reserve(e);
     e.instruction("mov QWORD PTR [rbp - 24], rax");                             // remember the reservation for conditional retirement
     e.instruction("mov r8, QWORD PTR [rbp - 8]");                               // reload the source cursor
     e.instruction("mov rcx, QWORD PTR [rbp - 16]");                             // reload the remaining byte count

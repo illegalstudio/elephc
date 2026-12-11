@@ -23,6 +23,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_count_chars` runtime helper.
 ///
@@ -159,7 +160,7 @@ pub fn emit_count_chars(emitter: &mut Emitter) {
     emitter.label("__rt_count_chars_select_done");
     emitter.instruction("str x13, [sp, #48]");                                  // save the exact result byte count
     emitter.instruction("mov x0, x13");                                         // request exactly that many bytes
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the byte list
+    concat_scratch::emit_reserve(emitter);                                      // reserve scratch or heap storage for the byte list
     emitter.instruction("str x0, [sp, #40]");                                   // save the reserved result start
     emitter.instruction("mov x14, x0");                                         // destination cursor
     emitter.instruction("add x10, sp, #80");                                    // restore the tally base after the reservation call
@@ -304,7 +305,7 @@ fn emit_count_chars_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_count_chars_select_done_linux_x86_64");
     emitter.instruction("mov QWORD PTR [rbp - 64], rcx");                       // save the exact result byte count
     emitter.instruction("mov rax, rcx");                                        // request exactly that many bytes
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the byte list
+    concat_scratch::emit_reserve(emitter);                                      // reserve scratch or heap storage for the byte list
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the reserved result start
     emitter.instruction("mov rsi, rax");                                        // destination cursor
     emitter.instruction("mov r11, QWORD PTR [rbp - 48]");                       // reload the requested result mode

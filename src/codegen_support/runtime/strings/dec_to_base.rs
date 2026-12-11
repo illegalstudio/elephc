@@ -17,6 +17,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_dec_to_base` runtime helper.
 ///
@@ -72,7 +73,7 @@ pub fn emit_dec_to_base(emitter: &mut Emitter) {
     emitter.label("__rt_dec_to_base_emit");
     emitter.instruction("stp x9, x10, [sp, #64]");                              // save the first-digit pointer and the digit count across the reservation
     emitter.instruction("mov x0, x10");                                         // reserve exactly as many bytes as the rendered result needs
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the rendered digits
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the rendered digits
     emitter.instruction("ldp x9, x10, [sp, #64]");                              // reload the first-digit pointer and digit count after the reservation
     emitter.instruction("mov x1, x0");                                          // the reservation start is the published result pointer
     emitter.instruction("mov x2, x10");                                         // the digit count is the published result length
@@ -87,7 +88,7 @@ pub fn emit_dec_to_base(emitter: &mut Emitter) {
     emitter.instruction("b __rt_dec_to_base_copy");                             // copy the next rendered digit
 
     emitter.label("__rt_dec_to_base_copied");
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the dec_to_base helper frame
     emitter.instruction("ret");                                                 // return the rendered digits as a PHP string pair
@@ -136,7 +137,7 @@ fn emit_dec_to_base_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], r9");                        // save the first-digit pointer across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // save the digit count across the reservation call
     emitter.instruction("mov rax, r10");                                        // reserve exactly as many bytes as the rendered result needs
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the rendered digits
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the rendered digits
     emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                        // reload the first-digit pointer after the reservation
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the digit count after the reservation
     emitter.instruction("xor ecx, ecx");                                        // start copying at the first rendered digit
@@ -151,7 +152,7 @@ fn emit_dec_to_base_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_dec_to_base_copied_linux_x86_64");
     emitter.instruction("mov rdx, r10");                                        // the digit count is the published result length
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 128");                                        // release the dec_to_base helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the rendered digits as a PHP string pair

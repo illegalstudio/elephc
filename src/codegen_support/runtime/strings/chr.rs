@@ -7,8 +7,9 @@
 //! Key details:
 //! - Memoir reserves and publishes the result storage.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 use elephc_memoir::strings::staged_concat::emit_reserve_byte_for_integer;
+use elephc_memoir::strings::concat_scratch;
 
 /// Converts the low byte of the incoming integer and returns a one-byte string.
 pub fn emit_chr(emitter: &mut Emitter) {
@@ -27,7 +28,7 @@ pub fn emit_chr(emitter: &mut Emitter) {
             emitter.instruction("mov edx, 1");                                  // return the initialized length
         }
     }
-    abi::emit_jump(emitter, "__rt_concat_publish");
+    concat_scratch::emit_tail_publish_reservation(emitter);
 }
 
 #[cfg(test)]

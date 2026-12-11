@@ -10,6 +10,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::abi;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_json_encode_str` x86_64 runtime helper.
 ///
@@ -80,7 +81,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_json_str_numeric_copy_x");                    // continue copying
     emitter.label("__rt_json_str_numeric_done_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // rax = output start (the copied slice)
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past a scratch-backed slice (rax/rdx preserved)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past a scratch-backed slice (rax/rdx preserved)
     // rdx already holds the source length; reuse it as the result length.
     emitter.instruction("mov r15, QWORD PTR [rbp - 80]");                       // restore the callee-saved register
     emitter.instruction("mov rsp, rbp");                                        // unwind the scratch frame
@@ -138,7 +139,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r11], 34");                              // write closing "
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // rax = output start (the copied slice)
     emitter.instruction("add rdx, 2");                                          // result length includes both quotes
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past a scratch-backed slice (rax/rdx preserved)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past a scratch-backed slice (rax/rdx preserved)
     emitter.instruction("mov r15, QWORD PTR [rbp - 80]");                       // restore the callee-saved register
     emitter.instruction("mov rsp, rbp");                                        // unwind the scratch frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -804,7 +805,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the encoded-string start pointer in the leading x86_64 string result register
     emitter.instruction("mov rdx, r11");                                        // copy the final concat-buffer write pointer before turning it into a slice length
     emitter.instruction("sub rdx, rax");                                        // compute the final encoded-string length from write_end - write_start
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past a scratch-backed result (rax/rdx preserved)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past a scratch-backed result (rax/rdx preserved)
     emitter.instruction("mov r15, QWORD PTR [rbp - 80]");                       // restore the callee-saved register
     emitter.instruction("add rsp, 80");                                         // release the local JSON-string scratch frame before returning to generated code
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to generated code

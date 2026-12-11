@@ -23,6 +23,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_convert_uudecode` for the active target.
 pub fn emit_convert_uudecode(emitter: &mut Emitter) {
@@ -60,7 +61,7 @@ fn emit_convert_uudecode_aarch64(e: &mut Emitter) {
     e.instruction("add x29, sp, #16");                                          // establish the helper frame pointer
     e.instruction("stp x1, x2, [sp]");                                          // save the source across the reservation
     e.instruction("mov x0, x2");                                                // the result is shorter than the source
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov x9, x0");                                                // destination cursor
     e.instruction("mov x10, x0");                                               // result start
     e.instruction("ldp x1, x2, [sp]");                                          // reload the source
@@ -123,7 +124,7 @@ fn emit_convert_uudecode_aarch64(e: &mut Emitter) {
     e.label("__rt_convert_uudecode_finish");
     e.instruction("mov x1, x10");                                               // result pointer
     e.instruction("mov x2, x12");                                               // the announced total is the result length
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("mov x0, #0");                                                // report success
     e.instruction("ldp x29, x30, [sp, #16]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #32");                                           // release the helper frame
@@ -166,7 +167,7 @@ fn emit_convert_uudecode_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [rbp - 8], rax");                              // save the source pointer across the reservation
     e.instruction("mov QWORD PTR [rbp - 16], rdx");                             // keep the source length for the whole helper
     e.instruction("mov rax, rdx");                                              // the result is shorter than the source
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov r9, rax");                                               // destination cursor
     e.instruction("mov rsi, QWORD PTR [rbp - 8]");                              // source cursor
     e.instruction("mov rdi, QWORD PTR [rbp - 16]");                             // source length
@@ -234,7 +235,7 @@ fn emit_convert_uudecode_linux_x86_64(e: &mut Emitter) {
     e.label("__rt_convert_uudecode_finish_linux_x86_64");
     e.instruction("mov rax, QWORD PTR [rbp - 8]");                              // result pointer
     e.instruction("mov rdx, QWORD PTR [rbp - 24]");                             // the announced total is the result length
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("xor ecx, ecx");                                              // report success
     e.instruction("add rsp, 32");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer

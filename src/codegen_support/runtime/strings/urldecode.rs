@@ -18,6 +18,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Decodes URL-encoded byte sequences in a PHP byte-string. `__rt_urldecode` also maps `+` to a
 /// space; `__rt_rawurldecode` keeps it.
@@ -48,7 +49,7 @@ pub fn emit_urldecode(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length across the reservation call
     emitter.instruction("str x3, [sp, #16]");                                   // save the '+' to space flag across the reservation call
     emitter.instruction("mov x0, x2");                                          // percent decoding never grows the payload, so the source length bounds the result
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the decoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the decoded result
     emitter.instruction("mov x9, x0");                                          // destination pointer
     emitter.instruction("mov x10, x0");                                         // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed source pointer and length
@@ -96,9 +97,9 @@ pub fn emit_urldecode(emitter: &mut Emitter) {
     emitter.label("__rt_urldecode_done");
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the urldecode helper frame
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the urldecode helper frame
     emitter.instruction("ret");                                                 // return
 }
 
@@ -126,7 +127,7 @@ fn emit_urldecode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the borrowed source length across the reservation call
     emitter.instruction("mov QWORD PTR [rbp - 24], r9");                        // save the '+' to space flag across the reservation call
     emitter.instruction("mov rax, rdx");                                        // percent decoding never grows the payload, so the source length bounds the result
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the decoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the decoded result
     emitter.instruction("mov r11, rax");                                        // compute the destination pointer where the decoded string begins
     emitter.instruction("mov r8, r11");                                         // preserve the result start pointer for the returned string value after the loop mutates the destination cursor
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // seed the remaining source length counter from the borrowed percent-encoded input string length
@@ -176,7 +177,7 @@ fn emit_urldecode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r8");                                         // return the reserved result start pointer after decoding the full input string
     emitter.instruction("mov rdx, r11");                                        // copy the final destination cursor before computing the decoded string length
     emitter.instruction("sub rdx, r8");                                         // compute the decoded string length as dest_end - dest_start for the returned x86_64 string value
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the urldecode spill slots before returning the decoded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the decoded string
     emitter.instruction("ret");                                                 // return the decoded string in the standard x86_64 string result registers

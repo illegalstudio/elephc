@@ -29,6 +29,8 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::tokenizer_state;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_strtok` and `__rt_strtok_release` for the active target.
 pub fn emit_strtok(emitter: &mut Emitter) {
@@ -194,7 +196,7 @@ fn emit_strtok_aarch64(e: &mut Emitter) {
     abi::emit_symbol_address(e, "x9", "_strtok_pos");
     e.instruction("str x10, [x9]");                                             // record the resume offset
     e.instruction("sub x0, x24, x23");                                          // token length
-    e.instruction("bl __rt_concat_reserve");                                    // reserve the result
+    concat_scratch::emit_reserve(e);                    // reserve the result
     e.instruction("mov x1, x0");                                                // result pointer
     e.instruction("sub x2, x24, x23");                                          // result length
     e.instruction("add x9, x21, x23");                                          // token source
@@ -207,7 +209,7 @@ fn emit_strtok_aarch64(e: &mut Emitter) {
     e.instruction("add x10, x10, #1");                                          // next byte
     e.instruction(&format!("b {p}_copy"));                                      // keep copying
     e.label(&format!("{p}_publish"));
-    e.instruction("bl __rt_concat_publish");                                    // publish the token
+    concat_scratch::emit_publish_reservation(e);        // publish the token
     e.instruction("mov x0, #1");                                                // status: a token was returned
     e.instruction(&format!("b {p}_return"));                                    // restore and return
 
@@ -346,7 +348,7 @@ fn emit_strtok_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov QWORD PTR [r9], r10");                                   // record the resume offset
     e.instruction("mov rax, rbx");                                              // token end
     e.instruction("sub rax, r15");                                              // token length
-    e.instruction("call __rt_concat_reserve");                                  // reserve the result
+    concat_scratch::emit_reserve(e);                    // reserve the result
     e.instruction("lea rsi, [r13 + r15]");                                      // token source
     e.instruction("mov rdx, rbx");                                              // token end
     e.instruction("sub rdx, r15");                                              // result length
@@ -359,7 +361,7 @@ fn emit_strtok_linux_x86_64(e: &mut Emitter) {
     e.instruction("add r10, 1");                                                // next byte
     e.instruction(&format!("jmp {p}_copy{x}"));                                 // keep copying
     e.label(&format!("{p}_publish{x}"));
-    e.instruction("call __rt_concat_publish");                                  // publish the token
+    concat_scratch::emit_publish_reservation(e);        // publish the token
     e.instruction("mov ecx, 1");                                                // status: a token was returned
     e.instruction(&format!("jmp {p}_return{x}"));                               // restore and return
 

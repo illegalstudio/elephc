@@ -28,6 +28,7 @@ use crate::codegen_support::runtime::arrays::value_error;
 use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_OWNER_OFFSET, EXCEPTION_GUARD_SLOT_SIZE};
 use elephc_memoir::strings::guarded_snapshot::{self, CopyGuard, SnapshotLayout};
 use elephc_memoir::{FrameOffset, RecordOffset};
+use elephc_memoir::strings::concat_scratch;
 
 const SNAPSHOT: SnapshotLayout = SnapshotLayout {
     arm_pair: RecordOffset::new(0),
@@ -131,7 +132,7 @@ pub fn emit_str_offset_set(emitter: &mut Emitter) {
     emitter.label("__rt_str_offset_set_build");
     emitter.instruction("str x9, [sp, #40]");                                   // save the result length across the reservation
     emitter.instruction("mov x0, x9");                                          // request storage for the whole result
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // reserve concat scratch or an owned heap block
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or an owned heap block
     emitter.instruction("ldp x1, x2, [sp, #0]");                                // reload the subject pointer and length
     emitter.instruction("mov x12, #0");                                         // copy index
     emitter.label("__rt_str_offset_set_copy");
@@ -246,7 +247,7 @@ fn emit_str_offset_set_x86_64(emitter: &mut Emitter) {
     // -- reserve the result and copy the subject into it --
     emitter.label("__rt_str_offset_set_build");
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the result length across the reservation
-    abi::emit_call_label(emitter, "__rt_concat_reserve");                       // reserve concat scratch or an owned heap block
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or an owned heap block
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the result pointer
     emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the subject pointer
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the subject length

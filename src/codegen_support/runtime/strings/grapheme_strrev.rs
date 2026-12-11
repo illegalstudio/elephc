@@ -11,6 +11,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the grapheme-aware string reversal runtime helper for the active target.
 ///
@@ -36,7 +37,7 @@ pub fn emit_grapheme_strrev(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #32");                                    // establish the grapheme_strrev frame pointer
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length
     emitter.instruction("mov x0, x2");                                          // the reversed result has exactly the source length
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or owned heap storage
     elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
         emitter, "__rt_grapheme_strrev_mark_done", ["r8", "r9", "r10"],
     );
@@ -99,7 +100,7 @@ pub fn emit_grapheme_strrev(emitter: &mut Emitter) {
     emitter.label("__rt_grapheme_strrev_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // return pointer to the reversed string
     emitter.instruction("ldr x2, [sp, #8]");                                    // return the unchanged source byte length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local decoder-call frame
     emitter.instruction("ret");                                                 // return the reversed string in x1/x2
@@ -241,7 +242,7 @@ fn emit_grapheme_strrev_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbx, rax");                                        // keep the source string pointer stable across decoder calls
     emitter.instruction("mov r12, rdx");                                        // keep the source string length stable across decoder calls
     emitter.instruction("mov rax, r12");                                        // the reversed result has exactly the source length
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);                                      // reserve concat scratch or owned heap storage
     elephc_memoir::strings::concat_scratch::emit_mark_reserved_result_temporary(
         emitter, "__rt_grapheme_strrev_mark_done_x", ["r8", "r9", "r10"],
     );
@@ -301,7 +302,7 @@ fn emit_grapheme_strrev_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_grapheme_strrev_done_x");
     emitter.instruction("mov rax, r14");                                        // return pointer to the reversed string
     emitter.instruction("mov rdx, r12");                                        // return the unchanged source byte length
-    emitter.instruction("call __rt_concat_publish");                            // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);                          // advance the scratch offset only for scratch-backed results
     emitter.instruction("mov rax, r14");                                        // return pointer to the reversed string
     emitter.instruction("mov rdx, r12");                                        // return the unchanged source byte length
     emitter.instruction("pop r15");                                             // restore callee-saved cluster-end storage
