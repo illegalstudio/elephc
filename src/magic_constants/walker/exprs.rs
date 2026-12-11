@@ -210,7 +210,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name: pass.transform_class_reference(class_name, span),
+            class_name: pass.transform_constructed_class(class_name, span),
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NewGeneric { class_type, args } => {
@@ -337,7 +337,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(walk_expr(*inner, pass))),
     };
-    Expr { kind, span: pass.transform_expr_span(span), source_profile, producer_binding }
+    pass.transform_expr(Expr { kind, span: pass.transform_expr_span(span), source_profile, producer_binding })
 }
 
 /// Transforms a `CallableTarget` by recursively walking any boxed expression inside it.

@@ -37,7 +37,7 @@ description: "Compiler internals for tmpfile(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function tmpfile(): resource|false
+function tmpfile(): mixed
 ```
 
 ## What the type checker enforces

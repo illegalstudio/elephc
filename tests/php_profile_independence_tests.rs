@@ -48,7 +48,7 @@ use std::fs;
 #[path = "support/managed_pcre2.rs"]
 mod managed_pcre2_support;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -173,13 +173,11 @@ const CORPUS: &[Case] = &[
 ];
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -269,7 +267,7 @@ fn check_case(name: &str) {
         // A directory per PROFILE, not per case: the managed-PCRE2 fixture copies read-only
         // archives into the project, so preparing it twice in one directory fails on the
         // second copy. One profile, one project.
-        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut dirs: Vec<crate::test_dir::TestDir> = Vec::new();
         let outputs: Vec<(String, String)> = PhpVersion::MAINTAINED
             .iter()
             .map(|profile| {
@@ -305,9 +303,8 @@ fn check_case(name: &str) {
             },
         );
 
-        for dir in &dirs {
-            let _ = fs::remove_dir_all(dir);
-        }
+        // The guards in `dirs` stay alive until here and remove their directories on drop.
+        drop(dirs);
     }
 }
 

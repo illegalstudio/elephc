@@ -43,10 +43,10 @@ pub(super) fn collect_emitted_class_names(
     //
     // The membership test is the class-id symbol table in `runtime::data::user`: a helper
     // stamps `[obj+0]` from a `_*_class_id` symbol, so a throwable without one has no
-    // unreferenced producer. That rules out AssertionError
-    // (`assert()` is not implemented) and UnhandledMatchError (an unmatched `match` ends in
+    // unreferenced producer. That rules out UnhandledMatchError (an unmatched `match` ends in
     // `Terminator::Fatal`, not a throw — a real gap against reference PHP, and closing it
-    // will give the class the EIR reference it currently lacks).
+    // will give the class the EIR reference it currently lacks). AssertionError, which
+    // `assert()` raises, is seeded below whenever the checker registered it.
     //
     // WHAT THIS COSTS, so the next person to weigh it has both halves. For `<?php echo 1;`
     // the sixteen originally seeded classes were 2,643 lines of a 7,990-line assembly — 33%
@@ -90,6 +90,9 @@ pub(super) fn collect_emitted_class_names(
     // the SPL surface is present, which is exactly when a helper can throw it.
     //
     // Getting this wrong is no longer silent: the walk meets `-2` and aborts.
+    if classes.contains_key("AssertionError") {
+        names.insert("AssertionError".to_string());
+    }
     if spl_surface_is_present(classes) {
         for builtin in [
             "LogicException",

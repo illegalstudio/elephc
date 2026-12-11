@@ -67,13 +67,11 @@ fn generate_project_asm(
 // process ID, thread ID, and auto-incrementing counter. Used to avoid file collisions
 // when tests run in parallel.
 /// Creates cli test dir for the surrounding test or metadata fixture.
-pub(crate) fn make_cli_test_dir(prefix: &str) -> std::path::PathBuf {
+pub(crate) fn make_cli_test_dir(prefix: &str) -> TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 // Returns the path to the `elephc` CLI binary built by cargo.
@@ -123,8 +121,7 @@ pub(crate) fn compile_and_run_with_defines(source: &str, defines: &[&str]) -> St
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let define_set: HashSet<String> = defines.iter().map(|define| (*define).to_string()).collect();
     let (user_asm, runtime_asm, required_libraries) =
@@ -139,7 +136,6 @@ pub(crate) fn compile_and_run_with_defines(source: &str, defines: &[&str]) -> St
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     elephc_out
 }
 
@@ -206,7 +202,6 @@ pub(crate) fn compile_cli_file_with_flags_expect_failure(source: &str, flags: &[
         "elephc CLI unexpectedly succeeded"
     );
 
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(compile_out.stderr).unwrap()
 }
 
@@ -236,7 +231,6 @@ pub(crate) fn compile_cli_file_expect_runtime_failure(source: &str) -> String {
         String::from_utf8(output.stderr).unwrap(),
     );
     combined.push_str(&diagnostics);
-    let _ = fs::remove_dir_all(&dir);
     combined
 }
 
@@ -263,7 +257,6 @@ pub(crate) fn compile_cli_file_with_flags_capturing_stderr(source: &str, flags: 
         String::from_utf8_lossy(&compile_out.stderr)
     );
 
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(compile_out.stderr).unwrap()
 }
 /// Compiles and executes a CLI fixture with definitions and optional managed PCRE2.
@@ -335,7 +328,6 @@ fn compile_cli_file_and_run_with_native_and_flags_per_argv(
         .0
     }).collect();
 
-    let _ = fs::remove_dir_all(&dir);
     outputs
 }
 
@@ -347,8 +339,7 @@ pub(crate) fn compile_and_run_expect_failure(source: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
@@ -362,7 +353,6 @@ pub(crate) fn compile_and_run_expect_failure(source: &str) -> String {
         &[],
     );
 
-    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -371,8 +361,7 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_type_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_type_test_{}_{:?}_{}", pid, tid, id)));
 
     let synthetic_main = dir.join("test.php");
     elephc::span::Span::register_source_path(0, synthetic_main.display().to_string());
@@ -411,8 +400,10 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
         false,
         &mut prelude_inventory,
     );
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
     let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
     let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
@@ -442,13 +433,14 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let error = match elephc::types::check_with_target(&resolved, target()) {
         Ok(_) => panic!("source unexpectedly passed type checking"),
         Err(error) => error.to_string(),
     };
 
-    let _ = fs::remove_dir_all(&dir);
     error
 }
 
@@ -483,8 +475,7 @@ pub(crate) fn compile_and_run_files_expect_failure(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -524,29 +515,13 @@ pub(crate) fn compile_and_run_files_expect_failure(
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -572,7 +547,6 @@ pub(crate) fn compile_and_run_files_expect_failure(
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(&dir);
     elephc_err
 }
 
@@ -598,8 +572,7 @@ fn compile_and_run_files_with_defines_per_argv(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -655,29 +628,13 @@ fn compile_and_run_files_with_defines_per_argv(
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -705,7 +662,6 @@ fn compile_and_run_files_with_defines_per_argv(
         &[],
         argvs,
     );
-    let _ = fs::remove_dir_all(&dir);
     outputs.into_iter().zip(argvs).map(|(output, args)| {
         assert!(
             output.success,
@@ -756,8 +712,7 @@ pub(crate) fn compile_files_error_message(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -781,12 +736,13 @@ pub(crate) fn compile_files_error_message(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved).map_err(|e| e.message.clone())?;
         let resolved = elephc::func_args::desugar(resolved).map_err(|e| e.message.clone())?;
+        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         elephc::types::check_with_target(&resolved, target()).map_err(|e| e.message.clone())?;
         Ok(())
     })();
 
-    let _ = fs::remove_dir_all(&dir);
     result.err()
 }
 
@@ -803,8 +759,7 @@ pub(crate) fn check_files_diagnostics(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -827,6 +782,8 @@ pub(crate) fn check_files_diagnostics(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved).map_err(|e| e.message.clone())?;
         let resolved = elephc::func_args::desugar(resolved).map_err(|e| e.message.clone())?;
+        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         // No generic instantiation runs on this path, so the checker has nothing to answer and
         // no templates to infer from: the fixture compiles the program as written.
@@ -844,7 +801,6 @@ pub(crate) fn check_files_diagnostics(
             .collect())
     })();
 
-    let _ = fs::remove_dir_all(&dir);
     result
 }
 
@@ -860,8 +816,7 @@ pub(crate) fn compile_files_fails_with_defines(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -889,12 +844,13 @@ pub(crate) fn compile_files_fails_with_defines(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved)?;
         let resolved = elephc::func_args::desugar(resolved)?;
+        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         elephc::types::check_with_target(&resolved, target())?;
         Ok(())
     })();
 
-    let _ = fs::remove_dir_all(&dir);
     result.is_err()
 }
 
@@ -906,8 +862,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let synthetic_main = dir.join("test.php");
     elephc::span::Span::register_source_path(0, synthetic_main.display().to_string());
@@ -929,8 +884,10 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
         false,
         &mut prelude_inventory,
     );
+    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
     let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
     let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
@@ -940,29 +897,13 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
+    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
+    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        elephc::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let optimized =
-        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let optimized = elephc::optimize::prune_constant_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::normalize_control_flow(
-        optimized,
-        check_result.local_binding_decision_spans(),
-    );
-    let optimized = elephc::optimize::eliminate_dead_code(
-        optimized,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -987,13 +928,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
 
     fs::write(&asm_path, &user_asm).unwrap();
 
-    let mut as_cmd = Command::new(assembler_cmd());
-    if target().platform == Platform::MacOS {
-        as_cmd.args(["-arch", target().darwin_arch_name()]);
-    }
-    as_cmd.arg("-o").arg(&obj_path).arg(&asm_path);
-    let as_status = as_cmd.status().expect("failed to run assembler");
-    assert!(as_status.success(), "assembler failed");
+    assemble_from_stdin(&user_asm, &obj_path);
 
     link_binary(
         &obj_path,
@@ -1038,7 +973,6 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let output = child.wait_with_output().expect("failed to wait for binary");
     assert!(output.status.success(), "binary exited with error");
 
-    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -1049,12 +983,11 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
 // Routes through `compile_source_to_asm_with_options` so it shares the production
 // EIR backend (and the full frontend, including the preludes) with `compile_and_run`.
 /// Provides the Compile and run in dir helper used by the projects module.
-pub(crate) fn compile_and_run_in_dir(source: &str) -> (String, std::path::PathBuf) {
+pub(crate) fn compile_and_run_in_dir(source: &str) -> (String, TestDir) {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);

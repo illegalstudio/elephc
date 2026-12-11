@@ -26,12 +26,11 @@ SimpleXML uses the managed libxml2 package and is enabled automatically when
 one of these functions or classes is referenced. `--with-xml` also exposes it
 when XML source is only available to dynamic `eval()`.
 
-The committed PHP 8.5.8 `ext/simplexml/tests` corpus lives in
-`tests/php_src/simplexml/` and is replayed by
-`tests/codegen/simplexml_php_src.rs`. Each fixture is compiled as an ordinary
-Elephc program from inline Rust source; the test process never parses a
-`.phpt` file. Regenerate the cases with
-`python3 scripts/gen_php_src_simplexml_cases.py`, then run:
+The PHP 8.5.8 `ext/simplexml/tests` corpus is ported to inline Rust cases in
+`tests/codegen/simplexml_php_src_cases.rs`. Each fixture is compiled as an
+ordinary Elephc program from inline Rust source; the canonical cases live in
+that module and only the XML/DTD/entity assets remain under
+`tests/php_src/simplexml/`. Run:
 
 ```bash
 ELEPHC_TEST_REQUIRE_XML_NATIVE=1 cargo test --test codegen_tests_ext php_src_simplexml
@@ -400,8 +399,8 @@ leaked block and byte totals), not guarantees.
   wrong type or an out-of-range `XML_OPTION_SKIP_TAGSTART`.
 - `XMLWriter::openUri()` reports failures through the stream layer's own
   warning rather than PHP's `Unable to resolve file path` text, and supports
-  plain paths plus `php://output`, `php://stdout` and `php://stderr` — not
-  `file://` URIs or `php://memory`.
+  plain paths and the `php://` streams (`php://memory`, `php://output`,
+  `php://stdout`, ...) — not `file://` URIs.
 - The `xml_set_object()` swap error names a bound method as the caller spelled
   it; PHP prints the method's declared spelling. `xml_parser_free()` called from
   inside a handler returns `false` like PHP but without PHP's warning.

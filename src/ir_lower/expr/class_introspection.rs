@@ -197,7 +197,18 @@ fn lower_dynamic_class_introspection(
         let next_block = ctx
             .builder
             .create_named_block("class.introspection.next", Vec::new());
-        let condition = class_name_match_expr(&name_var, &class_name, expr.span);
+        let mut condition = class_name_match_expr(&name_var, &class_name, expr.span);
+        // The instantiation of a PHPDoc template that owns the written name answers it too.
+        if let Some(php_name) = super::dynamic_constructors::owned_php_name(ctx, &class_name) {
+            condition = Expr::new(
+                ExprKind::BinaryOp {
+                    left: Box::new(condition),
+                    op: BinOp::Or,
+                    right: Box::new(class_name_match_expr(&name_var, &php_name, expr.span)),
+                },
+                expr.span,
+            );
+        }
         let condition = lower_expr(ctx, &condition);
         let condition = coerce_to_int_at_span(ctx, condition, Some(expr.span));
         ctx.builder.terminate(Terminator::CondBr {
@@ -222,11 +233,25 @@ fn lower_dynamic_class_introspection(
 }
 
 /// Returns class-like names in deterministic order for runtime-name dispatch.
+///
+/// A PHPDoc template's marker interface is left out when an instantiation owns the template's
+/// written name: that name stands for the class php-src declares, which the owner answers.
 fn class_introspection_candidates(ctx: &LoweringContext<'_, '_>) -> Vec<String> {
+    let owned_php_names = ctx
+        .classes
+        .values()
+        .filter(|info| info.owns_php_name)
+        .filter_map(|info| info.php_name.as_deref())
+        .map(php_symbol_key)
+        .collect::<std::collections::HashSet<_>>();
     let mut candidates = ctx
         .classes
         .keys()
-        .chain(ctx.interfaces.keys())
+        .chain(
+            ctx.interfaces
+                .keys()
+                .filter(|name| !owned_php_names.contains(&php_symbol_key(name))),
+        )
         .chain(ctx.enums.keys())
         .chain(ctx.declared_trait_names.iter())
         .cloned()
@@ -435,7 +460,8 @@ fn literal_class_argument(argument: &Expr) -> Option<String> {
             StaticReceiver::Self_
             | StaticReceiver::Static
             | StaticReceiver::Parent
-            | StaticReceiver::Generic(_) => None,
+            | StaticReceiver::Generic(_)
+            | StaticReceiver::Dynamic(_) => None,
         },
         _ => None,
     }

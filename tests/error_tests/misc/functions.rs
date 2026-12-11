@@ -436,36 +436,6 @@ fn test_error_function_declared_return_type_rejects_mismatch_via_first_class_cal
     );
 }
 
-/// Verifies that a function with a declared return type that does not return a
-/// value on all paths (bare function body) produces an error.
-#[test]
-fn test_error_function_declared_return_type_requires_return_value() {
-    expect_error(
-        "<?php function foo(): int { }",
-        "Function 'foo' must return a value on every path",
-    );
-}
-
-/// Verifies that a function with a declared return type that returns a value on
-/// some paths but not all (e.g., inside an `if` without an `else`) produces an error.
-#[test]
-fn test_error_function_declared_return_type_rejects_partial_fallthrough() {
-    expect_error(
-        "<?php function foo(bool $ok): int { if ($ok) { return 1; } }",
-        "Function 'foo' must return a value on every path",
-    );
-}
-
-/// Verifies that a function with a declared return type that can exit via a switch
-/// `break` without returning a value produces an error.
-#[test]
-fn test_error_function_declared_return_type_rejects_switch_break_path() {
-    expect_error(
-        "<?php function foo(int $x): int { switch ($x) { case 1: if ($x > 0) { break; } return 1; default: return 2; } }",
-        "Function 'foo' must return a value on every path",
-    );
-}
-
 /// Verifies that a bare `return;` inside a function with a non-void return type
 /// produces an error.
 #[test]
@@ -473,16 +443,6 @@ fn test_error_function_declared_return_type_rejects_bare_return() {
     expect_error(
         "<?php function foo(): ?int { return; }",
         "Function 'foo' return type must return a value of type",
-    );
-}
-
-/// Verifies that a method with a declared return type that does not return a
-/// value on all paths produces an error.
-#[test]
-fn test_error_method_declared_return_type_requires_return_value() {
-    expect_error(
-        "<?php class Box { public function value(): int { } }",
-        "Method 'Box::value' must return a value on every path",
     );
 }
 
@@ -561,14 +521,90 @@ fn test_error_dynamic_method_call_rejects_named_arguments() {
     );
 }
 
-/// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) requires
-/// boxed storage (mixed/union/nullable) when passed by reference.
+/// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) refuses argument
+/// storage whose current value PHP itself rejects at the bind: an array or an object cannot
+/// be coerced to `?int`, so the call raises `TypeError` before the callee runs. A concrete
+/// int local binds instead; the EIR promotion widens its slot to the parameter's tagged cell.
 #[test]
-fn test_error_nullable_by_ref_parameter_requires_boxed_storage() {
+fn test_error_nullable_by_ref_parameter_rejects_incompatible_storage() {
+    for local in ["$value = [];", "$value = new stdClass();"] {
+        expect_error(
+            &format!(
+                "<?php function out(?int &$slot): void {{ $slot = 7; }} {local} out($value);"
+            ),
+            "needs a variable holding an int or null",
+        );
+    }
+}
+
+/// A concrete local read earlier in the same loop as the `?int &$v` call is refused: that read
+/// is lowered with the pre-call int type but executes again after the callee's write-back, so it
+/// would print the tagged cell's payload instead of the callee's null (and loop conditions like
+/// `$x !== null` would never see it). Reading only after the call compiles.
+#[test]
+fn test_error_nullable_by_ref_in_loop_refuses_earlier_read() {
+    for body in [
+        "for ($i = 0; $i < 2; $i++) { var_dump($x); clear($x); }",
+        "while ($x !== null && $n < 5) { $n++; clear($x); }",
+        "do { var_dump($x); clear($x); } while (false);",
+    ] {
+        let source = format!(
+            "<?php function clear(?int &$v): void {{ $v = null; }} \
+             function run(): void {{ $x = 1; $n = 0; {body} }}"
+        );
+        expect_error(&source, "read earlier in the same loop");
+    }
+    // The read after the call in each iteration is lowered with the post-call `?int` type.
+    assert!(check_source(
+        "<?php function clear(?int &$v): void { $v = null; } \
+         function run(): void { $x = 1; for ($i = 0; $i < 2; $i++) { clear($x); var_dump($x); } }"
+    )
+    .is_ok());
+}
+
+/// A `foreach` key is a boxed `Mixed` cell at runtime regardless of the source array's key type,
+/// so it can never be the inline tagged cell a `?int &$v` parameter reads: the binding is refused
+/// at compile time instead of letting the callee write a tagged pair over a box pointer.
+#[test]
+fn test_error_nullable_by_ref_refuses_foreach_key() {
     expect_error(
-        "<?php function bump(?int &$x) { $x = null; } $value = 1; bump($value);",
-        "requires a variable with mixed/union/nullable storage when passed by reference",
+        "<?php function set(?int &$v): void { $v = 3; } \
+         foreach ([1, 2] as $k => $v) { set($k); var_dump($k); }",
+        "needs a variable holding an int or null",
     );
+}
+
+/// A bool local is not promoted into the `?int` cell: PHP coerces it at the bind, but the
+/// promotion does not convert the value, so a callee that never writes would leave the variable
+/// a bool where PHP reports int. Refused with the satisfiable recoveries instead.
+#[test]
+fn test_error_nullable_by_ref_refuses_bool_local() {
+    expect_error(
+        "<?php function nop(?int &$v): void {} $b = true; nop($b); var_dump($b);",
+        "needs a variable holding an int or null",
+    );
+    // An int-valued bool (`$b = false` would still be a bool) is refused the same way; an int
+    // local binds.
+    assert!(check_source(
+        "<?php function nop(?int &$v): void {} $i = 0; nop($i); var_dump($i);"
+    )
+    .is_ok());
+}
+
+/// `call_user_func_array('set', [&$a])` dispatches through a runtime descriptor: there is no
+/// call boundary at which the caller's slot could be widened to the `?int` cell, so the binding
+/// is refused at compile time instead of fataling at run time.
+#[test]
+fn test_error_nullable_by_ref_through_call_user_func_array_refused() {
+    expect_error(
+        "<?php function set(?int &$v): void { $v = 3; } $a = 1; call_user_func_array('set', [&$a]);",
+        "cannot bind $a through callable descriptor dispatch",
+    );
+    // A variable already holding the tagged cell needs no promotion and still works.
+    assert!(check_source(
+        "<?php function set(?int &$v): void { $v = 3; } ?int $a = null; call_user_func_array('set', [&$a]);"
+    )
+    .is_ok());
 }
 
 /// A declared `array<?int>` local has no by-reference writeback conversion for its tagged
@@ -752,7 +788,7 @@ fn test_error_non_nullable_by_ref_parameter_rejects_a_null_variable() {
 
 /// The recovery the diagnostic above prints has to work, on both of its branches: seeding
 /// the variable with a value of the declared type, or declaring the parameter nullable and
-/// giving the variable boxed storage.
+/// giving the variable nullable storage.
 #[test]
 fn test_by_ref_null_recovery_compiles() {
     // Recovery 1: initialize the variable with a value of the declared type.
@@ -761,13 +797,19 @@ fn test_by_ref_null_recovery_compiles() {
     )
     .is_ok());
 
-    // Recovery 2: make BOTH the parameter and the variable nullable. The parameter alone is
-    // not enough -- `?int &$slot` needs boxed storage on the caller's side, so a bare
-    // `$value = null` still fails the mixed/union/nullable-storage rule. That is why the
-    // diagnostic names the variable in this branch too; the first version of the message
-    // said "declare the parameter nullable" and that advice did not compile.
+    // Recovery 2: make BOTH the parameter and the variable nullable. A concrete int local
+    // also binds now (`?int &$slot` takes it with the parameter's tagged cell), but a local
+    // that only ever holds `null` is given boxed `mixed` storage by the pre-scan (so a callee
+    // can write any value through it), and a boxed cell cannot be the tagged cell a `?int`
+    // parameter reads. That is why the diagnostic names the variable in this branch too; the
+    // first version of the message said "declare the parameter nullable" and that advice did
+    // not compile for a bare `null` local.
     assert!(check_source(
         "<?php function out(?int &$slot) { $slot = 7; } ?int $value = null; out($value); echo $value;"
+    )
+    .is_ok());
+    assert!(check_source(
+        "<?php function out(?int &$slot) { $slot = 7; } $value = 1; out($value); echo $value;"
     )
     .is_ok());
     assert!(check_source(

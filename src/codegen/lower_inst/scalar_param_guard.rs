@@ -4,6 +4,9 @@
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::lower_instruction`.
+//! - Builtin lowerings whose `int`, `bool` or `string` parameter must refuse what PHP refuses
+//!   ([`emit_builtin_int_argument`], e.g. `set_time_limit()`; [`emit_builtin_bool_argument`] and
+//!   [`emit_builtin_string_argument`], e.g. `parse_ini_string()`).
 //!
 //! Key details:
 //! - The hot path reads the cell's tag and branches once; everything else lives in the
@@ -18,6 +21,8 @@
 //!   deprecation, a float outside the int range and every other string throw).
 //! - Registers are free to clobber: later instructions reload their operands, and the only
 //!   value the instruction leaves is its own result.
+//! - A `c` mode flag marks a complete message (`Typed local $t expects int`, a declared scalar
+//!   local's refusal): the throw uses it as is, without the refused value's type name.
 //! - Descriptor invokers (calls through a callable value) have no `FunctionContext`; their
 //!   coercive `int`/`float` binding calls the module helpers `emit_invoker_numeric_param_helpers`
 //!   emits once from this same conversion code.
@@ -119,16 +124,18 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
         .ok_or_else(|| CodegenIrError::unsupported(format!("unknown scalar_param_guard mode {mode}")))?;
     let (prefix, suffix) = (prefix.to_string(), suffix.to_string());
     let numeric = mode.chars().next().and_then(numeric_mode);
-    // A trailing `r`: the operand is an owned temporary no cleanup root covers, so the
-    // refusal releases it before throwing.
-    let release = mode.chars().nth(1) == Some('r');
+    // Flags after the mode letter. `r`: the operand is an owned temporary no cleanup root
+    // covers, so the refusal releases it before throwing. `c`: `prefix` is the complete message.
+    let flags: String = mode.chars().skip(1).collect();
+    let release = flags.contains('r');
+    let complete = flags.contains('c');
 
     // Constant folding can retype the operand under the guard; a raw value is decided now.
     let loaded = ctx.load_value_to_result(value)?.codegen_repr();
     if !matches!(loaded, PhpType::Mixed | PhpType::Union(_)) {
         if rule.accepts_static(&loaded) {
             if let Some((target, _)) = numeric {
-                emit_static_numeric_conversion(ctx, &loaded, target, &prefix, &suffix);
+                emit_static_numeric_conversion(ctx, &loaded, target, &prefix, &suffix, complete);
                 return store_if_result(ctx, inst);
             }
             return Ok(());
@@ -143,7 +150,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             PhpType::Callable => "Closure",
             _ => "object",
         };
-        super::exceptions::emit_type_error(ctx, &format!("{prefix}{given}{suffix}"));
+        super::exceptions::emit_type_error(ctx, &refusal_message(&prefix, given, &suffix, complete));
         return Ok(());
     }
 
@@ -154,7 +161,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
         ctx.emitter.label(&done);
         ctx.emit_cold_path(|ctx| {
             ctx.emitter.label(&cold);
-            emit_numeric_cold_check(ctx, inst, value, target, strict, &done, &prefix, &suffix, release)
+            emit_numeric_cold_check(ctx, inst, value, target, strict, &done, &prefix, &suffix, release, complete)
         })?;
         return store_if_result(ctx, inst);
     }
@@ -162,8 +169,14 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     ctx.emitter.label(&done);
     ctx.emit_cold_path(|ctx| {
         ctx.emitter.label(&cold);
-        emit_cold_check(ctx, inst, value, rule, &done, &prefix, &suffix, release)
+        emit_cold_check(ctx, inst, value, rule, &done, &prefix, &suffix, release, complete)
     })
+}
+
+/// Returns a refusal's message: `prefix` + the refused value's type name + `suffix`, or
+/// `prefix` alone when it is `complete`.
+fn refusal_message(prefix: &str, given: &str, suffix: &str, complete: bool) -> String {
+    if complete { prefix.to_string() } else { format!("{prefix}{given}{suffix}") }
 }
 
 /// Converts a raw scalar operand (left by a pass that retyped the guard's operand) to the
@@ -179,6 +192,7 @@ fn emit_static_numeric_conversion(
     target: Numeric,
     prefix: &str,
     suffix: &str,
+    complete: bool,
 ) {
     let refuse = ctx.next_label("scalar_param_guard_static_refuse");
     let done = ctx.next_label("scalar_param_guard_static_done");
@@ -218,7 +232,7 @@ fn emit_static_numeric_conversion(
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&refuse);
     let given = if matches!(loaded, PhpType::Str) { "string" } else { "float" };
-    super::exceptions::emit_type_error(ctx, &format!("{prefix}{given}{suffix}"));
+    super::exceptions::emit_type_error(ctx, &refusal_message(prefix, given, suffix, complete));
     ctx.emitter.label(&done);
 }
 
@@ -278,6 +292,480 @@ fn emit_string_to_int_parameter(ctx: &mut FunctionContext<'_>, refuse: &str) {
     abi::emit_pop_reg_pair(ctx.emitter, payload, length);
     super::objects::emit_string_into_int_diagnostics(ctx, refuse);
     ctx.emitter.label(&done);
+}
+
+/// A builtin's scalar parameter as PHP names it in its diagnostics, and the call site's mode.
+pub(in crate::codegen::lower_inst) struct BuiltinScalarParam<'a> {
+    /// The builtin's PHP name, e.g. `set_time_limit`.
+    pub(in crate::codegen::lower_inst) function: &'a str,
+    /// The 1-based argument position.
+    pub(in crate::codegen::lower_inst) position: usize,
+    /// The parameter's name, without `$`.
+    pub(in crate::codegen::lower_inst) name: &'a str,
+    /// Whether the calling file declared `strict_types=1`.
+    pub(in crate::codegen::lower_inst) strict: bool,
+}
+
+impl BuiltinScalarParam<'_> {
+    /// Returns the `TypeError` message for a parameter of type `ty`, up to the refused value's
+    /// type name.
+    fn refusal_prefix(&self, ty: &str) -> String {
+        format!("{}(): Argument #{} (${}) must be of type {ty}, ", self.function, self.position, self.name)
+    }
+
+    /// Emits PHP 8.1's deprecation for `null` bound to the non-nullable parameter of type `ty`
+    /// in coercive mode, then leaves the 0 it binds as (`0` or `false`) in the int result
+    /// register.
+    fn emit_null_binding(&self, ctx: &mut FunctionContext<'_>, ty: &str) {
+        let message = format!(
+            "Deprecated: {}(): Passing null to parameter #{} (${}) of type {ty} is deprecated\n",
+            self.function, self.position, self.name
+        );
+        super::runtime_class_messages::emit_static_diagnostic(ctx, &message, true);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    }
+}
+
+/// Binds a builtin's `int` argument by PHP's parameter rules, leaving the integer in the int
+/// result register.
+///
+/// Under `strict_types=1` only an int binds: any other value throws
+/// `TypeError(<prefix> . <type name> . " given")`, booleans named `true`/`false`, before
+/// anything converts it. In coercive mode a string, raw or boxed, binds only through the numeric
+/// scan the user-function guard uses (an integer-form string exactly, a float-form one after
+/// the precision deprecation and range refusal), `null` binds as 0 after PHP's null-argument
+/// deprecation, a float and a bool keep `load_as_int()`'s weak conversion, and a non-numeric
+/// string or an array, object, resource or closure, raw or boxed, throws.
+pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+) -> Result<()> {
+    let prefix = param.refusal_prefix("int");
+    if matches!(ctx.raw_value_php_type(value)?, PhpType::Resource(_)) {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}resource given"));
+        return Ok(());
+    }
+    let given = match ctx.load_value_to_result(value)?.codegen_repr() {
+        PhpType::Int => return Ok(()),
+        PhpType::Mixed | PhpType::Union(_) => {
+            return emit_boxed_builtin_int_argument(ctx, value, param, &prefix);
+        }
+        PhpType::TaggedScalar => {
+            emit_tagged_builtin_int_argument(ctx, param, &prefix);
+            return Ok(());
+        }
+        PhpType::Void if !param.strict => {
+            param.emit_null_binding(ctx, "int");
+            return Ok(());
+        }
+        PhpType::Str if !param.strict => {
+            emit_static_numeric_conversion(ctx, &PhpType::Str, Numeric::Int, &prefix, " given", false);
+            return Ok(());
+        }
+        PhpType::Void => "null",
+        PhpType::Str => "string",
+        PhpType::Float if param.strict => "float",
+        PhpType::Bool if param.strict => {
+            emit_strict_bool_refusal(ctx, &prefix);
+            return Ok(());
+        }
+        // A static callable reaches this guard with the types the checker refuses elsewhere.
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array",
+        PhpType::Callable | PhpType::DeclaredCallable => "Closure",
+        _ => return super::builtins::strings::load_as_int(ctx, value, param.function),
+    };
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
+    Ok(())
+}
+
+/// Throws a strict call's `TypeError` for the bool in the int result register, naming it
+/// `true` or `false` as PHP does.
+fn emit_strict_bool_refusal(ctx: &mut FunctionContext<'_>, prefix: &str) {
+    let falsy = ctx.next_label("builtin_int_argument_false");
+    let value = abi::int_result_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("cbz {value}, {falsy}")), // a zero bool is PHP false
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {value}, {value}"));         // inspect the refused bool
+            ctx.emitter.instruction(&format!("jz {falsy}"));                    // a zero bool is PHP false
+        }
+    }
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}true given"));
+    ctx.emitter.label(&falsy);
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}false given"));
+}
+
+/// Binds an inline `int|null` argument: the int binds, and null takes the coercive deprecation
+/// or, under `strict_types=1`, the `TypeError`.
+fn emit_tagged_builtin_int_argument(ctx: &mut FunctionContext<'_>, param: &BuiltinScalarParam<'_>, prefix: &str) {
+    let null_label = ctx.next_label("builtin_int_argument_tagged_null");
+    let done = ctx.next_label("builtin_int_argument_tagged_done");
+    // -- an int payload binds as it is, already in the int result register --
+    crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, &null_label);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&null_label);
+    if param.strict {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}null given"));
+    } else {
+        param.emit_null_binding(ctx, "int");
+    }
+    ctx.emitter.label(&done);
+}
+
+/// Binds a boxed builtin `int` argument. An int binds in both modes. In coercive mode a float
+/// or bool keeps the weak conversion, a string takes the numeric scan and null the deprecation;
+/// every other tag, and under `strict_types=1` every tag but int, throws with PHP's name for
+/// the value's type.
+fn emit_boxed_builtin_int_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    prefix: &str,
+) -> Result<()> {
+    let string_label = ctx.next_label("builtin_int_argument_string");
+    let null_arg = ctx.next_label("builtin_int_argument_null_arg");
+    let convert = ctx.next_label("builtin_int_argument_convert");
+    let refuse = ctx.next_label("builtin_int_argument_refuse");
+    let null_label = ctx.next_label("builtin_int_argument_null");
+    let done = ctx.next_label("builtin_int_argument_done");
+    let tag = abi::int_result_reg(ctx.emitter);
+    // -- dispatch on the boxed value's tag --
+    emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &convert);
+    if !param.strict {
+        super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+        for scalar in [2, 3] {
+            super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
+        }
+    }
+    abi::emit_jump(ctx.emitter, &refuse);
+    if !param.strict {
+        // -- coercive: a boxed string binds only through the numeric scan --
+        ctx.emitter.label(&string_label);
+        emit_string_to_int_parameter(ctx, &refuse);
+        abi::emit_jump(ctx.emitter, &done);
+        // -- coercive: null binds as 0 after the deprecation --
+        ctx.emitter.label(&null_arg);
+        param.emit_null_binding(ctx, "int");
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    // -- an int (or, coercively, a float or bool) keeps the weak conversion --
+    ctx.emitter.label(&convert);
+    super::builtins::strings::load_as_int(ctx, value, param.function)?;
+    abi::emit_jump(ctx.emitter, &done);
+    // -- anything else is refused with PHP's name for its type --
+    ctx.emitter.label(&refuse);
+    emit_rejected_type_name(ctx, value, &null_label)?;
+    emit_throw_with_name(ctx, prefix, " given", &[], false)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Binds a builtin's `bool` argument by PHP's parameter rules, leaving 0 or 1 in the int result
+/// register.
+///
+/// Under `strict_types=1` only a bool binds: any other value throws
+/// `TypeError(<prefix> . <type name> . " given")`. In coercive mode an int, a float or a string
+/// binds as its truthiness, `null` binds as `false` after PHP's null-argument deprecation, and an
+/// array, object, resource or closure throws, raw or boxed, instead of being cast.
+pub(in crate::codegen::lower_inst) fn emit_builtin_bool_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+) -> Result<()> {
+    let prefix = param.refusal_prefix("bool");
+    let raw = ctx.raw_value_php_type(value)?;
+    if matches!(raw, PhpType::Resource(_)) {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}resource given"));
+        return Ok(());
+    }
+    let given = match raw.codegen_repr() {
+        PhpType::Bool | PhpType::False => {
+            ctx.load_value_to_result(value)?;
+            super::predicates::emit_int_result_nonzero_bool(ctx);
+            return Ok(());
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            ctx.load_value_to_result(value)?;
+            return emit_boxed_builtin_bool_argument(ctx, value, param, &prefix);
+        }
+        PhpType::Int if !param.strict => {
+            ctx.load_value_to_result(value)?;
+            super::predicates::emit_int_result_nonzero_bool(ctx);
+            return Ok(());
+        }
+        PhpType::Float if !param.strict => {
+            ctx.load_value_to_result(value)?;
+            super::predicates::emit_float_result_nonzero_bool(ctx);
+            return Ok(());
+        }
+        PhpType::Str if !param.strict => return super::predicates::emit_string_truthiness(ctx, value),
+        PhpType::Void | PhpType::Never if !param.strict => {
+            param.emit_null_binding(ctx, "bool");
+            return Ok(());
+        }
+        PhpType::TaggedScalar => {
+            ctx.load_value_to_result(value)?;
+            emit_tagged_builtin_bool_argument(ctx, param, &prefix);
+            return Ok(());
+        }
+        PhpType::Int => "int".to_string(),
+        PhpType::Float => "float".to_string(),
+        PhpType::Str => "string".to_string(),
+        PhpType::Void | PhpType::Never => "null".to_string(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array".to_string(),
+        PhpType::Callable | PhpType::DeclaredCallable => "Closure".to_string(),
+        PhpType::Object(class) => class.trim_start_matches('\\').to_string(),
+        _ => "object".to_string(),
+    };
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
+    Ok(())
+}
+
+/// Binds an inline `int|null` argument to a `bool` parameter: coercively the int binds as its
+/// truthiness and null takes the deprecation; under `strict_types=1` both throw.
+fn emit_tagged_builtin_bool_argument(ctx: &mut FunctionContext<'_>, param: &BuiltinScalarParam<'_>, prefix: &str) {
+    let null_label = ctx.next_label("builtin_bool_argument_tagged_null");
+    let done = ctx.next_label("builtin_bool_argument_tagged_done");
+    crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, &null_label);
+    if param.strict {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}int given"));
+    } else {
+        // -- an int payload binds as its truthiness --
+        super::predicates::emit_int_result_nonzero_bool(ctx);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    ctx.emitter.label(&null_label);
+    if param.strict {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}null given"));
+    } else {
+        param.emit_null_binding(ctx, "bool");
+    }
+    ctx.emitter.label(&done);
+}
+
+/// Binds a boxed builtin `bool` argument (the cell in the int result register). A bool binds in
+/// both modes; in coercive mode an int, float or string binds as its truthiness and null takes
+/// the deprecation; every other tag, and under `strict_types=1` every tag but bool, throws with
+/// PHP's name for the value's type.
+fn emit_boxed_builtin_bool_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    prefix: &str,
+) -> Result<()> {
+    let null_arg = ctx.next_label("builtin_bool_argument_null_arg");
+    let convert = ctx.next_label("builtin_bool_argument_convert");
+    let refuse = ctx.next_label("builtin_bool_argument_refuse");
+    let null_label = ctx.next_label("builtin_bool_argument_null");
+    let done = ctx.next_label("builtin_bool_argument_done");
+    let tag = abi::int_result_reg(ctx.emitter);
+    // -- dispatch on the boxed value's tag --
+    emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::enums::emit_mixed_tag_branch(ctx, tag, 3, &convert);
+    if !param.strict {
+        for scalar in [0, 1, 2] {
+            super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
+        }
+        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+    }
+    abi::emit_jump(ctx.emitter, &refuse);
+    if !param.strict {
+        // -- coercive: null binds as false after the deprecation --
+        ctx.emitter.label(&null_arg);
+        param.emit_null_binding(ctx, "bool");
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    // -- a bool (or, coercively, an int, float or string) binds as its truthiness --
+    ctx.emitter.label(&convert);
+    ctx.load_value_to_result(value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
+    abi::emit_jump(ctx.emitter, &done);
+    // -- anything else is refused with PHP's name for its type --
+    ctx.emitter.label(&refuse);
+    emit_rejected_type_name(ctx, value, &null_label)?;
+    emit_throw_with_name(ctx, prefix, " given", &[], false)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Binds a builtin's `string` argument by PHP's parameter rules, leaving it in the string result
+/// registers.
+///
+/// Under `strict_types=1` only a string binds: any other value throws
+/// `TypeError(<prefix> . <type name> . " given")`, booleans named `true`/`false`. In coercive mode
+/// an int, a float or a bool binds as its string form, `null` binds as `""` after PHP's
+/// null-argument deprecation, a `Stringable` object binds through its `__toString()`, and an
+/// array, a resource, a closure or any other object throws, raw or boxed.
+///
+/// The text of a `Stringable` object is a fresh heap string: its pointer is stored at the
+/// temporary stack slot `owner_slot`, which holds 0 for every borrowed result, so the caller can
+/// guard it while later arguments bind and release it once it is consumed.
+pub(in crate::codegen::lower_inst) fn emit_builtin_string_argument(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    owner_slot: usize,
+) -> Result<()> {
+    let prefix = param.refusal_prefix("string");
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    let scratch = abi::temp_int_reg(ctx.emitter.target);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
+    abi::emit_store_to_sp(ctx.emitter, scratch, owner_slot);
+    let raw = ctx.raw_value_php_type(value)?;
+    if matches!(raw, PhpType::Resource(_)) {
+        super::exceptions::emit_type_error(ctx, &format!("{prefix}resource given"));
+        return Ok(());
+    }
+    let given = match raw.codegen_repr() {
+        PhpType::Str => return ctx.load_string_value_to_regs(value, ptr_reg, len_reg),
+        PhpType::Mixed | PhpType::Union(_) => {
+            return emit_boxed_builtin_string_argument(ctx, inst, value, param, &prefix, owner_slot);
+        }
+        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False if !param.strict => {
+            return super::builtins::strings::load_value_as_string_to_regs(
+                ctx, value, param.function, ptr_reg, len_reg,
+            );
+        }
+        PhpType::Void | PhpType::Never if !param.strict => {
+            param.emit_null_binding(ctx, "string");
+            emit_empty_string(ctx);
+            return Ok(());
+        }
+        PhpType::TaggedScalar => {
+            ctx.load_value_to_result(value)?;
+            let null_label = ctx.next_label("builtin_string_argument_tagged_null");
+            let done = ctx.next_label("builtin_string_argument_tagged_done");
+            crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, &null_label);
+            if param.strict {
+                super::exceptions::emit_type_error(ctx, &format!("{prefix}int given"));
+            } else {
+                // -- an int payload binds as its decimal text --
+                abi::emit_call_label(ctx.emitter, "__rt_itoa");
+                abi::emit_jump(ctx.emitter, &done);
+            }
+            ctx.emitter.label(&null_label);
+            if param.strict {
+                super::exceptions::emit_type_error(ctx, &format!("{prefix}null given"));
+            } else {
+                param.emit_null_binding(ctx, "string");
+                emit_empty_string(ctx);
+            }
+            ctx.emitter.label(&done);
+            return Ok(());
+        }
+        PhpType::Bool | PhpType::False => {
+            ctx.load_value_to_result(value)?;
+            emit_strict_bool_refusal(ctx, &prefix);
+            return Ok(());
+        }
+        PhpType::Int => "int".to_string(),
+        PhpType::Float => "float".to_string(),
+        PhpType::Void | PhpType::Never => "null".to_string(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array".to_string(),
+        PhpType::Callable | PhpType::DeclaredCallable => "Closure".to_string(),
+        _ => {
+            return super::builtins::strings::load_value_as_string_to_regs(
+                ctx, value, param.function, ptr_reg, len_reg,
+            );
+        }
+    };
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
+    Ok(())
+}
+
+/// Leaves PHP's empty string in the string result registers: a real empty data string, never
+/// a null pointer, which some readers take for the missing-string sentinel.
+fn emit_empty_string(ctx: &mut FunctionContext<'_>) {
+    let (label, _) = ctx.data.add_string(b"");
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
+}
+
+/// Binds a boxed builtin `string` argument. A string binds in both modes, borrowed from its
+/// cell; in coercive mode an int, float or bool binds as its text, null as `""` after the
+/// deprecation, and a `Stringable` object through `__toString()` into an owned string recorded
+/// at `owner_slot`; every other tag, and under `strict_types=1` every tag but string, throws
+/// with PHP's name for the value's type.
+fn emit_boxed_builtin_string_argument(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    prefix: &str,
+    owner_slot: usize,
+) -> Result<()> {
+    let null_arg = ctx.next_label("builtin_string_argument_null_arg");
+    let object = ctx.next_label("builtin_string_argument_object");
+    let convert = ctx.next_label("builtin_string_argument_convert");
+    let refuse = ctx.next_label("builtin_string_argument_refuse");
+    let null_label = ctx.next_label("builtin_string_argument_null");
+    let done = ctx.next_label("builtin_string_argument_done");
+    let tag = abi::int_result_reg(ctx.emitter);
+    // -- dispatch on the boxed value's tag --
+    ctx.load_value_to_result(value)?;
+    emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    super::enums::emit_mixed_tag_branch(ctx, tag, 1, &convert);
+    if !param.strict {
+        for scalar in [0, 2, 3] {
+            super::enums::emit_mixed_tag_branch(ctx, tag, scalar, &convert);
+        }
+        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+        super::enums::emit_mixed_tag_branch(ctx, tag, 6, &object);
+    }
+    abi::emit_jump(ctx.emitter, &refuse);
+    if !param.strict {
+        // -- coercive: null binds as "" after the deprecation --
+        ctx.emitter.label(&null_arg);
+        param.emit_null_binding(ctx, "string");
+        emit_empty_string(ctx);
+        abi::emit_jump(ctx.emitter, &done);
+        // -- coercive: a Stringable object binds through __toString(), into an owned string --
+        ctx.emitter.label(&object);
+        if ctx.module.required_runtime_features.eval_bridge {
+            super::builtins::lower_eval_object_is_a(ctx, inst, value, "Stringable", false)?;
+        } else if let Some((target_id, target_kind)) =
+            super::objects::classify_named_target(ctx, "Stringable")
+        {
+            ctx.load_value_to_reg(value, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
+            super::objects::emit_match_call(ctx, target_id, target_kind, "__rt_mixed_instanceof");
+        } else {
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        }
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("cbnz x0, 1f");                         // a Stringable object converts below
+                ctx.emitter.instruction(&format!("b {refuse}"));                // any other object is refused
+                ctx.emitter.label("1");
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("test rax, rax");                       // did the Stringable match succeed?
+                ctx.emitter.instruction(&format!("jz {refuse}"));               // any other object is refused
+            }
+        }
+        ctx.load_value_to_result(value)?;
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
+        let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
+        abi::emit_store_to_sp(ctx.emitter, ptr_reg, owner_slot);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    // -- a string (or, coercively, an int, float or bool) binds as its text --
+    ctx.emitter.label(&convert);
+    super::builtins::strings::emit_mixed_borrowed_string_to_regs(ctx, value)?;
+    abi::emit_jump(ctx.emitter, &done);
+    // -- anything else is refused with PHP's name for its type --
+    ctx.emitter.label(&refuse);
+    emit_rejected_type_name(ctx, value, &null_label)?;
+    emit_throw_with_name(ctx, prefix, " given", &[], false)?;
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Converts the integer result register to a double in the float result register.
@@ -371,6 +859,7 @@ fn emit_numeric_cold_check(
     prefix: &str,
     suffix: &str,
     release: bool,
+    complete: bool,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
     let refuse = ctx.next_label("scalar_param_guard_refuse");
@@ -455,7 +944,7 @@ fn emit_numeric_cold_check(
     ctx.emitter.label(&refuse);
     emit_unlink_operand_owners(ctx, protected.len());
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, if release { &inst.operands[1..] } else { &[] })?;
+    emit_throw_with_name(ctx, prefix, suffix, if release { &inst.operands[1..] } else { &[] }, complete)?;
     Ok(())
 }
 
@@ -577,6 +1066,7 @@ fn emit_peeled_accept(ctx: &mut FunctionContext<'_>, rule: Rule, done: &str) {
 }
 
 /// Emits the cold path: peel, re-check, `Stringable` acceptance, then build and throw.
+#[allow(clippy::too_many_arguments)]
 fn emit_cold_check(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -586,6 +1076,7 @@ fn emit_cold_check(
     prefix: &str,
     suffix: &str,
     release: bool,
+    complete: bool,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
     let name_label = ctx.next_label("scalar_param_guard_name");
@@ -621,7 +1112,7 @@ fn emit_cold_check(
     }
     ctx.emitter.label(&name_label);
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, if release { &inst.operands[1..] } else { &[] })?;
+    emit_throw_with_name(ctx, prefix, suffix, if release { &inst.operands[1..] } else { &[] }, complete)?;
     Ok(())
 }
 
@@ -751,12 +1242,14 @@ fn emit_word(ctx: &mut FunctionContext<'_>, word: &[u8]) {
 /// where nothing releases it. The type name does not depend on the operands (a type word, a
 /// class-table name, or the bridge's own copy for an eval-declared class), so it survives the
 /// release. Once the message is concatenated the name is freed: `__rt_heap_free_safe` frees
-/// the bridge copy and ignores the static type words and class-table names.
+/// the bridge copy and ignores the static type words and class-table names. A `complete`
+/// `prefix` is thrown as is: the name is only freed.
 pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     ctx: &mut FunctionContext<'_>,
     prefix: &str,
     suffix: &str,
     releases: &[crate::ir::ValueId],
+    complete: bool,
 ) -> Result<()> {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let (second_ptr, second_len) = match ctx.emitter.target.arch {
@@ -774,6 +1267,14 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
         } else {
             super::ownership::release_value_if_owned(ctx, *value)?;
         }
+    }
+    if complete {
+        // -- a complete message names no type: free the name and throw the message as is --
+        abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        super::exceptions::emit_type_error(ctx, prefix);
+        return Ok(());
     }
     // -- message: prefix . type name . suffix, persisted, then thrown as TypeError --
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());

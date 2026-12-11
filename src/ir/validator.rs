@@ -176,8 +176,22 @@ pub fn validate_module(module: &Module) -> Result<(), ValidationError> {
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Counts `validate_function` calls on this thread so tests can pin how often a caller validates.
+    static VALIDATE_FUNCTION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns how many times `validate_function` ran on the current thread (test builds only).
+#[cfg(test)]
+pub(crate) fn validate_function_call_count() -> usize {
+    VALIDATE_FUNCTION_CALLS.with(|calls| calls.get())
+}
+
 /// Validates one function and all of its function-local tables.
 pub fn validate_function(function: &Function) -> Result<(), ValidationError> {
+    #[cfg(test)]
+    VALIDATE_FUNCTION_CALLS.with(|calls| calls.set(calls.get() + 1));
     validate_function_shape(function)?;
     for local in &function.locals {
         if local.is_reference_argument_owner && local.kind != LocalKind::RefCell {
@@ -453,6 +467,8 @@ fn validate_instruction_effects(
 
 /// Validates one instruction's effects against its canonical contract and an optional
 /// operand PHP type used for type-proven refinements.
+/// A Mixed `+`, `-` or `*` additionally admits exactly `MAY_THROW`, attached when an operand may
+/// hold an array, which the operator runtime entry unites or refuses with a `TypeError`.
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
@@ -490,10 +506,13 @@ fn validate_instruction_effects_with_operand(
     } else if matches!(
         inst.op,
         Op::ICheckedAddToInt | Op::ICheckedSubToInt | Op::ICheckedMulToInt
-    ) && matches!(inst.immediate, Some(Immediate::Data(_)))
+    ) && matches!(inst.immediate, Some(Immediate::IntBoundary(_)))
+        || inst.op == Op::ICheckedNumericChainToInt
+            && matches!(&inst.immediate, Some(Immediate::CheckedNumericChain(chain))
+                if chain.boundary().is_some())
     {
-        // A declared-int return boundary turns the checked arithmetic overflow into PHP's
-        // catchable TypeError, so the specialized producer carries throw/fatal effects.
+        // A declared-int return or typed-local boundary turns the checked arithmetic overflow
+        // into a catchable TypeError, so the specialized producer carries throw/fatal effects.
         inst.op.default_effects() | Effects::MAY_THROW | Effects::MAY_FATAL
     } else {
         inst.op.default_effects()
@@ -502,9 +521,18 @@ fn validate_instruction_effects_with_operand(
     let packed_field_store_refinement = inst.op == Op::PropSet
         && matches!(inst.immediate, Some(Immediate::Data(_)))
         && inst.effects == Op::PropSet.packed_field_access_effects();
+    let array_operator_refinement = inst.op == Op::MixedNumericBinop
+        && matches!(
+            inst.immediate,
+            Some(Immediate::MixedNumericOp(
+                crate::ir::MixedNumericOp::Add | crate::ir::MixedNumericOp::Sub | crate::ir::MixedNumericOp::Mul
+            ))
+        )
+        && inst.effects == expected | Effects::MAY_THROW;
     if !inst.op.allows_effect_refinement()
         && !immutable_local_refinement
         && !packed_field_store_refinement
+        && !array_operator_refinement
         && inst.effects != expected
     {
         return Err(ValidationError::EffectMismatch {
@@ -817,6 +845,7 @@ fn validate_instruction_immediate(
         ConstStr | ConstClassName | DataAddr | Warn | IncludeOnceMark | IncludeOnceGuard | IncludeOnceTest
         | FunctionVariantMark | FunctionVariantDispatch | LoadPropRefCell
         | LoadPropRefCellChecked
+        | BindPropertyRefCell
         | LoadStaticPropertyRefCell
         | EvalFunctionCallArray | EvalFunctionExists | EvalClassExists | EvalConstantExists
         | EvalConstantFetch
@@ -829,12 +858,16 @@ fn validate_instruction_immediate(
         | PackedFieldMixedToBool
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
+        | StrNulGuard
         | PropertyBoundaryCheckedToInt
         | PropInitialized
         | StaticPropInitialized
         | ReflectionStaticPropertyInitialized => {
             require_immediate(inst_id, inst, "data id", |imm| matches!(imm, Imm::Data(_)))
         }
+        TypedLocalCheckedToInt => require_immediate(inst_id, inst, "int boundary", |imm| {
+            matches!(imm, Imm::IntBoundary(_))
+        }),
         MethodLookup => match inst.immediate {
             Some(Imm::Data(_)) | None => Ok(()),
             _ => Err(ValidationError::UnexpectedImmediate(inst_id)),
@@ -1182,7 +1215,7 @@ fn validate_opcode_rules(
         ResourceToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 resource"),
         FToI | FToStr => check_unary(function, inst_id, inst, IrType::F64, "F64"),
         BoolToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 bool"),
-        StrToI | StrToF | StrToNumber | StrLen | StrPersist => {
+        StrToI | StrToF | StrToNumber | StrLen | StrPersist | StrNulGuard | StrNulToEmpty => {
             check_unary(function, inst_id, inst, IrType::Str, "Str")
         }
         StrAppend | StrConcat | StrEq | StrCmp | StrLooseEq => {
@@ -1222,6 +1255,9 @@ fn validate_opcode_rules(
         | LoadLocalRefCellPtr
         | LoadRefCell
         | LoadGlobal
+        | GlobalWritten
+        | MarkGlobalWritten
+        | ClearGlobalWritten
         | LoadStaticLocal
         | StaticLocalUninitialized
         | LoadStaticProperty
@@ -1564,7 +1600,7 @@ fn validate_opcode_rules(
         | InstanceOfDynamic => {
             check_count_at_least(inst_id, inst, 1, "at least 1")
         }
-        PropSet => check_count(inst_id, inst, 2, "2"),
+        PropSet | BindPropertyRefCell => check_count(inst_id, inst, 2, "2"),
         PropUnset => check_count(inst_id, inst, 1, "1"),
         // The receiver plus the runtime name. `PropUnset` names its property in an immediate, so
         // it takes one operand; this op takes the name as a VALUE, which is the whole difference

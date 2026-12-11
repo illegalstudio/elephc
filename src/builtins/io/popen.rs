@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract routes NUL-byte refusal through the shared path argument guard.
 //! - `check` returns `Union(stream_resource, False)` to reflect PHP's false-on-failure
 //!   pattern. The arguments are a command string and mode string, not resources; they
 //!   are pre-inferred by the registry and no resource validation is performed.

@@ -204,7 +204,6 @@ eval($code);
         stderr.contains("regexp validation requires the managed pcre2 package"),
         "stderr: {stderr}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A non-regexp filter program links the bridge without the managed PCRE2 package.
@@ -227,7 +226,6 @@ fn test_filter_non_regexp_cli_needs_no_pcre2_project() {
     );
     let run = Command::new(dir.join("main")).output().expect("run compiled program");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "int(42)\nbool(false)\n");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `--with-filter` retains the PHP-visible surface even when only a dynamic callable can
@@ -257,7 +255,6 @@ echo $f("42", FILTER_VALIDATE_INT);
         .output()
         .expect("run compiled program");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// URL userinfo escapes follow php-src's `is_userinfo_valid`: the first escape digit must be
@@ -1128,7 +1125,6 @@ fn test_filter_default_deprecation_is_emitted_by_cli_builds() {
         ),
         "stderr: {stderr}"
     );
-    fs::remove_dir_all(directory).unwrap();
 }
 
 /// `filter_input_array(INPUT_ENV)` participates in the CLI raw snapshot trigger.

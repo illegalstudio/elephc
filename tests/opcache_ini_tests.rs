@@ -38,20 +38,21 @@ static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 const OPCACHE_DIRECTIVE_COUNT: usize = 54;
 
 /// Shared Core and mbstring rows join the existing opcache rows in unfiltered enumeration.
-/// `memory_limit` is the one dynamic Core row, added by the shared `ini_get_all()` wrapper.
+/// `memory_limit`, `include_path` and `max_execution_time` are the three dynamic Core rows,
+/// added by the shared `ini_get_all()` wrapper, and the six assertion directives
+/// (`zend.assertions` and the five `assert.*` of `standard`) join them.
 const ALL_DIRECTIVE_COUNT: usize = OPCACHE_DIRECTIVE_COUNT
     + elephc_builtin_contract::mbstring_abi::ini::core::DIRECTIVES.len()
     + elephc_builtin_contract::mbstring_abi::ini::catalog::DIRECTIVES.len()
-    + 1;
+    + 3
+    + 6;
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -249,9 +250,9 @@ fn default_details_returns_entry_arrays() {
 /// compares each key against its predecessor with `strcmp` and also pins the first/last key,
 /// so a re-ordering of the rendered key list fails here.
 ///
-/// `open_basedir` is the last modeled directive: `ope` sorts after every `opc` entry, and
-/// php also lists it. It replaced `opcache.validate_timestamps` as the tail when the
-/// `open_basedir` directive joined the registry.
+/// `zend.assertions` is the last modeled directive, as in php: `z` sorts after every other
+/// entry. It replaced `open_basedir` as the tail when the assertion directives joined the
+/// registry.
 #[test]
 fn keys_are_sorted_ascending() {
     let dir = make_test_dir("opcache_ini_sorted");
@@ -272,7 +273,7 @@ fn keys_are_sorted_ascending() {
     let bin = compile(&dir, src, "app");
     let (out, _) = run_binary(&bin);
     assert_eq!(
-        out, "SORTED\narg_separator.input\nopen_basedir\n",
+        out, "SORTED\narg_separator.input\nzend.assertions\n",
         "ini_get_all keys must be sorted ascending"
     );
 }
@@ -311,7 +312,8 @@ fn extension_filter_matches_verbatim_lowercase() {
 /// A KNOWN module that registers no INI directives yields an EMPTY ARRAY, not `false`
 /// (verified on reference PHP 8.5.6 for spl/json/ctype/reflection). Only a module that is not
 /// in the registry at all produces the warning + `false`. This is the distinction
-/// `__elephc_ini_module_known` exists to draw.
+/// `__elephc_ini_module_known` exists to draw. `standard` is known too and lists the five
+/// `assert.*` directives elephc models (php lists them among its own).
 #[test]
 fn known_module_without_directives_returns_empty_array() {
     let dir = make_test_dir("opcache_ini_known");
@@ -326,7 +328,7 @@ fn known_module_without_directives_returns_empty_array() {
     let (out, err) = run_binary(&bin);
     assert_eq!(
         out,
-        "json=0\nspl=0\nctype=0\nreflection=0\nstandard=0\nno_such_module=false\n",
+        "json=0\nspl=0\nctype=0\nreflection=0\nstandard=5\nno_such_module=false\n",
         "known-but-empty modules yield [], an unknown module yields false"
     );
     assert!(

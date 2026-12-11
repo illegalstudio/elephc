@@ -42,6 +42,25 @@ pub(super) fn promote_static_nested_write_root(
     Ok(())
 }
 
+/// Returns the canonical storage key for a static property reference target.
+pub(super) fn static_reference_key(
+    checker: &Checker,
+    receiver: &StaticReceiver,
+    property: &str,
+) -> Option<String> {
+    let class = match receiver {
+        StaticReceiver::Named(name) => name.as_str().trim_start_matches('\\').to_string(),
+        StaticReceiver::Self_ | StaticReceiver::Static => checker.current_class.clone()?,
+        StaticReceiver::Parent => checker
+            .current_class
+            .as_ref()
+            .and_then(|class| checker.classes.get(class))
+            .and_then(|info| info.parent.clone())?,
+        StaticReceiver::Dynamic(_) | StaticReceiver::Generic(_) => return None,
+    };
+    Some(format!("{class}::{property}"))
+}
+
 /// Type-checks a direct static property assignment `Class::$prop = value`.
 ///
 /// Infers the value type, resolves the property target via `resolve_static_property_assignment_target`,
@@ -55,6 +74,50 @@ pub(super) fn check_static_property_assign(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
+    if let ExprKind::Reference(source) = &value.kind {
+        let ExprKind::Variable(_) = &source.kind else {
+            return Err(CompileError::new(
+                source.span,
+                "Reference assignment source must be a local variable",
+            ));
+        };
+        let key = static_reference_key(checker, receiver, property);
+        if key.as_ref().is_some_and(|key| {
+            checker
+                .static_reference_sources
+                .get(key)
+                .is_some_and(|existing| *existing != span)
+        }) {
+            return Err(CompileError::new(
+                span,
+                "Reference assignment to a static property that already has an alias is not supported; use `$alias =& Class::$property` instead",
+            ));
+        }
+        let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
+        let target =
+            resolve_static_property_assignment_target(checker, receiver, property, span)?;
+        if target.property_has_declared_type {
+            checker.require_compatible_arg_type(
+                &target.prop_ty,
+                &source_ty,
+                span,
+                &format!("Static property {}::${}", target.class_name, property),
+            )?;
+        } else {
+            // The static slot becomes a reference cell; an untyped declaration can hold any
+            // value through it, so widen it instead of comparing against its initial null type.
+            update_static_property_type(
+                checker,
+                property,
+                &target.declaring_class,
+                PhpType::Mixed,
+            );
+        }
+        if let Some(key) = key {
+            checker.static_reference_sources.insert(key, span);
+        }
+        return Ok(());
+    }
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
 
@@ -272,6 +335,12 @@ fn resolve_static_property_assignment_target(
             "StaticReceiver::Generic must be instantiated by generics::classes"
         ),
         StaticReceiver::Named(class_name) => class_name.as_str().to_string(),
+        StaticReceiver::Dynamic(_) => {
+            return Err(CompileError::new(
+                span,
+                "Dynamic class access is not supported for a static property",
+            ));
+        }
         StaticReceiver::Self_ => checker
             .current_class
             .as_ref()

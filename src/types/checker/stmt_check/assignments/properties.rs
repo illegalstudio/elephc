@@ -21,6 +21,85 @@ use super::super::super::scope_dynamic_storage;
 use super::super::super::Checker;
 use super::properties_null_coalesce::null_coalesce_property_targets_same_slot;
 
+/// Type-checks `$object->property =& $local` after the parser marks the source as a reference.
+///
+/// The target property is promoted to a reference slot and the source local joins the same
+/// managed cell. Only declared, addressable properties are supported; a dynamic or magic
+/// property has no storage-replacement primitive.
+fn check_reference_property_bind(
+    checker: &mut Checker,
+    object: &Expr,
+    property: &str,
+    source: &Expr,
+    span: Span,
+    env: &mut TypeEnv,
+) -> Result<(), CompileError> {
+    let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
+    checker.record_member_receiver_type(span, &obj_ty);
+    let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
+    let Some(class) = crate::types::checker::single_object_class_name(&obj_ty)
+        .filter(|class| !class.trim_start_matches('\\').is_empty())
+    else {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment to a property requires an object of a known class",
+        ));
+    };
+    if checker
+        .classes
+        .get(class.trim_start_matches('\\'))
+        .is_some_and(|info| info.visible_property_index(property).is_none())
+    {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment to a dynamic property is not supported; declare the property on the class",
+        ));
+    }
+    check_object_property_write(
+        checker,
+        object,
+        &class,
+        property,
+        source,
+        &source_ty,
+        span,
+        false,
+    )?;
+    let crate::parser::ast::ExprKind::Variable(name) = &source.kind else {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment source must be a local variable",
+        ));
+    };
+    checker
+        .reference_property_promotions
+        .insert((class.clone(), property.to_string()));
+    // Mark the physical slot owned immediately. The promotion pass adopts descendants, but a
+    // target-direction bind creates the reference cell here; if the pass later sees an
+    // already-reference slot that is not owned, it keeps it borrowed and object cleanup refuses
+    // to detach it. The local and the object share the cell, so both must own a reference.
+    if let Some(info) = checker.classes.get_mut(class.trim_start_matches('\\')) {
+        if let Some(index) = info.visible_property_index(property) {
+            // An untyped property starts as `Void`; the reference cell can hold any value, so
+            // widen the slot's PHP type before the property write boxes the source value.
+            if !info.property_slot_is_declared(index, property) {
+                info.properties[index].1 = PhpType::Mixed;
+            }
+            info.property_reference_slots.resize(info.properties.len(), false);
+            info.property_reference_slots[index] = true;
+            info.owned_reference_property_slots.insert(index);
+            info.reference_properties.insert(property.to_string());
+            info.owned_reference_properties.insert(property.to_string());
+        }
+    }
+    env.insert(name.clone(), source_ty);
+    checker.active_ref_params.insert(name.clone());
+    checker
+        .property_ref_aliased_locals
+        .insert(name.clone());
+    Ok(())
+}
+
 /// Type-checks a direct property assignment (`$obj->prop = value`).
 ///
 /// Infers the object and value types, then validates write access for `Object` and `Pointer` types.
@@ -34,6 +113,9 @@ pub(super) fn check_property_assign(
     env: &mut TypeEnv,
     compound_property_update: bool,
 ) -> Result<(), CompileError> {
+    if let crate::parser::ast::ExprKind::Reference(source) = &value.kind {
+        return check_reference_property_bind(checker, object, property, source, span, env);
+    }
     let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
     crate::semantics::mixed::member_receiver(checker.semantic_profile, checker.semantic_source_mode,
         &checker.mixed_selection_receiver_view(object, &obj_ty), false, false, span)?;
@@ -701,7 +783,10 @@ pub(super) fn refined_untyped_property_assignment_type(
                 Some(PhpType::Mixed)
             }
         }
-        PhpType::Int if current != val_ty => Some(val_ty.clone()),
+        // An `Int` slot holds its default (`public $d = 5`), which is a writer like any other:
+        // a write of another type widens the slot to `Mixed` below instead of rebinding it, or the
+        // default would be read back as the new type (`null` for a null write, a string pointer
+        // for a string write). The default stays observable and every writer's value fits.
         _ => {
             if is_empty_array_placeholder(current)
                 && matches!(val_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
@@ -727,6 +812,14 @@ pub(super) fn refined_untyped_property_assignment_type(
             }
             if definitely_initialized && *val_ty == PhpType::Int && !already_refined_in_pass {
                 return None;
+            }
+            // A `buffer<T>`, pointer word or object has no usable boxed `Mixed` form for the typed
+            // reads that follow (`$this->box->items[0]->x`): the `public $box = 0;` placeholder
+            // idiom keeps its historical rebind to the pointer-shaped slot.
+            if *current == PhpType::Int
+                && matches!(val_ty, PhpType::Buffer(_) | PhpType::Pointer(_) | PhpType::Object(_))
+            {
+                return Some(val_ty.clone());
             }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
@@ -770,6 +863,24 @@ fn refine_object_property_type(
         let Some(slot) = class_info.visible_property_index(property) else {
             return;
         };
+        // A program that can hydrate objects from data typed this slot Mixed because it has a
+        // writer whose type no assignment shows; no assignment narrows it back.
+        if checker.program_can_hydrate_objects
+            && class_info.properties[slot].1 == PhpType::Mixed
+            && !class_info.is_internal
+        {
+            return;
+        }
+        if *val_ty == PhpType::Void {
+            // A null write leaves a `Void` slot as it is, so remember it: a constructor
+            // argument typing the slot afterwards must not hide this writer.
+            let declaring = class_info
+                .property_declaring_classes
+                .get(property)
+                .cloned()
+                .unwrap_or_else(|| class_name.to_string());
+            checker.null_written_properties.insert((declaring, property.to_string()));
+        }
         let Some(refined_ty) = refined_untyped_property_assignment_type(
             checker,
             &class_info.properties[slot].1,
@@ -1034,7 +1145,9 @@ fn resolve_object_array_property(
         }
     }
     if class_info.visible_property(property).is_none() {
-        if crate::types::builtin_classes::has_native_dimensions(class_name, &checker.classes) {
+        if crate::types::builtin_classes::has_native_dimensions(class_name, &checker.classes)
+            || class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+        {
             if let Some(sig) = class_info.methods.get("__get") {
                 return Ok((sig.return_type.clone(), true));
             }

@@ -364,6 +364,15 @@ fn test_rawurldecode() {
     assert_eq!(out, "hello world");
 }
 
+/// Like php_url_decode(), a `%` that two hex digits do not follow stays as it is and decoding
+/// resumes with the next byte, in both `urldecode()` and `rawurldecode()`.
+#[test]
+fn test_urldecode_keeps_invalid_percent_escapes() {
+    let out = compile_and_run(r#"<?php
+echo urldecode("hello%zz%4"), "|", urldecode("a%g1b%1gc%%41%"), "|", urldecode("%4A%4a%Gf%a"), "|", rawurldecode("x%zz%41");"#);
+    assert_eq!(out, "hello%zz%4|a%g1b%1gc%A%|JJ%Gf%a|x%zzA");
+}
+
 /// Regression: `urlencode()`/`rawurlencode()` used to percent-encode ASCII DIGITS on every
 /// target (`urlencode("42")` answered `"%34%32"`).
 ///
@@ -864,8 +873,6 @@ fn test_htmlentities_coercion_error_names_htmlentities() {
         stderr.contains("htmlentities(): Argument #1 ($string) must be of type string, array given"),
         "coercion diagnostic must name htmlentities, got stderr={stderr}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `bin2hex()` of a 100 KB payload — whose 200 KB hexadecimal expansion cannot fit the

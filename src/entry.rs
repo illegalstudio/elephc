@@ -1,6 +1,7 @@
 //! Purpose:
 //! Runs one `elephc` command line: parses the top-level command and dispatches it to
-//! compilation, the REPL, native-dependency management, `extension`, `monitor`, or `test`.
+//! help, build/run, the REPL, native-dependency management, `extension`, `monitor`,
+//! `apm`, `trace`, `test`, `doctor`, or `init`.
 //!
 //! Called from:
 //! - `src/main.rs`, on the stack established by `crate::compiler_stack::with_compiler_stack`.
@@ -31,10 +32,13 @@ use crate::{
 /// - May create temporary files during assembly and linking.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    crate::terminal_style::init_from_args(&args);
     if cli::wants_mascotte(&args) {
-        cli::print_mascotte();
+        // `run` owns stdout for the launched program; keep the banner out of it.
+        cli::print_mascotte(args.get(1).map(String::as_str) == Some("run"));
     }
     match cli::parse_args(&args) {
+        cli::Command::Help(text) => crate::terminal_style::print_help(&text),
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);
@@ -42,11 +46,74 @@ pub fn run() {
             emit_ini_override_warnings(&config);
             pipeline::compile(config);
         }
+        cli::Command::Run(mut command) => {
+            apply_project_ini(&mut command.config);
+            apply_project_monitoring(&mut command.config);
+            emit_ini_override_warnings(&command.config);
+            let executable = pipeline::executable_output_path(&command.config);
+            // stdout belongs to the program from here on, including the compiler's own
+            // completion line and any linker note.
+            crate::progress::route_success_to_stderr();
+            pipeline::compile(command.config);
+            run_executable(&executable, &command.program_args);
+        }
         cli::Command::Native(command) => run_native(command),
         cli::Command::PhpExt(command) => run_php_ext(command),
         cli::Command::Monitor(command) => std::process::exit(monitor::run(command)),
         cli::Command::Test(command) => std::process::exit(test_command::run(command)),
+        cli::Command::Doctor => std::process::exit(crate::doctor::run()),
+        cli::Command::Bridges(command) => std::process::exit(crate::bundles::command::run(command)),
+        cli::Command::Init(command) => {
+            std::process::exit(crate::init::run(&command.path, command.force))
+        }
     }
+}
+
+/// Runs a built executable with the forwarded program arguments and exits with its status.
+///
+/// On Unix the compiler process is REPLACED with the program (`exec`), matching
+/// `cargo run`: the program owns stdout, stdin and the terminal signals, so Ctrl-C reaches
+/// it directly instead of terminating the compiler while the program keeps running.
+fn run_executable(path: &std::path::Path, args: &[String]) -> ! {
+    let program = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = std::process::Command::new(&program).args(args).exec();
+        report_exec_failure(path, error);
+    }
+    #[cfg(not(unix))]
+    match std::process::Command::new(&program).args(args).status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => report_exec_failure(path, error),
+    }
+}
+
+/// Reports a program that could not be launched, then exits 1.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn report_exec_failure(path: &std::path::Path, error: std::io::Error) -> ! {
+    if crate::terminal_style::stderr_colors_enabled() {
+        eprintln!(
+            "{} {}",
+            crate::terminal_style::paint_err(
+                crate::terminal_style::Role::Error,
+                crate::terminal_style::glyph(crate::terminal_style::Glyph::Cross),
+            ),
+            crate::terminal_style::paint_err(
+                crate::terminal_style::Role::Error,
+                &format!("cannot run '{}': {error}", path.display()),
+            )
+        );
+    } else {
+        eprintln!("error: cannot run '{}': {error}", path.display());
+    }
+    std::process::exit(1);
 }
 
 /// Puts the project's `elephc.toml` `[ini]` entries AHEAD of the command line's `--ini` ones,
@@ -54,48 +121,58 @@ pub fn run() {
 /// reads. A manifest that cannot be used stops the compile: its directives would otherwise be
 /// dropped without a word. `elephc repl` and `elephc test` apply it to their own configs too.
 pub(crate) fn apply_project_ini(config: &mut cli::CliConfig) {
-    match project_ini::project_ini_overrides(std::path::Path::new(&config.filename)) {
-        Ok(mut entries) => {
-            entries.append(&mut config.ini_overrides);
-            config.ini_overrides = entries;
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            std::process::exit(1);
-        }
+    if let Err(message) = try_apply_project_ini(config) {
+        eprintln!("error: {message}");
+        std::process::exit(1);
     }
+}
+
+/// Merges the project's `[ini]` table as [`apply_project_ini`] does, returning the message of
+/// an unusable manifest instead of exiting.
+pub(crate) fn try_apply_project_ini(config: &mut cli::CliConfig) -> Result<(), String> {
+    let mut entries = project_ini::project_ini_overrides(std::path::Path::new(&config.filename))?;
+    entries.append(&mut config.ini_overrides);
+    config.ini_overrides = entries;
+    Ok(())
 }
 
 /// Fills what the command line left unset from the project's `elephc.toml` `[monitoring]` and
 /// `[apm]` tables (with the entry file's `[entry."<path>"]` overrides), and says what the
 /// manifest turned on. A manifest that cannot be used stops the compile, as for `[ini]`.
 fn apply_project_monitoring(config: &mut cli::CliConfig) {
+    if let Err(message) = try_apply_project_monitoring(config) {
+        eprintln!("error: {message}");
+        std::process::exit(1);
+    }
+}
+
+/// Applies the project's monitoring tables as [`apply_project_monitoring`] does, returning the
+/// message of an unusable manifest instead of exiting. Warnings and notes go through the
+/// diagnostic sink, so the library API collects them.
+pub(crate) fn try_apply_project_monitoring(config: &mut cli::CliConfig) -> Result<(), String> {
+    use crate::errors::sink::{emit_line, LineSeverity};
     let source = std::path::PathBuf::from(&config.filename);
-    let outcome = project_monitoring::discover(&source).and_then(|found| {
+    let notes = project_monitoring::discover(&source).and_then(|found| {
         let Some(found) = found else {
             return Ok(Vec::new());
         };
         let (monitoring, apm, warnings) = found.settings.for_entry(&found.root, &source);
         for warning in warnings {
-            eprintln!("warning: {}: {warning}", found.manifest.display());
+            emit_line(
+                LineSeverity::Warning,
+                format!("warning: {}: {warning}", found.manifest.display()),
+            );
         }
         config.apm_include = apm.include.clone().unwrap_or_default();
         config.apm_exclude = apm.exclude.clone().unwrap_or_default();
         project_monitoring::apply_to_build(config, &monitoring, &apm, &found.manifest.display().to_string())
-    });
-    match outcome {
-        Ok(notes) => {
-            if !config.quiet {
-                for note in notes {
-                    eprintln!("  note: {note}");
-                }
-            }
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            std::process::exit(1);
+    })?;
+    if !config.quiet {
+        for note in notes {
+            emit_line(LineSeverity::Note, format!("  note: {note}"));
         }
     }
+    Ok(())
 }
 
 /// Executes a parsed native command and maps its captured output to process streams/status.
@@ -156,11 +233,20 @@ fn run_php_ext(command: php_ext::cli::PhpExtCommand) {
 /// elephc's source of the value is a command-line flag, which the compiler's own stderr voice
 /// already implies. Nothing is emitted when there are no `--ini` overrides, so the default
 /// compile path is byte-identical on stderr.
+///
+/// The assertion directives come first, as in php: the engine registers `zend.assertions` and
+/// ext/standard the `assert.*` directives before OPcache starts.
 pub(crate) fn emit_ini_override_warnings(config: &cli::CliConfig) {
+    for line in crate::codegen_support::assertion_startup_diagnostics(&config.ini_overrides) {
+        eprintln!("{line}");
+    }
     for warning in opcache::directives::ini_override_warnings(
         config.php_version.version_id(),
         &config.ini_overrides,
     ) {
-        eprintln!("Warning: {warning}");
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Warning,
+            format!("Warning: {warning}"),
+        );
     }
 }

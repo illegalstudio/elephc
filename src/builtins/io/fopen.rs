@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract routes NUL-byte refusal through the shared path argument guard.
 //! - The shared catalog declares `resource|false`; the checker refines the native stream kind.
 //! - The semantic requirements hook selects URL-scheme libraries before backend linking.
 //! - Arguments are inferred by the registry before the check hook runs.

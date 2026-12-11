@@ -266,14 +266,7 @@ fn write_benchmark_document(path: &str, corrupt_tail: bool) {
 }
 
 /// Owns the unique benchmark fixture directory for one test invocation.
-struct JsonLocationFixtures(std::path::PathBuf);
-
-impl Drop for JsonLocationFixtures {
-    /// Removes fixture files on success and when a test assertion unwinds.
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct JsonLocationFixtures(crate::support::TestDir);
 
 /// The 800 by 200 document from the location benchmark performs no diagnostic scan.
 ///

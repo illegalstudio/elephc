@@ -117,6 +117,10 @@ impl Checker {
                 if matches!(ty, PhpType::Mixed | PhpType::Union(_) | PhpType::Str) {
                     return Ok(PhpType::Mixed);
                 }
+                // `~` on a string flips every byte (`crate::ir_lower::string_bitwise`).
+                if ty == PhpType::Str {
+                    return Ok(PhpType::Str);
+                }
                 if !matches!(ty, PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Void) {
                     return Err(CompileError::new(
                         expr.span,
@@ -405,6 +409,12 @@ impl Checker {
                     crate::parser::ast::StaticReceiver::Generic(_) => unreachable!(
                         "StaticReceiver::Generic must be instantiated by generics::classes"
                     ),
+                    crate::parser::ast::StaticReceiver::Dynamic(_) => {
+                        return Err(CompileError::new(
+                            expr.span,
+                            "Dynamic class access is not supported for `new`",
+                        ));
+                    }
                     crate::parser::ast::StaticReceiver::Self_ => {
                         self.current_class.clone().ok_or_else(|| {
                             CompileError::new(

@@ -10,12 +10,7 @@
 use crate::support::*;
 
 /// Owns one production CLI fixture so failed emission assertions also remove its artifacts.
-struct XmlPreludeCliFixture(std::path::PathBuf);
-
-impl Drop for XmlPreludeCliFixture {
-    /// Removes only the isolated directory created for this fixture.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
+struct XmlPreludeCliFixture(crate::support::TestDir);
 
 /// Production emission must lower DOMText-only storage through the fully injected XML prelude.
 #[test]
@@ -56,7 +51,6 @@ fn test_simplexml_production_cli_prelude_typechecks() {
         assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(!path.with_extension("s").exists(), "--check must stop before codegen");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// List assignment invalidates a previous unrelated receiver before the DOM loader call.

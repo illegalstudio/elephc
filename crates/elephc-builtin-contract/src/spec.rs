@@ -69,6 +69,8 @@ pub enum Area {
     Sodium,
     /// The core `password` extension's Argon2 provider, implemented over `elephc_sodium`.
     Password,
+    /// The managed ICU-backed `ext/intl` procedural surface.
+    Intl,
 }
 
 /// Describes how a PHP-visible catalog entry reaches executable behavior.
@@ -269,6 +271,20 @@ impl BuiltinDeprecation {
     pub fn is_active_for(self, version: PhpVersion) -> bool {
         self.since.is_none_or(|since| version >= since)
     }
+
+    /// Formats php-src's runtime deprecation of the function `name`, or `None` when the
+    /// deprecation has no profile boundary.
+    ///
+    /// php-src appends `, <reason>` only when the stub names one: `assert_options()` reads
+    /// `Function assert_options() is deprecated since 8.3`.
+    pub fn function_message(self, name: &str) -> Option<String> {
+        let since = self.since?;
+        Some(if self.message.is_empty() {
+            format!("Function {name}() is deprecated since {}", since.as_str())
+        } else {
+            format!("Function {name}() is deprecated since {}, {}", since.as_str(), self.message)
+        })
+    }
 }
 
 /// Canonical backend-neutral contract for one PHP builtin catalog entry.
@@ -327,6 +343,14 @@ impl BuiltinContract {
             variadic: self.variadic,
             required_param_count: None,
         }
+    }
+
+    /// Returns the string parameters php hands to libc as C strings, in the order php checks them.
+    ///
+    /// Each one is refused when it holds an embedded NUL byte, by throwing `ValueError` or by
+    /// answering `false` according to its `PathNulPolicy`. Both backends read this one table.
+    pub fn path_arguments(&self) -> &'static [crate::PathArgument] {
+        crate::path_arguments::arguments(self.id)
     }
 
     /// Returns the fixed PHP parameter names that can contain callable descriptors.

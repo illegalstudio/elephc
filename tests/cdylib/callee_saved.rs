@@ -294,7 +294,6 @@ fn run_pinning_host() -> String {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
-    fs::remove_dir_all(&dir).ok();
     String::from_utf8_lossy(&run.stdout).into_owned()
 }
 

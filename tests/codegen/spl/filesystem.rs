@@ -14,7 +14,7 @@ use crate::support::*;
 /// Verifies that Phase 8 SPL classes are declared and implement expected contracts.
 #[test]
 fn test_filesystem_spl_classes_are_declared_and_implement_contracts() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 function has_name(array $names, string $target): bool {
     foreach ($names as $name) {
@@ -91,13 +91,12 @@ unlink("meta.txt");
             "int(16384)\n",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies SplFileInfo path/stat helpers and SplFileObject line iteration.
 #[test]
 fn test_spl_file_info_and_file_object_behavior() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("docs");
 file_put_contents("docs/a.txt", "one\ntwo\n");
@@ -161,13 +160,12 @@ rmdir("docs");
         out,
         "a.txt|txt|a|docs|file|8\n0:one;1:two;\ntwo|one|1\n2:o:e\ntemp|line\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies SplFileInfo factories honor explicit and stored class-string overrides.
 #[test]
 fn test_spl_file_info_factory_class_overrides() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 class MyInfo extends SplFileInfo {}
 class MyFile extends SplFileObject {}
@@ -208,13 +206,12 @@ rmdir("docs");
             "one",
         )
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies directory, filesystem, and glob iterators over real files.
 #[test]
 fn test_directory_filesystem_and_glob_iterators() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("tree");
 mkdir("tree/sub");
@@ -279,13 +276,12 @@ rmdir("tree");
 "#,
     );
     assert_eq!(out, "dot|file\nAS\n1|a.txt=tree/a.txt\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies SplFileObject stream methods use byte offsets and preserve file position.
 #[test]
 fn test_spl_file_object_stream_position_methods() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("stream.txt", "abcdef\nsecond\n");
 $file = new SplFileObject("stream.txt", "r+");
@@ -308,13 +304,12 @@ unlink("stream.txt");
 "#,
     );
     assert_eq!(out, "abc|3|ef|XYcdef|XYcd");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies SplTempFileObject uses a writable stream for basic read/write cycles.
 #[test]
 fn test_spl_temp_file_object_stream_read_write() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $tmp = new SplTempFileObject(5);
 echo $tmp->getPathname();
@@ -330,13 +325,12 @@ echo $memory->getPathname();
 "#,
     );
     assert_eq!(out, "php://temp/maxmemory:5|temp|line|php://memory");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies SplTempFileObject keeps small contents in memory with seek/read/write state.
 #[test]
 fn test_spl_temp_file_object_memory_buffer_before_spill() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $tmp = new SplTempFileObject(10);
 echo $tmp->getPathname();
@@ -359,13 +353,12 @@ echo count($stat);
 "#,
     );
     assert_eq!(out, "php://temp/maxmemory:10|0|3|3|aZc|3|26");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies SplTempFileObject spills after maxMemory while preserving stream position.
 #[test]
 fn test_spl_temp_file_object_spills_after_threshold() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $tmp = new SplTempFileObject(3);
 $tmp->fwrite("abc");
@@ -385,13 +378,12 @@ echo $tmp->fread(10);
 "#,
     );
     assert_eq!(out, "3|4|aYYd|aY");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies negative maxMemory uses php://memory and never needs spill for large writes.
 #[test]
 fn test_spl_temp_file_object_negative_memory_uses_memory_stream() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $tmp = new SplTempFileObject(-1);
 echo $tmp->getPathname();
@@ -406,13 +398,12 @@ echo $tmp->eof() ? "eof" : "more";
 "#,
     );
     assert_eq!(out, "php://memory|first|second|eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies DirectoryIterator foreach values stay typed objects for method dispatch.
 #[test]
 fn test_directory_iterator_foreach_value_supports_direct_methods() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("tree");
 file_put_contents("tree/a.txt", "a");
@@ -430,13 +421,12 @@ rmdir("tree");
 "#,
     );
     assert_eq!(out, "entry");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies FilesystemIterator foreach values support direct file-info methods in default mode.
 #[test]
 fn test_filesystem_iterator_foreach_value_supports_direct_methods() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("tree");
 file_put_contents("tree/a.txt", "a");
@@ -454,13 +444,12 @@ rmdir("tree");
 "#,
     );
     assert_eq!(out, "entry");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies RecursiveDirectoryIterator honors FOLLOW_SYMLINKS for child detection.
 #[test]
 fn test_recursive_directory_iterator_follow_symlinks_flag() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("root");
 mkdir("root/child");
@@ -502,13 +491,12 @@ rmdir("root");
 "#,
     );
     assert_eq!(out, "plain-no|follow");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies RecursiveDirectoryIterator and RecursiveCachingIterator child wrapping.
 #[test]
 fn test_recursive_directory_and_recursive_caching_iterators() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("root");
 mkdir("root/child");
@@ -553,5 +541,4 @@ rmdir("root");
 "#,
     );
     assert_eq!(out, "child:wrapped:leaf.txt=root/child/leaf.txt\nhas|leaf=7\n");
-    let _ = fs::remove_dir_all(&dir);
 }

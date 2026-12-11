@@ -1054,7 +1054,7 @@
   },
   {
     "name": "filter_default_parse_str.phpt",
-    "source": "<?php\n__elephc_filter_seed_request(INPUT_GET, [], 'int', 0, true);\n\nparse_str('a=1&b=notint', $out);\nvar_dump($out);\n",
+    "source": "<?php\n__elephc_filter_seed_request(INPUT_GET, [], 'int', 0, true);\n\n$out = [];\nparse_str('a=1&b=notint', $out);\nvar_dump($out);\n",
     "expected": "Deprecated: The filter.default ini setting is deprecated in %s on line %d\narray(2) {\n  [\"a\"]=>\n  string(1) \"1\"\n  [\"b\"]=>\n  string(0) \"\"\n}",
     "expectf": true,
     "xfail": false,

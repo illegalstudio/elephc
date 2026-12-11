@@ -428,6 +428,29 @@ echo yn(is_a(@$objects[$k], $t)), yn(is_subclass_of(@$objects[$k], $t)), yn(@$ob
     assert_eq!(out, ["nnn nnnn\n", "yyn yyyn\n", "ynn ynyn\n"]);
 }
 
+/// Named `instanceof` on a missed read from an array of objects is false for a class, an
+/// interface and `__PHP_Incomplete_Class`, without and with eval in the program (#2415). The
+/// in-band null left in the object slot used to be read as an object header and crashed.
+/// PHP answers `false` for `null instanceof` any named class.
+#[test]
+fn test_instanceof_missing_object_element() {
+    let src = r#"<?php
+interface I {}
+class Foo {}
+class Bar extends Foo implements I {}
+function yn(bool $b): string { return $b ? "y" : "n"; }
+$objects = [new Bar()];
+$k = (int) ($argv[1] ?? 9);
+echo yn(@$objects[$k] instanceof Foo), yn(@$objects[$k] instanceof Bar);
+echo yn(@$objects[$k] instanceof I), yn(@$objects[$k] instanceof __PHP_Incomplete_Class), "\n";
+"#;
+    let out = compile_and_run_per_argv(src, &[&[], &["0"]]);
+    assert_eq!(out, ["nnnn\n", "yyyn\n"]);
+    let with_eval = src.replace("$objects = [", "eval('class Dyn extends Foo {}');\n$objects = [");
+    let out = compile_and_run_per_argv(&with_eval, &[&[], &["0"]]);
+    assert_eq!(out, ["nnnn\n", "yyyn\n"]);
+}
+
 /// A closure is an instance of `Closure`, whether held as a callable or boxed in a Mixed, so a
 /// runtime `Closure` target (any case, backslash-rooted or not) matches it. `Closure` is final
 /// and implements nothing, so `is_subclass_of()` and every other target answer `false`.

@@ -160,3 +160,47 @@ echo "!";
 
     assert_eq!(out, "LLL!");
 }
+
+/// Regression: tail-sinking must NOT sink a property read on a nullable receiver into the
+/// branch arms. The read was checked against the joined `C|null` type, but the arm that set
+/// the local to `null` holds a `Void` receiver, which property lowering cannot read
+/// (`prop_get for receiver PHP type Void`); the `nullable_property_read_sites` veto
+/// (`CheckResult::nullable_property_read_sites`, the fourth `eliminate_dead_code` argument,
+/// documented in `docs/internals/the-optimizer.md`) keeps the tail after the branch so the
+/// read observes the joined `C|null` and matches PHP (#2699, both the original shape and the
+/// mirror where a branch nulls an object). Function parameters keep both branches
+/// runtime-live so the tail reaches DCE without being constant-folded away. Confirms
+/// "1||NULL\nint(1)\n": the object path reads the property, the null path yields null.
+#[test]
+fn test_dead_code_elimination_keeps_nullable_property_read_after_the_branch() {
+    let out = compile_and_run(
+        r#"<?php
+class TailProp { public int $n = 1; }
+
+function read_after_if(bool $flag): void {
+    $c = null;
+    if ($flag) {
+        $c = new TailProp();
+    }
+    echo $c->n;
+}
+
+function read_nulled_after_if(bool $flag): void {
+    $c = new TailProp();
+    if ($flag) {
+        $c = null;
+    }
+    var_dump($c->n);
+}
+
+read_after_if(true);
+echo "|";
+read_after_if(false);
+echo "|";
+read_nulled_after_if(true);
+read_nulled_after_if(false);
+"#,
+    );
+
+    assert_eq!(out, "1||NULL\nint(1)\n");
+}

@@ -155,7 +155,8 @@ pub fn emit_mixed_cast_string(emitter: &mut Emitter) {
 }
 
 /// x86_64 variant of `emit_mixed_cast_string`: converts a boxed Mixed value to a string.
-/// Input: RDI = boxed mixed pointer. Output: RAX = string pointer, RDX = string length (System V ABI).
+/// Input: RAX = boxed mixed pointer, which goes straight to `__rt_mixed_unbox`. Output: RAX =
+/// string pointer, RDX = string length.
 /// Handles int (tag 0 → itoa), string (tag 1 → persisted copy), float (tag 2 → ftoa),
 /// bool (tag 3 → "1" or ""), arrays (tags 4/5 → warning plus `Array`), resource
 /// (tag 9 → `Resource id #N`), and null/unsupported

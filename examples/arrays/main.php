@@ -249,6 +249,13 @@ $selectedScore = array_find(
     static fn(int $score, string $name): bool => $score >= 12 && $name === "Linus",
 );
 echo "Selected score: " . $selectedScore . "\n";
+// array_find_key() answers with the key of the first match instead of its value.
+$firstTenOrMore = array_find_key($report->rows["scores"], static fn(int $score): bool => $score >= 10);
+echo "First name with 10 or more: " . $firstTenOrMore . "\n";
+// array_change_key_case() folds string keys; lookups can then ignore the original spelling.
+$byLowerName = array_change_key_case($report->rows["scores"], CASE_LOWER);
+echo "Score of ada: " . $byLowerName["ada"] . "\n";
+echo "Upper-case names: " . implode(", ", array_keys(array_change_key_case($byLowerName, CASE_UPPER))) . "\n";
 
 // Filtering keeps names as keys, and the callback can be omitted to remove empty values.
 $highScores = array_filter($report->rows["scores"], static fn(int $score): bool => $score >= 12);
@@ -267,6 +274,14 @@ $unused = array_udiff($available, $used, "compare_languages");
 $matched = array_uintersect($available, $used, compare_languages(...));
 echo "Unused language keys: " . implode(", ", array_keys($unused)) . "\n";
 echo "Matched language keys: " . implode(", ", array_keys($matched)) . "\n";
+
+// The keyed variants also take a comparator for the keys, the values, or both.
+$defaults = ["Host" => "localhost", "Port" => "8080", "Debug" => "off"];
+$overrides = ["host" => "example.test", "DEBUG" => "off"];
+$notOverridden = array_diff_ukey($defaults, $overrides, "strcasecmp");
+$sameSetting = array_uintersect_uassoc($defaults, $overrides, "strcmp", "strcasecmp");
+echo "Settings left at default: " . implode(", ", array_keys($notOverridden)) . "\n";
+echo "Settings repeated unchanged: " . implode(", ", array_keys($sameSetting)) . "\n";
 
 // String array
 $langs = ["PHP", "Rust", "ARM64"];

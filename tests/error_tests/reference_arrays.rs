@@ -33,12 +33,12 @@ fn bare_reference_after_spread_is_rejected() {
     );
 }
 
-/// Rejects reference assignment to a property slot, including an undeclared one.
+/// Rejects reference assignment to an undeclared dynamic property slot.
 #[test]
 fn dynamic_property_reference_is_rejected() {
     expect_error(
         "<?php $o = new stdClass(); $o->p = &$value;",
-        "Reference assignment to a property is not supported",
+        "Reference assignment to a dynamic property is not supported; declare the property on the class",
     );
 }
 
@@ -64,21 +64,21 @@ fn reference_append_is_rejected() {
     );
 }
 
-/// The reverse property direction stays rejected until the writer can replace property storage.
+/// The reverse property direction requires a variable source it can share.
 #[test]
-fn property_reference_assignment_is_rejected() {
+fn property_reference_assignment_requires_a_variable_source() {
     expect_error(
-        "<?php class Box { public mixed $value; } $box = new Box(); $value = 1; $box->value = &$value;",
-        "Reference assignment to a property is not supported",
+        "<?php class Box { public mixed $value; } $box = new Box(); $box->value = &1;",
+        "Reference assignment source must be a variable",
     );
 }
 
-/// Static property storage has the same two-step limitation as instance properties.
+/// A static property can join a local's reference set, but only through a variable source.
 #[test]
-fn static_property_reference_assignment_is_rejected() {
+fn static_property_reference_assignment_requires_a_variable_source() {
     expect_error(
-        "<?php class Box { public static mixed $value; } $value = 1; Box::$value = &$value;",
-        "Reference assignment to a static property is not supported",
+        "<?php class Box { public static mixed $value; } Box::$value = &1;",
+        "Static property reference assignment requires a local variable source",
     );
 }
 
@@ -109,15 +109,6 @@ fn temporary_array_reference_assignment_is_rejected() {
     );
 }
 
-/// A `$GLOBALS` element has no writable reference-cell storage in the array writer.
-#[test]
-fn globals_reference_assignment_is_rejected() {
-    expect_error(
-        "<?php $value = 1; $GLOBALS[\"k\"] = &$value;",
-        "Reference assignment to a $GLOBALS element is not supported",
-    );
-}
-
 /// A string offset is not reference storage in PHP.
 #[test]
 fn string_offset_reference_assignment_is_rejected() {
@@ -127,11 +118,20 @@ fn string_offset_reference_assignment_is_rejected() {
     );
 }
 
-/// A scoped receiver is parsed before the diagnostic, so the property shape is named.
+/// The global table has no storage-replacement primitive for a target-direction reference.
 #[test]
-fn scoped_receiver_property_reference_assignment_is_rejected() {
+fn global_target_reference_assignment_is_rejected() {
     expect_error(
-        "<?php class Factory { public static function make(): object { return new stdClass; } } $value = 1; Factory::make()->slot = &$value;",
-        "Reference assignment to a property is not supported",
+        "<?php $local = 1; $GLOBALS[\"value\"] =& $local;",
+        "Reference assignment to a $GLOBALS element is not supported; use `$value =& $GLOBALS['name']` to alias the global",
+    );
+}
+
+/// A second target-direction static-property reference bind must not clobber the first alias.
+#[test]
+fn static_property_reference_rebinding_is_rejected() {
+    expect_error(
+        "<?php class C { public static mixed $p = 1; } $a = 1; $b = 2; C::$p =& $a; C::$p =& $b;",
+        "Reference assignment to a static property that already has an alias is not supported; use `$alias =& Class::$property` instead",
     );
 }

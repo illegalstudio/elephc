@@ -15,6 +15,23 @@ pub(crate) fn lower_array_walk(ctx: &mut FunctionContext<'_>, inst: &Instruction
     super::super::ensure_arg_count(inst, "array_walk", 2)?;
     let array = expect_operand(inst, 0)?;
     let callback = expect_operand(inst, 1)?;
+    let source_ty = ctx.value_php_type(array)?.codegen_repr();
+    if !matches!(
+        source_ty,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Iterable
+    ) {
+        // FFI objects expose no PHP-visible properties, so php silently walks nothing.
+        // Other objects keep the ordinary unsupported-type diagnostic.
+        let ffi_object = matches!(
+            &source_ty,
+            PhpType::Object(name)
+                if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
+                    || name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+        );
+        if ffi_object {
+            return super::type_validation::store_true_builtin_result(ctx, inst);
+        }
+    }
     if super::boxed_walk::lower_boxed_array_walk(
         ctx,
         inst,
@@ -200,43 +217,65 @@ pub(crate) fn lower_array_merge(ctx: &mut FunctionContext<'_>, inst: &Instructio
 
 /// Lowers `array_diff()` for two compatible indexed arrays with pointer-sized payload slots.
 pub(crate) fn lower_array_diff(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_indexed_array_set_op(
+    // PHP preserves the first operand's keys; use the key-preserving hash set operation with
+    // the helper's diff mode.
+    super::misc_dispatch::lower_two_hash_arg_builtin(
         ctx,
         inst,
         "array_diff",
-        "__rt_array_diff",
-        "__rt_array_diff_refcounted",
+        "__rt_array_intersect_hash",
+        Some(1),
     )
 }
 
-/// Lowers `array_intersect()` for two compatible indexed arrays with pointer-sized payload slots.
+/// Lowers `array_intersect()`.
+///
+/// Associative first operands preserve their string and sparse integer keys, so they use the
+/// hash helper rather than the indexed slot walker. Indexed operands keep the pointer-slot
+/// helpers (including the boxed-Mixed dispatch).
 pub(crate) fn lower_array_intersect(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_indexed_array_set_op(
+    // PHP preserves the first operand's keys, including sparse integer keys from a packed
+    // source. Convert both operands to hashes and use the key-preserving helper.
+    super::misc_dispatch::lower_two_hash_arg_builtin(
         ctx,
         inst,
         "array_intersect",
-        "__rt_array_intersect",
-        "__rt_array_intersect_refcounted",
+        "__rt_array_intersect_hash",
+        Some(0),
     )
 }
 
-/// Lowers `array_diff_key()` for two associative arrays by filtering first-operand keys.
+/// Lowers `array_diff_key()`, converting an indexed operand to a hash keyed `0..n-1` so an indexed
+/// first argument keeps its surviving keys.
 pub(crate) fn lower_array_diff_key(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_array_key_set_op(ctx, inst, "array_diff_key", "__rt_array_diff_key")
+    super::misc_dispatch::lower_two_hash_arg_builtin(
+        ctx,
+        inst,
+        "array_diff_key",
+        "__rt_array_diff_key",
+        None,
+    )
 }
 
-/// Lowers `array_intersect_key()` for two associative arrays by keeping shared first-operand keys.
+/// Lowers `array_intersect_key()`, converting an indexed operand to a hash keyed `0..n-1` so an
+/// indexed first argument keeps its surviving keys.
 pub(crate) fn lower_array_intersect_key(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_array_key_set_op(ctx, inst, "array_intersect_key", "__rt_array_intersect_key")
+    super::misc_dispatch::lower_two_hash_arg_builtin(
+        ctx,
+        inst,
+        "array_intersect_key",
+        "__rt_array_intersect_key",
+        None,
+    )
 }
 
 /// Lowers `array_slice()` for indexed arrays with pointer-sized payload slots.
@@ -408,8 +447,14 @@ pub(crate) fn lower_array_splice(ctx: &mut FunctionContext<'_>, inst: &Instructi
         SpliceReplacement::resolve(ctx, inst.operands.get(3).copied(), &elem_ty)?;
     let receiver_ty = ctx.value_php_type(array)?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
+    // A reference-cell load borrows the stored array. Keep a separate helper owner so the
+    // consuming COW split and the subsequent store-back each retire their own reference.
+    let unique = receiver.prepare_ref_cell_consuming_split(ctx, array)?;
     ensure_unique_array_pop_source(ctx, array)?;
     receiver.store_back(ctx, array, &receiver_ty)?;
+    if let Some(label) = unique {
+        ctx.emitter.label(&label);
+    }
     lower_array_splice_call(ctx, array, offset, length, &elem_ty)?;
     emit_splice_replacement_insert(ctx, array, receiver, &receiver_ty, &replacement, &elem_ty)?;
     normalize_array_splice_result(ctx, &elem_ty, &inst.result_php_type.codegen_repr())?;

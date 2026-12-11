@@ -10,7 +10,11 @@
 //!   port integer into the `_fsockopen_addr` scratch buffer (`__rt_itoa` formats
 //!   the port), then delegates to `__rt_stream_socket_client` to connect.
 //! - Reuses the shared `_ftp_tcp_prefix` `"tcp://"` literal.
+//! - A `tls://`/`ssl://` host promotes the connected descriptor to an elephc-tls session,
+//!   published through the growable `_tls_sessions` table (`__rt_fd_slot_grow`), so any
+//!   descriptor number gets a slot.
 
+use crate::codegen_support::fd_tables::{self, FdTable};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits the `__rt_fsockopen` runtime helper.
@@ -143,10 +147,6 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("cbz x9, __rt_fsockopen_done");                         // plain tcp:// needs no handshake
     // -- promote the connected descriptor to a TLS session (php's tls:// wrapper) --
     emitter.instruction("str x0, [sp, #24]");                                   // park the descriptor while the handshake runs
-    emitter.instruction("ldr x10, [sp, #24]");                                  // reload the connected descriptor
-    abi::emit_load_int_immediate(emitter, "x12", (crate::codegen_support::runtime::data::TLS_SESSION_SLOTS - 1) as i64);
-    emitter.instruction("cmp x10, x12");                                        // is the descriptor inside the TLS session table?
-    emitter.instruction("b.hi __rt_fsockopen_tls_fail");                        // refuse an impossible descriptor before attaching
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_attach_fd_fn");         // published elephc-tls entry
     emitter.instruction("ldr x9, [x9]");                                        // load the runtime function pointer
     emitter.instruction("cbz x9, __rt_fsockopen_tls_fail");                     // a missing TLS runtime fails closed
@@ -157,8 +157,8 @@ pub fn emit_fsockopen(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #0");                                          // did the handshake succeed?
     emitter.instruction("b.lt __rt_fsockopen_tls_fail");                        // a failed handshake reports failure
     emitter.instruction("ldr x10, [sp, #24]");                                  // descriptor whose reads/writes become TLS
-    abi::emit_symbol_address(emitter, "x11", "_tls_sessions");                  // fd → session handle table
-    emitter.instruction("str x0, [x11, x10, lsl #3]");                          // route __rt_fread/__rt_fwrite through the session
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "x10", "x11");
+    emitter.instruction("str x0, [x11]");                                       // route __rt_fread/__rt_fwrite through the session
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the descriptor
     emitter.instruction("b __rt_fsockopen_done");                               // finish the helper
     emitter.label("__rt_fsockopen_tls_fail");
@@ -291,9 +291,6 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_fsockopen_done_x86");                          // plain tcp:// needs no handshake
     // -- promote the connected descriptor to a TLS session (php's tls:// wrapper) --
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // park the descriptor while the handshake runs
-    emitter.instruction("mov r10, rax");                                        // keep the descriptor for the table bound check
-    emitter.instruction(&format!("cmp r10, {}", crate::codegen_support::runtime::data::TLS_SESSION_SLOTS - 1)); // is the descriptor inside the TLS session table?
-    emitter.instruction("ja __rt_fsockopen_tls_fail_x86");                      // refuse an impossible descriptor before attaching
     abi::emit_load_symbol_to_reg(emitter, "r11", "_elephc_tls_attach_fd_fn", 0); // published elephc-tls entry
     emitter.instruction("test r11, r11");                                       // a missing TLS runtime fails closed
     emitter.instruction("jz __rt_fsockopen_tls_fail_x86");                      // no handshake possible
@@ -304,8 +301,8 @@ fn emit_fsockopen_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // did the handshake succeed?
     emitter.instruction("js __rt_fsockopen_tls_fail_x86");                      // a failed handshake reports failure
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // descriptor whose reads/writes become TLS
-    abi::emit_symbol_address(emitter, "r11", "_tls_sessions");                  // fd → session handle table
-    emitter.instruction("mov QWORD PTR [r11 + r10 * 8], rax");                  // route __rt_fread/__rt_fwrite through the session
+    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::TlsSessions, "r10", "r11");
+    emitter.instruction("mov QWORD PTR [r11], rax");                            // route __rt_fread/__rt_fwrite through the session
     emitter.instruction("mov rax, r10");                                        // return the descriptor
     emitter.instruction("jmp __rt_fsockopen_done_x86");                         // finish the helper
     emitter.label("__rt_fsockopen_tls_fail_x86");
@@ -324,22 +321,24 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Every target bounds-checks a TLS descriptor against the session table before
-    /// attaching, so a descriptor the table cannot index fails closed instead of writing
+    /// Every target publishes the TLS session through the growable per-fd table, so a
+    /// descriptor above the old fixed table size gets a real slot instead of an indexed store
     /// past `_tls_sessions`.
     #[test]
-    fn tls_attach_refuses_out_of_range_descriptors() {
+    fn tls_attach_grows_the_session_table() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
             let mut emitter = Emitter::new(target);
             emit_fsockopen(&mut emitter);
             let asm = emitter.output();
             if target.arch == Arch::AArch64 {
-                assert!(asm.contains("cmp x10, x12"), "{name}");
-                assert!(asm.contains("b.hi __rt_fsockopen_tls_fail"), "{name}");
+                assert!(asm.contains("bl __rt_fd_slot_grow"), "{name}");
+                assert!(asm.contains("str x0, [x11]"), "{name}");
+                assert!(!asm.contains("lsl #3]"), "{name}");
             } else {
-                assert!(asm.contains("cmp r10, 1048575"), "{name}");
-                assert!(asm.contains("ja __rt_fsockopen_tls_fail_x86"), "{name}");
+                assert!(asm.contains("call __rt_fd_slot_grow"), "{name}");
+                assert!(asm.contains("mov QWORD PTR [r11], rax"), "{name}");
+                assert!(!asm.contains("r10 * 8"), "{name}");
             }
         }
     }

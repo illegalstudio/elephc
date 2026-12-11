@@ -157,7 +157,24 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
         )?;
         // call_user_func forwards variadic names to its target, rather than binding them to
         // its own `args` parameter. Keep the same owner lease around that named dispatch.
-        if name == "call_user_func" {
+        if matches!(name, "call_user_func" | "forward_static_call")
+            && evaluated.iter().any(|argument| argument.name.is_some())
+        {
+            // forward_static_call() refuses its unknown named parameters in its body, after
+            // php-src has bound the arguments; a `callback:` overwriting the positional callback
+            // fails that binding first, with the `Error` the named dispatch below throws.
+            let duplicate_callback = evaluated.first().is_some_and(|argument| argument.name.is_none())
+                && evaluated.iter().any(|argument| argument.name.as_deref() == Some("callback"));
+            if name == "forward_static_call"
+                && !duplicate_callback
+                && evaluated.iter().any(|argument| argument.name.as_deref().is_some_and(|name| name != "callback"))
+            {
+                return crate::interpreter::throwables::eval_throw_argument_count_error(
+                    "forward_static_call() does not accept unknown named parameters",
+                    context,
+                    values,
+                );
+            }
             ordered.extend(evaluated.iter().map(|argument| argument.value));
             let borrowed = evaluated.iter().cloned().map(|mut argument| {
                 argument.value = argument.value.borrowed();
@@ -165,11 +182,11 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
             }).collect();
             return with_runtime_owners(&owners, || {
                 eval_call_user_func_with_call_args_from_scope(
-                    borrowed, lexical_scope.as_deref(), context, values,
+                    name, borrowed, lexical_scope.as_deref(), context, values,
                 ).and_then(|(result, source)| promote_borrowed_result(result, values).map(|value| (value, source)))
             });
         }
-        if name == "call_user_func_array"
+        if matches!(name, "call_user_func_array" | "forward_static_call_array")
             && context.semantic_profile().contains(elephc_semantics::StrictFeature::Mixed) {
             validate_builtin_call_arguments(name, &evaluated, context, values)?;
             let (bound, _) = bind_evaluated_ref_builtin_args(&["callback", "args"], &evaluated, false)?;
@@ -177,7 +194,7 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
             let array = required_evaluated_ref_arg(&bound, 1)?;
             ordered.extend(evaluated.iter().map(|argument| argument.value));
             return with_runtime_owners(&owners, || eval_call_user_func_array_with_source(
-                callback.value, array.value, array.source_type.as_ref(), lexical_scope.as_deref(), context, values))
+                name, callback.value, array.value, array.source_type.as_ref(), lexical_scope.as_deref(), context, values))
                 .and_then(|(result, source)| promote_borrowed_result(result, values).map(|value| (value, source)));
         }
         validate_builtin_call_arguments(name, &evaluated, context, values)?;

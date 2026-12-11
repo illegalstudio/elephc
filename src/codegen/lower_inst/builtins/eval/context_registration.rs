@@ -607,6 +607,10 @@ pub(super) fn register_eval_native_functions(
     for registration in registrations {
         register_eval_native_function(ctx, context_source, &registration)?;
     }
+    // Builtins eval has no implementation for run on their compiled runtime routine.
+    for registration in eval_runtime_bridge_registrations(ctx) {
+        register_eval_native_function(ctx, context_source, &registration)?;
+    }
     Ok(())
 }
 

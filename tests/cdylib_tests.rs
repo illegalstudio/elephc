@@ -35,13 +35,11 @@ mod callee_saved;
 
 /// Creates an isolated temporary directory for one cdylib test, unique across
 /// parallel test threads and processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path for integration tests: prefers the
@@ -83,7 +81,6 @@ fn compile_cdylib_failure(prefix: &str, source: &str) -> String {
         "unsafe cdylib source unexpectedly compiled"
     );
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    fs::remove_dir_all(&dir).ok();
     stderr
 }
 
@@ -102,7 +99,6 @@ fn compile_cdylib_files_failure(prefix: &str, files: &[(&str, &str)], entry: &st
         "unsafe multi-file cdylib source unexpectedly compiled"
     );
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    fs::remove_dir_all(&dir).ok();
     stderr
 }
 
@@ -120,7 +116,6 @@ fn compile_cdylib_mode_failure(prefix: &str, source: &str, args: &[&str]) -> Str
         "unsafe cdylib source unexpectedly passed alternate validation mode"
     );
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    fs::remove_dir_all(&dir).ok();
     stderr
 }
 
@@ -854,8 +849,6 @@ fn test_cdylib_builds_and_host_calls_exports() {
     );
 
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42 0 1\n");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Verifies `--emit staticlib` produces an indexed archive and matching C header
@@ -901,8 +894,6 @@ fn test_staticlib_links_directly_into_a_host_binary() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "leftright 42\n");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Regenerates both iOS showcase headers and compiles their Swift bridging
@@ -965,8 +956,6 @@ fn test_ios_showcase_bridging_headers_compile_against_generated_abi_v3() {
             "{wrapper_path} disagrees with the generated header:\n{}",
             String::from_utf8_lossy(&compile.stderr)
         );
-
-        fs::remove_dir_all(&dir).ok();
     }
 }
 
@@ -982,6 +971,11 @@ fn test_host_process_builtins_are_refused_for_ios_targets() {
         ("shell_exec", r#"<?php shell_exec("ls");"#),
         ("popen", r#"<?php popen("ls", "r");"#),
         ("pclose", r#"<?php $handle = fopen("php://memory", "r+"); pclose($handle);"#),
+        ("proc_open", r#"<?php proc_open("ls", [], $pipes);"#),
+        ("proc_get_status", r#"<?php proc_get_status(STDIN);"#),
+        ("proc_close", r#"<?php proc_close(STDIN);"#),
+        ("proc_terminate", r#"<?php proc_terminate(STDIN);"#),
+        ("proc_nice", r#"<?php proc_nice(0);"#),
         ("pcntl_fork", r#"<?php pcntl_fork();"#),
         ("pcntl_signal", r#"<?php pcntl_signal(15, 0);"#),
         ("pcntl_exec", r#"<?php pcntl_exec("/bin/true");"#),
@@ -1029,8 +1023,6 @@ fn test_host_process_builtins_are_refused_for_ios_targets() {
             String::from_utf8_lossy(&accepted.stderr)
         );
     }
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Verifies an iOS target cannot accidentally produce Elephc's standalone CLI
@@ -1063,8 +1055,40 @@ fn test_ios_targets_reject_executable_output_with_library_guidance() {
         "analysis-only iOS mode must remain available:\n{}",
         String::from_utf8_lossy(&check.stderr)
     );
+}
 
-    fs::remove_dir_all(&dir).ok();
+/// Verifies a host without the iOS SDK reports the SDK's install hint alone when the iOS
+/// runtime cannot be assembled, not wrapped as a runtime-cache failure. Skipped on a host
+/// where `xcrun` resolves the iOS SDK; Linux hosts always exercise it.
+#[test]
+fn test_missing_ios_sdk_is_reported_by_its_own_diagnostic() {
+    let installed = Command::new("xcrun")
+        .args(["--sdk", "iphoneos", "--show-sdk-path"])
+        .output()
+        .map(|output| output.status.success() && !output.stdout.trim_ascii().is_empty())
+        .unwrap_or(false);
+    if installed {
+        eprintln!("skipped: this host has the iOS SDK");
+        return;
+    }
+    let dir = make_test_dir("elephc_ios_missing_sdk");
+    fs::write(dir.join("main.php"), "<?php\n#[Export]\nfunction answer(): int { return 42; }\n").unwrap();
+
+    let output = elephc_command(&dir)
+        // A private runtime cache, so the iOS runtime is assembled here and fails on the SDK.
+        .env("ELEPHC_RUNTIME_CACHE_DIR", dir.join("runtime-cache"))
+        .args(["--target", "ios-arm64", "--emit", "staticlib", "main.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        message.trim_end().ends_with("then fetch the platform with `xcodebuild -downloadPlatform iOS`.")
+            && message.contains("Could not locate the 'iphoneos' SDK.")
+            && !message.contains("Runtime cache error")
+            && !message.contains("runtime assembler failed"),
+        "missing SDK diagnostic: {message}"
+    );
 }
 
 /// Cross-emits an iOS AArch64 static-library boundary and pins both zero-input
@@ -1144,8 +1168,6 @@ function dispatch(string $action, int $count, float $ratio, bool $enabled): stri
         );
     }
     assert!(asm[lifecycle_start..].contains("mov w0, #3"));
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Keeps a backtrace-triggered frame collector internal to the exported PHP invocation.
@@ -1217,8 +1239,6 @@ function unrelated_trace(): array {
         .map(|offset| invoke + offset)
         .expect("missing normal collector release");
     assert!(setjmp < allocate && allocate < publish && publish < invoke && invoke < release);
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Verifies the Stage B owned-string ABI with a real C host, including embedded
@@ -1288,8 +1308,6 @@ fn test_cdylib_owned_string_boundary_is_binary_safe_and_recoverable() {
         linked_run.status.code(),
         String::from_utf8_lossy(&linked_run.stderr)
     );
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Constrains the host stack independently of runner defaults, arms the floor through
@@ -1322,8 +1340,6 @@ fn test_cdylib_stack_overflow_returns_runtime_failure_and_keeps_host_alive() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Constrains the host stack independently of runner defaults, then lazily arms the
@@ -1360,8 +1376,75 @@ fn test_cdylib_stack_overflow_without_init_keeps_host_alive() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
+}
 
-    fs::remove_dir_all(&dir).ok();
+const STDIN_PROBE_EXPORT_PHP: &str = r#"<?php
+#[Export]
+function stdin_probe(string $input): string {
+    $r = fread(STDIN, 100);
+    $s = $r . ":" . (feof(STDIN) ? "T" : "F");
+    $r = fread(STDIN, 100);
+    return $s . "|" . $r . ":" . (feof(STDIN) ? "T" : "F");
+}
+
+#[Export]
+function stdin_scalar_probe(int $n): int {
+    $r = fread(STDIN, 100);
+    return strlen($r) * 10 + (feof(STDIN) ? 1 : 0);
+}
+"#;
+
+const STDIN_PROBE_HOST_C: &str = r#"
+#include "libstdin_probe.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    const char *mode = argc > 1 ? argv[1] : "lazy";
+    if (strcmp(mode, "init") == 0 && elephc_init() != ELEPHC_STATUS_OK) return 1;
+    if (strcmp(mode, "scalar") == 0) {
+        int64_t value = stdin_scalar_probe(0);
+        if (elephc_last_status() != ELEPHC_STATUS_OK) return 2;
+        printf("%lld\n", (long long)value);
+        return 0;
+    }
+    char *output = NULL;
+    size_t output_len = 0;
+    if (stdin_probe("", 0, &output, &output_len) != ELEPHC_STATUS_OK) return 3;
+    printf("%.*s\n", (int)output_len, output);
+    elephc_free(output);
+    elephc_shutdown();
+    return 0;
+}
+"#;
+
+/// Keeps `STDIN` a non-greedy php:// stream in a library: whether the host calls `elephc_init()`
+/// or reaches a string or scalar export lazily, a short `fread(STDIN, 100)` on stdin redirected
+/// from a regular file leaves `feof()` false until an empty read, as PHP 8.5's CLI does.
+#[test]
+fn test_cdylib_stdin_short_read_keeps_eof_clear_with_and_without_init() {
+    let dir = make_test_dir("elephc_cdylib_stdin_probe");
+    fs::write(dir.join("stdin_probe.php"), STDIN_PROBE_EXPORT_PHP).unwrap();
+    let output = elephc_command(&dir)
+        .args(["--emit", "cdylib", "stdin_probe.php"])
+        .output()
+        .expect("failed to run elephc");
+    assert!(output.status.success(), "stdin probe cdylib compilation failed:\n{}",
+        String::from_utf8_lossy(&output.stderr));
+    let host = compile_linked_c_host(&dir, STDIN_PROBE_HOST_C, "stdin-probe-host", "stdin_probe");
+    let input = dir.join("input.txt");
+    fs::write(&input, "abc").unwrap();
+    for (mode, expected) in [("lazy", "abc:F|:T\n"), ("init", "abc:F|:T\n"), ("scalar", "30\n")] {
+        let run = Command::new(&host)
+            .arg(mode)
+            .stdin(fs::File::open(&input).unwrap())
+            .output()
+            .expect("failed to run the stdin probe C host");
+        assert!(run.status.success(), "{mode}: exit {:?}\nstdout:\n{}\nstderr:\n{}", run.status.code(),
+            String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{mode}");
+    }
 }
 
 /// Lazily initializes through a scalar export, converts buffer use-after-free and
@@ -1402,8 +1485,6 @@ fn test_cdylib_buffer_fatals_keep_host_alive() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Converts invalid buffer allocation sizes and descriptor-registry exhaustion
@@ -1449,8 +1530,6 @@ fn test_cdylib_buffer_allocation_fatals_keep_host_alive() {
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "HOST-ALIVE\n");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Compiles namespaced scalar and string exports to stable C identifiers and
@@ -1489,8 +1568,6 @@ fn test_cdylib_namespaced_exports_use_stable_c_symbols() {
         run.status.code(),
         String::from_utf8_lossy(&run.stderr)
     );
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Compiles the generated header as C++ when PHP parameter names are C++ keywords.
@@ -1532,8 +1609,6 @@ function keyword_args(int $class, int $new, int $template): int {
         "generated header is not valid C++:\n{}",
         String::from_utf8_lossy(&cxx.stderr)
     );
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Verifies that the ELF dynamic symbol table contains exactly the documented
@@ -1589,8 +1664,6 @@ fn test_cdylib_dynamic_symbols_expose_only_public_abi_on_linux() {
     .map(str::to_string)
     .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected, "unexpected ELF public symbol surface");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Verifies Mach-O exports exactly the documented cdylib ABI and keeps every
@@ -1641,8 +1714,6 @@ fn test_cdylib_dynamic_symbols_expose_only_public_abi_on_macos() {
     .map(str::to_string)
     .collect::<BTreeSet<_>>();
     assert_eq!(actual, expected, "unexpected Mach-O public symbol surface");
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Verifies that `#[Export]` signatures outside the scalar set are rejected
@@ -1671,8 +1742,6 @@ fn test_export_with_unsupported_parameter_type_is_rejected() {
         "expected the scalar-set diagnostic, got:\n{}",
         stderr
     );
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Rejects scalar functions declared to return by reference because the public
@@ -1700,8 +1769,6 @@ fn test_export_with_by_reference_return_is_rejected() {
             && stderr.contains("#[Export] accepts only by-value results"),
         "expected the by-value result diagnostic, got:\n{stderr}"
     );
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Rejects `exit`/`die` when transitively reachable from a string-returning
@@ -1738,8 +1805,6 @@ function roundtrip(string $input): string {
         stderr.contains("exit/die cannot return through the cdylib error boundary"),
         "expected the precise exit/die restriction, got:\n{stderr}"
     );
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Rejects the `die` alias directly, independently of the transitive `exit` fixture.
@@ -1757,6 +1822,29 @@ function roundtrip(string $input): string {
     assert!(
         stderr.contains("exit/die cannot return through the cdylib error boundary"),
         "expected the die restriction, got:\n{stderr}"
+    );
+}
+
+/// Rejects an export that reaches the readline bridge: its foreign calls are opaque to the
+/// termination proof, so a library never puts the host's terminal in raw mode.
+#[test]
+fn test_cdylib_export_rejects_reachable_readline() {
+    let stderr = compile_cdylib_failure(
+        "elephc_cdylib_readline_restriction",
+        r#"<?php
+function prompt(): string|false {
+    return readline("> ");
+}
+
+#[Export]
+function roundtrip(string $input): string {
+    return $input . (string) prompt();
+}
+"#,
+    );
+    assert!(
+        stderr.contains("reaches opaque invocation 'extern_call' through roundtrip -> prompt -> readline"),
+        "expected the readline call path and foreign-call restriction, got:\n{stderr}"
     );
 }
 
@@ -1931,7 +2019,6 @@ function mutate_host(): int {
                     && stderr.contains("embedding host process"),
                 "expected the hosted-library PCNTL diagnostic, got:\n{stderr}"
             );
-            fs::remove_dir_all(&dir).ok();
         }
     }
 }
@@ -1973,18 +2060,25 @@ function roundtrip(string $input): string {
     );
 }
 
-/// Rejects a reachable EIR `Fatal` terminator produced by an implicitly returning `never` body.
+/// Rejects a reachable EIR `Fatal` terminator produced by an unhandled match case.
+///
+/// An implicitly returning `never` body is a catchable `TypeError` now, matching PHP, so it
+/// must not be used to exercise the cdylib fatal boundary.
 #[test]
 fn test_cdylib_export_rejects_reachable_fatal_terminator() {
     let stderr = compile_cdylib_failure(
         "elephc_cdylib_fatal_terminator",
         r#"<?php
-function never_returns(): never {
+function never_returns(int $input): never {
+    $value = match ($input) {
+        1 => 1,
+    };
+    echo $value;
 }
 
 #[Export]
 function roundtrip(string $input): string {
-    never_returns();
+    never_returns(0);
 }
 "#,
     );
@@ -2363,7 +2457,6 @@ function literal_format(string $input): string {
         "proven-safe builtin subsets must compile:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    fs::remove_dir_all(&dir).ok();
 }
 
 /// Follows a statically resolved callback body passed through a runtime builtin.
@@ -2445,6 +2538,20 @@ fn test_export_attribute_warns_and_is_ignored_in_executable_mode() {
         .output()
         .expect("failed to run the compiled executable");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "42");
+}
 
-    fs::remove_dir_all(&dir).ok();
+/// Device and simulator targets diagnose each host IPC family before linking.
+#[test]
+fn sysv_ios_reports_host_only_calls() {
+    let dir = make_test_dir("sysv_ios");
+    for target in ["ios-arm64", "ios-sim-arm64"] {
+        for call in ["msg_get_queue(0)", "sem_get(0)", "shm_attach(0)", "ftok(__FILE__, 'x')"] {
+            std::fs::write(dir.join("ipc.php"), format!("<?php {call};")).unwrap();
+            let output = elephc_command(&dir)
+                .args(["--check", "--target", target, "ipc.php"])
+                .output().unwrap();
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success() && diagnostic.contains("host-only"), "{target} {call}: {diagnostic}");
+        }
+    }
 }

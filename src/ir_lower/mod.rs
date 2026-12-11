@@ -48,6 +48,7 @@ mod object_boundary_checks;
 mod program;
 mod program_eval;
 mod boxed_operators;
+mod string_bitwise;
 mod reference_property_validators;
 mod reference_local_validators;
 pub use reference_property_validators::enable_native_reference_validation;
@@ -76,6 +77,7 @@ pub(crate) use expr::{
     body_contains_eval_call, body_writes_local, call_mutated_local_arguments, expr_writes_local,
     stmt_writes_local,
 };
+pub(crate) use expr::expand_static_call_spread_args;
 #[allow(unused_imports)] // used by the binary's pipeline only
 pub(crate) use program::module_runs_interpreted_code;
 

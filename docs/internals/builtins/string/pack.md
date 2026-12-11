@@ -7,7 +7,7 @@ description: "Compiler internals for pack(): lowering path, type checks, and run
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/standard_string.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/standard_string.rs)
 - **Lowering**: [`src/pack_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pack_prelude.rs) (`pack`)
 - **Function symbol**: `pack()`
 

@@ -11,6 +11,7 @@
 use super::MIN_WRAPPER_SCHEME_LEN;
 use crate::codegen_support::runtime::data::USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// The fixed warning text emitted when `fopen()` fails to open a file.
 const FOPEN_FAILED_WARNING: &str = "Warning: fopen(): Failed to open stream\n";
@@ -97,6 +98,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("ldp x3, x4, [sp, #16]");                               // reload mode ptr and len
     emitter.instruction("cmp x4, #0");                                          // reject an empty fopen() mode before reading the first byte
     emitter.instruction("b.eq __rt_fopen_fail");                                // empty modes fail like PHP and return false
+    emitter.instruction("mov x2, #0x1A4");                                      // keep mode 0644 for write and append
     emitter.instruction("ldrb w9, [x3]");                                       // load first character of mode string
 
     // -- check for 'r' mode --
@@ -115,17 +117,28 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     // -- check for 'a' mode (append) --
     emitter.label("__rt_fopen_check_a");
     emitter.instruction("cmp w9, #0x61");                                       // compare with 'a'
-    emitter.instruction("b.ne __rt_fopen_fail");                                // reject unsupported fopen() mode letters
+    emitter.instruction("b.ne __rt_fopen_check_x");                             // try exclusive creation next
     emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat_append())); // O_WRONLY|O_CREAT|O_APPEND
-    // fall through to check_plus
+    emitter.instruction("b __rt_fopen_check_plus");                             // check for read access as well
 
-    // -- check if second char is '+' to enable read+write --
+    // -- create a new file atomically and leave existing files intact --
+    emitter.label("__rt_fopen_check_x");
+    emitter.instruction("cmp w9, #0x78");                                       // compare with 'x'
+    emitter.instruction("b.ne __rt_fopen_fail");                                // reject unsupported fopen() mode letters
+    emitter.instruction(&format!("mov x1, #0x{:X}", emitter.platform.o_wronly_creat_excl())); // O_WRONLY|O_CREAT|O_EXCL
+    emitter.instruction("mov x2, #0x1B6");                                      // apply the process umask to 0666 for new files
+
+    // The '+' modifier may follow other modifiers, as in "xb+".
     emitter.label("__rt_fopen_check_plus");
-    emitter.instruction("cmp x4, #1");                                          // check if mode string has more than 1 char
-    emitter.instruction("b.le __rt_fopen_do_open");                             // if only 1 char, skip '+' check
-    emitter.instruction("ldrb w10, [x3, #1]");                                  // load second character of mode string
+    emitter.instruction("mov x9, #1");                                          // skip the base mode letter
+    emitter.label("__rt_fopen_scan_plus");
+    emitter.instruction("cmp x9, x4");                                          // check the modifier index against the mode length
+    emitter.instruction("b.hs __rt_fopen_do_open");                             // keep the base flags at the end of the mode
+    emitter.instruction("ldrb w10, [x3, x9]");                                  // load the next modifier
+    emitter.instruction("cbz w10, __rt_fopen_do_open");                         // stop at the first NUL
+    emitter.instruction("add x9, x9, #1");                                      // advance to the next modifier
     emitter.instruction("cmp w10, #0x2B");                                      // compare with '+'
-    emitter.instruction("b.ne __rt_fopen_do_open");                             // if not '+', keep original flags
+    emitter.instruction("b.ne __rt_fopen_scan_plus");                           // keep scanning until '+' selects read/write access
     // -- upgrade to O_RDWR: clear O_RDONLY/O_WRONLY bits, set O_RDWR --
     emitter.instruction("and x1, x1, #0xFFFFFFFFFFFFFFFC");                     // clear lowest 2 bits (O_RDONLY/O_WRONLY)
     emitter.instruction("orr x1, x1, #0x2");                                    // set O_RDWR flag
@@ -133,7 +146,6 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     // -- perform the open syscall --
     emitter.label("__rt_fopen_do_open");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload null-terminated path
-    emitter.instruction("mov x2, #0x1A4");                                      // file mode 0644 (octal)
     emitter.syscall(5);
 
     // -- check if open failed --
@@ -179,6 +191,16 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
     abi::emit_symbol_address(emitter, "x10", "_class_native_xml");             // per-class native SimpleXML flag table
     emitter.instruction("ldrb w10, [x10, x9]");                                 // load this class's native-view flag
     emitter.instruction("cbnz w10, __rt_fopen_uw_xml_fail");                    // XML classes raise the chained context TypeError
+
+    // -- assign the engine-owned `$context` property before stream_open --
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object
+    emitter.instruction("ldr x9, [x0]");                                        // class id stored at the object head
+    abi::emit_symbol_address(emitter, "x10", "_user_wrapper_context_ptrs");     // per-class context initializer table
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // resolve the class's public __set initializer
+    emitter.instruction("cbz x10, __rt_fopen_uw_context_done");                 // no __set → nothing observes the write
+    emitter.instruction("blr x10");                                             // invoke __set("context", null)
+    emitter.label("__rt_fopen_uw_context_done");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object for stream_open dispatch
 
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     emitter.instruction("ldr x9, [x0]");                                        // class_id stored at the head of every wrapper object
@@ -263,8 +285,13 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     // -- restore frame and return fd in x0 --
     emitter.label("__rt_fopen_opened");
-    abi::emit_symbol_address(emitter, "x9", "_eof_flags");
-    emitter.instruction("strb wzr, [x9, x0]");                                  // clear stale EOF state for the newly opened descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // clear stale EOF state for the newly opened descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // a plain file is never a php:// wrapper stream
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+    emitter.instruction("strb wzr, [x9]");                                      // a plain file open carries no php:// origin
+    emitter.instruction("bl __rt_ra_retire_fd");                                // a recycled fd number must not serve stale filtered bytes
     emitter.label("__rt_fopen_return");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
@@ -273,7 +300,7 @@ pub fn emit_fopen(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
 /// Emits the x86_64 Linux variant of `__rt_fopen`.
 /// Accepts filename (rax=ptr, rdx=len) and mode (rdi=ptr, rsi=len) as ElephC string registers,
-/// converts both to null-terminated C strings via `__rt_cstr`/`__rt_cstr2`, parses the mode character
+/// converts the filename via `__rt_cstr`, scans the mode within its PHP string length
 /// to derive Linux `open()` flags, calls libc `open()`, and returns the file descriptor in rax
 /// (or -1 on failure). Clears the EOF flag entry for the newly opened descriptor before returning.
 ///
@@ -288,7 +315,7 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while fopen() uses stack locals for path and mode parsing
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the temporary pathname and mode spill slots
-    emitter.instruction("sub rsp, 32");                                         // reserve aligned stack space for the saved mode pair, cstring path, and cstring mode pointers
+    emitter.instruction("sub rsp, 32");                                         // reserve aligned stack space for the saved mode pair and C pathname pointer
 
     // -- recognise user-registered stream wrappers before opening a real file --
     emitter.instruction(&format!("mov r9d, {}", MIN_WRAPPER_SCHEME_LEN));       // wrapper scheme scan index: a one-letter scheme is never a wrapper
@@ -349,12 +376,11 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("call __rt_cstr");                                      // convert the elephc filename in rax/rdx into a null-terminated C path in rax
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the C pathname pointer for the later libc open() call
 
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the elephc mode pointer into the standard x86_64 string-result pointer register
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the elephc mode length into the standard x86_64 string-result length register
-    emitter.instruction("call __rt_cstr2");                                     // convert the elephc mode string into the secondary null-terminated C string buffer
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the C mode pointer for the mode-flag parser below
-
-    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // load the C mode string pointer so fopen() can inspect the first mode byte
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // read the mode directly from the PHP string
+    emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // bound the modifier scan by the mode length
+    emitter.instruction("test r8, r8");                                         // is the mode empty?
+    emitter.instruction("jz __rt_fopen_fail_x86");                              // reject an empty mode before reading its first byte
+    emitter.instruction("mov edx, 0x1A4");                                      // keep mode 0644 for write and append
     emitter.instruction("movzx r11d, BYTE PTR [r10]");                          // load the first fopen() mode character to choose the base Linux open() flags
     emitter.instruction("cmp r11b, 0x72");                                      // does the mode string start with 'r' for read-only access?
     emitter.instruction("jne __rt_fopen_check_w_x86");                          // if not, fall through to the write-mode checks
@@ -369,18 +395,33 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     emitter.label("__rt_fopen_check_a_x86");
     emitter.instruction("cmp r11b, 0x61");                                      // does the mode string start with 'a' for append writes?
-    emitter.instruction("jne __rt_fopen_fail_x86");                             // reject unsupported fopen() mode letters
+    emitter.instruction("jne __rt_fopen_check_x_x86");                          // try exclusive creation next
     emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat_append())); // select O_WRONLY|O_CREAT|O_APPEND for the Linux append-mode fopen() path
+    emitter.instruction("jmp __rt_fopen_check_plus_x86");                       // check for read access as well
+
+    // -- create a new file atomically and leave existing files intact --
+    emitter.label("__rt_fopen_check_x_x86");
+    emitter.instruction("cmp r11b, 0x78");                                      // compare with 'x'
+    emitter.instruction("jne __rt_fopen_fail_x86");                             // reject unsupported fopen() mode letters
+    emitter.instruction(&format!("mov esi, 0x{:X}", emitter.platform.o_wronly_creat_excl())); // O_WRONLY|O_CREAT|O_EXCL
+    emitter.instruction("mov edx, 0x1B6");                                      // apply the process umask to 0666 for new files
 
     emitter.label("__rt_fopen_check_plus_x86");
-    emitter.instruction("cmp BYTE PTR [r10 + 1], 0x2B");                        // does the mode string request the read-write '+' fopen() upgrade?
-    emitter.instruction("jne __rt_fopen_do_open_x86");                          // keep the base flags when the mode string does not contain '+'
+    emitter.instruction("mov ecx, 1");                                          // skip the base mode letter
+    emitter.label("__rt_fopen_scan_plus_x86");
+    emitter.instruction("cmp rcx, r8");                                         // check the modifier index against the mode length
+    emitter.instruction("jae __rt_fopen_do_open_x86");                          // keep the base flags at the end of the mode
+    emitter.instruction("movzx r11d, BYTE PTR [r10 + rcx]");                    // load the next modifier
+    emitter.instruction("test r11b, r11b");                                     // is this the first NUL?
+    emitter.instruction("jz __rt_fopen_do_open_x86");                           // stop at the string terminator
+    emitter.instruction("inc rcx");                                             // advance to the next modifier
+    emitter.instruction("cmp r11b, 0x2B");                                      // compare with '+'
+    emitter.instruction("jne __rt_fopen_scan_plus_x86");                        // keep scanning until '+' selects read/write access
     emitter.instruction("and esi, 0xFFFFFFFC");                                 // clear the low access-mode bits before upgrading the Linux fopen() flags to O_RDWR
-    emitter.instruction("or esi, 0x2");                                         // set O_RDWR so 'r+'/'w+'/'a+' open the file for both reading and writing
+    emitter.instruction("or esi, 0x2");                                         // set O_RDWR while keeping creation flags
 
     emitter.label("__rt_fopen_do_open_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // pass the converted C pathname as the first libc open() argument
-    emitter.instruction("mov edx, 0x1A4");                                      // pass mode 0644 for create-capable fopen() modes
     emitter.instruction("call open");                                           // open the requested file through libc open() using the parsed fopen() flags
     emitter.instruction("test eax, eax");                                       // did libc open() return a negative C int descriptor?
     emitter.instruction("jns __rt_fopen_opened_x86");                           // skip the warning when fopen() succeeded
@@ -424,6 +465,17 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
     emitter.instruction("movzx r10d, BYTE PTR [r11 + r10]");                    // load this class's native-view flag
     emitter.instruction("test r10d, r10d");                                     // is this a SimpleXMLElement subclass?
     emitter.instruction("jnz __rt_fopen_uw_xml_fail_x86");                      // XML classes raise the chained context TypeError
+
+    // -- assign the engine-owned `$context` property before stream_open --
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // class id stored at the object head
+    abi::emit_symbol_address(emitter, "r11", "_user_wrapper_context_ptrs");     // per-class context initializer table
+    emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");                  // resolve the class's public __set initializer
+    emitter.instruction("test r11, r11");                                       // no __set → nothing observes the write
+    emitter.instruction("jz __rt_fopen_uw_context_done_x86");                   // skip the initializer call
+    emitter.instruction("call r11");                                            // invoke __set("context", null)
+    emitter.label("__rt_fopen_uw_context_done_x86");
+    emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                       // reload the wrapper object for stream_open dispatch
 
     // -- look up stream_open in the per-class user-wrapper vtable (slot 0) --
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // class_id stored at the head of every wrapper object
@@ -520,8 +572,14 @@ fn emit_fopen_linux_x86_64(emitter: &mut Emitter, user_stream_wrapper: bool) {
 
     emitter.label("__rt_fopen_opened_x86");
     emitter.instruction("cdqe");                                                // normalize the successful C int fd into the runtime's 64-bit descriptor value
-    abi::emit_symbol_address(emitter, "r10", "_eof_flags");                     // materialize the eof-flag table for the newly opened descriptor
-    emitter.instruction("mov BYTE PTR [r10 + rax], 0");                         // clear stale EOF state before returning the descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // clear stale EOF state before returning the descriptor
+    fd_tables::emit_fd_slot_address(emitter, FdTable::PhpWrapperFds, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file is never a php:// wrapper stream
+    fd_tables::emit_fd_slot_address(emitter, FdTable::StreamOrigin, "rax", "r10", "r11");
+    emitter.instruction("mov BYTE PTR [r10], 0");                               // a plain file open carries no php:// origin
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("call __rt_ra_retire_fd");                              // a recycled fd number must not serve stale filtered bytes
     emitter.label("__rt_fopen_return_x86");
 
     emitter.instruction("add rsp, 32");                                         // release the temporary pathname and mode spill slots before returning the file descriptor

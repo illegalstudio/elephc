@@ -133,6 +133,9 @@ pub(super) fn lower_global(ctx: &mut LoweringContext<'_, '_>, vars: &[String], s
             let php_type = ctx.global_alias_type(var);
             ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
         } else { super::global_bindings::lower(ctx, var, span); }
+        if !crate::superglobals::is_superglobal(var) && !ctx.extern_globals.contains_key(var) {
+            ctx.mark_global_written(var, Some(span));
+        }
     }
 }
 

@@ -42,11 +42,12 @@ mod push;
 mod boxed_map_callback;
 mod boxed_merge;
 mod boxed_membership;
-pub(in crate::codegen::lower_inst) use boxed_membership::store_borrowed_cell;
 mod boxed_aggregate;
 mod boxed_reduce;
 mod boxed_predicates;
 mod boxed_set_comparator;
+mod http_query;
+mod key_case;
 mod boxed_walk;
 mod boxed_reverse;
 mod boxed_mutation;
@@ -119,8 +120,16 @@ pub(crate) use reduce_sets::{
     lower_array_splice,
 };
 pub(crate) use boxed_reduce::lower_array_reduce;
-pub(crate) use boxed_predicates::{lower_array_find, lower_array_any, lower_array_all};
-pub(crate) use boxed_set_comparator::{lower_array_udiff, lower_array_uintersect};
+pub(crate) use boxed_predicates::{
+    lower_array_all, lower_array_any, lower_array_find, lower_array_find_key,
+};
+pub(crate) use http_query::lower_http_build_query;
+pub(crate) use boxed_membership::store_borrowed_cell;
+pub(crate) use mixed_array_argument_guard::emit_mixed_array_argument_guard;
+pub(crate) use key_case::lower_array_change_key_case;
+pub(crate) use boxed_set_comparator::{
+    lower_array_keyed_comparator_set, lower_array_udiff, lower_array_uintersect,
+};
 pub(crate) use misc_dispatch::{
     lower_array_values, lower_array_keys, lower_range,
     lower_array_pop, lower_array_shift, lower_array_unshift, lower_sort,
@@ -350,7 +359,7 @@ fn emit_splice_replacement_insert(
         abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         abi::emit_call_label(ctx.emitter, "__rt_heap_free");
     }
-    receiver.store_back(ctx, array, receiver_ty)?;
+    receiver.store_back_after_growth(ctx, array, receiver_ty)?;
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())

@@ -145,7 +145,7 @@ pub fn emit_str_inc_dec(emitter: &mut Emitter) {
     emitter.label("__rt_sid_float");
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the clipped numeric run for the libc parser
     emitter.instruction("mov x1, #0");                                          // strtod endptr = NULL: the run is already clipped
-    emitter.bl_c("strtod");                                                     // parse the clipped numeric run into d0
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("ldr x3, [sp, #16]");                                   // reload the +1/-1 delta for the float increment
     emitter.instruction("scvtf d1, x3");                                        // convert the delta into a double so the addition is exact
     emitter.instruction("fadd d0, d0, d1");                                     // apply PHP's float increment to the parsed value
@@ -389,7 +389,7 @@ fn emit_str_inc_dec_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_sid_float_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the clipped numeric run for the libc parser
     emitter.instruction("xor esi, esi");                                        // strtod endptr = NULL: the run is already clipped
-    emitter.instruction("call strtod");                                         // parse the clipped numeric run into xmm0
+    abi::emit_call_label(emitter, "__rt_locale_strtod");
     emitter.instruction("cvtsi2sd xmm1, QWORD PTR [rbp - 24]");                 // convert the +1/-1 delta into a double so the addition is exact
     emitter.instruction("addsd xmm0, xmm1");                                    // apply PHP's float increment to the parsed value
     emitter.instruction("movq rdi, xmm0");                                      // move the resulting double bits into the boxing helper payload register

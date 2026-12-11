@@ -169,6 +169,12 @@ class Value
     public function __construct(public $value) {}
 }
 
+// A parameter default may construct a template, as it may any other class.
+function unbox(Box $box = new Box('default'))
+{
+    return $box->get();
+}
+
 $number = new Box(41);
 $number->set($number->get() + 1);
 $word = new Box('hi');
@@ -189,8 +195,9 @@ $constructedNumber = new Value(7);
 $constructedText = new Value('eight');
 echo $constructedNumber->value + 1, '|', strtoupper($constructedText->value), "\n";
 
-// One divergence is worth knowing about, and it is monomorphization rather than this surface:
-// the template does not exist at runtime. Under php-src `Box` is an ordinary class; compiled by
-// elephc only `Box<int>` and `Box<string>` exist, and `class_exists('Box')` is false. Native
-// `class Box<T>` behaves the same way.
-echo get_class($number), '|', get_class($word), '|', get_class($ints), "\n";
+// Under php-src `Box` is one ordinary class. elephc compiles one class per instantiation
+// (`Box<int>`, `Box<string>`), and each still reports the name the source wrote, so code that
+// compares or indexes by class name sees what php-src shows. Native `class Box<T>` keeps its
+// instantiated names.
+echo unbox(), '|', get_class($number), '|', get_class($word), '|', get_class($ints), '|',
+    get_class($constructedText) === Value::class ? 'same' : 'different', "\n";

@@ -17,7 +17,8 @@ use crate::parser::ast::{BinOp, CallableTarget, Expr, ExprKind, MagicConstant};
 use crate::types::PhpType;
 
 use super::assoc_array_literals::{
-    assoc_array_literal_type_for_ir, scoped_constant_value_type_for_ir,
+    assoc_array_literal_type_for_ir, global_constant_value_type_for_ir,
+    scoped_constant_value_type_for_ir,
 };
 use super::indexed_array_literals::{
     array_literal_type_for_ir, assoc_array_literal_type_from_entries, builtin_call_result_type_for_ir,
@@ -125,9 +126,7 @@ pub(super) fn array_cast_source_type_for_ir(
         ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
             inc_dec_source_type(ctx, name, true)
         }
-        ExprKind::ConstRef(name) => ctx
-            .constant_value(name.as_str())
-            .map(|(_, ty)| ir_array_storage_type(ty))
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str())
             .unwrap_or(PhpType::Mixed),
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_value_type_for_ir(ctx, receiver, name, expr)

@@ -18,6 +18,14 @@ pub(super) fn lower_builtin_spl_method(
     constants: &crate::types::GlobalConstants,
     fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
 ) {
+    // PHAR-backed method bodies reference the optional phar bridge. Dynamic `instanceof`
+    // metadata can request them even when the source never uses Phar; emitting them without
+    // the bridge leaves an undefined `elephc_phar_*` symbol at link time.
+    if !module.required_runtime_features.phar_archive
+        && crate::codegen_support::is_phar_bridge_backed_class_name(class_name)
+    {
+        return;
+    }
     if class_method_already_lowered(module, class_name, method_key, false)
         || !is_supported_builtin_spl_method(class_name, method_key)
         || runtime_intrinsic_method_has_wrapper(class_name, method_key, false)

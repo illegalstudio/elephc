@@ -34,9 +34,9 @@ use serde::Deserialize;
 #[derive(Debug, Default, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MonitoringTable {
-    /// `true` embeds the profiler in every function (`--with-monitoring`).
+    /// `true` embeds the profiler in every function (`--instrument`).
     pub enabled: Option<bool>,
-    /// Only these functions (`--with-monitoring=a,b`); implies `enabled` unless it is `false`.
+    /// Only these functions (`--instrument=a,b`); implies `enabled` unless it is `false`.
     pub functions: Option<Vec<String>>,
 }
 
@@ -44,7 +44,7 @@ pub(crate) struct MonitoringTable {
 #[derive(Debug, Default, Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApmTable {
-    /// `true` counts transactions (`--with-apm`).
+    /// `true` counts transactions (`--apm`).
     pub enabled: Option<bool>,
     /// Where the program sends its counters (`--apm-collector`); implies `enabled` unless it
     /// is `false`.
@@ -231,7 +231,7 @@ pub(crate) fn apply_to_build(
                 None => crate::codegen::Instrumentation::All,
             };
             config.with_crates.extend(crate::cli::MONITORING_BRIDGES.iter().map(|name| name.to_string()));
-            notes.push(format!("{manifest}: [monitoring] embeds the profiler (--with-monitoring)"));
+            notes.push(format!("{manifest}: [monitoring] embeds the profiler (--instrument)"));
         }
     }
     let wants_apm = apm.enabled != Some(false)
@@ -258,7 +258,7 @@ pub(crate) fn apply_to_build(
         }
     }
     config.with_crates.insert("probe".to_string());
-    notes.push(format!("{manifest}: [apm] counts transactions (--with-apm)"));
+    notes.push(format!("{manifest}: [apm] counts transactions (--apm)"));
     Ok(notes)
 }
 
@@ -362,6 +362,30 @@ mod tests {
             ])
         );
         assert_eq!(parse("[ini]\nmemory_limit = \"1G\"\n").unwrap(), ProjectMonitoring::default());
+    }
+
+    /// The manifest notes name the primary flags a user can retype.
+    #[test]
+    fn manifest_notes_name_the_primary_flags() {
+        let mut config = build(&["app.php"]);
+        let monitoring = MonitoringTable {
+            enabled: Some(true),
+            functions: None,
+        };
+        let apm = ApmTable {
+            enabled: Some(true),
+            ..ApmTable::default()
+        };
+        let notes = apply_to_build(&mut config, &monitoring, &apm, "elephc.toml")
+            .expect("manifest settings apply");
+        assert!(
+            notes.iter().any(|note| note.contains("(--instrument)")),
+            "notes did not name --instrument: {notes:?}"
+        );
+        assert!(
+            notes.iter().any(|note| note.contains("(--apm)")),
+            "notes did not name --apm: {notes:?}"
+        );
     }
 
     /// A misspelt key is refused rather than silently ignored.

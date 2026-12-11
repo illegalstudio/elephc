@@ -12,17 +12,9 @@
 //! - Uses the production CLI and resolver, and removes the fixture even after assertion failures.
 
 use crate::support::*;
-use std::path::PathBuf;
 
 /// Owns the Composer fixture until compilation and execution assertions finish.
-struct AutoloadFilesProject(PathBuf);
-
-impl Drop for AutoloadFilesProject {
-    /// Removes only this test's project on success and unwinding.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct AutoloadFilesProject(crate::support::TestDir);
 
 /// A class file calls `autoload.files` functions unqualified: a global one (namespace fallback),
 /// a namespaced one from a later `files` entry, and a namespaced one that shadows a global.

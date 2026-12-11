@@ -104,6 +104,7 @@ fn emit_export(emitter: &mut Emitter, export: &ExportedFunction, heap_debug: boo
     emitter.bl_c("elephc_php_stack_floor");                                      // use the current PHP thread or Fiber boundary instead of process stack limits
     abi::emit_store_reg_to_symbol(emitter, result, "_stack_limit", 0);
     abi::emit_store_reg_to_symbol(emitter, result, "_stack_limit_main", 0);
+    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(emitter);
     if heap_debug { abi::emit_enable_heap_debug_flag(emitter); }
     emit_clear_error_inline(emitter);
     emit_store_immediate_to_symbol(emitter, BOUNDARY_STATUS, STATUS_OK as i64);

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
-use crate::codegen_support::sentinels::{CANONICAL_PROPERTY_PAYLOAD_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, TAGGED_SCALAR_PROPERTY_TAG, ITERABLE_PROPERTY_TAG};
+use crate::codegen_support::sentinels::{CANONICAL_PROPERTY_PAYLOAD_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, TAGGED_SCALAR_PROPERTY_TAG, ITERABLE_PROPERTY_TAG, NULL_ONLY_PROPERTY_TAG};
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
 use crate::names::{
     enum_case_symbol, function_variant_active_symbol, interface_method_wrapper_symbol, mangle_fqn,
@@ -23,7 +23,41 @@ use crate::types::checker::REFLECTION_CLASS_NAMES;
 use crate::types::{ClassInfo, EnumInfo, FunctionSig, InterfaceInfo, PhpType};
 
 use super::instanceof::{escaped_ascii, escaped_bytes};
-use super::NOT_SERIALIZABLE_BUILTIN_CLASSES;
+use super::{NOT_SERIALIZABLE_BUILTIN_CLASSES, NOT_SERIALIZABLE_INTL_CLASSES};
+
+/// Emits the startup state of the assertion directives the runtime restores at request start:
+/// `_assert_startup_values` (six words, as `_assert_values` holds them) and
+/// `_assert_startup_texts` (a pointer and a length per directive, a zero pointer for an
+/// `assert.callback` nothing configured). They come from `--ini` / `elephc.toml`, which is why
+/// they live in the program's data and not in the shared runtime object.
+fn emit_assertion_startup_data(out: &mut String) {
+    let values = crate::codegen_support::startup_assertion_values();
+    let texts = crate::codegen_support::startup_assertion_texts();
+    out.push_str(".globl _assert_startup_values\n_assert_startup_values:\n");
+    for value in values {
+        out.push_str(&format!("    .quad {value}\n"));
+    }
+    out.push_str(".globl _assert_startup_texts\n_assert_startup_texts:\n");
+    for (index, text) in texts.iter().enumerate() {
+        match text {
+            Some(text) => out.push_str(&format!(
+                "    .quad _assert_startup_text_{index}\n    .quad {}\n",
+                text.len()
+            )),
+            None => out.push_str("    .quad 0\n    .quad 0\n"),
+        }
+    }
+    for (index, text) in texts.iter().enumerate() {
+        if let Some(text) = text {
+            out.push_str(&format!(
+                "_assert_startup_text_{index}:\n    .ascii \"{}\"\n",
+                escaped_bytes(text.as_bytes())
+            ));
+        }
+    }
+    // The words that follow in the program's data need their alignment back.
+    out.push_str(".p2align 3\n");
+}
 
 /// Emits the per-class "native SimpleXML storage" flag used by the user stream-wrapper
 /// dispatch: php-src assigns the stream context resource before calling `stream_open`, and a
@@ -190,6 +224,12 @@ pub(crate) fn emit_runtime_data_user(
         .iter()
         .map(|(name, class_info)| (class_info.class_id, *name))
         .collect();
+    // What PHP code observes, which differs from the compiled name only for an instantiation of
+    // a PHPDoc class template (`ClassInfo::php_name`).
+    let class_visible_name_by_id: HashMap<u64, &String> = sorted_classes
+        .iter()
+        .map(|(name, class_info)| (class_info.class_id, class_info.php_name.as_ref().unwrap_or(*name)))
+        .collect();
     let max_class_id = sorted_classes.iter().map(|(_, class_info)| class_info.class_id).max();
 
     out.push_str(".data\n");
@@ -197,7 +237,8 @@ pub(crate) fn emit_runtime_data_user(
     emit_callable_function_data(&mut out, functions, function_variant_groups);
     out.push_str(".p2align 3\n");
     super::instanceof::emit_instanceof_target_lookup_data(&mut out, &sorted_interfaces, &sorted_classes);
-    emit_class_name_lookup_data(&mut out, max_class_id, &class_name_by_id);
+    emit_class_name_lookup_data(&mut out, max_class_id, &class_visible_name_by_id, &class_name_by_id);
+    emit_ffi_dump_name_data(&mut out, classes);
     super::throwable_previous::emit_previous_slots(&mut out, max_class_id, &class_info_by_id);
     emit_class_native_xml_table(&mut out, max_class_id, &class_name_by_id, classes);
     let weak_map_retire = classes.get("WeakMap")
@@ -285,6 +326,8 @@ pub(crate) fn emit_runtime_data_user(
         // Emitted for the runtime `newInstanceWithoutConstructor()` guard on internal-final
         // classes (the URI surface), whose dynamic class name has no EIR class reference.
         ("_reflection_exception_class_id", "ReflectionException"),
+        // Emitted for `__rt_assert`, which raises a failing assertion's AssertionError.
+        ("_assertion_error_class_id", "AssertionError"),
     ] {
         let class_id = all_class_id_by_name
             .get(class_name)
@@ -293,6 +336,12 @@ pub(crate) fn emit_runtime_data_user(
         out.push_str(&format!(".globl {}\n{}:\n", symbol, symbol));
         out.push_str(&format!("    .quad {}\n", class_id));
     }
+
+    // `__rt_assert` throws a Throwable description: it tells one apart with this interface id.
+    let throwable_interface_id = interfaces.get("Throwable").map_or(u64::MAX, |info| info.interface_id);
+    out.push_str(".globl _throwable_interface_id\n_throwable_interface_id:\n");
+    out.push_str(&format!("    .quad {}\n", throwable_interface_id));
+    emit_assertion_startup_data(&mut out);
 
     out.push_str(".globl _interface_count\n_interface_count:\n");
     out.push_str(&format!("    .quad {}\n", sorted_interfaces.len()));
@@ -309,6 +358,21 @@ pub(crate) fn emit_runtime_data_user(
         for class_id in 0..=max_class_id {
             if class_info_by_id.contains_key(&class_id) {
                 out.push_str(&format!("    .quad _class_interfaces_{}\n", class_id));
+            } else {
+                out.push_str("    .quad _class_interfaces_missing\n");
+            }
+        }
+    }
+
+    // PHP-visible interface metadata. FFI\CData keeps its ArrayAccess/Countable/Iterator
+    // interfaces for the compiler's own dispatch, but php-src uses internal handlers there:
+    // `instanceof` and reflection must not see them. The full `_class_interfaces` tables above
+    // stay authoritative for count/foreach/offset dispatch.
+    out.push_str(".globl _class_php_interface_ptrs\n_class_php_interface_ptrs:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            if class_info_by_id.contains_key(&class_id) {
+                out.push_str(&format!("    .quad _class_php_interfaces_{}\n", class_id));
             } else {
                 out.push_str("    .quad _class_interfaces_missing\n");
             }
@@ -651,7 +715,14 @@ pub(crate) fn emit_runtime_data_user(
     if let Some(max_class_id) = max_class_id {
         for class_id in 0..=max_class_id {
             let (entry, returns_nothing) = match class_info_by_id.get(&class_id) {
-                Some(class_info) => runtime_debug_info_entry(class_info, classes)?,
+                Some(class_info) => runtime_debug_info_entry(
+                    class_name_by_id
+                        .get(&class_id)
+                        .map(|name| name.as_str())
+                        .unwrap_or(""),
+                    class_info,
+                    classes,
+                )?,
                 None => ("0".to_string(), false),
             };
             any_runtime_debug_info |= entry != "0";
@@ -1094,6 +1165,26 @@ pub(crate) fn emit_runtime_data_user(
     }
 
     out.push_str(".p2align 3\n");
+    out.push_str(".globl _user_wrapper_context_ptrs\n_user_wrapper_context_ptrs:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            let has_setter = class_info_by_id
+                .get(&class_id)
+                .is_some_and(|class_info| class_has_public_set_method(class_info));
+            if has_setter {
+                out.push_str(&format!(
+                    "    .quad {}\n",
+                    crate::names::function_symbol(&format!(
+                        "__elephc_user_wrapper_context_{class_id}"
+                    ))
+                ));
+            } else {
+                out.push_str("    .quad 0\n");
+            }
+        }
+    }
+
+    out.push_str(".p2align 3\n");
     out.push_str(".globl _user_filter_vtable_ptrs\n_user_filter_vtable_ptrs:\n");
     if let Some(max_class_id) = max_class_id {
         for class_id in 0..=max_class_id {
@@ -1368,6 +1459,29 @@ pub(crate) fn emit_runtime_data_user(
             ));
         }
 
+        let visible_interfaces: Vec<&String> = class_info
+            .interfaces
+            .iter()
+            .filter(|interface_name| {
+                elephc_builtin_contract::interface_is_php_visible(class_name, interface_name)
+            })
+            .collect();
+        out.push_str(&format!(
+            ".globl _class_php_interfaces_{}\n_class_php_interfaces_{}:\n",
+            class_info.class_id, class_info.class_id
+        ));
+        out.push_str(&format!("    .quad {}\n", visible_interfaces.len()));
+        for interface_name in visible_interfaces {
+            let interface_info = interfaces
+                .get(interface_name)
+                .expect("codegen bug: missing interface metadata for class");
+            out.push_str(&format!("    .quad {}\n", interface_info.interface_id));
+            out.push_str(&format!(
+                "    .quad _class_interface_impl_{}_{}\n",
+                class_info.class_id, interface_info.interface_id
+            ));
+        }
+
         for interface_name in &class_info.interfaces {
             let interface_info = interfaces
                 .get(interface_name)
@@ -1458,6 +1572,9 @@ pub(crate) fn emit_runtime_data_user(
         for (prop_index, (prop_name, prop_ty)) in &public_props {
             let tag = if prop_ty.codegen_repr() == PhpType::TaggedScalar {
                 TAGGED_SCALAR_PROPERTY_TAG
+            } else if property_slot_is_null_only(class_info, *prop_index, prop_name, prop_ty) {
+                // A null-only untyped slot holds the null sentinel, which tag 0 printed as an int.
+                NULL_ONLY_PROPERTY_TAG
             } else if crate::types::is_nullable_pointer_type(prop_ty) {
                 // A `?ptr<T>` slot holds the bare pointer word (null is 0), like a `ptr` slot.
                 0
@@ -1607,7 +1724,7 @@ pub(crate) fn emit_runtime_data_user(
                 .get(*prop_name)
                 .copied()
                 .unwrap_or(8 + prop_index * 16);
-            let tag = serialized_property_payload_tag(prop_ty)
+            let tag = property_row_payload_tag(class_info, *prop_index, prop_name, prop_ty)
                 | if class_info.property_slot_is_reference(*prop_index, prop_name) {
                     SERPROP_REFERENCE_PROPERTY_FLAG
                 } else { 0 }
@@ -1658,9 +1775,13 @@ pub(crate) fn emit_runtime_data_user(
                 let (metadata, owner_name) = physical_property_slot_metadata(
                     classes, class_info, class_name, *prop_index, *prop_name,
                 );
-                // An undeclared (untyped) slot has no PHP declaration to enforce: elephc
-                // infers a storage type from the default, but PHP accepts any value there,
-                // so leave the pre-existing accept behavior untouched.
+                // An undeclared (untyped) slot has no PHP declaration to enforce, and PHP accepts
+                // any value there. A program that can unserialize therefore types such a slot
+                // Mixed (see `widen_untyped_properties_for_hydration`) and the row accepts every
+                // tag. A slot that kept a concrete inferred type belongs to a program the
+                // checker's walk did not see unserialize, or to a class the compiler declares:
+                // a value its storage cannot hold would be misread, so the row lists the tags
+                // that are safe (`untyped_slot_accepted_mask`) and anything else is refused.
                 let declared = metadata.property_slot_is_declared(*prop_index, prop_name);
                 let declaring_class = metadata
                     .property_declaring_classes
@@ -1669,8 +1790,13 @@ pub(crate) fn emit_runtime_data_user(
                     .unwrap_or(owner_name);
                 let type_name = if declared {
                     serprop_type_name(prop_ty)
+                } else if matches!(prop_ty, PhpType::Void | PhpType::Never) {
+                    "null".to_string()
                 } else {
-                    "mixed".to_string()
+                    match untyped_slot_accepted_mask(prop_ty) {
+                        u64::MAX => "mixed".to_string(),
+                        _ => serprop_type_name(prop_ty),
+                    }
                 };
                 let suffix = format!(
                     " to property {}::${} of type {}",
@@ -1679,7 +1805,7 @@ pub(crate) fn emit_runtime_data_user(
                 let mask = if declared {
                     serprop_accepted_mask(prop_ty)
                 } else {
-                    u64::MAX
+                    untyped_slot_accepted_mask(prop_ty)
                 };
                 let widen = u64::from(declared && serprop_widens_int_to_float(prop_ty));
                 (suffix, mask, widen)
@@ -1860,7 +1986,7 @@ pub(crate) fn emit_runtime_data_user(
             }
         }
 
-        emit_class_callable_methods(&mut out, class_info);
+        emit_class_callable_methods(&mut out, class_name, class_info);
         emit_user_wrapper_vtable(&mut out, class_info, classes)?;
         emit_user_filter_vtable(&mut out, class_info, classes)?;
     }
@@ -1992,14 +2118,25 @@ fn global_definition_symbol(line: &str) -> Option<&str> {
 
 /// Emits a dense class-id to class-name lookup table for runtime `get_class()`.
 ///
-/// Each `_class_name_entries` row is two words: `(name_ptr, name_len)`. Missing
+/// The names are the ones PHP code observes (`ClassInfo::php_name` for an instantiation of a
+/// PHPDoc template). Each `_class_name_entries` row is two words: `(name_ptr, name_len)`. Missing
 /// class ids point at `_class_name_missing` with length zero so runtime lookups
 /// can fail to an empty string without branching into undefined labels.
+///
+/// `_class_identity_name_entries` has the same shape over the COMPILED names, which `new static`
+/// resolves back to a class (`crate::ir::LATE_STATIC_IDENTITY_CLASS`). A row whose compiled name
+/// is also its visible name shares the `_class_name_<id>` bytes.
 fn emit_class_name_lookup_data(
     out: &mut String,
     max_class_id: Option<u64>,
     class_name_by_id: &HashMap<u64, &String>,
+    compiled_name_by_id: &HashMap<u64, &String>,
 ) {
+    let renamed = |class_id: &u64| {
+        compiled_name_by_id
+            .get(class_id)
+            .filter(|compiled| class_name_by_id.get(class_id) != Some(*compiled))
+    };
     out.push_str(".p2align 3\n");
     out.push_str(".globl _class_name_count\n_class_name_count:\n");
     out.push_str(&format!(
@@ -2010,6 +2147,21 @@ fn emit_class_name_lookup_data(
     if let Some(max_class_id) = max_class_id {
         for class_id in 0..=max_class_id {
             if let Some(class_name) = class_name_by_id.get(&class_id) {
+                out.push_str(&format!("    .quad _class_name_{}\n", class_id));
+                out.push_str(&format!("    .quad {}\n", class_name.len()));
+            } else {
+                out.push_str("    .quad _class_name_missing\n");
+                out.push_str("    .quad 0\n");
+            }
+        }
+    }
+    out.push_str(".globl _class_identity_name_entries\n_class_identity_name_entries:\n");
+    if let Some(max_class_id) = max_class_id {
+        for class_id in 0..=max_class_id {
+            if let Some(compiled) = renamed(&class_id) {
+                out.push_str(&format!("    .quad _class_identity_name_{}\n", class_id));
+                out.push_str(&format!("    .quad {}\n", compiled.len()));
+            } else if let Some(class_name) = class_name_by_id.get(&class_id) {
                 out.push_str(&format!("    .quad _class_name_{}\n", class_id));
                 out.push_str(&format!("    .quad {}\n", class_name.len()));
             } else {
@@ -2030,9 +2182,54 @@ fn emit_class_name_lookup_data(
                 class_id
             ));
             out.push_str(&format!("    .ascii \"{}\"\n", escaped_ascii(class_name)));
+            if let Some(compiled) = renamed(&class_id) {
+                out.push_str(&format!(
+                    ".globl _class_identity_name_{0}\n_class_identity_name_{0}:\n",
+                    class_id
+                ));
+                out.push_str(&format!("    .ascii \"{}\"\n", escaped_ascii(compiled)));
+            }
         }
     }
     out.push_str("    .p2align 3\n");
+}
+
+/// Emits the two globals the var_dump header uses to display `FFI\CData` as
+/// `FFI\CData:<C type>`: the CData class id and the byte offset of its hidden
+/// `__elephc_type_name` string slot. A program without FFI gets `(-1, 0)`, so the
+/// header's compare can never match a real class id.
+fn emit_ffi_dump_name_data(out: &mut String, classes: &HashMap<String, ClassInfo>) {
+    emit_one_ffi_dump_name(out, classes, "FFI\\CData", "_ffi_cdata");
+    emit_one_ffi_dump_name(out, classes, "FFI\\CType", "_ffi_ctype");
+}
+
+fn emit_one_ffi_dump_name(
+    out: &mut String,
+    classes: &HashMap<String, ClassInfo>,
+    class_name: &str,
+    symbol_prefix: &str,
+) {
+    let mut class_id: i64 = -1;
+    let mut offset: u64 = 0;
+    if let Some((_, info)) = classes
+        .iter()
+        .find(|(name, _)| name.trim_start_matches('\\').eq_ignore_ascii_case(class_name))
+    {
+        class_id = info.class_id as i64;
+        if let Some(index) = info
+            .properties
+            .iter()
+            .position(|(name, _)| name == "__elephc_type_name")
+        {
+            offset = (8 + index * 16) as u64;
+        }
+    }
+    out.push_str(&format!(".globl {symbol_prefix}_class_id\n{symbol_prefix}_class_id:\n"));
+    out.push_str(&format!("    .quad {}\n", class_id));
+    out.push_str(&format!(
+        ".globl {symbol_prefix}_type_name_offset\n{symbol_prefix}_type_name_offset:\n"
+    ));
+    out.push_str(&format!("    .quad {}\n", offset));
 }
 
 /// Emits a compact `(name_ptr, name_len)` table for runtime class-like name probes.
@@ -2775,6 +2972,9 @@ fn emit_eval_reflection_class_interface_lookup_data(
     let mut index = 0usize;
     for (class_name, class_info) in sorted_classes {
         for interface_name in &class_info.interfaces {
+            if !elephc_builtin_contract::interface_is_php_visible(class_name, interface_name) {
+                continue;
+            }
             push_eval_reflection_class_interface_row(
                 out,
                 &mut entries,
@@ -3161,11 +3361,22 @@ fn emit_callable_function_data(
 ///
 /// The accompanying `_classes_by_name_count` symbol holds the entry count
 /// so the runtime helper can bound its linear scan.
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`) contributes a second
+/// entry under that name, after every compiled name, so `new $name()` and `unserialize()` find
+/// the instantiation of a PHPDoc template that `Box` stands for.
 fn emit_classes_by_name_table(
     out: &mut String,
     sorted_classes: &[(&String, &ClassInfo)],
     classes: &HashMap<String, ClassInfo>,
 ) {
+    let php_name_owners: Vec<(&String, &ClassInfo, &String)> = sorted_classes
+        .iter()
+        .filter(|(_, class_info)| class_info.owns_php_name)
+        .filter_map(|(class_name, class_info)| {
+            class_info.php_name.as_ref().map(|php_name| (*class_name, *class_info, php_name))
+        })
+        .collect();
     for (class_name, class_info) in sorted_classes {
         out.push_str(&format!(
             ".globl _class_by_name_str_{0}\n_class_by_name_str_{0}:\n    .ascii \"{1}\"\n",
@@ -3173,20 +3384,38 @@ fn emit_classes_by_name_table(
             escaped_ascii(class_name)
         ));
     }
+    for (_, class_info, php_name) in &php_name_owners {
+        out.push_str(&format!(
+            ".globl _class_by_php_name_str_{0}\n_class_by_php_name_str_{0}:\n    .ascii \"{1}\"\n",
+            class_info.class_id,
+            escaped_ascii(php_name)
+        ));
+    }
     out.push_str(".p2align 3\n");
     out.push_str(".globl _classes_by_name_count\n_classes_by_name_count:\n");
-    out.push_str(&format!("    .quad {}\n", sorted_classes.len()));
+    out.push_str(&format!("    .quad {}\n", sorted_classes.len() + php_name_owners.len()));
     out.push_str(".globl _classes_by_name\n_classes_by_name:\n");
+    let object_size = |class_name: &str, class_info: &ClassInfo| {
+        class_object_payload_size(class_name, class_info)
+            + usize::from(crate::codegen_support::throwable_layout::ordinary_creation_line_offset(class_name, classes).is_some()) * 8
+    };
     for (class_name, class_info) in sorted_classes {
-        let obj_size = class_object_payload_size(class_name, class_info)
-            + usize::from(crate::codegen_support::throwable_layout::ordinary_creation_line_offset(class_name, classes).is_some()) * 8;
         out.push_str(&format!(
             "    .quad _class_by_name_str_{}\n",
             class_info.class_id
         ));
         out.push_str(&format!("    .quad {}\n", class_name.len()));
         out.push_str(&format!("    .quad {}\n", class_info.class_id));
-        out.push_str(&format!("    .quad {}\n", obj_size));
+        out.push_str(&format!("    .quad {}\n", object_size(class_name, class_info)));
+    }
+    for (class_name, class_info, php_name) in &php_name_owners {
+        out.push_str(&format!(
+            "    .quad _class_by_php_name_str_{}\n",
+            class_info.class_id
+        ));
+        out.push_str(&format!("    .quad {}\n", php_name.len()));
+        out.push_str(&format!("    .quad {}\n", class_info.class_id));
+        out.push_str(&format!("    .quad {}\n", object_size(class_name, class_info)));
     }
 }
 
@@ -3368,6 +3597,18 @@ const USER_WRAPPER_METHOD_NAMES: [&str; USER_WRAPPER_VTABLE_SLOTS] = [
     "dir_rewinddir",
 ];
 
+/// Returns true when the class declares a PUBLIC `__set` (the engine's wrapper-context
+/// property write reaches it before `stream_open`).
+fn class_has_public_set_method(class_info: &ClassInfo) -> bool {
+    class_info.methods.keys().any(|method| {
+        php_symbol_key(method) == "__set"
+            && class_info
+                .method_visibilities
+                .get(method)
+                .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+    })
+}
+
 /// Returns true when the class declares a PUBLIC `__call` (PHP's dynamic-call fallback).
 fn class_has_public_call_method(class_info: &ClassInfo) -> bool {
     class_info.methods.keys().any(|method| {
@@ -3508,7 +3749,7 @@ fn emit_user_wrapper_vtable(
 /// Emits the per-class callable-method name table and count for __invoke support.
 /// Only public instance methods are included. Each method name is emitted as an
 /// ASCII label; the table is indexed by class_id at runtime.
-fn emit_class_callable_methods(out: &mut String, class_info: &ClassInfo) {
+fn emit_class_callable_methods(out: &mut String, class_name: &str, class_info: &ClassInfo) {
     let mut public_methods: Vec<&String> = class_info
         .methods
         .keys()
@@ -3517,6 +3758,8 @@ fn emit_class_callable_methods(out: &mut String, class_info: &ClassInfo) {
                 .method_visibilities
                 .get(*method_name)
                 .is_some_and(|visibility| matches!(visibility, Visibility::Public))
+                && elephc_builtin_contract::lookup_class(class_name)
+                    .is_none_or(|class| class.method_is_php_visible(method_name))
         })
         .collect();
     public_methods.sort();
@@ -3547,8 +3790,13 @@ fn emit_class_callable_methods(out: &mut String, class_info: &ClassInfo) {
 /// Emits the static-callable method table for ReflectionMethod support on static methods.
 /// For each class with public static methods, emits class-name and method-name labels,
 /// then builds an entries table of (class_name_ptr, class_name_len, method_name_ptr, method_name_len).
+///
+/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`) also lists its methods
+/// under that name, so `is_callable([$name, 'm'])` holds for the written name of a PHPDoc
+/// template.
 fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String, &ClassInfo)]) {
     let mut entries = Vec::new();
+    let mut aliases = Vec::new();
     for (class_name, class_info) in sorted_classes {
         let mut public_static_methods: Vec<&String> = class_info
             .static_methods
@@ -3578,17 +3826,33 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
                 escaped_ascii(method_name)
             ));
             entries.push((class_info.class_id, class_name.as_str(), method_name.as_str()));
+            if let Some(php_name) = class_info.php_name.as_ref().filter(|_| class_info.owns_php_name) {
+                aliases.push((class_info.class_id, php_name.as_str(), method_name.as_str()));
+            }
+        }
+        if let Some(php_name) = class_info.php_name.as_ref().filter(|_| class_info.owns_php_name) {
+            out.push_str(&format!(
+                ".globl _class_callable_static_php_name_{0}\n_class_callable_static_php_name_{0}:\n    .ascii \"{1}\"\n",
+                class_info.class_id,
+                escaped_ascii(php_name)
+            ));
         }
     }
 
     out.push_str(".p2align 3\n");
     out.push_str(".globl _class_callable_static_method_count\n_class_callable_static_method_count:\n");
-    out.push_str(&format!("    .quad {}\n", entries.len()));
+    out.push_str(&format!("    .quad {}\n", entries.len() + aliases.len()));
     out.push_str(".globl _class_callable_static_method_table\n_class_callable_static_method_table:\n");
-    for (class_id, class_name, method_name) in entries {
+    let rows = entries
+        .into_iter()
+        .map(|(class_id, class_name, method_name)| ("class_name", class_id, class_name, method_name))
+        .chain(aliases.into_iter().map(|(class_id, php_name, method_name)| {
+            ("php_name", class_id, php_name, method_name)
+        }));
+    for (label_kind, class_id, class_name, method_name) in rows {
         out.push_str(&format!(
-            "    .quad _class_callable_static_class_name_{}\n",
-            class_id
+            "    .quad _class_callable_static_{}_{}\n",
+            label_kind, class_id
         ));
         out.push_str(&format!("    .quad {}\n", class_name.len()));
         out.push_str(&format!(
@@ -3667,6 +3931,7 @@ fn class_serialization_denied(class_name: &str, classes: &HashMap<String, ClassI
             return false;
         };
         if info.is_internal && (NOT_SERIALIZABLE_BUILTIN_CLASSES.contains(&current)
+            || NOT_SERIALIZABLE_INTL_CLASSES.contains(&current)
             || elephc_builtin_contract::lookup_class(current).is_some_and(|class| class.not_serializable)) {
             return true;
         }
@@ -3705,6 +3970,7 @@ fn emit_unserialize_refusal_table(
         .chain(
             NOT_SERIALIZABLE_BUILTIN_CLASSES
                 .iter()
+                .chain(NOT_SERIALIZABLE_INTL_CLASSES.iter())
                 .copied()
                 .filter(|name| !declared.contains(&php_symbol_key(name))),
         )
@@ -3758,6 +4024,16 @@ fn is_hosted_extension_class(class_info: &ClassInfo) -> bool {
     })
 }
 
+/// Returns whether a class is PHP's dynamic `FFI\CData` surface.
+///
+/// `FFI\CData` is compiler-internal (the prelude declares it), but its fields, array length,
+/// union members, and pointee type are known only at run time. Unlike the synthetic SPL
+/// containers, whose debug bodies build keys the walkers cannot decode, its `__debugInfo()`
+/// returns ordinary PHP values, so the run-time fetch is the only correct path.
+fn is_ffi_cdata_class(class_name: &str) -> bool {
+    class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+}
+
 /// Returns the `_class_debuginfo_ptrs` entry for a class: the `__debugInfo()` symbol the
 /// var_dump / print_r walkers call at run time, or `"0"` when they should keep walking the
 /// descriptor rows.
@@ -3780,6 +4056,7 @@ fn is_hosted_extension_class(class_info: &ClassInfo) -> bool {
 ///   declared-property fallback instead of reading a payload it cannot interpret (PHP would
 ///   raise `__debuginfo() must return an array` there).
 fn runtime_debug_info_entry(
+    class_name: &str,
     class_info: &ClassInfo,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<(String, bool), String> {
@@ -3797,13 +4074,28 @@ fn runtime_debug_info_entry(
     } else {
         "__debugInfo"
     });
-    if (class_info.is_internal && !hosted) || var_dump_debug_info_projection(class_info).is_some() {
+    // DateTime/DateTimeImmutable's synthetic projection is declared on a compiler-internal
+    // class, whose helper methods never enter `method_impl_classes` (only constructor and
+    // interface slots do). The method body is inherited by user subclasses, so resolve the
+    // nearest date ancestor directly; a subclass declaring its own `__debugInfo()` keeps the
+    // normal user-method path below.
+    if let Some(owner) = datetime_debug_info_owner(class_name, classes) {
+        return Ok((method_symbol(&owner, &key), false));
+    }
+    if (class_info.is_internal && !hosted && !is_ffi_cdata_class(class_name))
+        || var_dump_debug_info_projection(class_info).is_some()
+    {
         return none;
     }
     let Some(impl_class) = class_info.method_impl_classes.get(&key) else {
         return none;
     };
-    if classes.get(impl_class).map_or(true, |owner| owner.is_internal && !is_hosted_extension_class(owner)) {
+    if classes.get(impl_class).map_or(true, |owner| {
+        owner.is_internal
+            && !is_hosted_extension_class(owner)
+            && !is_intl_runtime_debug_info_class(impl_class)
+            && !is_ffi_cdata_class(impl_class)
+    }) {
         return none;
     }
     let Some(return_type) = class_info.methods.get(&key).map(|sig| sig.return_type.codegen_repr()) else {
@@ -3818,6 +4110,52 @@ fn runtime_debug_info_entry(
         return none;
     }
     Ok((source_instance_method_entry(class_info, &key, classes)?, returns_nothing))
+}
+
+/// Returns the date class whose synthetic `__debugInfo()` a class walks, or `None` when the
+/// class is not a date object or declares its own override.
+///
+/// DateTime and DateTimeImmutable own the only projection the compiler declares; a subclass
+/// that does not override `__debugInfo()` inherits it, and calling the ancestor's symbol with
+/// the subclass receiver preserves it. A subclass override is a real user method and takes the
+/// ordinary `method_impl_classes` path instead.
+fn datetime_debug_info_owner(
+    class_name: &str,
+    classes: &HashMap<String, ClassInfo>,
+) -> Option<String> {
+    let key = php_symbol_key("__debugInfo");
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=classes.len() {
+        let info = classes.get(current)?;
+        if info
+            .method_decls
+            .iter()
+            .any(|method| php_symbol_key(&method.name) == key)
+        {
+            return is_datetime_runtime_debug_info_class(current).then(|| current.to_string());
+        }
+        current = info.parent.as_deref()?.trim_start_matches('\\');
+    }
+    None
+}
+
+/// DateTime and DateTimeImmutable's synthetic `__debugInfo` is a plain PHP projection, safe for
+/// the runtime walk; like IntlTimeZone it has no NUL-mangled keys. User subclasses inherit it,
+/// and the body preserves their own properties before appending the three date fields.
+fn is_datetime_runtime_debug_info_class(name: &str) -> bool {
+    matches!(
+        php_symbol_key(name).as_str(),
+        "datetime" | "datetimeimmutable"
+    )
+}
+
+/// IntlTimeZone's synthetic `__debugInfo` is a plain PHP projection, safe for the runtime
+/// walk; unlike the SPL containers it has no NUL-mangled keys. User subclasses inherit it.
+fn is_intl_runtime_debug_info_class(name: &str) -> bool {
+    matches!(
+        php_symbol_key(name).as_str(),
+        "intltimezone" | "intlcalendar" | "intlgregoriancalendar"
+    )
 }
 
 /// Selects the source vtable entry without adapting a physical source-variadic slot.
@@ -4084,6 +4422,17 @@ fn var_dump_descriptor_rows(
             let (metadata, owner_name) = physical_property_slot_metadata(
                 classes, class_info, class_name, layout_index, prop_name,
             );
+            // `__elephc_*` slots are compiler storage for synthetic internal classes (an ICU
+            // bridge handle, a break-iterator cursor). PHP's internal objects keep that state
+            // in C and never render it. A USER class may legitimately declare its own property
+            // with one of those names, so hide the row only when its DECLARING class is
+            // compiler-owned (or the shared builtin contract lists it as hidden).
+            if prop_name.starts_with("__elephc_")
+                && (classes.get(owner_name).is_some_and(|owner| owner.is_internal)
+                    || class_property_is_hidden(owner_name, prop_name))
+            {
+                return None;
+            }
             if is_reflection_backing_slot(metadata, owner_name, prop_name) {
                 return None;
             }
@@ -4498,6 +4847,44 @@ fn serprop_accepted_mask(prop_ty: &PhpType) -> u64 {
     }
 }
 
+/// Returns the set of decoder boxed-value tags a hydrated UNTYPED property slot can hold safely.
+///
+/// The bits are the runtime value tags (`0` int, `1` string, `2` float, `3` bool, `4` indexed
+/// array, `5` hash, `6` object, `8` null, `10` callable). A slot the checker typed `Mixed` (every
+/// untyped instance property of a program that can unserialize), a boxed union, and the inline
+/// `?int` pair take any tag: the box is stored as is, or (`?int`) a non-int becomes null. The
+/// concrete storage types hold only their own representation, with no int-to-float coercion:
+///
+/// | slot storage          | safe tags                 | why |
+/// |-----------------------|---------------------------|-----|
+/// | `int`                 | 0                         | the payload word is the value; null has no representation (the null sentinel is a legal int) |
+/// | `float`               | 2                         | an int's bits would be read as a double |
+/// | `bool`                | 3                         | |
+/// | `string`              | 1                         | the payload is a pointer and a length |
+/// | `array<mixed>`        | 5                         | the parsed hash is rebuilt as a boxed-element list; other elements would be misread |
+/// | `array<T>`, `T` raw   | none                      | the rebuilt list holds boxed elements, the slot's readers expect raw `T` |
+/// | assoc array of mixed  | 5                         | the parsed hash is stored as is |
+/// | assoc array, raw      | none                      | same as the raw list |
+/// | object                | 6, 8                      | the null pointer is the object slot's null (the class is not checked, as for declared object slots) |
+/// | null-only (`Void`)    | 8                         | the slot owns nothing; a parsed null is dropped |
+/// | callable              | none                      | a parsed value is never a callable descriptor |
+fn untyped_slot_accepted_mask(prop_ty: &PhpType) -> u64 {
+    let is_boxed = |ty: &PhpType| ty.codegen_repr() == PhpType::Mixed;
+    match prop_ty.codegen_repr() {
+        PhpType::Int => 1 << 0,
+        PhpType::Str => 1 << 1,
+        PhpType::Float => 1 << 2,
+        PhpType::Bool | PhpType::False => 1 << 3,
+        PhpType::Array(element) if is_boxed(&element) => 1 << 5,
+        PhpType::AssocArray { value, .. } if is_boxed(&value) => 1 << 5,
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Callable => 0,
+        PhpType::Object(_) => (1 << 6) | (1 << 8),
+        PhpType::Void | PhpType::Never => 1 << 8,
+        // Mixed, boxed unions, the inline `?int` pair and every internal shape.
+        _ => u64::MAX,
+    }
+}
+
 /// Returns whether a hydrated `int` for this declared type must become a PHP `float`.
 ///
 /// PHP coerces an `int` into a `float` member on hydration whenever the type has a `float`
@@ -4528,7 +4915,7 @@ fn serprop_widens_int_to_float(prop_ty: &PhpType) -> bool {
 /// inline `{payload, tag}` pair gets `TAGGED_SCALAR_PROPERTY_TAG`. A `Closure`
 /// property holds its callable descriptor directly (tag 10), never a Mixed box.
 fn prop_value_tag(class_info: &ClassInfo, prop_name: &str, prop_ty: &PhpType, index: usize) -> u64 {
-    serialized_property_payload_tag(prop_ty)
+    property_row_payload_tag(class_info, index, prop_name, prop_ty)
         | if class_info.property_slot_is_reference(index, prop_name) { SERPROP_REFERENCE_PROPERTY_FLAG } else { 0 }
         | canonical_property_payload_flag(class_info, index, prop_ty)
 }
@@ -4542,8 +4929,33 @@ fn canonical_property_payload_flag(class: &ClassInfo, index: usize, ty: &PhpType
     } else { 0 }
 }
 
+/// Returns whether a property slot is the null-only storage of an untyped property.
+///
+/// The checker leaves an untyped property at `Void` when no write in the program gives it a
+/// non-null value, and its propinit stores the in-band null sentinel. Such a slot owns nothing
+/// and cannot hold any other value, so every descriptor must call it PHP null
+/// ([`NULL_ONLY_PROPERTY_TAG`]) instead of an int or a boxed Mixed cell. A by-reference slot is
+/// excluded: its low word is a cell pointer, not the sentinel.
+fn property_slot_is_null_only(class: &ClassInfo, index: usize, name: &str, ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Void | PhpType::Never) && !class.property_slot_is_reference(index, name)
+}
+
+/// Returns the payload tag a `_class_serprop_*` / var_dump / print_r row carries for a property.
+///
+/// A null-only slot is runtime tag 8 so the walkers render it as null without reading the
+/// word; every other slot keeps the tag [`serialized_property_payload_tag`] derives from its
+/// storage type.
+fn property_row_payload_tag(class: &ClassInfo, index: usize, name: &str, ty: &PhpType) -> u64 {
+    if property_slot_is_null_only(class, index, name, ty) {
+        NULL_ONLY_PROPERTY_TAG
+    } else {
+        serialized_property_payload_tag(ty)
+    }
+}
+
 /// Returns the logical serialization tag of a property's native payload after following its cell.
 fn serialized_property_payload_tag(prop_ty: &PhpType) -> u64 {
+
     if prop_ty.codegen_repr() == PhpType::TaggedScalar {
         return TAGGED_SCALAR_PROPERTY_TAG;
     }
@@ -4562,6 +4974,59 @@ fn serialized_property_payload_tag(prop_ty: &PhpType) -> u64 {
         PhpType::Iterable => ITERABLE_PROPERTY_TAG,
         PhpType::Callable => 10,
         _ => 7,
+    }
+}
+
+#[cfg(test)]
+mod untyped_slot_mask_tests {
+    use crate::types::PhpType;
+
+    use super::untyped_slot_accepted_mask;
+
+    /// Concrete storage types accept only their own tag: no int into a float slot, no null into
+    /// a scalar, string or array slot, and no array into a slot whose elements are raw.
+    #[test]
+    fn concrete_slots_accept_only_their_own_representation() {
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Int), 1 << 0);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Str), 1 << 1);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Float), 1 << 2);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Bool), 1 << 3);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Void), 1 << 8);
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::Object("C".into())),
+            (1 << 6) | (1 << 8)
+        );
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Array(Box::new(PhpType::Int))), 0);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Array(Box::new(PhpType::Str))), 0);
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Array(Box::new(PhpType::Mixed))), 1 << 5);
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::AssocArray {
+                key: Box::new(PhpType::Str),
+                value: Box::new(PhpType::Int),
+            }),
+            0
+        );
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::AssocArray {
+                key: Box::new(PhpType::Str),
+                value: Box::new(PhpType::Mixed),
+            }),
+            1 << 5
+        );
+    }
+
+    /// A boxed Mixed cell, a boxed union and the inline `?int` pair keep accepting every tag.
+    #[test]
+    fn boxed_and_tagged_slots_accept_every_tag() {
+        assert_eq!(untyped_slot_accepted_mask(&PhpType::Mixed), u64::MAX);
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::Union(vec![PhpType::Void, PhpType::Int])),
+            u64::MAX
+        );
+        assert_eq!(
+            untyped_slot_accepted_mask(&PhpType::Union(vec![PhpType::Void, PhpType::Str])),
+            u64::MAX
+        );
     }
 }
 
@@ -4723,7 +5188,7 @@ mod tests {
 
     use super::{
         emit_runtime_data_user, source_instance_method_entry, source_instance_vtable_entry,
-        source_static_vtable_entry, NOT_SERIALIZABLE_BUILTIN_CLASSES,
+        source_static_vtable_entry, NOT_SERIALIZABLE_BUILTIN_CLASSES, NOT_SERIALIZABLE_INTL_CLASSES,
     };
     use super::{dedup_class_string_data, rewrite_symbols_via_map};
 
@@ -4899,6 +5364,8 @@ mod tests {
             class_id,
             declaration_span: crate::span::Span::dummy(),
             is_internal: false,
+            php_name: None,
+            owns_php_name: false,
             parent: None,
             is_abstract: false,
             is_final: false,
@@ -5161,7 +5628,11 @@ mod tests {
             assert_eq!(refused.iter().filter(|row| **row == name).count(), 1, "{name}: {refused:?}");
         }
         assert!(!refused.contains(&"CurlHandle"), "{refused:?}");
-        assert_eq!(refused.len(), NOT_SERIALIZABLE_BUILTIN_CLASSES.len());
+        assert!(refused.contains(&"NumberFormatter"), "{refused:?}");
+        assert_eq!(
+            refused.len(),
+            NOT_SERIALIZABLE_BUILTIN_CLASSES.len() + NOT_SERIALIZABLE_INTL_CLASSES.len()
+        );
         assert!(asm.contains(&format!("_unser_refused_class_count:\n    .quad {}\n", refused.len())));
         assert!(asm.contains("_unser_refused_classes:\n    .quad _unser_refused_class_name_0\n    .quad 15\n"));
     }

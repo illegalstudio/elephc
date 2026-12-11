@@ -13,12 +13,6 @@ use crate::support::*;
 /// Compiles one fatal fixture and preserves the native process status for assertions.
 fn run_fatal(source: &str) -> std::process::Output {
     let dir = make_cli_test_dir("elephc_coroutine_debuginfo");
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        /// Retires only the directory created for this native fixture.
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-    }
-    let _cleanup = Cleanup(dir.clone());
     let (user, runtime, requirements) =
         compile_source_to_asm_with_options(source, &dir, 8 * 1024 * 1024, false, false);
     let runtime_object = runtime_obj_for_asm(&runtime);

@@ -85,13 +85,21 @@ OpenSSL 3.5.8 (`libssl.a` + `libcrypto.a`); the OpenSSL cipher bridge pins its
 separate 3.6.4 `libcrypto.a`. A program that selects both links both static
 OpenSSL builds; they are not merged. The CMake version is not part of the
 libzip artifact identity; CI pins 3.28.3 through the image and
-`scripts/ci/ensure_cmake.sh`, while a developer's local CMake can differ. That
-PATH is part of the native toolchain fingerprint, so a producer and its consumers
-must expose CMake from the same directory or they rebuild instead of reusing the
-cache. The same holds for every other PATH entry: the repository's CI shards
-add the `forbid-consumer-builds` guard directory, so `ci-build-host.yml` adds
-that directory too, and `scripts/ci/run_test_shard.py` fails a codegen shard
-that rebuilt a package the restored cache already held.
+`scripts/ci/ensure_cmake.sh`, while a developer's local CMake can differ.
+The libzip recipe finds CMake in this order: the file named by `ELEPHC_CMAKE`
+when it exists, otherwise the first `cmake` on the process `PATH`; with neither,
+the build fails before it starts. CI sets `ELEPHC_CMAKE` to the pinned binary,
+so the directory that holds it does not have to be on `PATH`. The toolchain
+fingerprint hashes the literal text of `PATH` and `SYSTEMROOT` together with the
+compiler, archiver and ranlib commands and versions, but neither `ELEPHC_CMAKE`
+nor the CMake version or location, and not the temporary directories (`TMPDIR`,
+`TMP`, `TEMP`). A producer and its consumers therefore have to share the same
+`PATH` text, not the same CMake directory; putting a CMake
+directory on `PATH` in one of them changes its fingerprint and makes it rebuild
+instead of reusing the cache. The same holds for every other `PATH` entry: the
+repository's CI shards add the `forbid-consumer-builds` guard directory, so
+`ci-build-host.yml` adds that directory too, and `scripts/ci/run_test_shard.py`
+fails a codegen shard that rebuilt a package the restored cache already held.
 
 `elephc native add oniguruma` installs the pinned Oniguruma library and the
 versioned mbregex provider, with the provider archive before `libonig.a` in link
@@ -178,7 +186,8 @@ manifest and the catalog and never rewrites it.
 project or cache. `native prune` is the one explicit global-cache cleanup
 command; it never changes `elephc.toml` or `elephc.lock`. `native remove` remains
 project-only and never silently deletes shared cached data. `elephc native
---help` and each verb's `--help` work without a project.
+--help` / `elephc native help`, and each verb's `--help` / `-h`, work without a
+project.
 
 ## Project discovery and files
 
@@ -406,26 +415,27 @@ or archives:
   output (or the executable hash when a tool has no usable version output);
 - the selected macOS SDK version from `xcrun`;
 - fixed recipe flags such as `CFLAGS=-fPIC`; and
-- the allowlisted tool-launch environment (`PATH`, temporary-directory
-  variables, `SYSTEMROOT`, and fixed C locale).
+- the allowlisted tool-launch environment that selects tools or system
+  libraries (`PATH`, `SYSTEMROOT`, and a fixed C locale).
 
-Changing Clang/GCC, binutils, Xcode/SDK, a command path, or one of those
-allowlisted values intentionally selects a different cache directory. The old
+`TMPDIR`, `TMP`, and `TEMP` are passed through to the compiler so it has a
+temporary directory. They are not fingerprinted. They differ across machines
+and across GitHub-hosted macOS images that share one Xcode, and the retained
+artifacts are the staging prefix, not those temporary files.
+
+Changing Clang/GCC, binutils, Xcode/SDK, a command path, `PATH`, or
+`SYSTEMROOT` intentionally selects a different cache directory. The old
 artifact is not ABI-assumed compatible and can later be removed with `native
 prune`.
 
-For CI, cache the native root with at least the target and runner/toolchain image
-in the outer cache key:
-
-```yaml
-- uses: actions/cache@v4
-  with:
-    path: ${{ runner.temp }}/elephc-native
-    key: native-${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('elephc.lock') }}
-```
-
-The internal fingerprint still prevents an unsafe hit after a compiler or SDK
-bump; the outer key controls restore efficiency rather than compatibility.
+For CI, the outer cache key includes the target, the lock and recipe hashes,
+and a stamp of `cc`, `ar`, `ranlib`, and the Apple SDK
+(`scripts/ci/native_toolchain_stamp.py`). A compiler or SDK change is a cache
+miss followed by one rebuild. The stamp omits `PATH`, so a producer and a
+shard that disagree on `PATH` still restore the cache and
+`scripts/ci/run_test_shard.py` fails that shard. The stamp also omits the
+runner image label: image rollouts that do not change the compiler must keep
+sharing artifacts.
 
 ## Five dependency mechanisms
 

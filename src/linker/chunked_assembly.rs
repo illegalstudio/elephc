@@ -185,10 +185,19 @@ fn crossing_symbols(directory: &Path, count: usize, target: Target, symbols: &Ha
 }
 
 /// Runs one tool without exiting the process, so staging cleanup also covers failures.
+///
+/// While the library API collects output, the tool's text is kept: reported as a warning line
+/// when it succeeded, prepended to the failure otherwise. From the command line it is inherited.
 fn run(name: &str, command: &mut Command) -> Result<(), String> {
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("{name} failed with {status}")),
+    match super::command::status_capturing_when_collecting(command) {
+        Ok((status, output)) if status.success() => {
+            if !output.is_empty() {
+                crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, output);
+            }
+            Ok(())
+        }
+        Ok((status, output)) if output.is_empty() => Err(format!("{name} failed with {status}")),
+        Ok((status, output)) => Err(format!("{output}\n{name} failed with {status}")),
         Err(error) => Err(format!("could not run {name}: {error}")),
     }
 }
@@ -218,7 +227,7 @@ fn assemble_partitioned(target: Target, source: &Path, output: &Path, limit: u64
         writer.flush().map_err(|error| error.to_string())?;
         drop(writer);
         fs::remove_file(body).map_err(|error| error.to_string())?;
-        let mut assembler = super::assembler_command(target);
+        let mut assembler = super::assembler_command(target)?;
         assembler.arg("-o").arg(&object).arg(&input);
         run("Assembler", &mut assembler)?;
         fs::remove_file(input).map_err(|error| error.to_string())?;
@@ -263,6 +272,28 @@ mod tests {
         symbol_tokens(r#".ascii ".Lstring\".Lquoted" // .Lcomment"#, Arch::AArch64, |s| if s.starts_with(".L") { symbols.push(s.to_owned()); });
         symbol_tokens("add x0, x0, #:lo12:.Larm // .Lcomment", Arch::AArch64, |s| if s.starts_with(".L") { symbols.push(s.to_owned()); });
         assert_eq!(symbols, [".Lreal", ".Lother", ".Larm"]);
+    }
+
+    /// While the library API collects output, a tool that succeeds keeps its text as a warning
+    /// line, and a tool that fails returns its text in the error instead of a line.
+    #[cfg(unix)]
+    #[test]
+    fn collected_tool_output_is_a_warning_on_success_and_the_error_on_failure() {
+        use crate::errors::sink::{begin_collecting, Collected, LineSeverity};
+
+        let guard = begin_collecting();
+        run("Assembler", Command::new("sh").args(["-c", "echo note >&2"])).expect("the tool succeeds");
+        let failure = run("Assembler", Command::new("sh").args(["-c", "echo bad >&2; exit 3"]))
+            .expect_err("the tool fails");
+        let collected = guard.take();
+        drop(guard);
+
+        assert!(failure.starts_with("bad\nAssembler failed with "), "{failure}");
+        assert_eq!(collected.len(), 1, "{collected:?}");
+        assert!(
+            matches!(&collected[0], Collected::Line { severity: LineSeverity::Warning, text } if text == "note"),
+            "{collected:?}"
+        );
     }
 
     /// Separate function inputs retain local-label addresses and their original data bytes.

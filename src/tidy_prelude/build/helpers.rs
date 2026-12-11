@@ -733,6 +733,18 @@ pub(super) fn decl_fn_elephc_tidy_read_file() -> Stmt {
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
         .body(vec![
             s_if(
+                e_binop(e_call("strpos", vec![e_var("filename"), e_str("\0")]), BinOp::StrictNotEq, e_bool(false)),
+                vec![
+                    s_throw(e_new("ValueError", vec![e_binop(
+                        e_var("label"),
+                        BinOp::Concat,
+                        e_str(": Argument #1 ($filename) must not contain any null bytes"),
+                    )])),
+                ],
+                vec![],
+                None,
+            ),
+            s_if(
                 e_binop(e_var("filename"), BinOp::StrictEq, e_str("")),
                 vec![
                     s_throw(e_new("ValueError", vec![e_str("Path must not be empty")])),

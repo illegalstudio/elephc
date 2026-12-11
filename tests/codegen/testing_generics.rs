@@ -20,7 +20,6 @@ fn run_generic_suite(source: &str, files: &[(&str, &str)]) -> (String, String, i
     let result = elephc_root_command(&dir)
         .args(["test", "CellTest.lfc"])
         .output();
-    fs::remove_dir_all(&dir).expect("remove native generic suite artifacts");
     let output = result.expect("run native generic suite");
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),

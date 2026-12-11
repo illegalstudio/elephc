@@ -235,6 +235,24 @@ impl CallArgPlan {
             .collect()
     }
 
+    /// Returns the expression the call site passed for a regular parameter.
+    ///
+    /// `None` for a synthesized default, for a value still inside a spread, and for a
+    /// passthrough plan's parameter at or after its first spread.
+    pub(crate) fn source_arg_for_param(&self, parameter_index: usize) -> Option<&Expr> {
+        if let Some(args) = &self.passthrough_args {
+            let arg = args.get(parameter_index)?;
+            let spread_before = args[..=parameter_index]
+                .iter()
+                .any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }));
+            return (!spread_before).then_some(arg);
+        }
+        match self.regular_args.get(parameter_index)? {
+            PlannedRegularArg::Source { expr, .. } => Some(expr),
+            PlannedRegularArg::SpreadElement { .. } | PlannedRegularArg::Default(_) => None,
+        }
+    }
+
     /// Returns `true` if any source argument used the spread (`...`) operator.
     pub(crate) fn has_spread_args(&self) -> bool {
         self.source_args

@@ -6,6 +6,11 @@ license = "MIT"
 description = "Elephc's own implementation of the PHP extension ABI, used to host PECL/PIE extensions"
 publish = false
 
+# Directories outside this crate that its sources embed (the ABI headers and layout it embeds): the linker
+# rebuilds the bridge archive when a file there changes (src/bridge_sources.rs).
+[package.metadata.elephc]
+inputs = ["../../shared/zend"]
+
 # Built as a C-callable staticlib (linked into compiled programs that host a
 # PHP extension) and an rlib (unit tests, and Elephc itself, which only reads
 # the generated C header through the `header` feature).

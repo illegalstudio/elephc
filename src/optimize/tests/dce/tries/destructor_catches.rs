@@ -194,7 +194,7 @@ echo run();"
         has_catch(&program),
         "normalization hoisted a throwing rebind out of its try: {program:?}",
     );
-    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new(), HashSet::new());
     assert!(
         has_catch(&program),
         "DCE pruned the same-frame destructor catch: {program:?}",
@@ -221,7 +221,7 @@ echo run();
     let optimizer = PostTypecheckOptimizer::new(&program);
     let program = optimizer.prune(program, HashSet::new());
     let program = optimizer.normalize(program, HashSet::new());
-    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new());
+    let program = optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new(), HashSet::new());
 
     assert!(
         !has_catch(&program),
@@ -816,7 +816,7 @@ class RefValidationWriters {
         program = match phase {
             "prune" => optimizer.prune(program, HashSet::new()),
             "normalize" => optimizer.normalize(program, HashSet::new()),
-            _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new()),
+            _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new(), HashSet::new()),
         };
         for stmt in &program {
             match &stmt.kind {

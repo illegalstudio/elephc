@@ -87,6 +87,15 @@ fn class_like_exists_candidates(ctx: &FunctionContext<'_>, name: &str) -> Vec<St
                     .filter(|class_name| !is_internal_synthetic_class_name(class_name))
                     .cloned(),
             );
+            // The written name of a PHPDoc class template, answered by the instantiation that
+            // `new $name()` constructs for it (`ClassInfo::owns_php_name`).
+            candidates.extend(
+                ctx.module
+                    .class_infos
+                    .values()
+                    .filter(|info| info.owns_php_name)
+                    .filter_map(|info| info.php_name.clone()),
+            );
         }
         // A class template's marker interface is not an interface php-src would report.
         "interface_exists" => candidates.extend(
@@ -188,6 +197,9 @@ pub(crate) fn lower_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instructio
         PhpType::AssocArray { .. } => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_assoc");
+        }
+        PhpType::Object(name) if name.eq_ignore_ascii_case("FFI\\CData") => {
+            emit_static_bool(ctx, false);
         }
         PhpType::Object(_) => {
             ctx.load_value_to_result(value)?;
@@ -323,7 +335,11 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
             } else {
                 let mut candidates: Vec<_> = ctx.module.class_infos.iter()
                     .filter(|(class, info)| member_exists_on_resolved_class(ctx, class, info, &member_name, name, false))
-                    .map(|(class, _)| class.clone())
+                    .flat_map(|(class, info)| {
+                        // The owner of a PHPDoc template's written name answers that name too.
+                        let alias = info.php_name.clone().filter(|_| info.owns_php_name);
+                        std::iter::once(class.clone()).chain(alias)
+                    })
                     .collect();
                 candidates.sort_unstable();
                 emit_dynamic_class_name_lookup(ctx, name, target, candidates)?;
@@ -383,15 +399,24 @@ fn member_exists_on_resolved_class(
 }
 
 /// Looks up class metadata using PHP's case-insensitive class-name semantics.
+///
+/// The written name of a PHPDoc template resolves to the instantiation that owns it
+/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
 pub(in crate::codegen::lower_inst) fn lookup_class_info<'a>(
     ctx: &'a FunctionContext<'_>,
     class_name: &str,
 ) -> Option<(String, &'a ClassInfo)> {
     let class_key = php_symbol_key(class_name.trim_start_matches('\\'));
+    let key_of = |name: &str| php_symbol_key(name.trim_start_matches('\\'));
     ctx.module
         .class_infos
         .iter()
-        .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == class_key)
+        .find(|(candidate, _)| key_of(candidate) == class_key)
+        .or_else(|| {
+            ctx.module.class_infos.iter().find(|(_, info)| {
+                info.owns_php_name && info.php_name.as_deref().is_some_and(|name| key_of(name) == class_key)
+            })
+        })
         .map(|(candidate, class_info)| (candidate.clone(), class_info))
 }
 
@@ -543,10 +568,7 @@ pub(in crate::codegen::lower_inst) fn static_method_string_is_callable(
     class_name: &str,
     method_name: &str,
 ) -> bool {
-    let class_key = php_symbol_key(class_name.trim_start_matches('\\'));
-    let Some((_, class_info)) = ctx.module.class_infos.iter().find(|(candidate, _)| {
-        php_symbol_key(candidate.trim_start_matches('\\')) == class_key
-    }) else {
+    let Some((_, class_info)) = lookup_class_info(ctx, class_name) else {
         return false;
     };
     let method_key = php_symbol_key(method_name);

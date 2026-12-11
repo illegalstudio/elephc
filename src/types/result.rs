@@ -296,6 +296,17 @@ pub struct CheckResult {
     /// later remove. EIR lowering keeps an unresolved declared-initializer constant on the
     /// eval-aware runtime lookup instead of reading native global storage when this is set.
     pub program_contains_eval: bool,
+    /// Whether the program can build objects of its own classes from data it does not write
+    /// itself (`unserialize()` by any spelling, session decoding, PDO or mysqli object fetches,
+    /// `eval()`). The checker typed every untyped instance property `Mixed` for it, and lowering
+    /// and codegen keep every declared class and the SPL hooks for runtime-named hydration on
+    /// the same fact (`Module::can_hydrate_objects`).
+    pub program_can_hydrate_objects: bool,
+    /// The part of `program_can_hydrate_objects` that does not come from `eval()`: the program
+    /// names `unserialize` by some spelling or injects the session decoder. Lowering and codegen
+    /// keep every declared class and the SPL hooks on this fact (`Module::can_hydrate_objects`);
+    /// a literal `eval()` is tracked by the eval-demand analysis instead.
+    pub program_names_unserialize: bool,
     /// Literal names a compiled `define()` declares anywhere in the checked source, including
     /// calls inside functions. These names keep the native global lookup even in an eval-aware
     /// program, because the compiled call writes native storage rather than an eval context.
@@ -380,6 +391,12 @@ pub struct CheckResult {
     /// a branch out of its arms: it was checked against `mixed`, which the skipping path does
     /// not hold.
     pub branch_boxed_store_sites: HashSet<Span>,
+    /// Property reads whose receiver is a nullable object union (`C|null`) at the source point.
+    /// The post-typecheck optimizer keeps a tail containing one out of the arms of an
+    /// `if`/`switch`/`try`: the tail was checked against the joined nullable type, while the
+    /// path that did not assign the object holds a `Void` receiver that property lowering does
+    /// not support. See `Checker::nullable_property_read_sites`.
+    pub nullable_property_read_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.
@@ -387,6 +404,11 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`
     /// target, so EIR lowering can give them boxed `Mixed` storage from their first store.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
+    /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
+    /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks
+    /// exactly these stores (`Checker::record_declared_scalar_store`).
+    pub typed_scalar_store_sites: HashMap<(String, Span), PhpType>,
     /// The `unset()` arguments whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed at that position, so EIR lowering abandons the old frame slot (after releasing
     /// its value) instead of null-storing into it.

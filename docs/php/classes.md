@@ -285,7 +285,7 @@ class User {
 
 Property type declarations are checked at compile time for both instance and static properties. Defaults and later assignments must be compatible with the declared type, including constructor assignments through untyped parameters. Typed properties without an explicit default start in PHP's uninitialized state; reading an instance or static property before the first assignment is a fatal runtime error, while assigning values such as `0`, `false`, `""`, or `null` to compatible nullable storage initializes the slot normally. Nullable shorthand (`?T`) and union storage use the compiler's boxed mixed representation internally, except `?int` / `int|null`, which keeps an inline `{payload, tag}` pair in the property slot under the default tagged null representation; `var_dump()`, `print_r()`, `var_export()`, `json_encode()`, `serialize()`/`unserialize()`, `get_object_vars()` and `(array)` read either form. `void` and `callable` property types are rejected.
 
-An untyped property with no explicit default (`public $x;`, instance or static) is initialized to `null`, exactly like `public $x = null;` — matching PHP, where untyped properties are implicitly nullable. When later assignments give such a property a concrete scalar or array type, the slot keeps nullable storage (the same layout as a typed `?T` property) so the null default stays observable before the first write; heterogeneous assignments widen the slot to `mixed`. Assignments made inside the class's own constructor initialize the slot before any observable read, so those keep the precise inferred type.
+An untyped property with no explicit default (`public $x;`, instance or static) is initialized to `null`, exactly like `public $x = null;` — matching PHP, where untyped properties are implicitly nullable. When later assignments give such a property a concrete scalar or array type, the slot keeps nullable storage (the same layout as a typed `?T` property) so the null default stays observable before the first write; heterogeneous assignments widen the slot to `mixed`. A default is a writer like any other: `public $d = 5;` next to a method that only assigns `null` stores `mixed`, so `$d` reads `int(5)` until that method runs, and the same holds for a promoted constructor property (its default when the argument is left out, the argument of each `new` site, and a null write of another method each take part). A program that calls `eval()` stores its untyped static properties as `mixed`, since evaluated code can write any value to them. Assignments made inside the class's own constructor initialize the slot before any observable read, so those keep the precise inferred type. A property that no assignment in the program ever gives a non-null value stays a null-only slot: it holds the null sentinel, owns nothing, and `var_dump()`, `print_r()`, `var_export()`, `json_encode()`, `serialize()`, `get_object_vars()` and `(array)` all render it as `null`. A program that can build objects of its own classes from data (it calls `unserialize()`, names it as a callable string or a first-class callable, decodes `--web` sessions, or uses `eval()`) stores every untyped instance property of those classes as `mixed` instead, null-only ones included, because the payload is a writer whose type no assignment shows: `unserialize()` then stores whatever value PHP stores there (`public $d = 5;` given `s:3:"abc";` holds the string). Declared types are unaffected and keep PHP's `TypeError` check.
 
 A named `Foo::class` is a compile-time string, so it can be a property default anywhere a string literal can: `public static string $handler = JsonHandler::class;`, or as an array value or key, as in `public array $map = [Square::class => 4]`. `self::class` and `parent::class` also work in instance, static, array, and promoted-constructor defaults. They bind to the declaring class and its parent, or to the consuming class for a trait, not to a later subclass or caller. Late-static `static::class` and `static::CONST` defaults are rejected.
 
@@ -310,7 +310,7 @@ interfaces have no parent class scope, so `ReflectionParameter::getDefaultValue(
 raises the same catchable missing-parent `Error`. Implementations may supply
 their own valid default without evaluating the interface's default.
 
-Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally.
+Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally. As in PHP, a dynamic `new $variable(...)` that passes more positional arguments than a non-variadic user-declared constructor declares still evaluates every argument in source order and runs `__construct` with the declared ones; the surplus is ignored (and remains visible to `func_get_args()`). A builtin constructor (`Exception`, `SplFileInfo`, ..., also when a user subclass inherits it) throws PHP's `ArgumentCountError` instead. A static `new ClassName(...)` with surplus arguments is still rejected at compile time.
 
 An `array`-typed (or untyped) property may take an associative literal default such as `['a' => 1]`. The property is then stored as an associative array, so string-key reads and writes (`$this->data['a']`, `$this->data[$key]`) type-check and run like any other associative array. A positional literal default (`[1, 2, 3]`) keeps integer-keyed list storage.
 
@@ -514,9 +514,9 @@ Counter::$count = 5;
 echo Counter::bump(); // 6
 ```
 
-Supported receivers are `ClassName::$prop`, `self::$prop`, `parent::$prop`, and `static::$prop`. Static property visibility and declared types are checked at compile time. Typed static properties without defaults use the same uninitialized-read fatal as typed instance properties. Inherited static properties share the declaring class storage until a subclass redeclares the property. Redeclarations follow PHP rules: non-private inherited properties keep invariant declared types, cannot reduce visibility, and cannot override `final` properties. Private static properties redeclared in subclasses are independent slots; `static::$prop` is still late-bound and reports a fatal runtime error if the current method scope cannot access the matched private slot.
+Supported receivers are `ClassName::$prop`, `self::$prop`, `parent::$prop`, and `static::$prop`. A runtime-valued receiver (`$class::$prop` or `($expr)::$prop`) is accepted when a preceding compile-time pass resolves it to a literal class name, such as a literal `foreach` that the optimizer unrolls; a receiver that remains dynamic is reported by the checker. Static property visibility and declared types are checked at compile time. Typed static properties without defaults use the same uninitialized-read fatal as typed instance properties. Inherited static properties share the declaring class storage until a subclass redeclares the property. Redeclarations follow PHP rules: non-private inherited properties keep invariant declared types, cannot reduce visibility, and cannot override `final` properties. Private static properties redeclared in subclasses are independent slots; `static::$prop` is still late-bound and reports a fatal runtime error if the current method scope cannot access the matched private slot.
 
-Static properties in elephc, like in PHP, are always mutable — even on a `readonly class`. PHP's `readonly` modifier only constrains instance properties; declaring `public readonly static` is a compile error in both PHP and elephc.
+Static properties in elephc, like in PHP, are always mutable — even on a `readonly class`. PHP's `readonly` modifier only constrains instance properties; declaring `public readonly static` is a compile error in both PHP and elephc. `C::$prop = &$local` aliases the static slot to the local in both directions, matching PHP's symmetric reference set; the compiler desugars that form into the value store followed by the local-to-static reference binding.
 
 Instance writes through static properties capture the RHS once before selecting the
 current static receiver; computed key expressions keep their PHP evaluation order.
@@ -648,6 +648,60 @@ static call whose called class is abstract and sees an abstract redeclaration th
 classes that redeclare the method get a runtime check; when none does, the call binds
 directly, and when every redeclaration has the private method's signature the check is a
 branch inside the one call.
+
+## forward_static_call()
+
+`forward_static_call($callback, ...$args)` and `forward_static_call_array($callback, $args)`
+call a callback like `call_user_func()` and `call_user_func_array()`, with the same argument
+binding, but a static method keeps the caller's late static binding: when the calling
+class is the callback's class or one of its descendants, `static::` inside the method names
+the calling class, as `parent::method()` would. Any other callback (a function, a closure,
+an object method) is called unchanged. Unlike `call_user_func()`, the callback's parameters
+bind coercively even in a file that declared `strict_types=1`, because PHP calls it from the
+internal function's frame.
+
+```php
+<?php
+class Model {
+    public static function create() { return static::class; }
+}
+class User extends Model {
+    public static function make() {
+        echo call_user_func([Model::class, 'create']), "\n";      // Model
+        echo forward_static_call([Model::class, 'create']), "\n"; // User
+    }
+}
+User::make();
+```
+
+Outside a class, `forward_static_call()` evaluates its arguments and throws
+`Error: Cannot call forward_static_call() when no class scope is active`;
+`forward_static_call_array()` has no such check and calls like `call_user_func_array()`.
+A `func_get_args()`, `func_get_arg()` or `func_num_args()` callback is a dynamic call: once
+the arguments are evaluated, PHP throws an `ArgumentCountError` when their number does not
+fit the function (`func_num_args() expects exactly 0 arguments, 1 given`), and otherwise
+refuses with `Error: Cannot call func_num_args() dynamically`. `eval()` throws both. Compiled
+code refuses such a callback at compile time with PHP's message, the dynamic-call one when the
+number of arguments is known only at run time; a `forward_static_call()` outside a class
+still throws the class-scope `Error` above (see [Functions](./functions.md)).
+
+Compiled code forwards a static method callback known at compile time: an array of a
+literal class name (or `Class::class`, `self::class`) and method name, `Class::method(...)`,
+or a local that holds one. An array of an object and the literal name of a static method
+forwards too, against the object's run-time class, as in PHP, and an object that is `null`
+throws PHP's invalid-callback `TypeError` once the arguments are evaluated. An object of a
+class declared in `eval()` is taken for its nearest compiled ancestor (#2820). A callback known only at run
+time, or an object callback whose static method a subclass of the object's declared class
+redeclares, runs like `call_user_func()` does, with the callback's own class.
+Outside a class, compiled code throws the `Error` without validating the callback first,
+where PHP reports an invalid callback's `TypeError` before it. Inside `eval()`, a static
+method callback forwards in every form, including one known only at run time.
+
+`forward_static_call()` passes no named argument to its callback: PHP throws
+`ArgumentCountError: forward_static_call() does not accept unknown named parameters` once
+the arguments are evaluated, and so does `eval()`. Compiled code refuses a named argument
+other than `callback:` at compile time, like other builtins; the string keys of an array
+spread only at run time still reach the callback as named arguments (#2806).
 
 ## Static methods
 Called with `::`, no `$this`.
@@ -970,6 +1024,8 @@ Rules:
 - Instance methods may use `$this` (the case), `match ($this)`, the case `$this->name`, the backing `$this->value`, and `self::CONST`.
 - Static methods dispatch like class static methods and can act as factories.
 - An enum can `implements` one or more interfaces and be used through them.
+- Magic methods other than `__call()`, `__callStatic()` and `__invoke()` are rejected in an
+  enum, also when a trait provides them, as in PHP.
 - Calls through an enum interface bind runtime array unpacks against the selected
   implementation's parameter names and defaults. Supplied values are type-checked
   before later missing arguments, including static unpacks with numeric or named

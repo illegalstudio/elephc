@@ -30,18 +30,33 @@ pub(super) fn reflection_function_metadata(
         return Ok(empty_reflection_metadata());
     };
     let reflected_name = function.name.trim_start_matches('\\').to_string();
-    let contract = function.flags.is_internal.then(|| elephc_builtin_contract::pgsql_function(&reflected_name)).flatten()
-        .map(|contract| elephc_builtin_contract::pgsql_signature(contract, crate::codegen::compile_php_version().version_id()));
-    let required_parameter_count = contract.as_ref().map_or_else(
+    let pgsql_contract = function.flags.is_internal
+        .then(|| elephc_builtin_contract::pgsql_function(&reflected_name))
+        .flatten()
+        .map(|contract| {
+            elephc_builtin_contract::pgsql_signature(
+                contract,
+                crate::codegen::compile_php_version().version_id(),
+            )
+        });
+    let required_parameter_count = pgsql_contract.as_ref().map_or_else(
         || reflection_required_parameter_count(signature),
         |contract| contract.required_param_count() as i64,
     );
-    let is_deprecated = contract.as_ref().map_or(signature.deprecation.is_some(), |decl| decl.is_deprecated);
-    let type_metadata = match &contract {
+    let is_deprecated = pgsql_contract
+        .as_ref()
+        .map_or(signature.deprecation.is_some(), |decl| decl.is_deprecated);
+    let builtin_contract = elephc_builtin_contract::lookup(&function_name);
+    let mut type_metadata = match &pgsql_contract {
         Some(declaration) => pgsql::pgsql_type(declaration.returns),
         None => reflection_owner_return_type_metadata(&reflected_name)
             .or_else(|| reflection_return_type_metadata(signature)),
     };
+    if pgsql_contract.is_none()
+        && builtin_contract.is_some_and(|contract| type_spec_allows_null(&contract.returns))
+    {
+        allow_null_type_metadata(type_metadata.as_mut());
+    }
     let declaring_function = ReflectionDeclaringFunctionMember::Function {
         name: reflected_name.clone(),
         attr_names: function.attribute_names.clone(),
@@ -56,12 +71,31 @@ pub(super) fn reflection_function_metadata(
     metadata.reflected_name = Some(reflected_name);
     metadata.attr_names = function.attribute_names.clone();
     metadata.attr_args = function.attribute_args.clone();
-    metadata.parameter_members = if let Some(declaration) = contract {
-        pgsql::pgsql_parameters(&declaration, Some(declaring_function))
+    metadata.parameter_members = if let Some(declaration) = pgsql_contract.as_ref() {
+        pgsql::pgsql_parameters(declaration, Some(declaring_function))
     } else {
-        reflection_parameter_members_with_declaring_function(
-            ctx, signature, "", None, None, Some(declaring_function), &[], Some(&function.source_defaults),
-        )?
+        let mut members = reflection_parameter_members_with_declaring_function(
+            ctx,
+            signature,
+            "",
+            None,
+            None,
+            Some(declaring_function),
+            &[],
+            Some(&function.source_defaults),
+        )?;
+        if let Some(contract) = builtin_contract {
+            for member in &mut members {
+                if let Some(param) = contract.params.iter().find(|param| param.name == member.name)
+                {
+                    if type_spec_allows_null(&param.ty) {
+                        member.allows_null = true;
+                        allow_null_type_metadata(member.type_metadata.as_mut());
+                    }
+                }
+            }
+        }
+        members
     };
     metadata.required_parameter_count = required_parameter_count;
     metadata.type_metadata = type_metadata;
@@ -84,8 +118,12 @@ pub(super) fn reflection_builtin_function_metadata(
             })
         });
     let required_parameter_count = reflection_required_parameter_count(signature);
-    let type_metadata = reflection_owner_return_type_metadata(function_name)
+    let contract = elephc_builtin_contract::lookup(&function_name);
+    let mut type_metadata = reflection_owner_return_type_metadata(function_name)
         .or_else(|| reflection_return_type_metadata(signature));
+    if contract.is_some_and(|contract| type_spec_allows_null(&contract.returns)) {
+        allow_null_type_metadata(type_metadata.as_mut());
+    }
     let declaring_function = ReflectionDeclaringFunctionMember::Function {
         name: function_name.to_string(),
         attr_names: Vec::new(),
@@ -108,10 +146,45 @@ pub(super) fn reflection_builtin_function_metadata(
         &[],
         None,
     )?;
+    if let Some(contract) = contract {
+        for member in &mut metadata.parameter_members {
+            if let Some(param) = contract.params.iter().find(|param| param.name == member.name) {
+                if type_spec_allows_null(&param.ty) {
+                    member.allows_null = true;
+                    allow_null_type_metadata(member.type_metadata.as_mut());
+                }
+            }
+        }
+    }
     metadata.required_parameter_count = required_parameter_count;
     metadata.type_metadata = type_metadata;
     metadata.is_deprecated = is_deprecated;
     Ok(metadata)
+}
+
+/// Returns whether a shared contract type admits PHP null.
+fn type_spec_allows_null(ty: &elephc_builtin_contract::TypeSpec) -> bool {
+    match ty {
+        elephc_builtin_contract::TypeSpec::Null
+        | elephc_builtin_contract::TypeSpec::Nullable(_) => true,
+        elephc_builtin_contract::TypeSpec::Union(members) => members.iter().any(|member| {
+            matches!(
+                member,
+                elephc_builtin_contract::TypeSpec::Null
+                    | elephc_builtin_contract::TypeSpec::Nullable(_)
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// Marks retained named/union reflection metadata as nullable.
+fn allow_null_type_metadata(metadata: Option<&mut ReflectionParameterTypeMetadata>) {
+    match metadata {
+        Some(ReflectionParameterTypeMetadata::Named(named)) => named.allows_null = true,
+        Some(ReflectionParameterTypeMetadata::Union(union)) => union.allows_null = true,
+        Some(ReflectionParameterTypeMetadata::Intersection(_)) | None => {}
+    }
 }
 
 /// Returns the canonical callable-builtin name and signature for ReflectionFunction.

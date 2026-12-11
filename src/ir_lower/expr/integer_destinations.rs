@@ -3,7 +3,7 @@
 //!
 //! Called from:
 //! - Declared `int` instance-property stores in `stmt::instance_property_writes`.
-//! - Typed destination and declared-local assignment lowering.
+//! - Typed destination and declared-local assignment lowering, and `array<int>` appends.
 //! - Call argument lowering, which also exposes conversions at source-typed `float` parameters.
 //!
 //! Key details:
@@ -11,6 +11,8 @@
 //! - Conversion happens after the whole tree, preserving intermediate float promotion.
 //! - Unknown Mixed values and reference places retain their existing boundary handling.
 //! - A declared `int` property receives a PHP-checked narrowing, never a silent cast.
+//! - A declared `int` local binds an overflowed float like an `int` parameter: coercive mode
+//!   accepts one that fits the int range, `strict_types` and `array<int>` elements refuse all.
 
 use super::*;
 
@@ -75,7 +77,7 @@ fn coerce_float_arithmetic(
 }
 
 /// Makes a checked arithmetic tree's existing integer destination conversion explicit.
-pub(crate) fn coerce_integer_arithmetic(
+fn coerce_integer_arithmetic(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     destination: &PhpType,
@@ -85,6 +87,59 @@ pub(crate) fn coerce_integer_arithmetic(
         return value;
     }
     coerce_to_int_at_span(ctx, value, Some(span))
+}
+
+/// Narrows checked integer arithmetic stored into a declared `int` local.
+///
+/// A declared scalar local binds its values like a parameter of its type: an overflowed `+`,
+/// `-` or `*` promotes to float, and that float throws `Typed local $name expects int` unless
+/// coercive mode finds it inside the int range (`PHP_INT_MIN - 1` rounds to `PHP_INT_MIN`).
+/// The compiled local used to cast every such float back to an int instead.
+/// `checked_int_sink` and `checked_numeric_chain` fuse the narrowing into the scalar producer,
+/// so an in-range result stays in registers as it did with the cast.
+pub(crate) fn narrow_checked_integer_for_int_local(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    if !checked_integer_tree(ctx, value.value) {
+        return value;
+    }
+    let strict = crate::source::current_strict_types();
+    narrow_to_typed_local_int(ctx, value, &format!("Typed local ${name} expects int"), strict, span)
+}
+
+/// Emits a typed-local `int` narrowing with the complete `TypeError` `message`.
+///
+/// An int forwards; a float throws, unless the boundary is coercive and the float fits the
+/// int range. The narrowing only reads the boxed operand, so an owned temporary is released
+/// right after it, and the refusal path, which never reaches that release, hands it to the
+/// unwinder instead (`ir::RETURN_INT_RELEASE_ON_REFUSAL`).
+pub(crate) fn narrow_to_typed_local_int(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    message: &str,
+    strict: bool,
+    span: Span,
+) -> LoweredValue {
+    let data = if ctx.value_is_owning_temporary(value) {
+        ctx.intern_string(&format!("{}{message}", crate::ir::RETURN_INT_RELEASE_ON_REFUSAL))
+    } else {
+        ctx.intern_string(message)
+    };
+    let narrowed = ctx.emit_value(
+        Op::TypedLocalCheckedToInt,
+        vec![value.value],
+        Some(Immediate::IntBoundary(crate::ir::IntBoundary { message: data, strict })),
+        PhpType::Int,
+        Op::TypedLocalCheckedToInt.default_effects(),
+        Some(span),
+    );
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+    narrowed
 }
 
 /// Requires every noninteger node to be checked arithmetic rather than a dynamic PHP value.

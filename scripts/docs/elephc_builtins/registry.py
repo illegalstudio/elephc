@@ -36,6 +36,7 @@ AREAS: list[str] = [
     "Web",
     "Image",
     "XML",
+    "Intl",
     "Tidy",
     "Filter",
     "Sodium",
@@ -105,6 +106,25 @@ REGISTRY_AREA_DEFAULTS: Dict[str, Tuple[str, str]] = {
     # bridge. They join the "Network" docs area beside curl; the narrative page is
     # docs/php/ftp.md.
     "ftp": ("Network", "FTP"),
+    # ext/readline: the 13 prelude functions share `Area::Io` with the stream
+    # functions, so a per-name entry keeps them in one "Readline" family of the IO
+    # docs area; the narrative page is docs/php/readline.md.
+    "readline": ("IO", "Readline"),
+    "readline_add_history": ("IO", "Readline"),
+    "readline_callback_handler_install": ("IO", "Readline"),
+    "readline_callback_handler_remove": ("IO", "Readline"),
+    "readline_callback_read_char": ("IO", "Readline"),
+    "readline_clear_history": ("IO", "Readline"),
+    "readline_completion_function": ("IO", "Readline"),
+    "readline_info": ("IO", "Readline"),
+    "readline_list_history": ("IO", "Readline"),
+    "readline_on_new_line": ("IO", "Readline"),
+    "readline_read_history": ("IO", "Readline"),
+    "readline_redisplay": ("IO", "Readline"),
+    "readline_write_history": ("IO", "Readline"),
+    # `Area::Intl`: the 137 procedural functions the synthetic prelude injects next to
+    # the Intl class family; the narrative page stays in docs/php/intl.md.
+    "intl": ("Intl", "Intl"),
 }
 
 
@@ -147,6 +167,8 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'disk_total_space': ('Filesystem', 'Filesystem'),
     'empty': ('Misc', 'Variable'),
     'enum_exists': ('Class', 'Class'),
+    'escapeshellarg': ('Process', 'Process'),
+    'escapeshellcmd': ('Process', 'Process'),
     'exec': ('Process', 'Process'),
     'exit': ('Process', 'Process'),
     'exp': ('Math', 'Math'),
@@ -230,7 +252,6 @@ AREA_BY_NAME: Dict[str, Tuple[str, str]] = {
     'putenv': ('Filesystem', 'Filesystem'),
     'rand': ('Math', 'Math'),
     'readfile': ('Filesystem', 'Filesystem'),
-    'readline': ('Process', 'Process'),
     'readlink': ('Filesystem', 'Filesystem'),
     'realpath': ('Filesystem', 'Filesystem'),
     'realpath_cache_get': ('Filesystem', 'Filesystem'),
@@ -308,6 +329,8 @@ REGISTRY_AREA_OVERRIDES: Dict[str, Tuple[str, str]] = {
     "ctype_space": ("Type", "Ctype"),
     "ctype_upper": ("Type", "Ctype"),
     "ctype_xdigit": ("Type", "Ctype"),
+    "forward_static_call": ("Array", "Array"),
+    "forward_static_call_array": ("Array", "Array"),
     "get_called_class": ("Class", "Class"),
     "get_class_methods": ("Class", "Class"),
     "get_class_vars": ("Class", "Class"),
@@ -526,6 +549,8 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'fmod': ['float', 'float'],
     'fnmatch': ['string', 'string', 'int'],
     'fopen': ['string', 'string', ('bool', 'use_include_path'), ('mixed', 'context')],
+    'forward_static_call': ['callable'],
+    'forward_static_call_array': ['callable', 'array'],
     'fpassthru': ['resource'],
     'fprintf': ['resource', 'string'],
     'fputcsv': ['resource', 'array', 'string', 'string'],
@@ -683,7 +708,6 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'rawurlencode': ['string'],
     'readdir': ['resource'],
     'readfile': ['string'],
-    'readline': ['string'],
     'readlink': ['string'],
     'realpath': ['string'],
     'rename': ['string', 'string'],
@@ -911,6 +935,8 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     # registry records the union-covering `Mixed` for the whole arity, so the
     # documented return type is recovered here (reference PHP's own signature).
     "phpversion": "string|false",
+    # stristr() returns a slice of the original haystack or false on a miss.
+    "stristr": "string|false",
     # array_shift / array_pop return the shifted element which is `mixed`
     # in PHP's loose type system.
     "array_shift": "mixed",

@@ -238,6 +238,12 @@ const WATCHED: &[Watched] = &[
         args: ArgFilter::Prefixes(&["session."]),
         web_only: true,
         detail: "the accepted session directive set follows the profile",
+    },    Watched {
+        symbol: "ini_alter",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Prefixes(&["session."]),
+        web_only: true,
+        detail: "the accepted session directive set follows the profile",
     },
 ];
 

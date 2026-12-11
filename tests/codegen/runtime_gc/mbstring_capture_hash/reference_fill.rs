@@ -140,7 +140,6 @@ fn assert_fill(source: &str, graph: &[u8], expected: &str, retarget: bool) {
     let patched = format!("{patched}\n.data\n_capture_test_graph:\n.byte {bytes}\n");
     let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
         &libraries, &default_link_paths(), &[]);
-    let _ = std::fs::remove_dir_all(directory);
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
     assert_eq!(output.stdout, expected);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);

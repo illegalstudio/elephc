@@ -388,6 +388,13 @@ pub fn emit_float_result_to_int_result(emitter: &mut Emitter) {
 /// x86_64: a single `mov` instruction handles any immediate since x86_64 immediates are 32-bit
 /// sign-extended to 64-bit.
 pub fn emit_load_int_immediate(emitter: &mut Emitter, reg: &str, value: i64) {
+    emitter.row_capture_enter();
+    emit_load_int_immediate_uncaptured(emitter, reg, value);
+    emitter.row_capture_value(reg, None, value);
+}
+
+/// Body of [`emit_load_int_immediate`] without the inventory row-capture bookkeeping.
+fn emit_load_int_immediate_uncaptured(emitter: &mut Emitter, reg: &str, value: i64) {
     match emitter.target.arch {
         Arch::AArch64 => {
             if (0..=65535).contains(&value) {

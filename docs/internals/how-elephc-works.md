@@ -407,7 +407,11 @@ If `--timings` is enabled, elephc prints the duration of each major phase to std
 
 elephc then invokes the system tools:
 
-On macOS, elephc drives the Apple toolchain directly:
+On macOS AArch64 the assembly step runs inside the compiler (`src/linker/inhouse/`):
+the user program and the runtime object are encoded and written as Mach-O objects
+without starting `as`, and a listing the in-tree assembler does not model is handed
+to the system `as` (see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
+for the switches). On macOS elephc otherwise drives the Apple toolchain directly:
 
 ```bash
 as -arch arm64 -o file.o file.s
@@ -415,6 +419,12 @@ ld -arch arm64 -e _main -o file file.o -lSystem -syslibroot /path/to/sdk
 ```
 
 On Linux, elephc invokes the native assembler/linker for the requested target.
+
+On macOS the `ld` above is the toolchain's real linker, invoked directly, and an
+arm64 executable that needs no SDK library besides libSystem is linked against a
+cached flat `libSystem.tbd` instead of the SDK's umbrella (the output is
+byte-identical); see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
+for the conditions, the fallback, and the `ELEPHC_LIBSYSTEM*` switches.
 
 - **`as`** (assembler) converts the user assembly text mnemonics into binary machine code, producing an object file (`.o`)
 - **`ld`** (linker) resolves label addresses, links the user object together with the cached runtime object, required bridge staticlibs, and requested system libraries, and produces the final native executable (Mach-O on macOS, ELF on Linux)
@@ -430,7 +440,7 @@ With `--emit cdylib` the same flow produces a shared library instead: codegen em
 big
 ```
 
-The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM dependency. The kernel loads the executable for the target platform into memory, jumps to the entry point, and the CPU executes the instructions we generated. The binary still contains elephc's emitted helper routines and links the platform's system libraries for OS/libc services. If experimental dynamic `eval()` is required, the optional Magician interpreter is statically embedded and handles only those fragments; eligible literal eval stays in native EIR.
+The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM dependency. The kernel loads the executable for the target platform into memory, jumps to the entry point, and the CPU executes the instructions we generated. The binary contains Elephc's emitted helper routines and links the platform libraries it needs for OS and libc services. If the program uses `eval()` at runtime, Elephc embeds [Magician](eval-runtime.md) to execute those fragments. Eligible literal fragments go through EIR and compile to native code.
 
 ## The complete flow
 

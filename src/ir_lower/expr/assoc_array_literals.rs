@@ -369,9 +369,7 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
             // Use the actual branch-merge representation before choosing hash storage.
             ir_array_storage_type(materialized_expr_type_for_merge(ctx, value))
         }
-        ExprKind::ConstRef(name) => ctx
-            .constant_value(name.as_str())
-            .map(|(_, ty)| ir_array_storage_type(ty))
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str())
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value, ctx.semantic_profile))),
         // A class constant or enum case must be typed the way `lower_scoped_constant`
         // resolves it, not by the syntactic `::class`-is-string default, or the hash
@@ -472,22 +470,60 @@ pub(super) fn scoped_constant_value_type_for_ir(
         return PhpType::Mixed;
     }
     if let Some(const_expr) = ctx.scoped_constant_value(&class_name, member) {
-        // Keep the existing scalar classification, but resolve containers through the same
-        // literal helpers that lower them. Syntactic inference reports Void for null and can
-        // mistake nested scoped constants for strings inside an array initializer.
-        return match &const_expr.kind {
-            ExprKind::Null => PhpType::Mixed,
-            ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, &const_expr),
-            ExprKind::ArrayLiteralAssoc(pairs) => {
-                assoc_array_literal_type_for_ir(ctx, pairs, &const_expr)
-            }
-            ExprKind::ArrayLiteralMixed(entries) => {
-                assoc_array_literal_type_from_entries(ctx, entries, &const_expr)
-            }
-            _ => ir_array_storage_type(infer_expr_type_syntactic(&const_expr, ctx.semantic_profile)),
-        };
+        return constant_initializer_type_for_ir(ctx, &const_expr);
     }
     ir_array_storage_type(infer_expr_type_syntactic(value, ctx.semantic_profile))
+}
+
+/// Returns the storage type of the value a global constant holds, or `None` for a constant no
+/// `const` statement or static `define()` declares.
+///
+/// The type recorded beside the value is `int` for every initializer that is not a literal, while
+/// a read lowers the initializer itself. Any other recorded type is exact: `STDIN` is an integer
+/// literal recorded as a resource.
+pub(super) fn global_constant_value_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+) -> Option<PhpType> {
+    let (value, recorded) = ctx.constant_value(name)?;
+    if matches!(value.kind, ExprKind::Null) || recorded == PhpType::Int {
+        return Some(constant_initializer_type_for_ir(ctx, &value));
+    }
+    Some(ir_array_storage_type(recorded))
+}
+
+/// Returns the storage type a constant's initializer lowers to when the constant is read.
+///
+/// Containers go through the literal helpers that lower them, and an alias takes the type of the
+/// constant it names. Any other expression over constants is boxed, unless its operator alone
+/// decides the type: the syntactic answer does not look the operands up.
+pub(super) fn constant_initializer_type_for_ir(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
+    match &value.kind {
+        ExprKind::Null => PhpType::Mixed,
+        ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, value),
+        ExprKind::ArrayLiteralAssoc(pairs) => assoc_array_literal_type_for_ir(ctx, pairs, value),
+        ExprKind::ArrayLiteralMixed(entries) => {
+            assoc_array_literal_type_from_entries(ctx, entries, value)
+        }
+        // The receiver is already bound to the declaring class.
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            scoped_constant_value_type_for_ir(ctx, receiver, name, value)
+        }
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str())
+            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value, ctx.semantic_profile))),
+        ExprKind::BinaryOp { op: BinOp::Concat, .. } => PhpType::Str,
+        _ => {
+            let mut reads_constant = false;
+            crate::ir_lower::initializer_reads::visit_constant_reads(value, &mut |_| {
+                reads_constant = true;
+            });
+            if reads_constant {
+                PhpType::Mixed
+            } else {
+                ir_array_storage_type(infer_expr_type_syntactic(value, ctx.semantic_profile))
+            }
+        }
+    }
 }
 
 /// Returns the PHP value shape of an array access before merge or literal storage is selected.
@@ -505,6 +541,14 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         }
         ExprKind::ArrayLiteral(items) => Some(array_literal_type_for_ir(ctx, items, array)),
         ExprKind::ArrayLiteralAssoc(pairs) => Some(assoc_array_literal_type_for_ir(ctx, pairs, array)),
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            scoped_constant_array_type_for_ir(ctx, receiver, name, array)
+        }
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str()),
+        // A nested read (`K::X["a"]["b"]`, `$m["a"]["b"]`) is typed by the element its inner
+        // read yields.
+        ExprKind::ArrayAccess { array: inner, .. } => array_access_expr_value_type_for_ir(ctx, inner)
+            .or_else(|| buffer_receiver_type_for_ir(ctx, array)),
         // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
@@ -538,6 +582,26 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         },
         _ => None,
     }
+}
+
+/// Returns the array type a class or interface constant holds, for an element read of it.
+///
+/// Without it a read such as `Q::X['a']` fell to the syntactic answer, `int`, so a ternary or
+/// match whose arms all read constant arrays stored each string arm through `str_to_i`. A
+/// `static::` receiver answers `Mixed`, since a subclass may override the constant, and an
+/// unresolved constant keeps the previous answer (`None`).
+fn scoped_constant_array_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    name: &str,
+    array: &Expr,
+) -> Option<PhpType> {
+    if matches!(receiver, StaticReceiver::Static) {
+        return Some(PhpType::Mixed);
+    }
+    let class_name = scoped_constant_receiver_name(ctx, receiver);
+    ctx.scoped_constant_value(&class_name, name)?;
+    Some(scoped_constant_value_type_for_ir(ctx, receiver, name, array))
 }
 
 /// Returns the buffer type a receiver expression loads, or `None` when it is not a buffer.
@@ -624,11 +688,19 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         // must match that result rather than stamp a raw object payload over the cell.
         return Some(PhpType::Mixed);
     }
-    class_info
-        .properties
-        .iter()
-        .find(|(name, _)| name == property)
-        .map(|(_, ty)| normalize_value_php_type(ty.codegen_repr()))
+    if let Some((_, ty)) = class_info.properties.iter().find(|(name, _)| name == property) {
+        return Some(normalize_value_php_type(ty.codegen_repr()));
+    }
+    // A magic getter's result is whatever `__get()` returns. Without this fallback a property
+    // read inside a literal fell back to the syntactic `int` stamp, which cast a CData/object
+    // payload to int and truncated it (the `FFI` context's dynamic globals hit this through
+    // magic `__call` argument arrays). Restrict the fallback to the FFI surface: other magic
+    // classes (notably a SimpleXMLElement subclass) must keep their native-dimension result
+    // typing, or a `settype()` on one of their properties takes the generic object conversion.
+    if normalized.eq_ignore_ascii_case("FFI") || normalized.eq_ignore_ascii_case("FFI\\CData") {
+        return magic_get_result_type(ctx, normalized).map(normalize_value_php_type);
+    }
+    None
 }
 
 /// Returns the declared property result type plus `null` when a nullsafe receiver may be null.

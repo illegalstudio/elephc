@@ -9,6 +9,8 @@
 
 use super::*;
 
+
+
 /// Lowers a static property write.
 ///
 /// A static property outlives the enclosing scope, so it must hold its own
@@ -43,6 +45,21 @@ pub(super) fn lower_static_property_assign(
     value: &Expr,
     span: Span,
 ) {
+    if let ExprKind::Reference(source) = &value.kind {
+        if let ExprKind::Variable(name) = &source.kind {
+            let target = Expr::new(
+                ExprKind::StaticPropertyAccess {
+                    receiver: receiver.clone(),
+                    property: property.to_string(),
+                },
+                span,
+            );
+            let source_expr = Expr::new(ExprKind::Variable(name.clone()), span);
+            lower_static_property_assign(ctx, receiver, property, &source_expr, span);
+            crate::ir_lower::expr::lower_ref_assign_static_property(ctx, name, &target, span);
+            return;
+        }
+    }
     let source = match static_property_type(ctx, receiver, property) {
         Some(slot_ty) => crate::ir_lower::expr::lower_expr_for_destination(ctx, value, &slot_ty),
         None => lower_expr(ctx, value),

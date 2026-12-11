@@ -87,7 +87,6 @@ echo "done\n";
     let strings = state.ini_get_all_strings(true).1.len();
     assert_eq!(output.stdout, expected.replace("MB_STRINGS", &strings.to_string()).repeat(8) + "done\n", "{}", directory.display());
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// Adapts private C fixture calls to the native result tuple and common consuming Mixed boxer.

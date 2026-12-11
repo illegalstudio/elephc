@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the host/address argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `Union(stream_resource, Bool)` reflecting PHP's false-on-failure return.
 //! - `returns: Mixed` is used because the union cannot be expressed through the scalar field.
 //! - `lazy_check: true` suppresses the registry's default pre-inference loop so the hook infers

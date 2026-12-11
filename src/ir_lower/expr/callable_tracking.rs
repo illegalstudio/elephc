@@ -180,11 +180,16 @@ pub(super) fn static_array_callable_parts(
     let [class_expr, method_expr] = items else {
         return None;
     };
+    // `static::class` names the frame's called class, which only the run time knows: binding
+    // the lexical class here would run its implementation for a subclass that overrides it.
+    if matches!(&class_expr.kind, ExprKind::ClassConstant { receiver: StaticReceiver::Static }) {
+        return None;
+    }
     let class_name = static_callable_class_name(ctx, class_expr)?;
     let ExprKind::StringLiteral(method) = &method_expr.kind else {
         return None;
     };
-    let class_name = lookup_folded_name(ctx.classes.keys(), class_name.trim_start_matches('\\'))?;
+    let class_name = lookup_class_name(ctx, class_name.trim_start_matches('\\'))?;
     let receiver = StaticReceiver::Named(Name::from(class_name));
     static_method_implementation_signature(ctx, &receiver, method)?;
     Some((receiver, method.clone()))
@@ -227,7 +232,7 @@ pub(super) fn static_method_callback_is_callable(
     class_name: &str,
     method: &str,
 ) -> Option<bool> {
-    let Some(class_name) = lookup_folded_name(ctx.classes.keys(), class_name.trim_start_matches('\\')) else {
+    let Some(class_name) = lookup_class_name(ctx, class_name.trim_start_matches('\\')) else {
         return Some(false);
     };
     let Some(class_info) = ctx.classes.get(&class_name) else {

@@ -267,12 +267,12 @@ try { var_dump(XMLWriter::toUri("/nonexistent-elephc-dir/x.xml")); } catch (Valu
     );
 }
 
-/// `openUri()` supports plain paths plus `php://output` / `php://stdout` / `php://stderr`
-/// only: a `file://` URI and `php://memory` answer `false` (and `toUri()` throws the
-/// `ValueError` for them), where PHP opens both; `php://stdout` behaves like PHP's.
+/// `openUri()` supports plain paths and the `php://` streams (`php://memory`, `php://output`,
+/// `php://stdout`, ...) like PHP, but a `file://` URI answers `false` (and `toUri()` throws the
+/// `ValueError` for it), where PHP opens it.
 #[test]
-fn test_xmlwriter_open_uri_rejects_file_and_memory_schemes() {
-    if skip_without_xml_native("test_xmlwriter_open_uri_rejects_file_and_memory_schemes") {
+fn test_xmlwriter_open_uri_rejects_file_scheme() {
+    if skip_without_xml_native("test_xmlwriter_open_uri_rejects_file_scheme") {
         return;
     }
     let out = compile_and_run_capture(
@@ -303,12 +303,12 @@ $w->writeElement("out"); var_dump($w->flush());
     //    bool(true)\nbool(true)\n<out/>int(6)\n"
     assert_eq!(
         out.stdout,
-        "bool(false)\nbool(false)\nbool(false)\nValueError: XMLWriter::toUri(): Argument #1 ($uri) must resolve to a valid file path\nValueError: XMLWriter::toUri(): Argument #1 ($uri) must resolve to a valid file path\nbool(true)\n<out/>int(6)\n"
+        "bool(false)\nbool(false)\nbool(true)\nbool(true)\nint(4)\nbool(true)\nValueError: XMLWriter::toUri(): Argument #1 ($uri) must resolve to a valid file path\nbool(true)\n<out/>int(6)\n"
     );
     assert_eq!(
         out.stderr.matches("Warning: fopen(): Failed to open stream").count(),
-        4,
-        "the two schemes fail through the stream layer, once per open: {}",
+        2,
+        "the file scheme fails through the stream layer, once per open: {}",
         out.stderr
     );
 }

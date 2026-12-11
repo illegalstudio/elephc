@@ -19,7 +19,6 @@ fn run_guard_project(files: &[(&str, &str)], entry: &str, strict_locals: bool) -
     if strict_locals { command.arg("--strict-locals"); }
     let compile = command.arg(dir.join(entry)).output().unwrap();
     let run = compile.status.success().then(|| run_binary(&dir.join(entry).with_extension(""), &dir));
-    fs::remove_dir_all(&dir).unwrap();
     let diagnostics = String::from_utf8_lossy(&compile.stderr).into_owned();
     assert!(compile.status.success(), "{diagnostics}");
     let run = run.unwrap();

@@ -65,7 +65,8 @@ pub(crate) enum ParamBinding {
     /// and elephc cannot raise PHP's runtime notice/`TypeError` at a parameter boundary.
     NeedsRuntimeCheck(String),
     /// PHP binds the value unchanged and throws `TypeError` when it is not an instance of the
-    /// declared class. EIR lowering inserts the runtime instance guard.
+    /// declared class, or not an array for a declaration that names `array`. EIR lowering
+    /// inserts the runtime guard.
     ObjectGuard,
     /// No PHP parameter-binding rule applies; the caller keeps its existing diagnostic.
     Rejected,
@@ -254,9 +255,9 @@ pub(crate) fn classify_param_binding(
     {
         return classify_numeric_binding(expected, arg);
     }
-    // A `mixed` or `object|null` argument reaches a class, interface, `object` or nullable
-    // class parameter unchanged; EIR lowering checks its class at the call site.
-    if crate::types::object_boundary::runtime_object_boundary(expected, actual).is_some() {
+    // A `mixed` or `object|null` argument reaches a class, interface, `object`, nullable
+    // class or PHP `array` parameter unchanged; EIR lowering checks it at the call site.
+    if crate::types::object_boundary::runtime_param_boundary(expected, actual).is_some() {
         return ParamBinding::ObjectGuard;
     }
     if matches!(actual, PhpType::Mixed)

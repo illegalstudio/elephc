@@ -25,6 +25,12 @@ fn test_error_mbstring_regex_search_contracts() {
 }
 
 expect_builtin_arity_error!(
+    test_error_strpbrk_wrong_args,
+    "<?php strpbrk('abc');",
+    "strpbrk() takes exactly 2 arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_substr_replace_wrong_args,
     "<?php substr_replace(\"abc\", \"x\");",
     "substr_replace() takes 3 or 4 arguments"
@@ -137,6 +143,13 @@ fn test_error_mb_ereg_match_options_type() {
         "mb_ereg_match() options argument must be string or null",
     );
 }
+
+// Verifies that `str_rot13()` with no arguments produces the correct arity error.
+expect_builtin_arity_error!(
+    test_error_str_rot13_wrong_args,
+    "<?php str_rot13();",
+    "str_rot13() takes exactly 1 argument"
+);
 
 /// Verifies that `grapheme_strrev()` with no arguments produces the correct arity error.
 #[test]
@@ -258,6 +271,15 @@ fn test_error_stripos_wrong_args() {
     );
 }
 
+/// Verifies `stristr()` rejects calls missing the required needle.
+#[test]
+fn test_error_stristr_wrong_args() {
+    expect_error(
+        "<?php stristr(\"hi\");",
+        "stristr() takes 2 or 3 arguments",
+    );
+}
+
 /// Verifies that `strripos()` with four arguments produces the correct arity error.
 #[test]
 fn test_error_strripos_too_many_args() {
@@ -292,11 +314,11 @@ fn test_error_quoted_printable_encode_too_many_args() {
 fn test_error_strpos_false_return_rejects_int_return_type() {
     expect_error(
         r#"<?php
-function pos(): int {
+function position(): int {
     return strpos("abc", "z");
 }
 "#,
-        "Function 'pos' return type expects int, got int|false",
+        "Function 'position' return type expects int, got int|false",
     );
 }
 
@@ -443,12 +465,21 @@ fn test_error_ctype_alpha_wrong_args() {
     );
 }
 
-/// Verifies that `hash()` with only one argument produces the correct arity error.
-/// `hash()` now accepts an optional third `$binary` argument, so the message
-/// reports the 2-or-3 arity instead of the legacy fixed-2 wording.
+/// Verifies that `hash()` rejects argument counts PHP does not declare, in both
+/// directions. `$options` is the fourth parameter, so the range is 2 to 4, and a fifth
+/// argument is reported against `hash()` itself, never against the prelude helper that
+/// implements the `$options` form.
 #[test]
 fn test_error_hash_wrong_args() {
-    expect_error(r#"<?php hash("md5");"#, "hash() takes 2 or 3 arguments");
+    expect_error(r#"<?php hash("md5");"#, "hash() takes 2 to 4 arguments");
+    expect_error(
+        r#"<?php hash("md5", "data", false, [], 1);"#,
+        "hash() takes 2 to 4 arguments",
+    );
+    expect_error(
+        r#"<?php hash_file("md5", "data.txt", false, [], 1);"#,
+        "hash_file() takes 2 to 4 arguments",
+    );
 }
 
 /// Verifies the remaining hash-family builtins reject invalid argument counts.
@@ -467,27 +498,34 @@ fn test_error_hash_family_wrong_args() {
             "<?php hash_algos(1);",
             "hash_algos() takes no arguments",
         ),
-        // CHANGED CELLS. `hash_init`/`hash_update`/`hash_final`/`hash_copy` are no
-        // longer builtins: they are elephc-PHP wrappers injected by
-        // `elephc::hash_prelude` so that `hash_init()` can return a real `HashContext`
-        // OBJECT (PHP 8 parity). Arity is therefore diagnosed by the ordinary
-        // user-function check, which phrases it differently. What matters is preserved:
-        // every one of these is still rejected AT COMPILE TIME with a message naming the
-        // function and the expected count.
-        //
-        // The `hash_init` message lost its bespoke "use hash_hmac() for HMAC" hint,
-        // which the old builtin carried via `arity_error`. HMAC STREAMING IS STILL
-        // UNSUPPORTED and still rejected — the wrapper deliberately keeps a
-        // one-parameter signature so `hash_init($algo, HASH_HMAC, $key)` stays a
-        // compile-time error rather than being silently accepted. `docs/php/strings.md`
-        // carries the pointer to `hash_hmac()` that the diagnostic no longer does.
+        // `hash_init`/`hash_update`/`hash_final`/`hash_copy` and the rest of the
+        // incremental, key-derivation, file and `mhash*` functions are elephc-PHP
+        // functions injected by `elephc::hash_prelude`, so arity is diagnosed by the
+        // ordinary user-function check. Every one is rejected at compile time with a
+        // message naming the function and the range PHP declares.
         (
             "<?php hash_init();",
-            "Function 'hash_init' expects 1 arguments, got 0",
+            "Function 'hash_init' expects 1 to 4 arguments, got 0",
         ),
         (
-            r#"<?php hash_init("sha256", 1, "key");"#,
-            "Function 'hash_init' expects 1 arguments, got 3",
+            r#"<?php hash_init("sha256", 1, "key", [], 5);"#,
+            "Function 'hash_init' expects 1 to 4 arguments, got 5",
+        ),
+        (
+            r#"<?php hash_pbkdf2("sha256");"#,
+            "Function 'hash_pbkdf2' expects 4 to 7 arguments, got 1",
+        ),
+        (
+            "<?php hash_hkdf();",
+            "Function 'hash_hkdf' expects 2 to 5 arguments, got 0",
+        ),
+        (
+            r#"<?php $c = hash_init("md5"); hash_update_stream($c);"#,
+            "Function 'hash_update_stream' expects 2 to 3 arguments, got 1",
+        ),
+        (
+            "<?php mhash();",
+            "Function 'mhash' expects 2 to 3 arguments, got 0",
         ),
         (
             "<?php hash_update();",

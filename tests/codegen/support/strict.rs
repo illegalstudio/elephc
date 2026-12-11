@@ -5,10 +5,9 @@
 //! - Strict feature tests covering source rejection and native execution.
 //!
 //! Key details:
-//! - Drop removes only this fixture's directory, including after assertion failures.
+//! - Uses the shared CLI test directory and its failed-fixture retention policy.
 
 use super::*;
-use std::path::PathBuf;
 use std::process::Output;
 
 /// Optional setup for staged runtime capabilities and native Number-class coverage.
@@ -24,7 +23,7 @@ struct StagedRuntimeOptions {
 
 /// A PHP entry with optional include or Composer/autoload companions.
 pub(crate) struct StrictFixture {
-    directory: PathBuf,
+    directory: TestDir,
 }
 
 impl StrictFixture {
@@ -164,7 +163,12 @@ impl StrictFixture {
             program = elephc::optimize::propagate_constants(program, checked.mixed_storage_local_names(), checked.buffer_read_sites.clone());
             program = elephc::optimize::prune_constant_control_flow(program, checked.local_binding_decision_spans());
             program = elephc::optimize::normalize_control_flow(program, checked.local_binding_decision_spans());
-            program = elephc::optimize::eliminate_dead_code(program, checked.local_binding_decision_spans());
+            program = elephc::optimize::eliminate_dead_code(
+                program,
+                checked.local_binding_decision_spans(),
+                checked.branch_boxed_store_sites.clone(),
+                checked.nullable_property_read_sites.clone(),
+            );
         }
         let mut module = elephc::ir_lower::lower_program(&program, &checked, target(), false).unwrap();
         module.required_runtime_features.eval_bridge |= options.eval_bridge;
@@ -186,12 +190,5 @@ impl StrictFixture {
             elephc::codegen::link_requirements_for_runtime_features(features));
         assemble_and_run_capture(&generated.asm, &runtime_object, &self.directory,
             &requirements, &default_link_paths(), &[])
-    }
-}
-
-impl Drop for StrictFixture {
-    /// Removes the exact directory created by this fixture on success and unwinding.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.directory);
     }
 }

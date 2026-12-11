@@ -600,9 +600,11 @@ pub(super) fn check_array_push(
     if arr_ty == PhpType::Str && !array.starts_with(NESTED_APPEND_TEMP_PREFIX) {
         return Err(CompileError::new(span, "[] operator not supported for strings"));
     }
-    record_array_append_element_type(checker, array, &arr_ty, value, &val_ty, span, env);
-    // A boxed, volatile source (a global, a by-reference capture) is appended as the box it is.
-    let val_ty = checker.element_storage_type(value, val_ty);
+    let integer_element =
+        record_array_append_element_type(checker, array, &arr_ty, value, &val_ty, span, env);
+    // A boxed, volatile source (a global, a by-reference capture) is appended as the box it is;
+    // integer arithmetic appended to a declared `array<int>` is converted to its element.
+    let val_ty = if integer_element { PhpType::Int } else { checker.element_storage_type(value, val_ty) };
     if let PhpType::Array(elem_ty) = &arr_ty {
         if **elem_ty != val_ty {
             let merged_ty = checker
@@ -646,19 +648,27 @@ pub(super) fn check_array_push(
     Ok(())
 }
 
-/// Records an exact append contract without changing existing widening or diagnostics.
+/// Records an exact append contract and returns whether the append converts integer arithmetic.
 ///
 /// Only a stable variable storage type proves a boxed scalar's representation. Narrowed
 /// mixed/nullable views, arbitrary expressions and conflicting authoritative visits do not.
+/// Integer arithmetic appended to a declared `array<int>` records an `int|float` contract,
+/// which EIR lowering narrows to the `int` element; the caller then merges `int` instead of the
+/// value's type.
+/// A speculative visit (a member-receiver analysis) answers without recording.
 fn record_array_append_element_type(
     checker: &mut Checker, array: &str, receiver: &PhpType, value: &Expr,
     value_ty: &PhpType, span: Span, env: &TypeEnv,
-) {
-    if !span.identifies_a_node() || checker.member_receiver_analysis_scopes.iter().any(|(function, scope)| {
+) -> bool {
+    let speculative = !span.identifies_a_node() || checker.member_receiver_analysis_scopes.iter().any(|(function, scope)| {
         function == &checker.current_function
             && crate::types::loop_storage_scope_is_within(&checker.current_loop_storage_scope, scope)
-    }) { return; }
+    });
+    // Lowering finds the contract by span, so an append without one cannot convert.
+    let integer_element = span.identifies_a_node()
+        && append_converts_integer_arithmetic(checker, array, receiver, value, value_ty);
     let proof = match (checker.typed_local_names.get(array), receiver, &value.kind) {
+        _ if integer_element => Some(integer_arithmetic_append_contract()),
         (Some(PhpType::Array(declared)), PhpType::Array(current), ExprKind::Variable(name))
             if declared.as_ref() == current.as_ref() && declared.as_ref() == value_ty
                 && matches!(value_ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::Callable)
@@ -670,10 +680,49 @@ fn record_array_append_element_type(
         }
         _ => None,
     };
+    if speculative { return integer_element; }
     let key = (checker.current_loop_storage_scope.clone(), span);
+    let integer = Some(integer_arithmetic_append_contract());
     checker.array_append_element_types.entry(key)
-        .and_modify(|previous| { if *previous != proof { *previous = None; } })
+        .and_modify(|previous| {
+            // A visit that typed the value `int` and one that proved it integer arithmetic
+            // both merged `int`: the checked narrowing forwards an int, so it serves both.
+            if *previous == integer || proof == integer {
+                let compatible = |contract: &Option<PhpType>|
+                    contract.is_none() || *contract == Some(PhpType::Int) || *contract == integer;
+                *previous = if compatible(previous) && compatible(&proof) { integer.clone() } else { None };
+            } else if *previous != proof {
+                *previous = None;
+            }
+        })
         .or_insert(proof);
+    integer_element
+}
+
+/// The append contract of integer arithmetic converted into a declared `array<int>`.
+///
+/// `int|float` names what the value can hold, an int or the float overflow promoted it to;
+/// EIR lowering narrows it to the `int` element with a strict boundary, which throws a
+/// `TypeError` for every float, even the in-range `-2^63` that `PHP_INT_MIN - 1` rounds to.
+fn integer_arithmetic_append_contract() -> PhpType {
+    PhpType::Union(vec![PhpType::Int, PhpType::Float])
+}
+
+/// Returns whether an append converts integer arithmetic into a declared `array<int>`.
+///
+/// The value is an `int`, the float an overflowing add, subtract, multiply or negation
+/// promoted it to, or `null` read before a local's first store
+/// (`Checker::appended_value_is_integer_arithmetic`). The append stores the int and refuses
+/// anything else with the `TypeError` eval raises, so the declared element storage is kept. The
+/// test is the one the loop-storage fixed point applies before the body, so a loop contract
+/// that kept `array<int>` for an append always finds it converted here. A value already typed
+/// `int` needs no conversion and is left to the ordinary merge.
+fn append_converts_integer_arithmetic(
+    checker: &Checker, array: &str, receiver: &PhpType, value: &Expr, value_ty: &PhpType,
+) -> bool {
+    *value_ty != PhpType::Int
+        && checker.is_declared_int_array_local(array, receiver)
+        && checker.appended_value_is_integer_arithmetic(value)
 }
 
 /// Rejects an element write that would widen a local's DECLARED element type.

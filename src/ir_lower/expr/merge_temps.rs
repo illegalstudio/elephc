@@ -463,6 +463,15 @@ fn unbound_materialized_expr_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) ->
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_merge_type(ctx, receiver, name, expr)
         }
+        // A global constant lowers its initializer in place. The type recorded beside it is `int`
+        // for every initializer that is not a literal, so that answer is read from the initializer.
+        ExprKind::ConstRef(name) => match ctx.constant_value(name.as_str()) {
+            Some((value, PhpType::Int)) => {
+                constant_initializer_merge_type(ctx, &value)
+            }
+            Some((_, recorded)) => normalize_value_php_type(recorded),
+            None => fallback_expr_type(expr, ctx.semantic_profile),
+        },
         // Typed the way `lower_buffer_new` stamps the allocation, so `buffer_new<float>(1)[0]`
         // is read as a float element rather than the syntactic `int`.
         ExprKind::BufferNew { element_type, .. } => {
@@ -532,10 +541,19 @@ fn scoped_constant_merge_type(
     }
     if !matches!(receiver, StaticReceiver::Static) {
         if let Some(value) = ctx.scoped_constant_value(&class_name, name) {
-            return merge_arm_type(ctx, &value);
+            return constant_initializer_merge_type(ctx, &value);
         }
     }
     fallback_expr_type(expr, ctx.semantic_profile)
+}
+
+/// Types a constant's initializer for a merge: an alias or a nested merge as its own expression,
+/// and numeric arithmetic over other constants from the type its storage would take.
+fn constant_initializer_merge_type(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
+    if matches!(&value.kind, ExprKind::BinaryOp { .. } | ExprKind::Negate(_)) {
+        return super::assoc_array_literals::constant_initializer_type_for_ir(ctx, value);
+    }
+    merge_arm_type(ctx, value)
 }
 
 /// Returns the expression an assignment expression evaluates to, for type prediction.
@@ -965,6 +983,7 @@ pub(super) fn receiver_name(receiver: &StaticReceiver) -> String {
         StaticReceiver::Self_ => "self".to_string(),
         StaticReceiver::Static => "static".to_string(),
         StaticReceiver::Parent => "parent".to_string(),
+        StaticReceiver::Dynamic(_) => "dynamic".to_string(),
     }
 }
 
@@ -980,7 +999,7 @@ pub(super) fn callable_target_name(target: &CallableTarget) -> String {
 }
 
 /// Returns a syntactic fallback PHP type for an expression.
-pub(super) fn fallback_expr_type(expr: &Expr, profile: elephc_semantics::SemanticProfile) -> PhpType {
+pub(crate) fn fallback_expr_type(expr: &Expr, profile: elephc_semantics::SemanticProfile) -> PhpType {
     normalize_value_php_type(infer_expr_type_syntactic(expr, profile))
 }
 

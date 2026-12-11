@@ -483,7 +483,13 @@ impl Checker {
                             && !decl.ref_params.get(i).copied().unwrap_or(false)
                             && declared_ty.codegen_repr() == PhpType::Callable
                             && ty.codegen_repr() == PhpType::Mixed;
-                        if !descriptor_projected_callable {
+                        // A boxed unpack slot bound to a class-like or `array` parameter is
+                        // checked at run time by EIR lowering (`boxed_slot_object_param`), which
+                        // is also what a call checked after this signature is resolved relies on.
+                        let runtime_checked_slot = !decl.ref_params.get(i).copied().unwrap_or(false)
+                            && crate::types::object_boundary::runtime_param_boundary(&declared_ty, &ty)
+                                .is_some();
+                        if !descriptor_projected_callable && !runtime_checked_slot {
                             self.require_compatible_arg_type(
                                 &declared_ty,
                                 &ty,
@@ -531,19 +537,27 @@ impl Checker {
                     ));
                 }
                 if ty == PhpType::Callable {
-                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        // A callback with no known signature must not leave another caller's
+                        // record standing as if it described this one too.
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 if is_callable_array_type(&ty) {
-                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        self.callable_param_sigs.insert(
-                            (name.to_string(), decl.params[arg_idx].clone()),
-                            sig,
-                        );
+                    let key = (name.to_string(), decl.params[arg_idx].clone());
+                    match self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        Some(sig) => {
+                            self.record_callable_param_sig(key, sig);
+                        }
+                        None => {
+                            self.poison_callable_param_sig(key);
+                        }
                     }
                 }
                 let param_name = decl
@@ -661,6 +675,7 @@ impl Checker {
                             can_widen_by_ref_local,
                             layout_contract,
                             &format!("Function '{}' parameter ${}", name, param_name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(
                             arg,
@@ -728,6 +743,7 @@ impl Checker {
                         can_widen_by_ref_local,
                         false,
                         &format!("Function '{}' parameter ${}", name, param_name),
+                        false,
                     )?;
                     self.record_boxed_reference_output(
                         arg,

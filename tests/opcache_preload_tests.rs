@@ -72,13 +72,13 @@ if (is_array($s)) {
 /// CANONICALIZED so a preload path built from it matches the spelling elephc resolves to (on
 /// macOS `std::env::temp_dir()` lives under `/var/folders/...`, which resolves to
 /// `/private/var/folders/...`).
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).

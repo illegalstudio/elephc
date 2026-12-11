@@ -443,6 +443,13 @@ impl<'f> Builder<'f> {
         }
     }
 
+    /// Records the provenance of the instruction that produced `value`.
+    pub(crate) fn set_value_origin(&mut self, value: ValueId, origin: crate::ir::PassOrigin) {
+        if let ValueDef::Instruction { inst, .. } = self.func.values[value.as_raw() as usize].def {
+            self.func.instructions[inst.as_raw() as usize].origin = Some(origin);
+        }
+    }
+
     /// Refines a fresh object receiver's class metadata without altering storage or ownership.
     pub(crate) fn set_object_value_class(&mut self, value: ValueId, class: String) {
         let entry = &mut self.func.values[value.as_raw() as usize];
@@ -807,6 +814,17 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
             PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never,
             PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never,
         ) => incoming,
+        // A nullable tagged cell (`?int`) is one `{payload, tag}` pair. A concrete int, bool or
+        // null value stored into it converts to that pair, and the cell keeps its tagged layout
+        // when a concrete value is stored back into it. The by-reference promotion at a
+        // `?int &$v` call boundary relies on both directions: the local's earlier stores become
+        // tagged stores, and later assignments keep feeding the same cell.
+        (PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never, PhpType::TaggedScalar) => {
+            incoming
+        }
+        (PhpType::TaggedScalar, PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Never) => {
+            current.clone()
+        }
         _ => PhpType::Mixed,
     }
 }

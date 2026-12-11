@@ -237,6 +237,27 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
             }
         }
     }
+    // `unserialize()` names its class inside the payload, so no instruction can say which SPL
+    // container will be built. Keep what each serializable container needs to be a working object
+    // (its dispatch metadata for `foreach`/`count`/`[]`, and the serialization hooks, which the
+    // runtime reaches only through the class tables): without them the object came back with a
+    // null vtable slot and crashed on its first use.
+    if crate::ir_lower::builtin_datetime::module_uses_unserialize(module) {
+        for class_name in UNSERIALIZABLE_BUILTIN_SPL_CLASSES {
+            if !module.class_infos.contains_key(*class_name) {
+                continue;
+            }
+            push_builtin_spl_metadata_methods(&mut methods, module, class_name);
+            for hook in ["__serialize", "__unserialize"] {
+                push_supported_builtin_spl_method_for_receiver(
+                    &mut methods,
+                    module,
+                    class_name,
+                    &php_method_key(hook),
+                );
+            }
+        }
+    }
     methods
 }
 
@@ -317,6 +338,22 @@ fn module_type_satisfies_interface(
     }
     false
 }
+
+/// Builtin SPL containers `unserialize()` can rebuild, whose methods must be lowered whenever the
+/// program unserializes anything.
+const UNSERIALIZABLE_BUILTIN_SPL_CLASSES: &[&str] = &[
+    "ArrayIterator",
+    "ArrayObject",
+    "RecursiveArrayIterator",
+    "SplDoublyLinkedList",
+    "SplFixedArray",
+    "SplMaxHeap",
+    "SplMinHeap",
+    "SplObjectStorage",
+    "SplPriorityQueue",
+    "SplQueue",
+    "SplStack",
+];
 
 /// Returns true when generic `new $class` can emit static metadata for this class.
 pub(super) fn is_dynamic_new_mixed_metadata_candidate(class_name: &str) -> bool {
@@ -541,11 +578,16 @@ pub(super) fn lower_dynamic_constructor_thunks(
     // The MODULE's ClassInfo, not the checker's: codegen forms the thunk symbol from
     // `module.class_infos[..].class_id`, and looking the class up anywhere else risks naming a
     // symbol nothing will call.
-    let classes = module
+    //
+    // `class_infos` is a randomly seeded `HashMap`; thunks are appended to `module.functions` in
+    // this loop's order, which fixes function order and every later global label number. Sort by
+    // class name so the same program always lowers to the same module.
+    let mut classes = module
         .class_infos
         .iter()
         .map(|(name, info)| (name.clone(), info.clone()))
         .collect::<Vec<_>>();
+    classes.sort_by(|left, right| left.0.cmp(&right.0));
     for (class_name, class_info) in classes {
         if !is_dynamic_new_mixed_metadata_candidate(&class_name) {
             continue;

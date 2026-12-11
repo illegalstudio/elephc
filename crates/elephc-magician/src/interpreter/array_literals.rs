@@ -217,7 +217,13 @@ fn eval_reference_array_element_value(
         return Err(EvalStatus::RuntimeFatal);
     };
     let value = if value.is_borrowed() { values.retain(value)? } else { value };
-    Ok((value, Some(persistent_reference_target(target)?)))
+    let target = match persistent_reference_target(target)
+        .map(snapshot_persistent_array_keys)
+    {
+        Ok(target) => target,
+        Err(status) => { let _ = release_expr_result(value, context, values); return Err(status); }
+    };
+    Ok((value, Some(target)))
 }
 
 /// Records one by-reference array element on the eval context side table.
@@ -250,12 +256,8 @@ pub(in crate::interpreter) fn eval_array_reference_key(
             }
         }
         EVAL_TAG_NULL => EvalArrayReferenceKey::String(Vec::new()),
-        EVAL_TAG_BOOL | EVAL_TAG_FLOAT => EvalArrayReferenceKey::Int(eval_int_value(key, values)?),
-        EVAL_TAG_RESOURCE => {
-            let integer = values.cast_int(key)?;
-            let result = eval_int_value(integer, values).map(EvalArrayReferenceKey::Int);
-            let released = values.release(integer);
-            result.and_then(|key| released.map(|()| key))?
+        EVAL_TAG_BOOL | EVAL_TAG_FLOAT | EVAL_TAG_RESOURCE => {
+            EvalArrayReferenceKey::Int(eval_int_value(key, values)?)
         }
         _ => return Ok(None),
     }))

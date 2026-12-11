@@ -46,7 +46,7 @@ use super::schema::{
     collect_global_constants, declaration_positions, declaration_statement_positions,
     drop_unresolvable_attribute_arg_refs, position_of, validate_deferred_class_constants,
     validate_deferred_declaration_defaults, validate_trait_requirements,
-    expand_enum_interfaces, validate_enum_interface_contracts,
+    expand_enum_interfaces, reject_forbidden_magic_methods, validate_enum_interface_contracts,
     validate_trait_property_defaults, EnumBuildError, LinkOrder,
 };
 use super::yield_validation::validate_yield_contexts;
@@ -143,6 +143,19 @@ fn check_types_pass(
     // drift — see `crate::global_decls`, whose preamble also records the measured reason the veto
     // must NOT see further than lowering does.
     checker.program_global_names = crate::global_decls::collect_global_var_names(program);
+    // Which functions a callback can reach without a visible call, known before any body is
+    // walked for the same reason: a callable parameter's record must account for every
+    // caller, and a caller can sit textually after the body it feeds.
+    let reach_usage = crate::optimize::reachability::usage::scan_program(program);
+    // Interpreted code reaches a compiled function only by name, and a literal fragment that
+    // parses names what it calls (`indirect_functions` holds those). What stays global is code
+    // whose names are unreadable (an eval of a runtime string) and Reflection that can run a
+    // function with an argument list nothing visible built; merely using Reflection to
+    // inspect does not count.
+    checker.callbacks_reach_from_unseen_code = reach_usage.hazards.unseen_callers
+        || (reach_usage.hazards.reflection_callable_class
+            && reach_usage.hazards.reflection_invoke_name);
+    checker.indirect_function_names = reach_usage.indirect_functions;
     let mut errors = Vec::new();
 
     errors.extend(validate_yield_contexts(program));
@@ -549,7 +562,9 @@ fn check_types_pass(
         }
     }
     for enum_unit in &expanded {
-        if let Err(error) = validate_enum_interface_contracts(&mut checker, enum_unit) {
+        if let Err(error) = validate_enum_interface_contracts(&mut checker, enum_unit)
+            .and_then(|()| reject_forbidden_magic_methods(&enum_unit.name, &enum_unit.methods))
+        {
             let link_order = enum_link_order(&enum_unit.name);
             linked.extend(error.flatten().into_iter().map(|error| (link_order, error)));
         }

@@ -10,14 +10,7 @@
 use super::*;
 
 /// Owns one isolated fixture directory and removes it even if a request assertion fails.
-struct FixtureDirectory(PathBuf);
-
-impl Drop for FixtureDirectory {
-    /// Removes only the directory created by this test after the server guard has stopped.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct FixtureDirectory(crate::test_dir::TestDir);
 
 /// A small second request starts with a lower peak than the preceding large request.
 #[test]

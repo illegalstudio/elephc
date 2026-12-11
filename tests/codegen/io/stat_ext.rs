@@ -13,7 +13,7 @@ use super::*;
 /// Uses a temp directory to create `perms.txt` and asserts the type code equals "regular".
 #[test]
 fn test_fileperms_known_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("perms.txt", "hi");
 $perms = fileperms("perms.txt");
@@ -21,14 +21,13 @@ echo ($perms & 0xF000) === 0x8000 ? "regular" : "other";
 "#,
     );
     assert_eq!(out, "regular");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fileowner()` returns a non-negative UID for an existing file.
 /// Uses a temp directory to create `ownr.txt` and asserts output is "ok".
 #[test]
 fn test_fileowner_returns_uid() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ownr.txt", "");
 $uid = fileowner("ownr.txt");
@@ -36,14 +35,13 @@ echo $uid >= 0 ? "ok" : "neg";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filegroup()` returns a non-negative GID for an existing file.
 /// Uses a temp directory to create `grp.txt` and asserts output is "ok".
 #[test]
 fn test_filegroup_returns_gid() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("grp.txt", "");
 $gid = filegroup("grp.txt");
@@ -51,70 +49,65 @@ echo $gid >= 0 ? "ok" : "neg";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fileinode()` returns a value greater than zero for an existing file.
 /// Uses a temp directory to create `ino.txt` and asserts output is "ok".
 #[test]
 fn test_fileinode_nonzero() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ino.txt", "");
 echo fileinode("ino.txt") > 0 ? "ok" : "zero";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fileatime()` returns a timestamp greater than zero for a recently accessed file.
 /// Uses a temp directory to create `atime.txt` and asserts output is "ok".
 #[test]
 fn test_fileatime_nonzero() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("atime.txt", "");
 echo fileatime("atime.txt") > 0 ? "ok" : "zero";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filectime()` returns a timestamp greater than zero for a file with metadata changes.
 /// Uses a temp directory to create `ctime.txt` and asserts output is "ok".
 #[test]
 fn test_filectime_nonzero() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ctime.txt", "");
 echo filectime("ctime.txt") > 0 ? "ok" : "zero";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filetype()` returns "file" for a regular file.
 /// Uses a temp directory to create `ft.txt` and asserts output is "file".
 #[test]
 fn test_filetype_regular_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ft.txt", "");
 echo filetype("ft.txt");
 "#,
     );
     assert_eq!(out, "file");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filetype()` returns "dir" for a directory.
 /// Uses a temp directory to create then remove `mydir/` and asserts output is "dir".
 #[test]
 fn test_filetype_directory() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("mydir");
 echo filetype("mydir");
@@ -122,7 +115,6 @@ rmdir("mydir");
 "#,
     );
     assert_eq!(out, "dir");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filetype()` returns the string `"false"` when called on a nonexistent path.
@@ -224,28 +216,26 @@ fn test_is_executable_true_for_self() {
 /// Uses a temp directory to create `plain.txt` and asserts output is "n".
 #[test]
 fn test_is_executable_false_for_text() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("plain.txt", "data");
 echo is_executable("plain.txt") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `is_link()` returns false for a regular file.
 /// Uses a temp directory to create `plain.txt` and asserts output is "n".
 #[test]
 fn test_is_link_false_for_regular_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("plain.txt", "");
 echo is_link("plain.txt") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -257,8 +247,7 @@ fn test_filetype_and_is_link_for_symlink() {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
 
     let source = r#"<?php
 echo filetype("link.txt") . "|";
@@ -278,21 +267,19 @@ echo is_link("link.txt") ? "y" : "n";
         &[],
     );
     assert_eq!(out, "link|y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `is_writeable()` (PHP alias for `is_writable`) works correctly.
 /// Uses a temp directory to create `wr.txt` and asserts output is "y".
 #[test]
 fn test_is_writeable_alias_of_is_writable() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("wr.txt", "");
 echo is_writeable("wr.txt") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `clearstatcache()` with no arguments is a no-op and prints "ok".
@@ -335,7 +322,7 @@ echo "ok";
 /// and checks that mode bits equal 0x8000 (regular file) and key 7 matches size.
 #[test]
 fn test_stat_array_has_expected_keys() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("metadata.txt", "hello");
 $info = stat("metadata.txt");
@@ -343,7 +330,6 @@ echo $info["size"] . "|" . ($info["mode"] & 0xF000) . "|" . ($info[7] === $info[
 "#,
     );
     assert_eq!(out, format!("5|{}|match", 0x8000));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `stat`, `lstat`, and `fopen`-derived `fstat` all return strict `false`
@@ -404,7 +390,7 @@ echo "done";
 /// Uses a temp directory to create `seven.txt` containing "1234567".
 #[test]
 fn test_stat_array_size_matches_filesize() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seven.txt", "1234567");
 $info = stat("seven.txt");
@@ -412,14 +398,13 @@ echo $info["size"] === filesize("seven.txt") ? "ok" : "differ";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `stat()` array "mtime" field equals `filemtime()` for an existing file.
 /// Uses a temp directory to create `mt.txt` and asserts both functions agree.
 #[test]
 fn test_stat_array_mtime_matches_filemtime() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("mt.txt", "");
 $info = stat("mt.txt");
@@ -427,14 +412,13 @@ echo $info["mtime"] === filemtime("mt.txt") ? "ok" : "differ";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `lstat()` array for a regular file has the same "size" field as `stat()`.
 /// Uses a temp directory to create `plain.txt` and asserts both arrays agree on size.
 #[test]
 fn test_lstat_array_for_regular_file_matches_stat() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("plain.txt", "abc");
 $st = stat("plain.txt");
@@ -443,7 +427,6 @@ echo $st["size"] === $lst["size"] ? "ok" : "differ";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fstat()` array "size" field reflects actual file contents (10 bytes).
@@ -451,7 +434,7 @@ echo $st["size"] === $lst["size"] ? "ok" : "differ";
 /// calls `fstat`, then `fclose`, and asserts size is "10".
 #[test]
 fn test_fstat_array_size_matches_file_contents() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("fd.txt", "abcdefghij");
 $h = fopen("fd.txt", "r");
@@ -461,7 +444,6 @@ echo $info["size"];
 "#,
     );
     assert_eq!(out, "10");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `filemtime()` answers `false` for a path it cannot stat, like its seven siblings and like php.
@@ -478,7 +460,7 @@ echo $info["size"];
 /// correctly and breaks the ordinary read would pass a failure-only test.
 #[test]
 fn test_filemtime_returns_false_for_an_unstatable_path() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("mtime.txt", "x");
 $ok = filemtime("mtime.txt");
@@ -488,7 +470,6 @@ echo var_export(@filemtime("also/missing"), true);
 "#,
     );
     assert_eq!(out, "false|ok|false");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same read, twice in one process, from two different stack depths.

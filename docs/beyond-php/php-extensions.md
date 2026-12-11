@@ -43,7 +43,8 @@ to the other bridge archives):
   `HashTable` with PHP's exact memory layout, `zend_parse_parameters()`,
   `zend_hash_*`, `add_assoc_*`, `zend_throw_exception()`… — are Rust
   definitions. The C header the extension's compiler reads is generated from
-  them when Elephc is built, so the two cannot drift;
+  them, and a test fails when the copy Elephc embeds differs, so the two cannot
+  drift;
 - the **macros** (`RETURN_STR`, `Z_TYPE_P`, `ZEND_HASH_FOREACH_*`,
   `ZEND_PARSE_PARAMETERS_START`…) are the one part that must be C text, since
   an extension expands them at compile time. They live in a single

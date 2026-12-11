@@ -22,7 +22,7 @@ builtin! {
 }
 
 /// Validates the stream resource and returns `AssocArray{Str, Mixed}`.
-fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     crate::types::checker::builtins::io::common::ensure_stream_resource(
         cx.checker,
         cx.name,

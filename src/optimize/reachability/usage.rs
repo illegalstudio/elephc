@@ -30,6 +30,9 @@ pub struct Usage {
     pub methods: HashSet<(String, String, bool)>,
     pub externs: HashSet<String>,
     pub hazards: Hazards,
+    /// Free-function names spelled outside a direct call (string literals, literal callable
+    /// arguments, first-class callables), as PHP case-folded keys.
+    pub indirect_functions: HashSet<String>,
     pub(crate) scoped_methods: HashSet<(String, String, bool)>,
     pub(crate) wildcard_methods: HashSet<(String, bool)>,
     pub(crate) instantiated_classes: HashSet<String>,
@@ -61,6 +64,15 @@ pub struct Hazards {
     /// dynamic hazards. The interpreter still runs it, so the graph roots the core classes the
     /// interpreter can conjure without the fragment naming them.
     pub literal_eval: bool,
+    /// Interpreted code whose contents are not readable here (an `eval` of a runtime string,
+    /// an unparsable fragment, an include inside a fragment) runs, so any function can be
+    /// called by name with arguments nothing visible built.
+    pub unseen_callers: bool,
+    /// A `ReflectionFunction` or `ReflectionMethod` is constructed.
+    pub reflection_callable_class: bool,
+    /// A method named `invoke`, `invokeArgs` or `getClosure` is called, the Reflection ways to
+    /// run a function with an argument list nothing visible built.
+    pub reflection_invoke_name: bool,
 }
 
 impl Hazards {
@@ -76,6 +88,7 @@ impl Usage {
     /// Unions another subtree summary into this one.
     pub(crate) fn merge(&mut self, other: Self) {
         self.functions.extend(other.functions);
+        self.indirect_functions.extend(other.indirect_functions);
         self.classes.extend(other.classes);
         self.methods.extend(other.methods);
         self.externs.extend(other.externs);
@@ -101,6 +114,9 @@ impl Usage {
         self.hazards.dynamic_method |= other.hazards.dynamic_method;
         self.hazards.dynamic_class |= other.hazards.dynamic_class;
         self.hazards.literal_eval |= other.hazards.literal_eval;
+        self.hazards.unseen_callers |= other.hazards.unseen_callers;
+        self.hazards.reflection_callable_class |= other.hazards.reflection_callable_class;
+        self.hazards.reflection_invoke_name |= other.hazards.reflection_invoke_name;
     }
 
     /// Returns whether a free function is referenced using PHP lookup semantics.
@@ -133,15 +149,19 @@ pub fn scan_eval_fragment(program: &[Stmt]) -> Usage {
 }
 
 /// Scans only executable roots, omitting declaration bodies until their nodes become live.
+///
+/// The startup `assert.callback` (`--ini`, `elephc.toml`) is one of those roots: `{main}` binds
+/// it when it starts.
 pub(super) fn scan_executable_program(
     program: &[Stmt],
     call_signatures: &CallSignatureIndex,
 ) -> Usage {
-    Scanner {
+    let mut scanner = Scanner {
         call_signatures: Some(call_signatures),
         ..Scanner::default()
-    }
-    .scan_program(program, false)
+    };
+    scanner.record_startup_assert_callback();
+    scanner.scan_program(program, false)
 }
 
 /// Scans one function declaration's contract and body without treating the declaration as a root.
@@ -390,6 +410,31 @@ impl CallSignatureIndex {
                         .cloned()
                 })
             .collect()
+        }
+    }
+
+    /// Returns whether a direct free-function call can yield an object.
+    fn function_returns_object(&self, name: &str) -> Option<bool> {
+        self.function(php_symbol_key(name.trim_start_matches('\\')).as_str())
+            .map(|signature| php_type_may_be_object(&signature.return_type))
+    }
+
+    /// Returns whether a method call can yield an object, or `None` when no signature is known.
+    fn method_returns_object(
+        &self,
+        classes: &HashSet<String>,
+        method: &str,
+        is_static: bool,
+    ) -> Option<bool> {
+        let signatures = self.method(classes, &php_symbol_key(method), is_static);
+        if signatures.is_empty() {
+            None
+        } else {
+            Some(
+                signatures
+                    .iter()
+                    .any(|signature| php_type_may_be_object(&signature.return_type)),
+            )
         }
     }
 
@@ -920,5 +965,16 @@ fn collect_is_array_guards(condition: &Expr, variables: &mut HashSet<String>) {
             collect_is_array_guards(right, variables);
         }
         _ => {}
+    }
+}
+
+/// Returns whether a value of `ty` can be an object at runtime.
+pub(super) fn php_type_may_be_object(ty: &crate::types::PhpType) -> bool {
+    match ty {
+        crate::types::PhpType::Object(_)
+        | crate::types::PhpType::Mixed
+        | crate::types::PhpType::Callable => true,
+        crate::types::PhpType::Union(types) => types.iter().any(php_type_may_be_object),
+        _ => false,
     }
 }

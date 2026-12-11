@@ -190,6 +190,39 @@ NULL\n"
     );
 }
 
+/// A call that breaks visibility on a receiver whose class the optimizer knows exactly
+/// (`new C`) throws its `Error` into the enclosing `catch`. The optimizer used
+/// to summarize only the method body, find nothing to throw, and drop the handler, so the
+/// `Error` escaped as uncaught. Calls from the declaring class still run the method.
+#[test]
+fn test_inaccessible_method_on_known_receiver_is_caught() {
+    let out = compile_and_run(
+        r#"<?php
+class VisibilityBox {
+    private function hidden(): string { return "hidden"; }
+    protected function guarded(): string { return "guarded"; }
+    public function selfCall(): string { return (new VisibilityBox)->hidden(); }
+}
+class VisibilityOther {
+    public function poke(): string {
+        try { return (new VisibilityBox)->hidden(); } catch (Error $error) { return $error->getMessage(); }
+    }
+}
+try { echo (new VisibilityBox)->hidden(); } catch (Error $error) { echo $error->getMessage(), "\n"; }
+try { echo (new VisibilityBox)->guarded(); } catch (Error $error) { echo $error->getMessage(), "\n"; }
+echo (new VisibilityOther)->poke(), "\n";
+echo (new VisibilityBox)->selfCall(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "Call to private method VisibilityBox::hidden() from global scope\n\
+Call to protected method VisibilityBox::guarded() from global scope\n\
+Call to private method VisibilityBox::hidden() from scope VisibilityOther\n\
+hidden\n"
+    );
+}
+
 /// `$object->staticMethod()` binds `static` to the object's runtime class and dispatches
 /// an override declared by a subclass, even when the receiver is a base-typed parameter.
 #[test]
@@ -953,6 +986,69 @@ try {
     assert_eq!(out, "ArgumentCountError\n");
 }
 
+/// Verifies `new $c(...)` with MORE arguments than a non-variadic constructor declares still runs
+/// the constructor, as PHP does: every argument is evaluated once, in source order, and the
+/// surplus is ignored.
+///
+/// The ladder used to drop such a class (no padding thunk covers a surplus), so the site fell to
+/// the by-name allocator and returned an object whose constructor never ran: only the class name
+/// was printed. Typed, mixed and literal arguments, a constructor with a default, a zero-parameter
+/// constructor, and a `func_get_args()` constructor (whose hidden collector already took the
+/// thunk path and must keep seeing every argument) are all covered.
+#[test]
+fn test_dynamic_new_surplus_arguments_run_the_constructor() {
+    let out = compile_and_run(
+        r#"<?php
+class SurplusTyped { public function __construct(string $s) { echo "typed ", $s, "\n"; } }
+class SurplusDefault { public function __construct(string $a, string $b = "dflt") { echo "default ", $a, " ", $b, "\n"; } }
+class SurplusNone { public function __construct() { echo "none\n"; } }
+class SurplusCollect { public function __construct() { echo "collect ", implode(",", func_get_args()), "\n"; } }
+function surplusTrace(string $tag): string { echo "eval ", $tag, "\n"; return $tag; }
+function surplusMixed(string $c, mixed $v) { $o = new $c($v, 2); echo get_class($o), "\n"; }
+function surplusLiteral(string $c) { $o = new $c("x", 2, 3.5); echo get_class($o), "\n"; }
+function surplusOrdered(string $c) { $o = new $c(surplusTrace("one"), surplusTrace("two"), surplusTrace("three")); echo get_class($o), "\n"; }
+surplusMixed("SurplusTyped", "z");
+surplusLiteral("SurplusTyped");
+surplusLiteral("SurplusNone");
+surplusOrdered("SurplusTyped");
+surplusOrdered("SurplusDefault");
+surplusOrdered("SurplusCollect");
+"#,
+    );
+    assert_eq!(
+        out,
+        "typed z\nSurplusTyped\ntyped x\nSurplusTyped\nnone\nSurplusNone\n\
+         eval one\neval two\neval three\ntyped one\nSurplusTyped\n\
+         eval one\neval two\neval three\ndefault one two\nSurplusDefault\n\
+         eval one\neval two\neval three\ncollect one,two,three\nSurplusCollect\n"
+    );
+}
+
+/// Verifies owned surplus arguments to `new $c(...)` are released once the constructor runs.
+///
+/// The constructor receives only the declared prefix, so the heap-allocated surplus (a string and
+/// an array holding a string) must still be freed by the caller. Before the fix the by-name
+/// fallback also left the constructor-less objects' storage behind.
+#[test]
+fn test_dynamic_new_surplus_owned_arguments_do_not_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class SurplusOwnedOne { public $v; public function __construct(string $a) { $this->v = $a; echo "one ", strlen($a), "\n"; } }
+class SurplusOwnedTwo { public function __construct(string $s, array $x = []) { echo "two ", strlen($s), " ", count($x), "\n"; } }
+function surplusOwned(string $c) { $o = new $c(str_repeat("x", 40), [1, 2, str_repeat("z", 30)], str_repeat("y", 50)); echo get_class($o), "\n"; }
+surplusOwned("SurplusOwnedOne");
+surplusOwned("SurplusOwnedTwo");
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "one 40\nSurplusOwnedOne\ntwo 40 3\nSurplusOwnedTwo\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected surplus constructor arguments to be released, got: {}",
+        out.stderr
+    );
+}
+
 /// Verifies dynamic instantiation rejects non-string class expressions instead of returning null.
 #[test]
 fn test_dynamic_instantiation_non_string_class_name_is_fatal() {
@@ -1400,23 +1496,33 @@ var_dump(Grade::A == Grade::A, Grade::A == Grade::B);
     );
 }
 
-/// Verifies a cyclic object graph does not make `==` recurse until the stack dies.
+/// Verifies a cyclic object graph makes `==` raise PHP's catchable nesting `Error` instead
+/// of recursing until the stack dies or answering "not equal".
 ///
-/// PHP raises `Nesting level too deep - recursive dependency?`; elephc's walker caps
-/// its depth and reports "not equal" instead (documented in `docs/php/classes.md`).
-/// The regression this pins is that the program terminates normally.
+/// Expected output is real `php` 8.5 output. An instance still equals itself without any
+/// property walk, and the comparison is usable again after the error.
 #[test]
-fn test_object_loose_equality_survives_recursive_dependency() {
+fn test_object_loose_equality_reports_recursive_dependency() {
     let out = compile_and_run(
         r#"<?php
 class Node { public ?Node $self = null; public int $v = 1; }
 $a = new Node(); $a->self = $a;
 $b = new Node(); $b->self = $b;
-var_dump($a == $b);
+var_dump($a == $a);
+try {
+    var_dump($a == $b);
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+$c = new Node(); $d = new Node();
+var_dump($c == $d);
 echo "survived";
 "#,
     );
-    assert_eq!(out, "bool(false)\nsurvived");
+    assert_eq!(
+        out,
+        "bool(true)\nError: Nesting level too deep - recursive dependency?\nbool(true)\nsurvived"
+    );
 }
 
 
@@ -1844,4 +1950,26 @@ class Child extends Base {
 "#,
     );
     assert_eq!(out, "run\n");
+}
+
+/// A builtin constructor counts its arguments like any internal function: `new $c(...)` with
+/// surplus arguments throws php's `ArgumentCountError`, also for a user subclass that inherits
+/// it, while a user-declared constructor ignores the surplus (php 8.5 output).
+#[test]
+fn test_dynamic_new_surplus_arguments_to_a_builtin_constructor_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class MyEx extends Exception {}
+class MyInfo extends SplFileInfo {}
+class U { function __construct(string $s) { echo "U $s\n"; } }
+function t(callable $f) { try { $o = $f(); echo get_class($o), " ok\n"; } catch (Throwable $t) { echo get_class($t), ": ", $t->getMessage(), "\n"; } }
+function e4(string $c) { return new $c("m", 3, null, "extra"); }
+function s2(string $c) { return new $c("/tmp", 2); }
+t(fn() => e4("Exception")); t(fn() => e4("MyEx")); t(fn() => s2("MyInfo")); t(fn() => s2("U"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: SplFileInfo::__construct() expects exactly 1 argument, 2 given\nU /tmp\nU ok\n"
+    );
 }

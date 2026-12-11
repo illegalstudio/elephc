@@ -65,6 +65,15 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_resource_state(resource: *mut RuntimeCell, subtype: i64);
     /// Writes an already-dispatched diagnostic without invoking the user handler again.
     pub(super) fn __elephc_eval_warning_raw(message: *const u8, length: u64);
+    /// Records the error `error_get_last()` reports; the host copies both strings.
+    pub(super) fn __elephc_eval_record_last_error(
+        level: i64,
+        message: *const u8,
+        message_length: u64,
+        file: *const u8,
+        file_length: u64,
+        line: i64,
+    );
     /// Returns one owned boxed native backtrace frame or null after the final visible frame.
     pub(super) fn __elephc_eval_backtrace_entry(index: u64, options: i64) -> *mut RuntimeCell;
     /// Returns an owned boxed snapshot of the shared native resource inventory.
@@ -708,6 +717,8 @@ unsafe extern "C" {
         -> i64;
     /// Updates native implicit-flush behavior from the supplied boolean flag.
     pub(super) fn __elephc_eval_ob_implicit_flush(enable: i64);
+    /// Runs the compiled runtime's `flush()`, which may send the response head.
+    pub(super) fn __elephc_eval_flush();
     /// Releases a string returned by an output-buffer contents adapter.
     pub(super) fn __elephc_eval_ob_release_string(ptr: *const u8);
     /// Returns chunk size, operation flags, and started state for a buffer slot.

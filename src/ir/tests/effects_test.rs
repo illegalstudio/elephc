@@ -66,6 +66,7 @@ fn array_callback_effects_preserve_barriers_without_claiming_io_boundaries() {
     for target in [
         RuntimeFnId::ArrayFilter,
         RuntimeFnId::ArrayFind,
+        RuntimeFnId::ArrayFindKey,
         RuntimeFnId::ArrayAny,
         RuntimeFnId::ArrayAll,
         RuntimeFnId::ArrayReduce,

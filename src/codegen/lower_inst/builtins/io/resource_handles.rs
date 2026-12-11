@@ -10,17 +10,39 @@
 use super::*;
 
 /// Loads a resource or boxed resource handle into the target integer result register.
+///
+/// A boxed `proc_open()` process resource is refused, since its payload is not a descriptor.
 pub(in crate::codegen::lower_inst::builtins) fn load_stream_fd_to_result(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     function_name: &str,
+) -> Result<()> {
+    load_resource_payload(ctx, value, function_name, true)
+}
+
+/// Loads any resource's native payload into the integer result register, accepting every
+/// resource kind (`get_resource_id()` takes a process resource as well as a stream).
+pub(in crate::codegen::lower_inst::builtins) fn load_any_resource_payload_to_result(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    function_name: &str,
+) -> Result<()> {
+    load_resource_payload(ctx, value, function_name, false)
+}
+
+/// Shared body of [`load_stream_fd_to_result`] and [`load_any_resource_payload_to_result`].
+fn load_resource_payload(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    function_name: &str,
+    refuse_process: bool,
 ) -> Result<()> {
     let raw_ty = ctx.raw_value_php_type(value)?;
     ctx.load_value_to_result(value)?;
     match raw_ty {
         PhpType::Resource(_) => Ok(()),
         PhpType::Mixed | PhpType::Union(_) => {
-            emit_unbox_stream_or_type_error(ctx, function_name);
+            emit_unbox_stream_or_type_error(ctx, function_name, refuse_process);
             Ok(())
         }
         other => Err(CodegenIrError::unsupported(format!(
@@ -127,7 +149,19 @@ pub(super) fn emit_resource_release_sentinel(emitter: &mut crate::codegen::emit:
 }
 
 /// Unboxes a Mixed stream resource or emits a fatal TypeError for non-resource values.
-pub(super) fn emit_unbox_stream_or_type_error(ctx: &mut FunctionContext<'_>, function_name: &str) {
+///
+/// A `proc_open()` process resource also carries the resource tag, with its high payload
+/// word set to [`PROCESS_RESOURCE_KIND`]; its payload is a bridge process id, never a
+/// descriptor, so it is refused with php-src's "must be an open stream resource" TypeError
+/// before any stream runtime indexes a descriptor table with it, unless `refuse_process`
+/// is false.
+pub(super) fn emit_unbox_stream_or_type_error(
+    ctx: &mut FunctionContext<'_>,
+    function_name: &str,
+    refuse_process: bool,
+) {
+    use crate::codegen_support::runtime::PROCESS_RESOURCE_KIND;
+    let resource_label = ctx.next_label("stream_resource_tag");
     let ok_label = ctx.next_label("stream_resource_ok");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let rejected = ctx.next_label("stream_resource_wrong_kind");
@@ -148,16 +182,44 @@ pub(super) fn emit_unbox_stream_or_type_error(ctx: &mut FunctionContext<'_>, fun
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #9");                              // check whether the boxed stream value uses the resource tag
-            ctx.emitter.instruction(&format!("b.eq {}", ok_label));             // continue only when the boxed value is a resource
+            ctx.emitter.instruction(&format!("b.eq {}", resource_label));       // continue only when the boxed value is a resource
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("cmp rax, 9");                              // check whether the boxed stream value uses the resource tag
-            ctx.emitter.instruction(&format!("je {}", ok_label));               // continue only when the boxed value is a resource
+            ctx.emitter.instruction(&format!("je {}", resource_label));         // continue only when the boxed value is a resource
         }
     }
     ctx.emitter.label(&rejected);
     emit_stream_type_error(ctx, function_name);
+    ctx.emitter.label(&resource_label);
+    if !refuse_process {
+        emit_unboxed_payload_to_result(ctx);
+        return;
+    }
+    // -- refuse a proc_open() process resource: its payload is a bridge id, not a descriptor --
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp x2, #{PROCESS_RESOURCE_KIND}")); // does the high payload word mark a proc_open() process?
+            ctx.emitter.instruction(&format!("b.ne {}", ok_label));             // any other resource kind is a stream
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp rdx, {PROCESS_RESOURCE_KIND}"));  // does the high payload word mark a proc_open() process?
+            ctx.emitter.instruction(&format!("jne {}", ok_label));              // any other resource kind is a stream
+        }
+    }
+    // -- report php-src's "must be an open stream resource" TypeError and exit --
+    let parameter = if function_name == "pclose" { "handle" } else { "stream" };
+    let message = format!(
+        "Fatal error: Uncaught TypeError: {function_name}(): Argument #1 (${parameter}) must be an open stream resource\n"
+    );
+    let (label, len) = ctx.data.add_string(message.as_bytes());
+    emit_stream_type_error_and_exit(ctx, &label, len);
     ctx.emitter.label(&ok_label);
+    emit_unboxed_payload_to_result(ctx);
+}
+
+/// Moves an unboxed resource's low payload word into the integer result register.
+fn emit_unboxed_payload_to_result(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // expose the unboxed native stream fd as the integer result

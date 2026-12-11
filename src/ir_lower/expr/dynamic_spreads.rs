@@ -6,7 +6,9 @@
 //!
 //! Key details:
 //! - Consumes the shared source plan, then binds runtime keys without discarding named arguments.
-//! - Preserve-values builtins retain optional null slots and defer coercion to their coordinator.
+//! - Preserve-values builtins retain optional null slots and defer coercion to their coordinator,
+//!   except one that binds its arguments at run time (`RuntimeFnId::binds_arguments_at_runtime`):
+//!   it reads a null slot as a passed `null`, so an omitted optional parameter takes its default.
 //! - Iterator sources and argument values stay in rooted slots across later evaluation and throws.
 //! - Logical read nullability does not make a native unpack source use this boxed binder.
 
@@ -112,8 +114,12 @@ pub(super) fn lower_boxed_spread_args(
     let mut object_checked = vec![false; state.slots.len()];
     let mut string_slots: Vec<Option<String>> = vec![None; state.slots.len()];
     let bound = check_in_order.then(|| emit_unpassed_parameter_checks(ctx, sig, &state, span));
+    // Its binder deprecates a null slot as PHP does a passed `null`: an omitted optional
+    // parameter gets its default instead.
+    let defaults_omitted = hidden
+        || preserve_values && super::function_calls::builtin_binds_arguments_at_runtime(builtin);
     for (index, filled) in state.filled.iter().enumerate() {
-        if hidden || !preserve_values {
+        if defaults_omitted || !preserve_values {
             if let Some(default) = sig.default_value(index) {
                 let ready = ctx.load_local(filled, Some(span));
                 let done = ctx.builder.create_named_block("spread.default.done", Vec::new());

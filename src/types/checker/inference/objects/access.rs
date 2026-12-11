@@ -60,6 +60,9 @@ impl Checker {
                         &self.mixed_selection_receiver_view(object, &obj_ty), self.null_probe_operations.contains(&expr.span), false, expr.span)?;
                     self.record_member_receiver_type(expr.span, &obj_ty);
                 }
+                if receiver_type_is_nullable(narrowed) {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
                 return Ok(narrowed.clone());
             }
         }
@@ -103,6 +106,7 @@ impl Checker {
             {
                 let property_ty = self.infer_property_on_class_type(&class_name, property, expr)?;
                 return if nullable {
+                    self.nullable_property_read_sites.insert(expr.span);
                     Ok(self.normalize_union_type(vec![property_ty, PhpType::Void]))
                 } else {
                     Ok(property_ty)
@@ -116,6 +120,9 @@ impl Checker {
             // class id and the result is the union of each member's property type.
             let object_classes = self.union_object_classes(&obj_ty);
             if object_classes.len() >= 2 {
+                if receiver_type_is_nullable(&obj_ty) {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
                 let mut property_types = Vec::with_capacity(object_classes.len());
                 for class_name in &object_classes {
                     property_types.push(self.infer_property_on_class_type(class_name, property, expr)?);
@@ -195,6 +202,15 @@ impl Checker {
         crate::semantics::mixed::member_receiver(self.semantic_profile, self.semantic_source_mode,
             &self.mixed_selection_receiver_view(object, &obj_ty), self.null_probe_operations.contains(&expr.span), true, expr.span)?;
         self.record_member_receiver_type(expr.span, &obj_ty);
+        if let PhpType::Object(class_name) = &obj_ty {
+            if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
+                && property == "cdata"
+            {
+                // Scalar CData yields the PHP scalar payload; aggregate/pointer CData yields
+                // a CData view, so the static result is dynamically tagged.
+                return Ok(PhpType::Mixed);
+            }
+        }
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
@@ -236,6 +252,9 @@ impl Checker {
         if nullsafe && matches!(obj_ty, PhpType::Void) {
             return Ok(PhpType::Void);
         }
+        if matches!(&obj_ty, PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")) {
+            return Ok(PhpType::Object("FFI\\CData".to_string()));
+        }
 
         let property_ty = self.infer_type(property, env)?;
         crate::semantics::mixed::validate_use(self.semantic_profile, self.semantic_source_mode,
@@ -256,7 +275,13 @@ impl Checker {
         }
 
         match obj_ty {
-            PhpType::Object(_) | PhpType::Union(_) | PhpType::Mixed => Ok(PhpType::Mixed),
+            PhpType::Object(_) | PhpType::Mixed => Ok(PhpType::Mixed),
+            PhpType::Union(_) => {
+                if receiver_type_is_nullable(&obj_ty) {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
+                Ok(PhpType::Mixed)
+            }
             _ if self.null_probe_depth > 0 && !nullsafe => Ok(PhpType::Void),
             _ if nullsafe => {
                 self.nullsafe_object_receiver(&obj_ty, expr, "property access")?;
@@ -597,6 +622,10 @@ impl Checker {
                 "StaticReceiver::Generic must be instantiated by generics::classes"
             ),
             StaticReceiver::Named(class_name) => Ok(class_name.as_str().to_string()),
+            StaticReceiver::Dynamic(_) => Err(CompileError::new(
+                expr.span,
+                "Dynamic class access is not supported for a static property",
+            )),
             StaticReceiver::Self_ => self.current_class.as_ref().cloned().ok_or_else(|| {
                 CompileError::new(expr.span, "Cannot use self:: outside class method scope")
             }),
@@ -669,5 +698,16 @@ impl Checker {
                 )
             })?;
         Ok(PhpType::Pointer(Some(normalized)))
+    }
+}
+
+
+/// Whether a property receiver includes PHP null: exactly `Void`, or a union with a `Void`
+/// member. Used to record nullable property reads for the post-typecheck tail-sinking veto.
+fn receiver_type_is_nullable(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Void => true,
+        PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Void)),
+        _ => false,
     }
 }

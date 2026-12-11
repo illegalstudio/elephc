@@ -79,9 +79,13 @@ fn dce_block_with_guards(body: Vec<Stmt>, mut guards: GuardState) -> Vec<Stmt> {
             // the checked-builtin path with the capture array and panicked the compiler. Left
             // where it stands, the tail reads the joined local.
             // Fall back to plain per-statement DCE when the tail contains any of them.
+            // A tail containing a property read on a nullable receiver also stays after the
+            // branch: the path that did not assign the object holds `Void`, which property
+            // lowering cannot read, while the tail was checked against the joined nullable type.
             if stmts_contain_declaration(stmts.as_slice())
                 || stmts_contain_control_flow(stmts.as_slice())
                 || stmts_carry_local_binding_decision(stmts.as_slice())
+                || stmts_carry_nullable_property_read(stmts.as_slice())
                 || stmt_boxes_a_local_on_one_path(&stmt)
             {
                 use_tail_sink = false;

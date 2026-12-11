@@ -13,8 +13,8 @@
 //! - Hook enums keep calls monomorphized over `RuntimeValueOps`.
 
 use elephc_builtin_contract::{
-    eval_execution, eval_signature, lookup_constant, lookup_id, BuiltinId, BuiltinKind, ConstValue,
-    DefaultSpec, EvalExecution, ParamSpec, RuntimeBuiltinId,
+    eval_execution, eval_signature, lookup_constant, lookup_id, BuiltinContract, BuiltinId,
+    BuiltinKind, ConstValue, DefaultSpec, EvalExecution, ParamSpec, PathArgument, RuntimeBuiltinId,
 };
 
 pub(in crate::interpreter) use super::hooks::{EvalDirectHook, EvalValuesHook};
@@ -68,6 +68,8 @@ pub(in crate::interpreter) enum EvalArea {
     Filter,
     /// `ext/ftp` builtins, forwarded to the compiled ftp prelude.
     Ftp,
+    /// `ext/readline` builtins, forwarded to the compiled readline prelude.
+    Readline,
     /// Scalar conversion and type-related builtins.
     Types,
     /// `ext/xml` and `ext/xmlwriter` builtins, forwarded to the compiled xml prelude.
@@ -101,6 +103,7 @@ impl EvalArea {
             EvalArea::Tidy => "tidy",
             EvalArea::Filter => "filter",
             EvalArea::Ftp => "ftp",
+            EvalArea::Readline => "readline",
         }
     }
 }
@@ -168,6 +171,13 @@ pub(in crate::interpreter) struct EvalBuiltinSpec {
     language_construct: bool,
     /// Argument counts PHP accepts, which may be wider than this signature's parameter list.
     php_arity: EvalBuiltinArity,
+    /// The shared contract this binding implements (names the `ValueError` for a NUL byte).
+    pub(in crate::interpreter) contract: &'static BuiltinContract,
+    /// String arguments php hands to libc as C strings, resolved once from the contract.
+    ///
+    /// The eval dispatcher applies each entry's NUL-byte policy before any builtin
+    /// implementation runs, so no implementation repeats the check.
+    pub(in crate::interpreter) path_arguments: &'static [PathArgument],
 }
 
 impl EvalBuiltinSpec {
@@ -236,6 +246,8 @@ impl EvalBuiltinSpec {
             extension: contract.extension,
             language_construct: contract.kind == BuiltinKind::LanguageConstruct,
             php_arity,
+            contract,
+            path_arguments: contract.path_arguments(),
         }
     }
 

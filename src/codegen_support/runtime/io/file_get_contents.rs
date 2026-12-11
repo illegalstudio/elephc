@@ -7,6 +7,8 @@
 //!
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
+//! - A `read()` that fails (a directory opens and then answers EISDIR) takes the failure path:
+//!   its result is an error, never a byte count to hand back as the string length.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -18,7 +20,8 @@ pub(super) const FILE_GET_CONTENTS_FAILED_WARNING: &str =
 /// Dispatches to the x86_64 or ARM64 implementation based on `emitter.target`.
 /// Input: x1=filename pointer, x2=filename length (PHP string encoding)
 /// Output: x1=heap buffer pointer, x2=bytes read (caller owns the buffer)
-/// Failure: returns x1=0, x2=0 and emits a "Failed to open stream" warning via `__rt_diag_warning`.
+/// Failure: returns x1=0, x2=0 and emits a "Failed to open stream" warning via `__rt_diag_warning`,
+/// unless `_stream_open_quiet` is set (`__rt_file_get_contents_quiet`, a wrapper's inner open).
 /// Uses stat64 to determine file size, then open+read+close for the actual I/O.
 /// Calls `__rt_cstr` to null-terminate the filename before passing to stat/open.
 pub fn emit_file_get_contents(emitter: &mut Emitter) {
@@ -93,6 +96,18 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x1, [sp, #{}]", heap_off));               // buffer pointer for read
     emitter.instruction("ldr x2, [sp, #8]");                                    // file size = bytes to read
     emitter.syscall(3);
+    if plat.needs_cmp_before_error_branch() {
+        emitter.instruction("cmp x0, #0");                                      // compare the Linux read result against the success sentinel
+    }
+    emitter.instruction(&plat.branch_on_syscall_success("__rt_file_get_contents_read_ok")); // continue only when read succeeded
+
+    // -- a failed read (a directory, an I/O error) is not a byte count --
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", fd_off));                 // reload fd of the unreadable file
+    emitter.syscall(6);
+    emitter.instruction(&format!("ldr x0, [sp, #{}]", heap_off));               // reload the buffer nothing was read into
+    emitter.instruction("bl __rt_heap_free");                                   // release it before reporting the failure
+    emitter.instruction("b __rt_file_get_contents_fail");                       // warn and return the failure result
+    emitter.label("__rt_file_get_contents_read_ok");
     emitter.instruction(&format!("str x0, [sp, #{}]", bread_off));              // save actual bytes read
 
     // -- close the file --
@@ -109,9 +124,13 @@ pub fn emit_file_get_contents(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     emitter.label("__rt_file_get_contents_fail");
+    abi::emit_symbol_address(emitter, "x9", "_stream_open_quiet");
+    emitter.instruction("ldr x9, [x9]");                                        // opened as the inner stream of a wrapper?
+    emitter.instruction("cbnz x9, __rt_file_get_contents_fail_quiet");          // php opens it without reporting errors
     abi::emit_symbol_address(emitter, "x1", "_diag_file_get_contents_failed_msg");
     emitter.instruction(&format!("mov x2, #{}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length to the diagnostic helper
     emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the file_get_contents() failure warning
+    emitter.label("__rt_file_get_contents_fail_quiet");
     emitter.instruction("mov x1, #0");                                          // return an empty string pointer on read-path failure
     emitter.instruction("mov x2, #0");                                          // return an empty string length on read-path failure
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address on the failure path
@@ -173,6 +192,14 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rsi, QWORD PTR [rbp - {}]", heap_off));   // pass the owned destination buffer as the second libc read() argument
     emitter.instruction(&format!("mov rdx, QWORD PTR [rbp - {}]", size_slot_off)); // pass the requested byte count from the stat-derived file size to libc read()
     emitter.instruction("call read");                                           // read the entire file payload into the owned elephc string buffer through libc read()
+    emitter.instruction("cmp rax, 0");                                          // libc read() answers -1 for a directory or an I/O error
+    emitter.instruction("jge __rt_file_get_contents_read_ok");                  // a byte count, zero included, is a successful read
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", fd_off));     // reload the descriptor of the unreadable file
+    emitter.instruction("call close");                                          // close it before reporting the failure
+    emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {}]", heap_off));   // reload the buffer nothing was read into
+    emitter.instruction("call __rt_heap_free");                                 // release it before reporting the failure
+    emitter.instruction("jmp __rt_file_get_contents_fail");                     // warn and return the failure result
+    emitter.label("__rt_file_get_contents_read_ok");
     emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", bread_off));  // preserve the actual read byte count for the final elephc string result pair
 
     emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", fd_off));     // reload the file descriptor before closing the successfully opened source file
@@ -185,9 +212,13 @@ fn emit_file_get_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the owned file contents as an elephc string
 
     emitter.label("__rt_file_get_contents_fail");
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_stream_open_quiet", 0);
+    emitter.instruction("test r10, r10");                                       // opened as the inner stream of a wrapper?
+    emitter.instruction("jnz __rt_file_get_contents_fail_quiet");               // php opens it without reporting errors
     abi::emit_symbol_address(emitter, "rdi", "_diag_file_get_contents_failed_msg"); // pass the file_get_contents() warning text pointer to the diagnostic helper
     emitter.instruction(&format!("mov esi, {}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length to the diagnostic helper
     emitter.instruction("call __rt_diag_warning");                              // emit or suppress the file_get_contents() failure warning
+    emitter.label("__rt_file_get_contents_fail_quiet");
     emitter.instruction("xor eax, eax");                                        // return an empty string pointer when the file could not be stated or opened
     emitter.instruction("xor edx, edx");                                        // return an empty string length when the file could not be stated or opened
     emitter.instruction(&format!("add rsp, {}", frame_size));                   // release the temporary Linux stat buffer and local spill slots on the failure path

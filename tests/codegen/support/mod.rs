@@ -20,6 +20,7 @@ pub(crate) use elephc::codegen::platform::{Arch, Platform, Target};
 
 pub(crate) static TEST_ID: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SDK_PATH: OnceLock<String> = OnceLock::new();
+pub(crate) static MACOS_LINKER: OnceLock<std::path::PathBuf> = OnceLock::new();
 pub(crate) static SDK_VERSION: OnceLock<String> = OnceLock::new();
 pub(crate) static RUNTIME_OBJ: OnceLock<std::path::PathBuf> = OnceLock::new();
 pub(crate) static RUNTIME_OBJS_BY_ASM: OnceLock<Mutex<HashMap<u64, std::path::PathBuf>>> =
@@ -34,10 +35,17 @@ pub(crate) static CUBRID_BRIDGE_BUILT: OnceLock<()> = OnceLock::new();
 pub(crate) static QEMU_SYSROOT: OnceLock<Option<String>> = OnceLock::new();
 pub(crate) static TEST_TARGET: OnceLock<Target> = OnceLock::new();
 
+#[path = "../../support/machine_slots.rs"]
+pub(crate) mod machine_slots;
+#[path = "../../support/test_dir.rs"]
+pub(crate) mod test_dir;
+pub(crate) use test_dir::TestDir;
 mod platform;
 mod runner;
+mod runtime_asm;
 mod magician_link;
 mod bundle;
+mod fd_limits;
 mod c_fixture;
 mod compiler;
 mod diagnostics;
@@ -48,6 +56,7 @@ mod gmp_native;
 mod sodium_native;
 mod native_cache;
 pub(crate) mod fileinfo_native;
+pub(crate) mod intl_native;
 mod native_projects;
 mod oniguruma;
 mod openssl_native;
@@ -59,7 +68,9 @@ pub(crate) mod zip_native;
 
 pub(crate) use platform::*;
 pub(crate) use runner::*;
+pub(crate) use runtime_asm::*;
 pub(crate) use bundle::*;
+pub(crate) use fd_limits::ensure_fd_headroom;
 pub(crate) use c_fixture::*;
 pub(crate) use compiler::*;
 pub(crate) use diagnostics::preserve_stdout_mismatches;

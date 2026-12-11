@@ -14,7 +14,9 @@ elephc repl
 Interactive sessions open with the compiler's ASCII mascot and a random quote,
 followed by the session banner and prompt. Use `--quiet` to hide the welcome output.
 
-Every submission runs through dynamic [`eval()`](../php/eval.md) and Magician.
+Magician, Elephc's embedded PHP interpreter, runs every submission through
+dynamic [`eval()`](../php/eval.md). The session supports the PHP subset and
+capabilities documented in the eval guide.
 Variables, references, functions, classes, and constants survive between submissions.
 Each new invocation starts with fresh PHP state.
 

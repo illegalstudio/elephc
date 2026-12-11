@@ -40,7 +40,7 @@ pub(super) fn fetch_snapshot(target: &str, key: &[u8; 32]) -> Result<Snapshot, S
     apm::decode(&text).map_err(|error| match error {
         apm::DecodeError::Off => format!(
             "{target} counts no transactions: start the service with --apm (its binary must be \
-             built with --with-monitoring)"
+             built with --instrument or --apm)"
         ),
         apm::DecodeError::Busy => format!(
             "{target} was resetting its route table while being read; the next poll reads it again"

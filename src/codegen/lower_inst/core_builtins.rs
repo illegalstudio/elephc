@@ -16,12 +16,16 @@ use super::super::context::FunctionContext;
 use super::{expect_operand, store_if_result};
 use crate::codegen::{CodegenIrError, Result};
 
+mod assert_callback;
 mod backtrace;
 mod backtrace_sensitive;
 mod constants;
 mod handlers;
 mod introspection;
+mod output;
 mod resources;
+mod shutdown;
+mod ticks;
 
 /// Publishes source and frame-reader metadata before an instruction can enter PHP code.
 pub(super) fn prepare_backtrace_call_site(
@@ -80,6 +84,15 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::BuiltinWarningAt => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
         CoreBuiltinOp::BuiltinDeprecatedAt => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
         CoreBuiltinOp::StrZero => handlers::lower_str_zero(ctx, inst)?,
+        CoreBuiltinOp::RegisterShutdownFunction => shutdown::lower_register_shutdown_function(ctx, inst)?,
+        CoreBuiltinOp::Tick => ticks::lower_tick(ctx, inst)?,
+        CoreBuiltinOp::RegisterTickFunction => ticks::lower_register_tick_function(ctx, inst)?,
+        CoreBuiltinOp::UnregisterTickFunction => ticks::lower_unregister_tick_function(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackTake => assert_callback::lower_assert_callback_take(ctx),
+        CoreBuiltinOp::AssertCallbackBind => assert_callback::lower_assert_callback_bind(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
+        CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
+        CoreBuiltinOp::EchoIfFlagSet => output::lower_echo_if_flag_set(ctx, inst)?,
         CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,

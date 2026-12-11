@@ -164,7 +164,14 @@ dominates every load. The pass changes only effect metadata, never values.
 This pass specializes a boxed checked-arithmetic operation
 (`ICheckedAdd`/`ICheckedSub`/`ICheckedMul`) to its `IChecked*ToInt` form when
 every use of its result observes only the integer payload, removing the
-transient boxed `Mixed` allocation without changing overflow semantics.
+transient boxed `Mixed` allocation without changing overflow semantics. A
+declared `int` return and a declared `int` local or `array<int>` element are such
+observers too, and the specialized operation keeps their overflow rule. A declared
+`int` return binds a promoted float inside `[-2^63, 2^63)` as an `int` and throws its
+`TypeError` for any other, under `declare(strict_types=1)` too (PHP refuses every float
+there; the unoptimized return boundary has the same gap). A declared `int` local does
+the same in coercive mode and throws for every promoted float under
+`declare(strict_types=1)`. An `array<int>` element throws for every promoted float.
 The same proof removes numeric local-slot retirement immediately before an
 overwrite, or at the end of a binding when no later access to the slot is
 reachable (a counter whose name a later straight-line assignment re-binds).
@@ -268,6 +275,10 @@ release bookkeeping. The replacement `ICheckedNumericChainToInt` instruction
 keeps in-range values in scalar registers. At the first overflow it promotes
 the exact accumulator and operand to PHP float semantics, evaluates the
 remaining suffix in order, and applies the normal float-to-int conversion once.
+A chain stored into a declared `int` local binds its result like an `int`
+parameter instead: the float result is stored when it fits the int range and
+throws that local's `TypeError` otherwise, and under `declare(strict_types=1)`
+the first overflow throws, since a promoted float could never satisfy it.
 
 Chain fusion can also cross private local storage, including the data local in
 a versioned integer loop. It follows each writer to every read before overwrite,
@@ -702,6 +713,17 @@ Packed field reads and writes are also known to be plain loads and stores, so
 the loop index and locals stored into packed fields stay in registers and no
 `concat_reset` is kept between statements. The rewrite is target-independent and
 disabled by `--no-ir-opt`. See `examples/buffer-loops/main.php`.
+
+### Array operator operands
+
+A `+`, `-` or `*` on `mixed` values throws PHP's `Unsupported operand types` when
+either side is an array. `guard_array_operator_operands`
+(`src/ir_passes/array_operator_operands.rs`) runs once after the passes above,
+and also with `--no-ir-opt`. It publishes the boxed result of inner arithmetic
+as a call-operand owner across such an operator, so the `TypeError` releases it,
+and it hands a `?int` operand over with its tag, so the message says `null`.
+Operators whose operands are proven numeric are left alone, which is why it runs
+after the passes that match their shape.
 
 ### Fresh Mixed assignment transfer
 

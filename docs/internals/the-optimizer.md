@@ -28,6 +28,14 @@ Today the AST optimizer is split into six passes:
 5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
+Passes 2 to 5 run together through `optimize_checked_program(program, &check_result, observe)`.
+It builds one `PostTypecheckOptimizer` with the checker's functions, classes, interfaces and
+scalar-guard argument sites from the program entering pass 2, then runs the four phases with the
+checker facts listed below. The compiler pipeline and the test drivers past the checker (the
+codegen harnesses and the EIR lowering tests) all call it, so a checker fact a phase needs is
+wired in one place. The free functions of the same names remain for tests that drive a single
+phase by hand.
+
 The extra arguments from the third pass on are the checker's local-binding decisions
 (`CheckResult::local_binding_decision_spans()`). Those decisions are keyed BY SPAN and a cloned AST
 node keeps the original's span, so **no pass may duplicate a node carrying one**: it would hand a
@@ -39,6 +47,19 @@ a branch that contains a store from `CheckResult::branch_boxed_store_sites` (the
 of `eliminate_dead_code`) receives no tail. Such a store boxes a local on its
 own path only, the tail was checked against the joined `mixed` type, and a copy sunk into the path
 that skips the store would be lowered against the concrete value that path still holds.
+Tail-sinking has a further veto on the tail itself, from `CheckResult::nullable_property_read_sites`
+(the fourth argument of `eliminate_dead_code`): a tail containing a property read whose receiver
+the checker recorded as a nullable object union (`C|null`) is not sunk into the branch arms. The
+read was checked against the joined nullable type, but the arm that set the local to `null` holds a
+`Void` receiver, which property lowering cannot read (`prop_get for receiver PHP type Void`,
+#2699); left after the branch, the read observes the joined `C|null` and follows PHP's
+warn-and-yield-null behavior. The checker records these spans in `Checker::nullable_property_read_sites`
+(`src/types/checker/inference/objects/access.rs`) whenever a property read's receiver type is `Void`
+or a union containing `Void`, and `merge_local_assignment_type` widens a null store into an
+object-typed local to `C|null` so the post-branch join still sees the null (the mirror shape
+`$c = new C(); if ($b) { $c = null; }`, where `merged_assignment_type` would otherwise absorb the
+`Void`). Drivers must pass `check.nullable_property_read_sites.clone()` as the fourth argument,
+exactly like `branch_boxed_store_sites`: omitting it re-admits the sink and aborts the backend.
 `propagate_constants` takes the mixed-storage local NAMES for a related reason:
 it must not substitute a literal for a read of a local the checker boxed as `mixed`.
 It also consumes `CheckResult::buffer_read_sites`: indexed reads proven to use
@@ -48,6 +69,15 @@ global facts across them. Bounds failures remain observable, and evaluating the
 receiver or index can still invalidate facts. Ambiguous spans retain no proof.
 
 That split matters. Some rewrites are always safe on syntax alone, while others should only happen after diagnostics have already seen the checked program.
+
+The pre-check fold also unrolls a literal `foreach` whose body is a simple,
+control-transfer-free sequence that constructs a Reflection object from the loop
+variable, and propagates a literal array local across unrelated setup statements
+until a statement can actually write it. Each unrolled iteration receives a
+distinct source column so the checker's span-keyed binding decisions stay unique.
+`get_extension_funcs("intl")` and a two-literal `range()` fold to literal arrays so
+those loops become unrollable; `C::$property = &$local` is parsed into the
+equivalent value store plus local reference binding.
 
 The pre-check target fold resolves `function_exists()` guards using known string
 assignments, constants, and concatenations. Its narrow string-fact environment
@@ -406,8 +436,8 @@ classes, opaque writes forget the affected receiver, and interprocedural
 wildcard method edges. A literal `$GLOBALS['name']` access applies that rule to
 the matching top-level variable; a computed `$GLOBALS[$key]` makes every tracked
 receiver name opaque. This models PHP's aliasing conservatively for declaration
-retention, but does not implement the still-unsupported `$GLOBALS` runtime alias
-storage itself. Likewise, an expression call such as `($value)()` intentionally
+retention; lowering then rejects a computed key because program globals are
+selected by compile-time name. Likewise, an expression call such as `($value)()` intentionally
 sets both the dynamic-function and dynamic-method hazards because the value may
 be a function, closure, or callable array. Keeping every method of every live
 class in that case is a documented precision cost, not a correctness defect.
@@ -1503,6 +1533,11 @@ operation, the final integer cast, and removable `Release` instructions into
 `ICheckedNumericChainToInt`; its in-range path stays in i64 registers, while the
 first signed overflow promotes the exact accumulator and operand, finishes the
 remaining suffix in double, and then uses the existing PHP float-to-int conversion.
+The narrowing of a declared `int` local (`TypedLocalCheckedToInt`) is a sink as well;
+its fused chain carries the narrowing's `IntBoundary`. A strict one (`strict_types`, or an
+`array<int>` element) throws at the first overflow, because add, subtract and multiply keep
+a promoted float a float; a coercive one finishes the suffix in double and binds the result
+like an `int` parameter, storing it when it fits the int range and throwing otherwise.
 
 Before that range proof, `RawPromotableLoop` copies a straight-line loop whose
 accumulators and counters are still mixed only because add, subtract, or multiply may

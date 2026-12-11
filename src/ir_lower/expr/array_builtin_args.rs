@@ -176,9 +176,12 @@ pub(super) fn lower_builtin_call_args(
         scope.prepared_builtin_reference_arguments = prepared;
         previous
     });
-    let rewritten = builtin_string_callbacks_as_first_class(sig, args);
+    let callback_positions = def.map(crate::builtins::registry::callback_parameter_indices)
+        .unwrap_or_default();
+    let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
-    let normalized = declared_callable_callbacks_as_descriptors(ctx, sig, args);
+    let normalized =
+        declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
@@ -251,15 +254,18 @@ fn declared_callable_callbacks_as_descriptors(
     ctx: &LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let mut changed = false;
     let rewritten = args
@@ -315,18 +321,21 @@ fn declared_callable_callbacks_as_descriptors(
 fn builtin_string_callbacks_as_first_class(
     sig: Option<&FunctionSig>,
     args: &[Expr],
+    callback_positions: &[usize],
 ) -> Option<Vec<Expr>> {
     let sig = sig?;
     if args.iter().any(is_spread_arg) {
         return None;
     }
     // The builtin contracts type most callback parameters `mixed` — `array_filter`, `usort` and
-    // `array_reduce` all do — so the type alone misses them. php-src names every one of them
-    // `$callback`, and that convention is what identifies the position.
+    // `array_reduce` all do — so the type alone misses them. php-src names most of them
+    // `$callback`; the contract's structural metadata (`callback_positions`) covers the rest.
     let is_callable_param = |index: usize| {
-        sig.params.get(index).is_some_and(|(name, ty)| {
-            name.trim_start_matches('$') == "callback" || ty.codegen_repr() == PhpType::Callable
-        })
+        callback_positions.contains(&index)
+            || sig.params.get(index).is_some_and(|(name, ty)| {
+                name.trim_start_matches('$') == "callback"
+                    || ty.codegen_repr() == PhpType::Callable
+            })
     };
     let builtin_callable = |literal: &Expr| -> Option<Expr> {
         let ExprKind::StringLiteral(function) = &literal.kind else { return None };
@@ -470,6 +479,27 @@ fn lower_planned_builtin_call_args(
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
         .map(|def| def.spec.semantics.argument_lowering.with_semantics(ctx.semantic_profile, ctx.builtin_source_mode()))
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
+    // `proc_open()` boxes every operand for its prelude helper, which applies php-src's
+    // strict or coercive conversions itself: binding a `string|false` cwd to the contract's
+    // `?string` here would convert it before a strict-mode TypeError could be thrown.
+    let value_slots = (canonical == "proc_open").then(|| sig.map(mixed_value_slots)).flatten();
+    let sig = value_slots.as_ref().or(sig);
+    // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
+    // like a standard call: its length is checked (a catchable ArgumentCountError) and the
+    // defaults it does not reach are materialized. A literal (keyed) spread still names the
+    // omitted ones, and a by-reference PCNTL output keeps its own path.
+    let argument_lowering = if matches!(argument_lowering,
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
+        | crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted)
+        && args.iter().any(|arg| matches!(&arg.kind, ExprKind::Spread(source)
+            if !matches!(source.kind, ExprKind::ArrayLiteral(_)
+                | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_))))
+        && !sig.is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref))
+    {
+        crate::builtins::semantics::BuiltinArgumentLowering::Standard
+    } else {
+        argument_lowering
+    };
     let output_locals = prepare_write_only_output_locals(ctx, &canonical, sig, args);
     let capture_regex_output = (canonical == "preg_match" || canonical == "preg_match_all")
         && !output_locals.is_empty();
@@ -493,6 +523,7 @@ fn lower_planned_builtin_call_args(
         && !capture_regex_output
         && !matches!(argument_lowering,
             crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted
+            | crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues
             | crate::builtins::semantics::BuiltinArgumentLowering::PreserveUncoerced)
     {
@@ -550,7 +581,20 @@ fn lower_planned_builtin_call_args(
             lower_json_source_args(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::Getenv => {
-            lower_getenv_args(ctx, sig, args)
+            lower_refined_nullable_args(ctx, crate::ir::RuntimeFnId::Getenv, sig, args)
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveNullable => {
+            match crate::builtins::registry::lookup(&canonical)
+                .map(|def| def.spec.semantics.runtime_functions)
+            {
+                Some(crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)) => {
+                    lower_refined_nullable_args(ctx, target, sig, args)
+                }
+                _ => lower_args_with_signature(ctx, sig, args),
+            }
+        }
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveOmitted => {
+            lower_args_with_signature_trimming_trailing_defaults(ctx, sig, args)
         }
         crate::builtins::semantics::BuiltinArgumentLowering::PcntlPreserveOmitted => {
             let writeback_sig = pcntl_writeback_signature(&canonical, sig);
@@ -715,7 +759,14 @@ fn lower_planned_builtin_call_args(
             lower_positional_builtin_args_with_signature(ctx, sig, args)
         }
         _ if !args.iter().any(is_spread_arg) => {
-            lower_named_builtin_args_with_signature(ctx, sig, args)
+            // A named call materializes every parameter of the signature it is planned
+            // against. Plan it against the parameters the builtin's enforced arity accepts,
+            // so a parameter the contract documents and the backend does not lower
+            // (`str_replace`'s `$count`, `hash`'s `$options`) is not filled with its default.
+            let accepted = sig.and_then(|sig| {
+                crate::builtins::registry::sig_within_enforced_arity(&canonical, sig)
+            });
+            lower_named_builtin_args_with_signature(ctx, accepted.as_ref().or(sig), args)
         }
         _ => lower_args_with_signature(ctx, sig, args),
     };
@@ -942,6 +993,18 @@ pub(super) fn lower_positional_builtin_args_with_signature(
         .collect()
 }
 
+/// Returns a storage copy of `sig` whose by-value slots are `Mixed`, which suppresses scalar
+/// binding while keeping names, defaults, arity and reference modes.
+fn mixed_value_slots(sig: &FunctionSig) -> FunctionSig {
+    let mut storage = sig.clone();
+    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
+        if !storage.ref_params.get(index).copied().unwrap_or(false) {
+            *ty = PhpType::Mixed;
+        }
+    }
+    storage
+}
+
 /// Uses shared argument planning without converting values before a runtime-owned parameter parser.
 ///
 /// The storage signature retains names, defaults, arity, and reference modes. Mixed value slots
@@ -961,12 +1024,7 @@ fn lower_builtin_args_preserving_values(
     {
         return lower_live_mb_convert_variables_args(ctx, args);
     }
-    let mut storage = sig.clone();
-    for (index, (_, ty)) in storage.params.iter_mut().enumerate() {
-        if !storage.ref_params.get(index).copied().unwrap_or(false) {
-            *ty = PhpType::Mixed;
-        }
-    }
+    let storage = mixed_value_slots(sig);
     let capture_output_index = crate::builtins::registry::lookup(name)
         .and_then(|def| def.spec.runtime_builtin_id())
         .filter(|id| matches!(id,
@@ -1032,15 +1090,19 @@ fn lower_live_mb_convert_variables_args(
     operands
 }
 
-/// Preserves a boxed nullable name while reusing shared named and spread argument planning.
-fn lower_getenv_args(
+/// Preserves a boxed nullable operand while reusing shared named and spread argument planning.
+///
+/// The runtime target's refined signature types the operand `string|null`, so a null that is
+/// only known at run time reaches the backend instead of being converted to `""`.
+fn lower_refined_nullable_args(
     ctx: &mut LoweringContext<'_, '_>,
+    target: crate::ir::RuntimeFnId,
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     let mut sig = sig.cloned();
     if let Some(sig) = sig.as_mut() {
-        crate::ir::RuntimeFnId::Getenv.refine_first_class_callable_sig(sig);
+        target.refine_first_class_callable_sig(sig);
     }
     if !crate::types::call_args::has_named_args(args, ctx.semantic_profile) && !args.iter().any(is_spread_arg) {
         lower_positional_builtin_args_with_signature(ctx, sig.as_ref(), args)

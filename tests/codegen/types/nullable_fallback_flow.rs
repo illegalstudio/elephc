@@ -48,11 +48,7 @@ fn test_nullable_fallback_flow_r57_instanceof_ternary_runtime() {
 #[test]
 fn test_nullable_fallback_flow_r55_nullable_iterable_cli_refusal() {
     /// Owns this diagnostic fixture and every compiler artifact on assertion failure too.
-    struct FixtureDirectory(std::path::PathBuf);
-    impl Drop for FixtureDirectory {
-        /// Removes only this test's source and compiler outputs.
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-    }
+    struct FixtureDirectory(crate::support::TestDir);
     let directory = FixtureDirectory(make_cli_test_dir("elephc_nullable_iterable_refusal"));
     let path = directory.0.join("main.php");
     std::fs::write(&path, r#"<?php
@@ -197,11 +193,7 @@ retireR52Reference();
 #[test]
 fn test_nullable_fallback_flow_r51_foreach_retirement_cli_refusal() {
     /// Owns compiler artifacts from this source-level refusal regression.
-    struct FixtureDirectory(std::path::PathBuf);
-    impl Drop for FixtureDirectory {
-        /// Removes this fixture after a successful assertion or an unwind.
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-    }
+    struct FixtureDirectory(crate::support::TestDir);
     let directory = FixtureDirectory(make_cli_test_dir("elephc_foreach_retirement_refusal"));
     let path = directory.0.join("main.php");
     std::fs::write(&path, "<?php class Base {} class D extends Base { public int $n = 5; public function __destruct() { throw new Exception('d'); } } function needD(D $x): void { echo $x->n; } function run(): void { $e = new D(); try { foreach ([new Base()] as $e) { break; } } catch (Exception $c) { needD($e); } } run();").unwrap();
@@ -288,11 +280,7 @@ echo "global end\n";
 #[test]
 fn test_nullable_fallback_flow_r47_catch_cli_rejection() {
     /// Owns only the temporary compiler artifacts from these refusal fixtures.
-    struct FixtureDirectory(std::path::PathBuf);
-    impl Drop for FixtureDirectory {
-        /// Removes this fixture after a successful assertion or an unwind.
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-    }
+    struct FixtureDirectory(crate::support::TestDir);
     let directory = FixtureDirectory(make_cli_test_dir("elephc_nullable_catch_rejection"));
     let path = directory.0.join("main.php");
     for body in [
@@ -1485,11 +1473,7 @@ fn assert_nullable_flow_cli_heap_output(source: &str, expected: &str) {
 /// Supplies a hermetic PCRE2 project when dynamic class metadata emits regex iterators.
 fn assert_nullable_flow_cli_heap_output_with_native(source: &str, expected: &str, managed_pcre2: bool) {
     /// Owns only the CLI artifacts created for this fixture.
-    struct FixtureDirectory(std::path::PathBuf);
-    impl Drop for FixtureDirectory {
-        /// Removes this fixture on both assertion failure and successful completion.
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-    }
+    struct FixtureDirectory(crate::support::TestDir);
     let directory = FixtureDirectory(make_cli_test_dir("elephc_nullable_flow_catch"));
     let path = directory.0.join("main.php");
     std::fs::write(&path, source).unwrap();
@@ -2982,4 +2966,55 @@ function nested(?int $n): void { $h = new Nested(); $row = []; $row[] = $n ?? nu
 for ($i = 0; $i < 2; $i++) { promoted(null); promoted(6); required(null); required(6); written(null); written(6); nested(null); nested(6); echo "\n"; }
 "#;
     assert_nullable_flow_cli_heap_output(source, &"nN[]|vV[]|n[null]1|v[6]1|[null][null,7],7|[6][6,7]6,7|nN[[null]][[null]][[]]|vV[[6]][[6]][[]]|\n".repeat(2));
+}
+
+/// A property read on a null nullable parameter must materialize null, not a boxed Mixed pointer
+/// that echo prints as an integer (#2702).
+#[test]
+fn test_nullable_parameter_property_read_on_null_echoes_nothing() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public int $n = 1; }
+function f(?C $c): void { echo $c->n; }
+f(null);
+echo "|\n";
+"#,
+    );
+    assert_eq!(out, "|\n");
+}
+
+/// Every nullable property-read form and declared property type materializes PHP null on a null
+/// receiver: plain declared properties, `__get`, nullsafe `?->`, `??`, and a dynamic name (#2702).
+#[test]
+fn test_nullable_parameter_property_reads_materialize_null() {
+    let out = compile_and_run(
+        r#"<?php
+class C {
+    public int $i = 1;
+    public string $s = "s";
+    public float $f = 1.5;
+    public bool $b = true;
+    public array $a = [1];
+    public function __get($name) { return 1; }
+}
+
+function f(?C $c, string $property): void {
+    var_dump($c->i);
+    var_dump($c->s);
+    var_dump($c->f);
+    var_dump($c->b);
+    var_dump($c->a);
+    var_dump($c->missing);
+    var_dump($c?->i);
+    var_dump($c->i ?? "d");
+    var_dump($c->$property);
+}
+
+f(null, "i");
+"#,
+    );
+    assert_eq!(
+        out,
+        "NULL\nNULL\nNULL\nNULL\nNULL\nNULL\nNULL\nstring(1) \"d\"\nNULL\n"
+    );
 }

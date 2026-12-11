@@ -119,7 +119,6 @@ echo call_user_func_array($callback, $args) + 8;
         "dynamic extern callbacks should route through generated descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies dynamic `call_user_func()` can dispatch extern callables by runtime string name.

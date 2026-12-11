@@ -12,14 +12,7 @@
 use crate::support::*;
 
 /// Removes only this fixture's source, runtime cache and executable on every exit.
-struct FixtureDir(std::path::PathBuf);
-
-impl Drop for FixtureDir {
-    /// Removes this test-owned directory after normal completion or assertion failure.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct FixtureDir(crate::support::TestDir);
 
 /// Checks output and ownership in both optimizer modes, optionally bounding optimized allocations.
 fn check_numeric(source: &str, expected: &str, allocation_limit: Option<usize>) {

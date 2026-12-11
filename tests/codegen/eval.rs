@@ -13,9 +13,11 @@
 
 use crate::support::*;
 
+mod array_reference_keys;
 mod buffers;
 mod declaring_class_reflectors;
 mod early_binding;
+mod enum_loose_comparison;
 mod invoker_sharing;
 mod json_enums;
 mod literal_catalog;
@@ -6999,6 +7001,21 @@ echo ":"; echo function_exists("strrev");');
     assert_eq!(out, "olleH:321:CBA:fed:1");
 }
 
+/// Verifies eval `str_rot13()` handles direct, named, and callable forms.
+#[test]
+fn test_eval_str_rot13_builtin_call() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo str_rot13("Hello"), ":";
+echo str_rot13(string: "Abc"), ":";
+echo call_user_func("str_rot13", "PHP"), ":";
+echo bin2hex(str_rot13("\x00\xffz")), ":";
+echo function_exists("str_rot13");');
+"#,
+    );
+    assert_eq!(out, "Uryyb:Nop:CUC:00ff6d:1");
+}
+
 /// Verifies eval `chr()` returns single-byte strings directly and by callable dispatch.
 #[test]
 fn test_eval_dispatches_chr_builtin_call() {
@@ -8827,7 +8844,7 @@ echo function_exists("glob");
 #[test]
 fn test_eval_dispatches_file_modify_builtin_calls() {
     let out = compile_and_run(
-        r#"<?php
+        r##"<?php
 eval('file_put_contents("eval-mod.txt", "x");
 echo chmod(filename: "eval-mod.txt", permissions: 384) ? "chmod" : "bad"; echo ":";
 echo (fileperms("eval-mod.txt") & 511) === 384 ? "mode" : "bad"; echo ":";
@@ -8836,9 +8853,24 @@ echo chown("eval-missing-owner.txt", 1000) ? "bad" : "chown-false"; echo ":";
 echo chgrp("eval-missing-group.txt", 1000) ? "bad" : "chgrp-false"; echo ":";
 echo lchown("eval-missing-link.txt", 1000) ? "bad" : "lchown-false"; echo ":";
 echo lchgrp("eval-missing-link.txt", 1000) ? "bad" : "lchgrp-false"; echo ":";
-$tmp = tempnam(directory: ".", prefix: "evm");
-echo file_exists($tmp) && str_starts_with(basename($tmp), "evm") ? "tempnam" : "bad"; echo ":";
+$tmp = tempnam(directory: "./.", prefix: "evm");
+echo realpath($tmp) === $tmp && str_starts_with(basename($tmp), "evm") ? "tempnam" : "bad"; echo ":";
 unlink($tmp);
+$fallback = @tempnam("eval-missing-temp-directory", "evf");
+echo dirname($fallback) === realpath(sys_get_temp_dir()) && file_exists($fallback) ? "fallback" : "bad"; echo ":";
+unlink($fallback);
+try {
+    tempnam(".\0ignored", "evbad");
+    echo "bad:";
+} catch (ValueError $error) {
+    echo str_contains($error->getMessage(), "#1") ? "directory-nul:" : "bad:";
+}
+try {
+    call_user_func_array("tempnam", ["directory" => ".", "prefix" => "evbad\0ignored"]);
+    echo "bad:";
+} catch (ValueError $error) {
+    echo str_contains($error->getMessage(), "#2") ? "prefix-nul:" : "bad:";
+}
 $previous = umask(mask: 18);
 $set = umask($previous);
 echo $set === 18 ? "umask" : "bad"; echo ":";
@@ -8850,18 +8882,18 @@ echo call_user_func("chmod", "eval-mod.txt", 420) ? "callchmod" : "bad"; echo ":
 echo call_user_func("chown", "eval-missing-call-owner.txt", 1000) ? "bad" : "callchown-false"; echo ":";
 echo call_user_func_array("chgrp", ["filename" => "eval-missing-call-group.txt", "group" => 1000]) ? "bad" : "callchgrp-false"; echo ":";
 $call_tmp = call_user_func_array("tempnam", ["directory" => ".", "prefix" => "evc"]);
-echo file_exists($call_tmp) && str_starts_with(basename($call_tmp), "evc") ? "calltempnam" : "bad"; echo ":";
+echo realpath($call_tmp) === $call_tmp && str_starts_with(basename($call_tmp), "evc") ? "calltempnam" : "bad"; echo ":";
 unlink($call_tmp);
 echo unlink("eval-mod.txt") ? "cleanup" : "bad"; echo ":";
 echo function_exists("chmod"); echo function_exists("chown"); echo function_exists("chgrp");
 echo function_exists("lchown"); echo function_exists("lchgrp"); echo function_exists("tempnam");
 echo function_exists("umask");
 ');
-"#,
+"##,
     );
     assert_eq!(
         out,
-        "chmod:mode:chmod-false:chown-false:chgrp-false:lchown-false:lchgrp-false:tempnam:umask:probe:callchmod:callchown-false:callchgrp-false:calltempnam:cleanup:1111111"
+        "chmod:mode:chmod-false:chown-false:chgrp-false:lchown-false:lchgrp-false:tempnam:fallback:directory-nul:prefix-nul:umask:probe:callchmod:callchown-false:callchgrp-false:calltempnam:cleanup:1111111"
     );
 }
 
@@ -9045,6 +9077,18 @@ echo ":"; echo strrpos("abc", "", -1);');
     assert_eq!(out, "7:7:7:F:1:2");
 }
 
+/// Eval and callable dispatch share `strpbrk`'s binary-safe search and ValueError.
+#[test]
+fn test_eval_dispatches_strpbrk_builtin_call() {
+    let out = compile_and_run(r#"<?php
+eval('echo strpbrk("hello world", "ow"), ":";
+echo strpbrk("ABC", "c") === false ? "F" : "bad"; echo ":";
+echo call_user_func("strpbrk", "abcabc", "cb"); echo ":";
+try { strpbrk("abc", ""); } catch (ValueError $e) { echo "V"; }');
+"#);
+    assert_eq!(out, "o world:F:bcabc:V");
+}
+
 /// Verifies eval `strstr()` returns matching suffixes, prefixes, and false for misses.
 #[test]
 fn test_eval_dispatches_strstr_builtin_call() {
@@ -9060,6 +9104,21 @@ echo ":"; echo function_exists("strstr");');
 "#,
     );
     assert_eq!(out, "@example.com:hel:F:hello:bcabc:a:1");
+}
+
+/// Verifies eval and callable dispatch expose the case-insensitive substring builtin.
+#[test]
+fn test_eval_dispatches_stristr_builtin_call() {
+    let out = compile_and_run(
+        r#"<?php
+eval('echo stristr("Hello World", "wOR"); echo ":";
+echo stristr(haystack: "Hello World", needle: "WORLD", before_needle: true); echo ":";
+echo stristr("Hello", "x") === false ? "F" : "bad"; echo ":";
+echo call_user_func("stristr", "AbCd", "BC"); echo ":";
+echo function_exists("stristr");');
+"#,
+    );
+    assert_eq!(out, "World:Hello :F:bCd:1");
 }
 
 /// Verifies eval string boundary builtins support direct and callable byte-string checks.
@@ -31062,8 +31121,22 @@ fn test_eval_inventory_is_registered_once_not_once_per_call_site() {
     );
     assert_global_label(&many_asm, "__elephc_eval_register_inventory", "eight eval sites");
 
-    let single_registrations = count_direct_calls(&single_asm, "__elephc_eval_register_native_method");
-    let many_registrations = count_direct_calls(&many_asm, "__elephc_eval_register_native_method");
+    // The registrations are rows of the inventory table (`.quad <callee>, operands...`), replayed by
+    // one `__rt_eval_register_rows` call per run; count the rows, and the replay calls.
+    let count_rows = |asm: &str| {
+        asm.lines()
+            .filter(|line| line.trim_start().starts_with(".quad ") && line.contains("eval_register_native_method,"))
+            .count()
+    };
+    let single_registrations = count_rows(&single_asm);
+    let many_registrations = count_rows(&many_asm);
+    assert_eq!(
+        count_direct_calls(&single_asm, "__rt_eval_register_rows"),
+        count_direct_calls(&many_asm, "__rt_eval_register_rows"),
+        "the replay calls are per PROGRAM too"
+    );
+    assert!(count_direct_calls(&single_asm, "__rt_eval_register_rows") > 0, "the inventory must be replayed");
+    assert_eq!(count_direct_calls(&single_asm, "__elephc_eval_register_native_method"), 0, "no inline method registrations");
     assert!(
         single_registrations > 0,
         "an eval that takes the bridge path must register native methods"

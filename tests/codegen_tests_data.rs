@@ -25,8 +25,11 @@ mod locals_retype_fixtures;
 mod codegen {
     mod echo_vars;
     mod scalar_strings;
+    mod standard_aliases;
+    mod standard_constants;
     mod array_basics;
     mod float_sort;
+    mod merge_sort;
     mod numeric_scalars;
     mod type_builtins;
     mod casts_and_constants;
