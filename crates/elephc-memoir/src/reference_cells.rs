@@ -149,6 +149,12 @@ impl ArgumentCellSlot {
         emitter.emit_load_temporary_stack_slot(emitter.int_result_reg(), self.0);
     }
 
+    /// Detaches and releases this cell lease on normal return.
+    pub fn emit_release(self, emitter: &mut impl Emitter) {
+        self.emit_take(emitter);
+        emitter.emit_call_label("__rt_reference_cell_release");
+    }
+
     /// Copies the cell address to the register used by the native argument stack.
     fn emit_move_cell_to_scratch(emitter: &mut impl Emitter) -> &'static str {
         let cell = emitter.symbol_scratch_reg();
@@ -173,6 +179,40 @@ impl ArgumentCellSlot {
             },
         );
     }
+}
+
+/// Releases a pushed cell lease unless the writeback already consumed it and cleared the slot.
+pub fn emit_retire_stacked_lease_if_live(emitter: &mut impl Emitter, released: &str) {
+    emitter.emit_pop_reg(emitter.int_result_reg());
+    emitter.emit_branch_if_int_result_zero(released);
+    emitter.emit_call_label("__rt_reference_cell_release");
+    emitter.label(released);
+}
+
+/// Acquires an owned box from a returned reference before retiring the callee's cell lease.
+pub fn emit_box_returned_cell<E: Emitter>(
+    emitter: &mut E,
+    load_boxed: impl FnOnce(&mut E, &str),
+) {
+    let result = emitter.int_result_reg();
+    let cell = emitter.secondary_scratch_reg();
+    emitter.emit_push_reg(result);
+    emitter.emit_reg_move(cell, result);
+    load_boxed(emitter, cell);
+    crate::temporary_owners::emit_retire_stacked_owner_preserving_result(emitter, |emitter| {
+        emitter.emit_call_label("__rt_reference_cell_owner");
+        emitter.emit_call_label("__rt_reference_cell_release");
+    });
+}
+
+/// Retires a temporary Mixed box below a pushed reference cell that has replaced it in the ledger.
+pub fn emit_retire_box_under_pushed_cell(emitter: &mut impl Emitter) {
+    let result = emitter.int_result_reg();
+    emitter.emit_load_temporary_stack_slot(result, 16);
+    emitter.emit_call_label("__rt_decref_mixed");
+    emitter.emit_pop_reg(result);
+    emitter.emit_release_temporary_stack(16);
+    emitter.emit_push_reg(result);
 }
 
 /// Releases the staged cell lease, publishes a fresh local owner, then retires its displaced value.
