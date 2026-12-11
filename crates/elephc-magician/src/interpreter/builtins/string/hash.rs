@@ -25,8 +25,7 @@ pub(in crate::interpreter) fn eval_builtin_hash(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, context, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, context, _, values| {
         eval_hash_result(operands, context, values)
     })
 }
@@ -61,8 +60,7 @@ pub(in crate::interpreter) fn eval_builtin_hash_one_shot_named(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, _, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
         eval_hash_one_shot_named_result(name, operands, values)
     })
 }

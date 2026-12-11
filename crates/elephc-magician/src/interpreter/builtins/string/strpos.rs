@@ -51,8 +51,7 @@ pub(in crate::interpreter) fn eval_builtin_string_position_named(
     if !(2..=3).contains(&args.len()) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |operands, _, _, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
         eval_string_position_named_result(
             name, operands[0], operands[1], operands.get(2).copied(), values,
         )

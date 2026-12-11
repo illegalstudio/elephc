@@ -27,8 +27,7 @@ pub(in crate::interpreter) fn eval_builtin_tokenizer(
     name: &str, args: &[EvalExpr], context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |args, context, _scope, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |args, context, _scope, values| {
         eval_tokenizer_values(name, args, context, values)
     })
 }

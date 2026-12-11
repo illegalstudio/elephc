@@ -64,8 +64,7 @@ pub(in crate::interpreter) fn eval_builtin_array_reduce(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let operands = args.iter().collect::<Vec<_>>();
-    with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |args, context, scope, values| {
         eval_array_reduce_declared_values_result(args, Some(scope), context, values)
     })
 }
