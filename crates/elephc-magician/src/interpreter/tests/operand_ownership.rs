@@ -12,6 +12,30 @@ use super::super::*;
 use super::support::*;
 use elephc_memoir::{owner_layout::InvokerSlotWords, runtime_invoker_slots::InvokerSlot};
 
+/// A temporary read retires its owner once and preserves the release error if both operations fail.
+#[test]
+fn temporary_eval_read_preserves_release_error_precedence() {
+    for (read_fails, release_fails, expected) in [
+        (false, false, Ok(7)),
+        (true, false, Err(EvalStatus::RuntimeFatal)),
+        (false, true, Err(EvalStatus::UncaughtThrowable)),
+        (true, true, Err(EvalStatus::UncaughtThrowable)),
+    ] {
+        let mut values = FakeOps::default();
+        let cell = values.int(7).unwrap();
+        values.fail_release_call = release_fails.then_some(0);
+        let result = read_and_release_eval_cell(cell, &mut values, |values, borrowed| {
+            assert!(borrowed.is_borrowed());
+            assert!(values.releases.is_empty());
+            assert!(matches!(values.get(borrowed), FakeValue::Int(7)));
+            if read_fails { Err(EvalStatus::RuntimeFatal) } else { Ok(7) }
+        });
+        assert_eq!(result, expected);
+        assert_eq!(values.releases, [cell]);
+        assert_eq!(values.cell_owners[&(cell.as_ptr() as usize)], 0);
+    }
+}
+
 /// A by-value foreach receiver is retired after every normal or abrupt body exit.
 ///
 /// `throw 42;` raises PHP's `Error` for a non-object operand; an unmatched `match` is the
