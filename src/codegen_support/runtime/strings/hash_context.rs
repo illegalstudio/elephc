@@ -44,6 +44,7 @@
 //!   `__rt_hash_ctx_free` remains the single destructor and still runs exactly
 //!   once at scope exit, including for a context whose reuse was rejected.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::abi;
 use crate::codegen_support::hash_crypto;
 use crate::codegen_support::emit::Emitter;
@@ -143,7 +144,8 @@ fn emit_hash_init(emitter: &mut Emitter) {
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the handle as a PHP resource
+            // Box the handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp]");                          // restore frame pointer and return address
 
@@ -185,7 +187,8 @@ fn emit_hash_init(emitter: &mut Emitter) {
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the handle as a PHP resource
+            // Box the handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 
@@ -490,7 +493,8 @@ fn emit_hash_copy(emitter: &mut Emitter) {
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the cloned handle as a PHP resource
+            // Box the cloned handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
 
@@ -536,7 +540,8 @@ fn emit_hash_copy(emitter: &mut Emitter) {
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the cloned handle as a PHP resource
+            // Box the cloned handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 

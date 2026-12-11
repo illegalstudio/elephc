@@ -27,6 +27,7 @@
 //!   payload uses, so reloading the out-parameter slot as an integer and changing the tag
 //!   from 0 to 2 is the entire difference — no floating-point register is involved.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -96,7 +97,8 @@ fn emit_typed_getinfo(
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", tag);            // select the requested scalar result tag
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the fetched value
+            // Box the fetched value
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
 
@@ -111,7 +113,8 @@ fn emit_typed_getinfo(
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box PHP false, the failure answer curl_getinfo() gives
+            // Box PHP false, the failure answer curl_getinfo() gives
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
 
@@ -144,7 +147,8 @@ fn emit_typed_getinfo(
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", tag);           // select the requested scalar result tag
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the fetched value
+            // Box the fetched value
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 
@@ -159,7 +163,8 @@ fn emit_typed_getinfo(
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box PHP false, the failure answer curl_getinfo() gives
+            // Box PHP false, the failure answer curl_getinfo() gives
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 

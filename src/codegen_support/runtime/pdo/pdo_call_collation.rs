@@ -10,16 +10,15 @@
 //! - Memoir contains unwinding and owns the temporary array and return cell.
 
 use elephc_memoir::{
-    FrameOffset, ValueTag,
+    FrameOffset,
     callables::argument_storage::{CallbackOwners, FramedArguments},
     cleanup::Scope,
     foreign_release::ForeignCleanup,
     frame_owners,
+    values::mixed_boxing,
 };
 
-use crate::codegen_support::{
-    abi, emit::Emitter, platform::Arch,
-};
+use crate::codegen_support::{abi, emit::Emitter};
 
 const FRAME: usize = 352;
 const HANDLER: usize = FRAME - 16;
@@ -95,14 +94,7 @@ pub fn emit_pdo_call_collation(emitter: &mut Emitter) {
 fn emit_copy_argument(emitter: &mut Emitter, bytes: usize, length: usize, index: usize) {
     let result = abi::int_result_reg(emitter);
     let array = abi::secondary_scratch_reg(emitter);
-    let (low, high) = match emitter.target.arch {
-        Arch::AArch64 => ("x1", "x2"),
-        Arch::X86_64 => ("rdi", "rsi"),
-    };
-    abi::load_at_offset(emitter, low, bytes);
-    abi::load_at_offset(emitter, high, length);
-    elephc_memoir::emit_load_value_tag(emitter, result, ValueTag::STRING);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_string_from_frame(emitter, FrameOffset::new(bytes), FrameOffset::new(length));
     abi::load_at_offset(emitter, array, ARGUMENTS);
     CallbackOwners::emit_store_element(emitter, array, result, index);
 }

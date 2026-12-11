@@ -9,6 +9,7 @@
 //! - Runtime append helpers may grow arrays and return a new heap pointer, so
 //!   the backend writes that pointer back to the source SSA slot and local slot.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{hash_layout, values::packed_slots};
 
 use crate::codegen::{
@@ -3039,10 +3040,7 @@ fn emit_mixed_array_get_deref_invoker_ref_cell(
     abi::emit_load_from_address(ctx.emitter, tag_reg, mixed_reg, 0);
     emit_branch_if_invoker_ref_cell_tag(ctx, tag_reg, &ref_label);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rsi, rdx");                                // adapt the unboxed high payload word to the boxing helper ABI
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(ctx.emitter);
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&ref_label);
@@ -3118,10 +3116,7 @@ pub(super) fn emit_box_loaded_invoker_ref_cell_value_as_mixed(
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, result_reg, lo_reg);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rsi, rdx");                                // adapt the unboxed high payload word to the boxing helper ABI
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    elephc_memoir::values::mixed_from_value::emit_rebox_unboxed_value(ctx.emitter);
 
     ctx.emitter.label(&done_label);
 }
@@ -3212,20 +3207,7 @@ pub(super) fn emit_array_get_null_fallback(
             );
             abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
         }
-        PhpType::Mixed => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);
-                abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
-                abi::emit_load_int_immediate(ctx.emitter, "x2", 0);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            }
-            Arch::X86_64 => {
-                elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);
-                abi::emit_load_int_immediate(ctx.emitter, "rdi", 0);
-                abi::emit_load_int_immediate(ctx.emitter, "rsi", 0);
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
-            }
-        },
+        PhpType::Mixed => mixed_boxing::emit_null(ctx.emitter),
         // A missing pointer element reads as the null pointer word, which is PHP null there; a
         // missing buffer element reads as handle 0, which every buffer operation rejects.
         PhpType::Pointer(_) | PhpType::Buffer(_) => {

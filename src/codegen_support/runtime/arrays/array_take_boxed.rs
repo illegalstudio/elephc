@@ -9,6 +9,7 @@
 //! - Pop preserves remaining keys. Shift rebuilds numeric keys while retaining string keys.
 //! - The removed value is retained before unlinking, so removal cannot destroy its payload.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_memoir::{hash_layout, values::boxed_array};
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -118,7 +119,7 @@ fn emit_take(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, "rdi", 0);
         abi::emit_load_int_immediate(emitter, "rsi", 0);
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, 24);
     emitter.label("__rt_array_take_done");
     abi::load_at_offset(emitter, result, 24);
@@ -205,7 +206,7 @@ fn emit_hash_pop(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, "rdi", 0);
         abi::emit_load_int_immediate(emitter, "rsi", 0);
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, 32);
 
     emitter.label("__rt_hash_pop_boxed_done");
@@ -299,7 +300,7 @@ fn emit_hash_shift(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, "rdi", 0);
         abi::emit_load_int_immediate(emitter, "rsi", 0);
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::load_at_offset(emitter, arg1, 32);
     abi::emit_store_to_address(emitter, result, arg1, 0);
     abi::emit_jump(emitter, "__rt_hash_shift_boxed_rebuild");
@@ -313,7 +314,7 @@ fn emit_hash_shift(emitter: &mut Emitter) {
         abi::emit_load_int_immediate(emitter, "rdi", 0);
         abi::emit_load_int_immediate(emitter, "rsi", 0);
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::load_at_offset(emitter, arg1, 32);
     abi::emit_store_to_address(emitter, result, arg1, 0);
     abi::emit_load_int_immediate(emitter, arg0, 8);                             // replace the null source with a fresh empty table

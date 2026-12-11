@@ -35,6 +35,7 @@
 //!   caller-saved scratch only; the name helper's dynamic path and
 //!   `__rt_obj_prop_value` set up a frame because they call other runtime helpers.
 
+use elephc_memoir::values::mixed_boxing;
 use super::dump_dynamic_props::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
 use crate::codegen_support::sentinels::{
@@ -264,7 +265,8 @@ pub fn emit_obj_prop_value(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=inner tag, x1=lo, x2=hi — re-box for a fresh copy
 
     emitter.label("__rt_obj_prop_value_box");
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = freshly owned Mixed cell
+    // X0 = freshly owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __rt_obj_prop_value_done");                          // return the boxed property value
 
     emitter.label("__rt_obj_prop_value_dyn");
@@ -277,10 +279,9 @@ pub fn emit_obj_prop_value(emitter: &mut Emitter) {
     emitter.instruction("b __rt_obj_prop_value_tagged");                        // box a fresh copy exactly like a declared slot
 
     emitter.label("__rt_obj_prop_value_null");
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "x1"); // null payload uses the shared in-band sentinel
-    emitter.instruction("mov x2, #0");                                          // null carries no high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box PHP null for the caller
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
+    // Box PHP null for the caller
+    mixed_boxing::emit_prepared(emitter);
 
     emitter.label("__rt_obj_prop_value_done");
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
@@ -336,7 +337,8 @@ fn emit_obj_prop_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rdx");                                        // unbox reports the high word in rdx; boxing reads it from rsi
 
     emitter.label("__rt_obj_prop_value_box_x86");
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = freshly owned Mixed cell
+    // Rax = freshly owned Mixed cell
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __rt_obj_prop_value_done_x86");                    // return the boxed property value
 
     emitter.label("__rt_obj_prop_value_dyn_x86");
@@ -350,10 +352,9 @@ fn emit_obj_prop_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_obj_prop_value_tagged_x86");                  // box a fresh copy exactly like a declared slot
 
     emitter.label("__rt_obj_prop_value_null_x86");
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // runtime tag 8 = canonical PHP null
-    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(emitter, "rdi"); // null payload uses the shared in-band sentinel
-    emitter.instruction("xor esi, esi");                                        // null carries no high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box PHP null for the caller
+    elephc_memoir::values::mixed_boxing::emit_sentinel_null_arguments(emitter);
+    // Box PHP null for the caller
+    mixed_boxing::emit_prepared(emitter);
 
     emitter.label("__rt_obj_prop_value_done_x86");
     emitter.instruction("add rsp, 16");                                         // release the property-read frame

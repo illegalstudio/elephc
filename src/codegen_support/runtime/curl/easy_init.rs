@@ -27,6 +27,7 @@
 //!   calls and in taking the source handle id in the first C argument register, which the
 //!   slot probe does not touch — so the shared emitter below passes it straight through.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -111,7 +112,8 @@ pub(super) fn emit_handle_producer(
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the id as the cell that owns the handle
+            // Box the id as the cell that owns the handle
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp]");                          // restore frame pointer and return address
 
@@ -126,7 +128,8 @@ pub(super) fn emit_handle_producer(
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box PHP false, the failure answer curl_init() gives
+            // Box PHP false, the failure answer curl_init() gives
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp]");                          // restore frame pointer and return address
 
@@ -157,7 +160,8 @@ pub(super) fn emit_handle_producer(
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the id as the cell that owns the handle
+            // Box the id as the cell that owns the handle
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 
@@ -172,7 +176,8 @@ pub(super) fn emit_handle_producer(
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box PHP false, the failure answer curl_init() gives
+            // Box PHP false, the failure answer curl_init() gives
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 

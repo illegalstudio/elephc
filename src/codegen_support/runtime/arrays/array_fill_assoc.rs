@@ -12,6 +12,7 @@
 //!   `__rt_mixed_from_value` (persists strings, increfs refcounted children), so per-slot
 //!   PHP copy/share semantics are correct; the hash stores Mixed-tagged values.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -59,7 +60,8 @@ pub fn emit_array_fill_assoc(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // value runtime tag
     emitter.instruction("ldr x1, [sp, #16]");                                   // value low word
     emitter.instruction("ldr x2, [sp, #24]");                                   // value high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = freshly owned boxed Mixed cell for this slot
+    // X0 = freshly owned boxed Mixed cell for this slot
+    mixed_boxing::emit_prepared(emitter);
 
     // -- insert key = start + i with the boxed Mixed value --
     emitter.instruction("mov x3, x0");                                          // value_lo = boxed Mixed pointer
@@ -114,7 +116,8 @@ fn emit_array_fill_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // value runtime tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // value low word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // value high word
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = freshly owned boxed Mixed cell for this slot
+    // Rax = freshly owned boxed Mixed cell for this slot
+    mixed_boxing::emit_prepared(emitter);
 
     emitter.instruction("mov rcx, rax");                                        // value_lo = boxed Mixed pointer
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // hash table pointer

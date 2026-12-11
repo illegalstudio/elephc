@@ -8,6 +8,7 @@
 //! - Eval retains its original callable; native calls normalize to the shared descriptor ABI.
 //! - Associative method pairs receive an owned indexed copy guarded through descriptor selection.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 
 /// Emits callback resolution with a live eval-context branch only when that bridge is linked.
@@ -72,7 +73,7 @@ pub(super) fn emit(emitter: &mut Emitter, eval: bool) {
         elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::CALLABLE);                                     // identify the callable runtime tag
         emitter.instruction("xor edx, edx");                                    // clear the unused payload word
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     publish(emitter);
     load_result(emitter, 32);
     abi::emit_call_label(emitter, "__rt_callable_descriptor_release");

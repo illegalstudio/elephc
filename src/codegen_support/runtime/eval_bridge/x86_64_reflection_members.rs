@@ -7,6 +7,7 @@
 //! Key details:
 //! - Method and property metadata use the existing table strides.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 use elephc_memoir::values::reflection_metadata::{self, MemberField};
 
@@ -122,8 +123,8 @@ pub(super) fn emit_x86_64_eval_reflection_method_declaring_class(emitter: &mut E
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the matched method metadata row
     reflection_metadata::emit_load_member_field(emitter, "rdi", "r10", MemberField::DeclaringClass);
     reflection_metadata::emit_load_member_field(emitter, "rsi", "r10", MemberField::DeclaringClassLength);
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // box the declaring class name for Rust
+    // Box the declaring class name for Rust
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_reflection_method_declaring_class_done_x86"); // restore the wrapper frame after a match
     emitter.label("__elephc_eval_reflection_method_declaring_class_skip_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the current method metadata row
@@ -188,8 +189,8 @@ pub(super) fn emit_x86_64_eval_reflection_property_declaring_class(emitter: &mut
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the matched property metadata row
     reflection_metadata::emit_load_member_field(emitter, "rdi", "r10", MemberField::DeclaringClass);
     reflection_metadata::emit_load_member_field(emitter, "rsi", "r10", MemberField::DeclaringClassLength);
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                          // runtime tag 1 = string
-    emitter.instruction("call __rt_mixed_from_value");                          // box the declaring class name for Rust
+    // Box the declaring class name for Rust
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
     emitter.instruction("jmp __elephc_eval_reflection_property_declaring_class_done_x86"); // restore the wrapper frame after a match
     emitter.label("__elephc_eval_reflection_property_declaring_class_skip_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the current property metadata row

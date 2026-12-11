@@ -7,6 +7,7 @@
 //! Key details:
 //! - The lookup checks the object class on all supported architectures.
 
+use elephc_memoir::values::mixed_boxing;
 use super::super::{expect_operand, store_if_result};
 use crate::codegen::{abi, context::FunctionContext, platform::Arch, Result};
 use crate::ir::Instruction;
@@ -56,6 +57,6 @@ pub(crate) fn lower(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result
             emitter.instruction("xor esi, esi");                                // neither object nor null has a high payload
         }
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     store_if_result(ctx, inst)
 }

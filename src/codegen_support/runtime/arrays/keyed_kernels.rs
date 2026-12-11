@@ -14,6 +14,7 @@
 //! - Both read the element count and walk the payload through Memoir's packed-slot
 //!   contract.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use elephc_memoir::values::packed_slots;
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -121,7 +122,8 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // int Mixed tag for the vector sum
     emitter.instruction("mov x1, x13");                                         // int payload for the vector sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer sum and return
+    // Box the integer sum and return
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label(vector_raw);
     emitter.instruction("mov x0, x13");                                         // return the raw vector sum
     emitter.instruction("ret");                                                 // transfer the scalar result to the caller
@@ -177,7 +179,8 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // int Mixed tag for the integer sum
     emitter.instruction("mov x1, x11");                                         // int payload for the integer sum
     emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer sum and return
+    // Box the integer sum and return
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label(done_raw);
     emitter.instruction("mov x0, x11");                                         // return the raw integer sum
     emitter.instruction("ret");                                                 // transfer the scalar result to the caller
@@ -185,9 +188,8 @@ fn emit_map_sum_add_aarch64(emitter: &mut Emitter) {
     emitter.label(box_float);
     emitter.instruction(&format!("cbnz x16, {float_raw}"));                     // raw float-to-int result requested
     emitter.instruction("fmov x1, d0");                                         // float payload for the promoted sum
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // float Mixed tag for the promoted sum
-    emitter.instruction("mov x2, xzr");                                         // the high payload word is unused for scalars
-    emitter.instruction("b __rt_mixed_from_value");                             // box the float sum and return
+    // Box the float sum and return
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word64, ZeroEncoding::Register);
     emitter.label(float_raw);
     emitter.instruction("b __rt_float_key_to_int");                             // apply PHP's warned float-to-int conversion
 }
@@ -299,7 +301,8 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, rax");                                        // int payload for the vector sum
     emitter.instruction("xor eax, eax");                                        // int Mixed tag for the vector sum
     emitter.instruction("xor esi, esi");                                        // the high payload word is unused for scalars
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer sum and return
+    // Box the integer sum and return
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label(vector_raw);
     emitter.instruction("ret");                                                 // rax already holds the raw int sum
 
@@ -363,7 +366,8 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // int Mixed tag for the integer sum
     emitter.instruction("mov rdi, r8");                                         // int payload for the integer sum
     emitter.instruction("xor esi, esi");                                        // the high payload word is unused for scalars
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer sum and return
+    // Box the integer sum and return
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label(done_raw);
     emitter.instruction("mov rax, r8");                                         // return the raw integer sum
     emitter.instruction("ret");                                                 // transfer the scalar result to the caller
@@ -373,9 +377,8 @@ fn emit_map_sum_add_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test ecx, ecx");                                       // raw result requested?
     emitter.instruction(&format!("jnz {float_raw}"));                           // apply the warned float-to-int conversion
     emitter.instruction("movq rdi, xmm0");                                      // float payload for the promoted sum
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::FLOAT);                                          // float Mixed tag for the promoted sum
-    emitter.instruction("xor esi, esi");                                        // the high payload word is unused for scalars
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the float sum and return
+    // Box the float sum and return
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::FLOAT, TagWidth::Word32, ZeroEncoding::Register);
     emitter.label(float_raw);
     emitter.instruction("jmp __rt_float_key_to_int");                           // apply PHP's warned float-to-int conversion
 }

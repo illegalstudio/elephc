@@ -8,6 +8,7 @@
 //! - The versioned C entry takes five borrowed arguments and a non-null Throwable output slot.
 //! - Native jumps stay below Rust frames, and enclosing exception and diagnostic state is restored.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 use crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE;
 use elephc_memoir::{FrameOffset, cleanup::boundary::CleanupBoundary};
@@ -70,7 +71,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter) {
             emitter.instruction("xor esi, esi");                                // object values have no second payload word
         }
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
     abi::load_at_offset(emitter, scratch, OUTPUT);
     abi::emit_store_to_address(emitter, result, scratch, 0);
     abi::load_at_offset(emitter, result, THROWN);

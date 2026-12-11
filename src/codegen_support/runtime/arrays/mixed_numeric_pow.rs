@@ -18,6 +18,7 @@
 //!   Mixed operands before the integer path existed. Narrowing the fast path this way is
 //!   what keeps `"2.5" ** 2` a float while making `$i ** $j` an int.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -72,10 +73,8 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.instruction("fmov d1, d0");                                         // place the exponent in the second libc pow argument
     emitter.instruction("ldr d0, [sp, #24]");                                   // place the base in the first libc pow argument
     emitter.bl_c("pow");                                                        // pow(base, exponent)
-    emitter.instruction("fmov x1, d0");                                         // move the double bits into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
 
     emitter.label("__rt_mixed_numeric_pow_done");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -125,10 +124,8 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movapd xmm1, xmm0");                                   // place the exponent in the second libc pow argument
     emitter.instruction("movsd xmm0, QWORD PTR [rbp - 32]");                    // place the base in the first libc pow argument
     emitter.bl_c("pow");                                                        // pow(base, exponent)
-    emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the Mixed helper payload register
-    emitter.instruction("xor rsi, rsi");                                        // double payloads do not use a high word
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // runtime tag 2 = double
-    emitter.instruction("call __rt_mixed_from_value");                          // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
 
     emitter.label("__rt_mixed_numeric_pow_done_x");
     emitter.instruction("add rsp, 64");                                         // release the helper stack frame

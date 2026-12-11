@@ -13,6 +13,7 @@
 //!   source fd stay positioned at end-of-file — fread returns empty bytes,
 //!   matching how the `zlib.inflate` filter degrades on broken input.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use elephc_memoir::strings::str_new_owned::emit_allocate_owned_string;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -139,8 +140,7 @@ where
     emitter.instruction("add sp, sp, #96");                                     // release the bzip2 scratch frame
     emitter.instruction("mov x1, x0");                                          // resource payload = fd
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word64);
 }
 
 /// x86_64: same shape as ARM64. Frame is rbp-relative (-88 bytes).
@@ -243,8 +243,5 @@ where
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return source fd
     emitter.instruction("add rsp, 88");                                         // release the 88-byte frame (matches the aligned sub rsp, 88)
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("mov rdi, rax");                                        // resource payload = fd
-    emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_scalar_with_width(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32);
 }

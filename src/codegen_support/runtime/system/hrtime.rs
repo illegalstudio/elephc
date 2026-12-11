@@ -11,6 +11,7 @@
 //!   per `emitter.target.platform`. The result is fully boxed here (Mixed int or Mixed assoc array),
 //!   so the builtin emitter only forwards the value.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::{Arch, Platform};
 use crate::types::PhpType;
@@ -60,8 +61,8 @@ pub fn emit_hrtime(emitter: &mut Emitter) {
     emitter.instruction("add x6, x6, x7");                                      // + tv_nsec = total nanoseconds
     emitter.instruction("mov x1, x6");                                          // x1 = nanoseconds (low payload word)
     emitter.instruction("mov x2, #0");                                          // x2 = high payload word (unused)
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // x0 = runtime tag 0 (int)
-    emitter.instruction("bl __rt_mixed_from_value");                            // → x0 = boxed mixed int
+    // → x0 = boxed mixed int
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("b __rt_hrtime_done");                                  // return the boxed nanosecond count
 
     // -- array: [0 => tv_sec, 1 => tv_nsec] --
@@ -88,8 +89,8 @@ pub fn emit_hrtime(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #16]");                                   // save the (possibly reallocated) hash table
     emitter.instruction("ldr x1, [sp, #16]");                                   // x1 = hash pointer (low payload word)
     emitter.instruction("mov x2, #0");                                          // x2 = high payload word (unused)
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // x0 = runtime tag 5 (assoc array)
-    emitter.instruction("bl __rt_mixed_from_value");                            // → x0 = boxed mixed assoc array
+    // → x0 = boxed mixed assoc array
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word64);
     emitter.instruction("str x0, [sp, #24]");                                   // preserve the fresh Mixed box while releasing the raw hash owner
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the raw hash reference retained by __rt_mixed_from_value
     crate::codegen_support::abi::emit_decref_if_refcounted(
@@ -133,8 +134,8 @@ fn emit_hrtime_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rax, QWORD PTR [rbp - 24]");                       // + tv_nsec = total nanoseconds
     emitter.instruction("mov rdi, rax");                                        // rdi = nanoseconds (low payload word)
     emitter.instruction("mov rsi, 0");                                          // rsi = high payload word (unused)
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // rax = runtime tag 0 (int)
-    emitter.instruction("call __rt_mixed_from_value");                          // → rax = boxed mixed int
+    // → rax = boxed mixed int
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("jmp __rt_hrtime_done_x86");                            // return the boxed nanosecond count
 
     // -- array: [0 => tv_sec, 1 => tv_nsec] --
@@ -161,8 +162,8 @@ fn emit_hrtime_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the (possibly reallocated) hash table
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // rdi = hash pointer (low payload word)
     emitter.instruction("mov rsi, 0");                                          // rsi = high payload word (unused)
-    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // rax = runtime tag 5 (assoc array)
-    emitter.instruction("call __rt_mixed_from_value");                          // → rax = boxed mixed assoc array
+    // → rax = boxed mixed assoc array
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::ASSOC_ARRAY, TagWidth::Word64);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the fresh Mixed box while releasing the raw hash owner
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the raw hash reference retained by __rt_mixed_from_value
     crate::codegen_support::abi::emit_decref_if_refcounted(

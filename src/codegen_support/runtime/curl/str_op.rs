@@ -24,6 +24,7 @@
 //!   libcurl reports as NULL is `""` in PHP too. The zero-length branch hands
 //!   `__rt_mixed_from_value` a valid stack address so the copy has a source.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -86,7 +87,8 @@ pub(crate) fn emit_curl_easy_str_op(emitter: &mut Emitter) {
             emitter.label("__rt_curl_easy_str_op_box");
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                  // runtime tag 1 = string
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // own the bytes; the bridge may overwrite them next call
+            // Own the bytes; the bridge may overwrite them next call
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #32]");                     // restore frame pointer and return address
 
@@ -101,7 +103,8 @@ pub(crate) fn emit_curl_easy_str_op(emitter: &mut Emitter) {
 
             elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box PHP false, curl_getinfo()'s failure answer
+            // Box PHP false, curl_getinfo()'s failure answer
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #32]");                     // restore frame pointer and return address
 
@@ -164,7 +167,8 @@ pub(crate) fn emit_curl_easy_str_op(emitter: &mut Emitter) {
             emitter.label("__rt_curl_easy_str_op_box_x86");
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::STRING);                                  // runtime tag 1 = string
 
-            emitter.instruction("call __rt_mixed_from_value");                  // own the bytes; the bridge may overwrite them next call
+            // Own the bytes; the bridge may overwrite them next call
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 
@@ -179,7 +183,8 @@ pub(crate) fn emit_curl_easy_str_op(emitter: &mut Emitter) {
 
             elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box PHP false, curl_getinfo()'s failure answer
+            // Box PHP false, curl_getinfo()'s failure answer
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 

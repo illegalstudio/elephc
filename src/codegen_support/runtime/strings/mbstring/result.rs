@@ -9,6 +9,7 @@
 //! - Boxing copies strings or retains arrays, then consumes the temporary native owner.
 //! - The returned cell uses the same boxed-value ABI as Magician runtime hooks.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 
 /// Emits the common result boxer for the current supported target architecture.
@@ -54,7 +55,8 @@ fn aarch64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // select the concrete associative-array tag
     emitter.instruction(&format!("cmp x3, #{}", RESULT_ARRAY));                 // recognize the restored graph storage representation
     emitter.instruction("csel x0, x9, x0, eq");                                 // preserve associative metadata in the boxed result
-    emitter.instruction("bl __rt_mixed_from_value");                            // allocate one owned cell and copy strings or retain the array payload
+    // Allocate one owned cell and copy strings or retain the array payload
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("str x0, [sp, #24]");                                   // retain the fresh cell while consuming its source heap value
     emitter.instruction("ldr x0, [sp, #16]");                                   // load optional native heap ownership
     emitter.instruction("bl __rt_decref_any");                                  // release the source owner after the cell owns its required storage
@@ -101,7 +103,8 @@ fn x86_64(emitter: &mut Emitter) {
     elephc_memoir::emit_load_value_tag(emitter, "r10d", elephc_memoir::ValueTag::ASSOC_ARRAY);                                         // select the concrete associative-array tag
     emitter.instruction(&format!("cmp r8, {}", RESULT_ARRAY));                  // recognize the restored graph storage representation
     emitter.instruction("cmove rax, r10");                                      // preserve associative metadata in the boxed result
-    emitter.instruction("call __rt_mixed_from_value");                          // allocate one owned cell and copy strings or retain the array payload
+    // Allocate one owned cell and copy strings or retain the array payload
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // retain the fresh cell while consuming its source heap value
     emitter.instruction("mov rax, QWORD PTR [rsp]");                            // load optional native heap ownership
     emitter.instruction("call __rt_decref_any");                                // release the source owner after the cell owns its required storage

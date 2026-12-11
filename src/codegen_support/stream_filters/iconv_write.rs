@@ -36,6 +36,7 @@
 //!   the conversion. glibc keeps options per descriptor; Linux code is unchanged,
 //!   and Apple targets are AArch64-only in the supported matrix.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::{Arch, Platform};
@@ -256,8 +257,8 @@ fn emit_arm64<F>(
     emitter.instruction("add sp, sp, #16");                                     // release the initialization frame
     emitter.instruction("mov x1, x0");                                          // resource payload = the descriptor
     emitter.instruction("mov x2, #0");                                          // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word64);
 }
 
 /// x86_64 helpers + inline init.
@@ -373,8 +374,8 @@ fn emit_x86_64<F>(
     emitter.instruction("add rsp, 24");                                         // release the initialization frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("xor esi, esi");                                        // resource mixed payloads have no high word
-    elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                          // runtime tag 9 = resource
-    abi::emit_call_label(emitter, "__rt_mixed_from_value"); // re-box the stream as the filter resource
+    // Re-box the stream as the filter resource
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::RESOURCE, TagWidth::Word32);
 }
 
 #[cfg(test)]

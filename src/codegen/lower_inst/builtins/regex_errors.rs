@@ -16,6 +16,7 @@
 //!   `preg_split`) or `null` (`preg_replace`, `preg_replace_callback`) instead of the
 //!   partial result the helper produced; that result is released.
 
+use elephc_memoir::values::mixed_boxing;
 use elephc_builtin_contract::pcre_errors::PREG_INTERNAL_ERROR;
 use elephc_memoir::ValueTag;
 
@@ -185,6 +186,6 @@ pub(super) fn finish_replacement_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("xor esi, esi");                            // null has no high payload word
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     ctx.emitter.label(&done);
 }
