@@ -79,12 +79,15 @@ pub(in crate::interpreter) fn copy_scope_value(
     };
     if copied == value { return Ok(copied); }
     context.copy_array_metadata(value, copied);
-    if let Err(status) = context.copy_pcntl_foreign_callable(value, copied, values) {
-        context.clear_array_metadata(copied);
-        let _ = values.release(copied);
-        return Err(status);
-    }
-    Ok(copied)
+    if !context.needs_pcntl_escape_scan() { return Ok(copied); }
+    let copied = RuntimeOwnerSlot::new(copied);
+    with_runtime_owners(&copied, || {
+        let staged = context.copy_pcntl_foreign_callable(value, copied.borrowed(), values);
+        copied.finish(staged, |cell| {
+            context.clear_array_metadata(cell);
+            values.release(cell)
+        })
+    })
 }
 
 /// Selects an ordinary or owned instance-property read without changing access checks.
