@@ -4793,18 +4793,27 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/phpext/producer.rs": {
         "required": (
             "HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_TRANSPORT_STORAGE_SUPPORT",
-            "HOSTED_OBJECT_INDEX_SUPPORT", "ep_state_shutdown();",
+            "HOSTED_OBJECT_INDEX_SUPPORT", "HOSTED_RETIREMENT_SUPPORT", "ep_state_shutdown();",
         ),
         "production_forbidden": ("free(ep_template)", 'include_str!("objects_index.c")'),
     },
     "src/phpext/prune.rs": {
-        "required": ("HOSTED_ACTIVATION_IMAGE_SUPPORT",),
+        "required": ("HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_RETIREMENT_SUPPORT"),
+    },
+    "crates/elephc-memoir/src/interop/hosted_retirement.c": {
+        "required": (
+            "ep_retired_host_exception *volatile retired", "ep_parked_host_exception *volatile parked",
+            "ep_retired_host_exceptions_abandon(retired)", "ep_parked_host_exceptions_abandon(parked)",
+            "ep_parked_host_exceptions_release_or_abandon(", "zend_catch",
+            "ep_transport_drop(", "ep_state_drop_image(", "ep_host_output_release(",
+        ),
     },
     "src/phpext/activation.c": {
         "required": (
             "ep_state_initialize(", "ep_state_new_image(", "ep_state_checkpoint(", "ep_state_copy_image(",
             "ep_state_drop_image(", "ep_host_output_capture(", "ep_host_output_park_warning(",
             "ep_host_output_resume_warning(",
+            "ep_parked_host_exceptions_release_or_abandon(&call->parked_host_exceptions)",
         ),
         "production_forbidden": (
             "elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))",
@@ -4812,8 +4821,11 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/phpext/transport.c": {
-        "required": ("ep_transport_allocate(", "ep_transport_drop(", "ep_state_drop_image(", "ep_host_output_release("),
-        "production_forbidden": ("typedef struct ep_allocation", "offsetof(ep_allocation, bytes)", "parked_warning_buffer"),
+        "required": ("ep_transport_allocate(",),
+        "production_forbidden": (
+            "typedef struct ep_allocation", "offsetof(ep_allocation, bytes)", "parked_warning_buffer",
+            "static void ep_call_destroy(", "static void ep_call_abandon_chain(",
+        ),
     },
     "src/phpext/objects_host.c": {
         "required": ("ep_state_drop_image(", "ep_object_index_discard_empty(", "ep_object_index_destroy("),
