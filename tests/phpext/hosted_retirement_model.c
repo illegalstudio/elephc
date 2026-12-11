@@ -42,6 +42,8 @@ static jmp_buf *active_bailout;
 static int fail_at;
 static void *records[4];
 static unsigned destructor_calls[6];
+static ep_parked_host_exception *replacement_head;
+static zval predecessor_exception;
 
 static void zval_ptr_dtor(zval *value)
 {
@@ -121,10 +123,31 @@ static void verify_parked_retirement(void)
     assert(destructor_calls[1] == 1 && destructor_calls[2] == 0);
 }
 
+/* A displaced destructor observes a published successor and cannot strand the parked node. */
+static void verify_parked_predecessor_replacement(void)
+{
+    ep_parked_host_exception *parked = ep_push_parked_host_exception(&replacement_head);
+    assert(parked && parked == replacement_head && Z_ISUNDEF(parked->exception));
+    parked->exception = 2;
+    records[0] = parked;
+    predecessor_exception = 1;
+
+    fail_at = 1;
+    jmp_buf boundary;
+    active_bailout = &boundary;
+    if (!setjmp(boundary)) {
+        zval replacement = ep_take_parked_host_exception(&replacement_head).exception;
+        ep_replace_host_exception(&predecessor_exception, replacement);
+        assert(0);
+    }
+    assert(!records[0] && !replacement_head && predecessor_exception == 2);
+}
+
 int main(void)
 {
     ep_call_abandon_chain(NULL);
     verify_parked_retirement();
+    verify_parked_predecessor_replacement();
     for (int failure = 0; failure <= 3; failure++) {
         verify_retirement(failure);
     }
