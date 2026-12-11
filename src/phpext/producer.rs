@@ -153,7 +153,7 @@ pub fn render(name: &str, version: &str, exports: &[&ExportedFunction], constant
     }
     let class_registration = if classes.is_empty() { String::new() } else { super::class_registration::render(classes)? };
     let objects = if classes.is_empty() { String::new() } else {
-        [include_str!("objects_index.c"), include_str!("objects_registry.c"), include_str!("objects_sync.c"),
+        [elephc_memoir::interop::HOSTED_OBJECT_INDEX_SUPPORT, include_str!("objects_registry.c"), include_str!("objects_sync.c"),
             include_str!("objects_host.c"), include_str!("objects_lifecycle.c")].join("\n")
     };
     let activation_image = elephc_memoir::interop::HOSTED_ACTIVATION_IMAGE_SUPPORT;

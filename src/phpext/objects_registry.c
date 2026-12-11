@@ -45,6 +45,16 @@ struct ep_object_request {
 extern void elephc_php_native_object_retain(const void *object);
 extern uintptr_t elephc_phpext_native_object_class_id(const void *object);
 
+/* Associates memory allocation failure with the current Zend-facing call. */
+static bool ep_object_index_put(ep_call *call, ep_object_index *index,
+    uintptr_t key, ep_object_lease *lease)
+{
+    const char *error = ep_object_index_insert(index, key, lease);
+    if (!error) { return true; }
+    call->error = error;
+    return false;
+}
+
 static ep_object_request *ep_objects_request(ep_call *call)
 {
     if (!EP_GLOBAL(objects)) {

@@ -95,9 +95,7 @@ typedef struct ep_call {
     ep_parked_host_exception *parked_host_exceptions;
     zend_object *ambient_prev_exception;
     zend_object *nested_prev_exception;
-    char *output;
-    size_t output_len;
-    size_t output_capacity;
+    ep_host_output output;
     uintptr_t stack_floor;
     zend_fiber_context *fiber_context;
     unsigned char *snapshot;
@@ -109,7 +107,6 @@ typedef struct ep_call {
     size_t discarded_host_exception_depth;
     bool discard_chain_transient;
     zend_string *warning;
-    char *parked_warning_buffer;
     zval pending_exception;
     const HashTable *ancestors[64];
 #ifdef ELEPHC_PHPEXT_OBJECTS
@@ -162,8 +159,7 @@ static void ep_call_free_storage(ep_call *call)
 #endif
     ep_transport_drop(&call->allocations);
     ep_state_drop_image(&call->checkpoint);
-    free(call->parked_warning_buffer);
-    free(call->output);
+    ep_host_output_release(&call->output);
     free(call);
 }
 

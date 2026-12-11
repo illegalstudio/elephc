@@ -52,6 +52,7 @@ pub mod array_to_pointer_words;
 pub mod array_header;
 pub mod array_iteration;
 pub mod array_map_owners;
+pub mod array_walk_owners;
 pub mod container_header;
 pub mod hash_to_mixed;
 pub mod array_to_hash;

@@ -84,8 +84,8 @@ static int ep_request_startup(void)
 /* Native warning lines become length-aware messages for the host error handler. */
 static void ep_issue_warning(ep_call *call)
 {
-    const char *message = call->output;
-    size_t length = call->output_len;
+    const char *message = call->output.bytes;
+    size_t length = call->output.length;
     int level = E_WARNING;
     size_t prefix = 0;
     if (length >= 9 && memcmp(message, "Warning: ", 9) == 0) { prefix = 9; }
@@ -570,14 +570,10 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
         call->checkpoint = ep_state_checkpoint(call->snapshot);
         if (!call->checkpoint) { call->error = "PHP extension checkpoint allocation failed"; return 1; }
     }
-    if (length > call->output_capacity) {
-        char *buffer = realloc(call->output, length);
-        if (!buffer) { call->error = "PHP extension output allocation failed"; return 1; }
-        call->output = buffer;
-        call->output_capacity = length;
+    if (!ep_host_output_capture(&call->output, bytes, length)) {
+        call->error = "PHP extension output allocation failed";
+        return 1;
     }
-    memcpy(call->output, bytes, length);
-    call->output_len = length;
 #ifdef ELEPHC_PHPEXT_OBJECTS
     ep_objects_capture(call);
     if (call->error) { ep_objects_break(call); return 1; }
@@ -585,7 +581,7 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
 #endif
     ep_state_save(call->snapshot);
     ep_state_reset();
-    if (warning) { call->parked_warning_buffer = (char *)bytes; }
+    if (warning) { ep_host_output_park_warning(&call->output, (char *)bytes); }
     ep_current = NULL;
     pthread_mutex_unlock(&ep_native_lock);
     zend_try {
@@ -618,7 +614,7 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
             if (warning) {
                 ep_issue_warning(call);
             } else {
-                PHPWRITE(call->output, length);
+                PHPWRITE(call->output.bytes, length);
             }
         } zend_catch {
             call->host_bailout = true;
@@ -626,7 +622,7 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
     }
     ep_restore_nested_prev_exception(call);
     if (call->warning) { zend_string_release(call->warning); call->warning = NULL; }
-    call->parked_warning_buffer = NULL;
+    ep_host_output_resume_warning(&call->output);
     bool callback_exception = EG(exception) != NULL;
     if (saved_exception_parked) {
         if (callback_exception && !call->host_bailout) {
@@ -1353,8 +1349,7 @@ static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(@IDENT@)
 static PHP_GSHUTDOWN_FUNCTION(@IDENT@)
 {
     ep_call_abandon_chain(@IDENT@_globals->active);
-    free(@IDENT@_globals->snapshot);
-    @IDENT@_globals->snapshot = NULL;
+    ep_state_drop_image(&@IDENT@_globals->snapshot);
     @IDENT@_globals->active = NULL;
     @IDENT@_globals->initialized = false;
 #ifdef ELEPHC_PHPEXT_OBJECTS
