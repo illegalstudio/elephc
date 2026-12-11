@@ -31,5 +31,8 @@ pub const HOSTED_TRANSPORT_STORAGE_SUPPORT: &str = include_str!("hosted_transpor
 /// Pointer-index storage for the generated Zend adapter's object identities.
 pub const HOSTED_OBJECT_INDEX_SUPPORT: &str = include_str!("hosted_object_index.c");
 
+/// Zend object identity and value ownership for the generated adapter.
+pub const HOSTED_OBJECT_OWNERS_SUPPORT: &str = include_str!("hosted_object_owners.c");
+
 /// Native activation and exception-record retirement for the generated Zend adapter.
 pub const HOSTED_RETIREMENT_SUPPORT: &str = include_str!("hosted_retirement.c");

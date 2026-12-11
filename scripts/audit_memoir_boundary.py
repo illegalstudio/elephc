@@ -4807,7 +4807,8 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/phpext/producer.rs": {
         "required": (
             "HOSTED_ACTIVATION_IMAGE_SUPPORT", "HOSTED_TRANSPORT_STORAGE_SUPPORT",
-            "HOSTED_OBJECT_INDEX_SUPPORT", "HOSTED_RETIREMENT_SUPPORT", "ep_state_shutdown();",
+            "HOSTED_OBJECT_INDEX_SUPPORT", "HOSTED_OBJECT_OWNERS_SUPPORT", "HOSTED_RETIREMENT_SUPPORT",
+            "ep_state_shutdown();",
         ),
         "production_forbidden": ("free(ep_template)", 'include_str!("objects_index.c")'),
     },
@@ -4816,6 +4817,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "crates/elephc-memoir/src/interop/hosted_retirement.c": {
         "required": (
+            "ep_call_new(", "ep_reserve_host_retirement(", "ep_retire_host_exception(",
             "ep_retired_host_exception *volatile retired", "ep_parked_host_exception *volatile parked",
             "ep_retired_host_exceptions_abandon(retired)", "ep_parked_host_exceptions_abandon(parked)",
             "ep_push_parked_host_exception(", "ep_take_parked_host_exception(",
@@ -4826,6 +4828,7 @@ MIGRATED_SOURCE_CONTRACTS = {
     },
     "src/phpext/activation.c": {
         "required": (
+            "ep_call_new(", "ep_reserve_host_retirement(&reserved", "ep_retire_host_exception(&reserved",
             "ep_state_initialize(", "ep_state_new_image(", "ep_state_checkpoint(", "ep_state_copy_image(",
             "ep_state_drop_image(", "ep_host_output_capture(", "ep_host_output_park_warning(",
             "ep_host_output_resume_warning(",
@@ -4837,7 +4840,7 @@ MIGRATED_SOURCE_CONTRACTS = {
         "production_forbidden": (
             "elephc_state_begin", "elephc_state_zero_begin", "free(EP_GLOBAL(snapshot))",
             "free(@IDENT@_globals->snapshot)", "realloc(call->output", "parked_warning_buffer",
-            "free(parked)", "sizeof(*parked)",
+            "calloc(", "free(parked)", "free(retired[", "sizeof(*parked)",
         ),
     },
     "src/phpext/transport.c": {
@@ -4848,12 +4851,31 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "src/phpext/objects_host.c": {
-        "required": ("ep_state_drop_image(", "ep_object_index_discard_empty(", "ep_object_index_destroy("),
-        "production_forbidden": ("free(EP_GLOBAL(snapshot))", "request->native.entries", "request->wrappers.entries"),
+        "required": (
+            "ep_state_drop_image(", "ep_object_index_discard_empty(", "ep_push_object_value(",
+            "ep_retire_object_values(", "ep_drop_object_request(", "ep_swap_staged_object_value(",
+            "ep_bind_object_wrapper(", "ep_unbind_object_wrapper(", "ep_retain_object_wrapper_root(",
+            "ep_stage_object_wrapper_root(",
+        ),
+        "production_forbidden": (
+            "calloc(", "realloc(", "free(", "zval_ptr_dtor(", "GC_ADDREF(",
+            "ep_object_index_insert(", "ep_object_index_remove(", "ep_object_index_destroy(",
+        ),
     },
     "src/phpext/objects_registry.c": {
-        "required": ("ep_transport_drop_charged(", "ep_object_index_insert("),
-        "production_forbidden": ("allocation->next",),
+        "required": ("ep_transport_drop_charged(", "ep_new_object_request(", "ep_stage_object_lease(", "ep_object_unlink("),
+        "production_forbidden": ("allocation->next", "calloc(", "realloc(", "free(", "ep_object_index_insert("),
+    },
+    "src/phpext/objects_lifecycle.c": {
+        "required": ("ep_unbind_object_wrapper(", "zend_object_std_dtor("),
+        "production_forbidden": ("ep_object_index_remove(", "lease->wrapper = NULL"),
+    },
+    "crates/elephc-memoir/src/interop/hosted_object_owners.c": {
+        "required": (
+            "ep_object_index_insert(&request->native", "ep_object_index_insert(&lease->request->wrappers",
+            "ep_take_object_value(request, owner, &retired)", "zval_ptr_dtor(&retired)",
+            "ep_object_index_destroy(&request->native)", "ep_object_index_destroy(&request->wrappers)",
+        ),
     },
     "src/codegen/lower_inst/builtins/json.rs": {
         "required": ("object_storage::emit_load_dynamic_hash(",),
