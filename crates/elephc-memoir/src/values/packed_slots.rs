@@ -678,6 +678,18 @@ pub fn emit_load_indexed_word(
     }
 }
 
+/// Retains the non-null Mixed owner already loaded in the native result register.
+pub fn emit_retain_loaded_slot(emitter: &mut impl Emitter) {
+    emitter.emit_call_label("__rt_incref");
+}
+
+/// Loads and retains the Mixed owner at a checked occupied index.
+pub fn emit_load_retained_slot(emitter: &mut impl Emitter, array: &str, index: &str, address: &str) {
+    let result = emitter.int_result_reg();
+    emit_load_indexed_word(emitter, array, index, result, address);
+    emit_retain_loaded_slot(emitter);
+}
+
 /// Borrows the low word from a caller-selected packed slot address.
 pub fn emit_load_slot_word(emitter: &mut impl Emitter, value: &str, address: &str) {
     emitter.emit_load_from_address(value, address, 0);
